@@ -76,6 +76,28 @@ class PriorityContactTileTests(unittest.TestCase):
         self.assertEqual(2,run(1,units))
         self.assertEqual(0,run(3,units))
 
+    def test_priority_scope_and_evidence_contract(self):
+        """Check the actual routine guard and candidate-specific counter formatting."""
+        choose=function_body(previous.MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
+        start=choose.index("bPrioritizeRoutineContact = ")
+        end=choose.index(";",start)+1
+        guard=previous.compile_fragment("PriorityGate",
+            "bInspectContact,bContactSnapshotComplete,bPreservePatrolContactBudget,bRecentContact",
+            choose[start:end]+"return bPrioritizeRoutineContact;",{})
+        self.assertTrue(guard(True,True,False,False))
+        for args in ((False,True,False,False),(True,False,False,False),
+                     (True,True,True,False),(True,True,False,True)):
+            self.assertFalse(guard(*args))
+        self.assertEqual("status=-1 reason=decision_budget tile_allowance_left=4 pairs_left=182 los_left=453",
+                         self.route.describe(-1,"decision_budget",182,4,453))
+        controller=function_body(previous.CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
+        self.assertLess(controller.index("CountRoutineContactUnits(PlayerRef.ObjectID)"),
+                        controller.index("--RoutineUnitsRemaining;"))
+        self.assertLess(controller.index("RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance"),
+                        controller.index("if (bCandidateMove\n            && TraceCandidateMove"))
+        self.assertLess(controller.index("RecordDispatchedMissionContact(BestUnit, BestPath"),
+                        controller.index("bSuccess = PC.GameStateMoveUnitSingle"))
+
     def test_priority_shortlist_stable_keeps_every_sample(self):
         """The top eight use descending optimistic score; ties and tail are stable."""
         scores=[2,10,3,10,7,9,1,6,8,4,11,0]
@@ -188,7 +210,7 @@ class PriorityContactTileTests(unittest.TestCase):
         found,path,score,routine,ticket=self.route.choose_route(
             unit,self.caution_prefix(),[clear,risky,rejected],[1024,128,512],records,
             gains={rejected[-1]:50,risky[-1]:40,clear[-1]:20},
-            rejected=[rejected[-1]],hazards=[1000],path_checks=checks)
+            rejected=[rejected[-1]],hazards=[-200],path_checks=checks)
         self.assertEqual([rejected[-1],risky[-1],clear[-1]],checks)
         self.assertEqual([1,0],[r[1] for r in records])
         self.assertEqual((True,clear[-1],40,1),(found,path[-1],score,ticket))
