@@ -87,11 +87,13 @@ class PoisonFieldTests(unittest.TestCase):
 
     def read(self, index=None, subject=21, arrays=None):
         """Invoke the real public reader and enforce scalar-row alignment."""
-        arrays = [UCArray() for _ in range(3)] if arrays is None else arrays
+        arrays = [UCArray() for _ in range(4)] if arrays is None else arrays
         history = self.fixture.history
         ok = self.uc["ReadUnitPoisonFields"](history,
             history.index if index is None else index, 11, subject, *arrays)
-        ids, values, statuses = arrays
+        ids, sources, values, statuses = arrays
+        self.assertEqual(len(ids),len(sources))
+        self.sources=list(sources)
         width = self.uc["PoisonFactCount"]
         self.assertEqual(len(values), len(ids)*width)
         self.assertEqual(len(statuses), len(values))
@@ -106,12 +108,13 @@ class PoisonFieldTests(unittest.TestCase):
         self.weapon.DataName = "RenamedWeapon"
         ok, rows = self.read()
         self.assertTrue(ok)
-        expected = [1, 1, 18, 4, 3, 2, 5, 1]
-        self.assertEqual([(101, expected, [1]*8), (102, expected, [1]*8)], rows)
+        expected = [1,1,18,4,3,2,5,1,0,1,12,4,1]
+        self.assertEqual([(101, expected, [1]*13), (102, expected, [1]*13)], rows)
+        self.assertEqual([201,201],self.sources)
         # Re-read a changed loaded weapon/template in a later history.
         self.weapon.iRange, self.weapon.iRadius = 8, 6
         self.fixture.history.index += 1
-        self.assertEqual([1,1,12,6,3,2,5,1], self.read()[1][0][1])
+        self.assertEqual([1,1,12,6,3,2,5,1,0,1,8,6,1], self.read()[1][0][1])
 
     def test_same_name_changed_radius_or_effect(self):
         """Same name does not override changed radius or missing world effect."""
@@ -122,7 +125,7 @@ class PoisonFieldTests(unittest.TestCase):
         self.install(105, loaded(multi=[],shooter=[poison_world()]))
         ok, rows = self.read()
         self.assertTrue(ok)
-        self.assertEqual([1,1,18,5.5,2,2,5,0], rows[0][1])
+        self.assertEqual([1,1,18,5.5,2,2,5,0,1.5,1,12,4,1], rows[0][1])
         for _, values, statuses in rows[1:]:
             self.assertEqual((0,2,0,0), (values[0],statuses[0],values[5],statuses[5]))
         self.assertEqual((7,1),(rows[1][1][6],rows[1][2][6]))
@@ -137,11 +140,14 @@ class PoisonFieldTests(unittest.TestCase):
         self.item.GetMyTemplate.return_value = NS(kind="not-weapon")
         ok, rows = self.read()
         self.assertTrue(ok)
-        self.assertEqual([1,1,0,0,3,2,5,1], rows[0][1])
-        self.assertEqual([1,1,0,0,1,1,1,1], rows[0][2])
-        self.assertEqual([1,1,9,2.5,3,2,5,1], rows[1][1])
-        self.assertEqual([1]*8, rows[1][2])
-        self.assertEqual(rows[0][1:],rows[2][1:])
+        self.assertEqual([1,1,0,0,3,2,5,1,0,1,0,0,0], rows[0][1])
+        self.assertEqual([1,1,0,0,1,1,1,1,1,1,0,0,0], rows[0][2])
+        self.assertEqual([1,1,9,2.5,3,2,5,1,2.5,0,0,0,0], rows[1][1])
+        self.assertEqual([1]*10+[0,0,2], rows[1][2])
+        self.assertEqual([0,0,201],self.sources)
+        self.assertEqual(rows[0][1][:12],rows[2][1][:12])
+        self.assertEqual(rows[0][2][:12],rows[2][2][:12])
+        self.assertEqual((1,1),(rows[2][1][12],rows[2][2][12]))
         self.item.GetMyTemplate.return_value = self.weapon
         self.item.OwnerStateObject.ObjectID = 99
         self.assertEqual(0,self.read()[1][2][2][2])
@@ -235,14 +241,17 @@ class PoisonFieldTests(unittest.TestCase):
     def test_snapshot_and_row_invalidation(self):
         """No unauthorized, stale or superseded read can leak existing outputs."""
         ability=self.install(101,loaded())
-        arrays=[UCArray() for _ in range(3)]
+        arrays=[UCArray() for _ in range(4)]
         self.assertTrue(self.read(arrays=arrays)[0])
         self.fixture.allowed=[]
         self.assertEqual((False,[]),self.read(arrays=arrays))
         self.fixture.allowed=[21]
         self.assertEqual((False,[]),self.read(index=41,arrays=arrays))
         ability.GetMyTemplate.return_value=None
-        self.assertEqual([0]*8,self.read()[1][0][2])
+        missing=self.read()[1][0]
+        self.assertEqual([0]*10+[12,4,1],missing[1])
+        self.assertEqual([0]*10+[1,1,1],missing[2])
+        self.assertEqual([201],self.sources)
         ability.GetMyTemplate.return_value=loaded()
         # First pass reads valid ability; second pass advances history on weapon read.
         def advance():
