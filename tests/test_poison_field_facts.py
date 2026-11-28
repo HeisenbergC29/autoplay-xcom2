@@ -199,12 +199,40 @@ class PoisonFieldTests(unittest.TestCase):
         self.uc["PoisonFieldDuration"] = -1
         self.assertEqual(0,self.read()[1][0][2][5])
 
+    def test_fixed_cursor_range_independent_of_weapon_modifier(self):
+        """Read the actual fixed-range branch without a source; weapon modifiers stay unknown."""
+        self.install(101, loaded(style=cylinder(radius=2.5,weapon_radius=False),
+                                 target_style=cursor(False,9,increase=0)),0)
+        self.install(102, loaded(style=cylinder(radius=2.5,weapon_radius=False),
+                                 target_style=cursor(False,9,increase=2)),0)
+        self.install(103, loaded(target_style=cursor(increase=2)))
+        self.install(104, loaded(target_style=cursor()))
+        self.install(105, loaded(style=cylinder(radius=2.5,weapon_radius=False),
+                                 target_style=cursor(False,9,squadsight=True,increase=2)),0)
+        ok, rows = self.read()
+        self.assertTrue(ok)
+        self.assertEqual([0,0,201,201,0],self.sources)
+        # Compare all values and statuses, not merely the range.
+        self.assertEqual(rows[0][1:],rows[1][1:])
+        self.assertEqual([1,1,9,2.5,3,2,5,1,2.5,0,0,0,0],rows[1][1])
+        self.assertEqual([1]*10+[0,0,2],rows[1][2])
+        for modified, reference, expected_range in ((rows[2],rows[3],18),
+                                                      (rows[4],rows[0],9)):
+            self.assertEqual((0,0),(modified[1][2],modified[2][2]))
+            self.assertEqual((expected_range,1),(reference[1][2],reference[2][2]))
+            self.assertEqual(modified[1][:2]+modified[1][3:],
+                             reference[1][:2]+reference[1][3:])
+            self.assertEqual(modified[2][:2]+modified[2][3:],
+                             reference[2][:2]+reference[2][3:])
+
     def test_nominal_range_radius_boundaries(self):
         """Check tile-meter conversion, melee, sight, offsets and unsupported shape."""
         throw=self.uc["NominalPoisonThrow"]
         radius=self.uc["NominalPoisonRadius"]
         self.assertEqual(18,throw(cursor(),self.weapon))
         self.assertEqual(8,throw(cursor(False,8),None))
+        self.assertEqual(8,throw(cursor(False,8,increase=2),None))
+        self.assertEqual(-1,throw(cursor(False,8,squadsight=True,increase=2),None))
         self.assertEqual(-1,throw(cursor(),None))
         self.assertEqual(-1,throw(cursor(squadsight=True),self.weapon))
         self.assertEqual(-1,throw(cursor(increase=2),self.weapon))
