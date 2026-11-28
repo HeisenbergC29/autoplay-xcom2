@@ -881,17 +881,19 @@ private static function X2WeaponTemplate PoisonSourceWeapon(XComGameStateHistory
  * Return nominal cursor range in meters, or -1 when unsupported/unknown.
  * Stock cursor converts weapon tile range to units then meters; 0 is melee,
  * -1 is sight-dependent. Use loaded template values, not GetItemRange or
- * an effective range calculation. Other cursor restrictions are not modeled.
+ * an effective range calculation. A fixed cursor range is independent of
+ * IncreaseWeaponRange; only the weapon-dependent branch rejects that modifier.
+ * Other cursor restrictions (including squadsight) remain unsupported.
  */
 private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
     X2WeaponTemplate Weapon)
 {
     if (Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor'
-        || Cursor.bRestrictToSquadsightRange || Cursor.IncreaseWeaponRange != 0)
+        || Cursor.bRestrictToSquadsightRange)
         return -1.0;
     if (!Cursor.bRestrictToWeaponRange)
         return float(Cursor.FixedAbilityRange);
-    if (Weapon == none || Weapon.iRange < 0)
+    if (Cursor.IncreaseWeaponRange != 0 || Weapon == none || Weapon.iRange < 0)
         return -1.0;
     if (Weapon.iRange == 0)
         return class'XComWorldData'.const.WORLD_Melee_Range_Meters;
