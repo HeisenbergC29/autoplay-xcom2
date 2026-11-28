@@ -88,8 +88,11 @@ SDK, względnie do XComGame/Classes:
   WORLD_UNITS_TO_METERS_MULTIPLIER=1/64. Jedno pole poziome to 1,5 m.
   Zasięg 12 pól to 18 m, NIE 18 pól. Dla 0 stockowy kursor używa
   WORLD_Melee_Range_Meters=2,375 m. FixedAbilityRange jest zwracane
-  bez dodatkowej konwersji. Dodatkowe ograniczenie squadsight lub
-  IncreaseWeaponRange nie są modelowane: zasięg pozostaje unknown.
+  bez dodatkowej konwersji, jeśli bRestrictToWeaponRange=false.
+  IncreaseWeaponRange dotyczy gałęzi broni i nie unieważnia stałej
+  deklaracji, także przy braku SourceWeapon. W gałęzi broni niezerowy
+  IncreaseWeaponRange pozostaje unknown; ograniczenie squadsight
+  pozostaje unknown w obu gałęziach. Nie obliczamy efektywnego zasięgu.
 - X2AbilityMultiTarget_Radius: fTargetRadius jest w metrach i jest
   dodatkiem przy bUseWeaponRadius=true; bez tej flagi stanowi promień.
   Nominalna suma to iRadius + fTargetRadius; nie wywołujemy natywnego
@@ -119,6 +122,25 @@ tur bezpośredniego statusu. Odczyt używa wartości załadowanych obiektów,
 nie tych stałych stockowych jako fallbacku. Dane prywatne nie są
 publikowane; podano tylko pochodzenie i wartości pochodne.
 W szczególności nie zmieniono dotychczasowych heurystyk 18/4 pól.
+
+## Korekta po przeglądzie #147
+
+[LEAD](https://github.com/HeisenbergC29/autoplay-xcom2/pull/147#issuecomment-7246448691)
+potwierdził gałąź FixedAbilityRange w GetCursorRangeMeters.
+Regresja publicznego ReadUnitPoisonFields porównuje dwa identyczne
+kursory bez SourceWeapon (FixedAbilityRange=9, bRestrictToWeaponRange=false)
+przy IncreaseWeaponRange=0 i 2: oba zwracają 9 m / known i identyczne
+pozostałe pola. Przy potwierdzonej broni i IncreaseWeaponRange=2
+zasięg pozostaje unknown, podczas gdy nominalny promień, surowe iRange
+oraz inne dane nadal są znane. Squadsight pozostaje unknown również
+dla stałego kursora. Test obejmuje też bezpośrednio NominalPoisonThrow.
+Nie zmieniono formatu 13 pól, wag ani konsumentów.
+
+Natywne tworzenie pola wymaga dodatkowych danych, m.in. odpowiedniego
+przedmiotu w kontekście aplikacji efektu. Znana geometria, klasa i
+czas życia są wyłącznie deklaracjami nominalnymi, nie dowodem, że
+pole zostanie utworzone. Brak SourceWeapon nie unieważnia samej
+deklaracji stałego zasięgu.
 
 ## Testy i granice odbioru
 
