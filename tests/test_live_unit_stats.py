@@ -49,6 +49,17 @@ def expression(source):
     """Translate the limited expression syntax, preserving actual operators."""
     source = " ".join(source.split()).replace(chr(96), "")
     source = source.replace("class'APX_FullIntel'.static.", "FullIntel.")
+    # #145: map only loaded native class constants/defaults and identity.
+    for native, fixture in (
+            ("class'XComWorldData'.const.WORLD_Melee_Range_Meters", "WorldMeleeMeters"),
+            ("class'XComWorldData'.const.WORLD_StepSize", "WorldStepUnits"),
+            ("class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER", "WorldUnitsToMeters"),
+            ("class'X2Effect_ApplyPoisonToWorld'.default.Duration", "PoisonFieldDuration"),
+            ("class'X2StatusEffects'.default.PoisonedName", "PoisonStatusName")):
+        source = source.replace(native, fixture)
+    for cls in ("X2Effect_ApplyPoisonToWorld", "X2Effect_PersistentStatChange",
+                "X2AbilityTarget_Cursor", "X2AbilityMultiTarget_Cylinder"):
+        source = source.replace("class'" + cls + "'", "NativeClasses['" + cls + "']")
     source = source.replace("class'APX_EnemyKnowledge'.static.", "EnemyKnowledge.")
     source = source.replace("class'X2ItemTemplateManager'.static.GetItemTemplateManager()",
                             "ItemTemplateManager()")
@@ -72,6 +83,8 @@ def translate_body(body):
     """Translate this class's statements; unfamiliar syntax fails compilation."""
     body = body.replace("for (Index = 0; Index < FactCount; ++Index)",
                         "for Index in range(FactCount)")
+    body = body.replace("for (Index = 0; Index < AbilityIDs.Length; ++Index)",
+                        "for Index in range(AbilityIDs.Length)")
     body = body.replace("for (MarkupIndex = 0; MarkupIndex < Armor.UIStatMarkups.Length; ++MarkupIndex)",
                         "for MarkupIndex in range(Armor.UIStatMarkups.Length)")
     tokens = [s.strip() for s in re.split(r"([{};])", body)
