@@ -67,7 +67,12 @@ const PoisonHeightMeters = 4;
 const PoisonFieldTurns = 5;
 const PoisonStatusTurns = 6;
 const PoisonGroundOnly = 7;
-const PoisonFactCount = 8;
+const PoisonDeclaredRadiusMeters = 8;
+const PoisonUsesWeaponRadius = 9;
+const PoisonWeaponRangeTiles = 10;
+const PoisonWeaponRadiusMeters = 11;
+const PoisonSource = 12;
+const PoisonFactCount = 13;
 
 /**
  * Classify a scalar independently of the unit's name or ID. Zero is known.
@@ -922,6 +927,14 @@ private static function PopulatePoisonField(X2AbilityTemplate Template, X2Weapon
     local X2AbilityMultiTarget_Cylinder Cylinder;
     local int WorldStatus, Turns;
 
+    // Independent source template fields survive an unavailable ability template.
+    if (Weapon != none)
+    {
+        StoreFact(Values, Status, Start + PoisonWeaponRangeTiles,
+            float(Weapon.iRange), Weapon.iRange >= -1, true);
+        StoreFact(Values, Status, Start + PoisonWeaponRadiusMeters,
+            float(Weapon.iRadius), true, false);
+    }
     if (Template == none)
         return;
     WorldStatus = CombinePoisonEvidence(PoisonWorldEffectStatus(Template.AbilityTargetEffects),
@@ -959,6 +972,12 @@ private static function PopulatePoisonField(X2AbilityTemplate Template, X2Weapon
     Status[Start + PoisonGroundOnly] = FactKnown;
     if (Cylinder.bUseOnlyGroundTiles)
         Values[Start + PoisonGroundOnly] = 1.0;
+    // Keep the declared offset even when the weapon-dependent sum is unknown.
+    StoreFact(Values, Status, Start + PoisonDeclaredRadiusMeters,
+        Cylinder.fTargetRadius, true, Cylinder.bUseWeaponRadius);
+    Status[Start + PoisonUsesWeaponRadius] = FactKnown;
+    if (Cylinder.bUseWeaponRadius)
+        Values[Start + PoisonUsesWeaponRadius] = 1.0;
 }
 
 /**
@@ -981,7 +1000,7 @@ private static function ReadPoisonFieldRow(XComGameStateHistory History, int His
     if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != SubjectID)
         return;
     Template = Ability.GetMyTemplate();
-    if (Template == none || !IsCurrentSnapshot(History, HistoryIndex))
+    if (!IsCurrentSnapshot(History, HistoryIndex))
         return;
     Weapon = PoisonSourceWeapon(History, HistoryIndex, Ability, SourceID);
     if (!IsCurrentSnapshot(History, HistoryIndex))
@@ -991,18 +1010,18 @@ private static function ReadPoisonFieldRow(XComGameStateHistory History, int His
 
 /**
  * Read nominal poison-world and cylinder facts for each current installed
- * ability. AbilityIDs align with the existing #122 index. Values and Status
- * contain PoisonFactCount entries per ID. True means authorized/current,
+ * ability. AbilityIDs and SourceItemIDs align with the existing #122 index;
+ * the source status is independently preserved in PoisonSource. Values and
+ * Status contain PoisonFactCount entries per ID. True means authorized/current,
  * not readiness, complete facts or actual affected tiles. False clears all
  * outputs. Work is bounded by the existing 128 abilities and 32/list caps.
  * No caching, target delegates, action cache, enemy readiness or mutation.
  */
 static function bool ReadUnitPoisonFields(XComGameStateHistory History, int HistoryIndex,
     int ObserverID, int SubjectID, out array<int> AbilityIDs,
-    out array<float> Values, out array<int> Status)
+    out array<int> SourceItemIDs, out array<float> Values, out array<int> Status)
 {
     local array<name> TemplateNames;
-    local array<int> SourceItemIDs;
     local array<name> AreaStyles;
     local array<int> Facts;
     local array<int> UnknownAbilityIDs;
@@ -1011,6 +1030,7 @@ static function bool ReadUnitPoisonFields(XComGameStateHistory History, int Hist
     local int Index, Start;
 
     AbilityIDs.Length = 0;
+    SourceItemIDs.Length = 0;
     Values.Length = 0;
     Status.Length = 0;
     if (!ReadUnitAbilities(History, HistoryIndex, ObserverID, SubjectID, AbilityIDs,
@@ -1023,15 +1043,19 @@ static function bool ReadUnitPoisonFields(XComGameStateHistory History, int Hist
     {
         if (!IsCurrentSnapshot(History, HistoryIndex))
             break;
+        Start = Index * PoisonFactCount;
+        Status[Start + PoisonSource] = Facts[Index * AbilityFactCount + AbilitySourceStatus];
+        if (Status[Start + PoisonSource] == EquipmentPresent)
+            Values[Start + PoisonSource] = 1.0;
         if (Facts[Index * AbilityFactCount + AbilityPresence] != EquipmentPresent)
             continue;
-        Start = Index * PoisonFactCount;
         ReadPoisonFieldRow(History, HistoryIndex, SubjectID, AbilityIDs[Index],
             SourceItemIDs[Index], Start, Values, Status);
     }
     if (!IsCurrentSnapshot(History, HistoryIndex))
     {
         AbilityIDs.Length = 0;
+        SourceItemIDs.Length = 0;
         Values.Length = 0;
         Status.Length = 0;
         return false;
