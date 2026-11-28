@@ -779,7 +779,7 @@ private static function int PoisonWorldEffectStatus(array<X2Effect> Effects)
             bIncomplete = true;
             continue;
         }
-        if (Effect.Class.Name == 'X2Effect_ApplyPoisonToWorld')
+        if (Effect.Class == class'X2Effect_ApplyPoisonToWorld')
             return EquipmentPresent;
         if (Effect.IsA('X2Effect_ApplyPoisonToWorld'))
             bIncomplete = true;
@@ -804,6 +804,7 @@ private static function int CombinePoisonEvidence(int TargetStatus, int MultiSta
  * -2 means no matching effect, -1 means incomplete/ambiguous. Do not call
  * CreatePoisonedStatusEffect or assume the duration of a world entrant.
  * Multiple matching durations must agree; arbitrary subclasses are unknown.
+ * iNumTurns is nominal before target/SITREP/ability expiry and action conversion.
  */
 private static function int DirectPoisonDuration(array<X2Effect> Effects)
 {
@@ -823,10 +824,10 @@ private static function int DirectPoisonDuration(array<X2Effect> Effects)
             continue;
         if (Persistent.EffectName != class'X2StatusEffects'.default.PoisonedName)
             continue;
-        if (Persistent.Class.Name != 'X2Effect_PersistentStatChange'
+        if (Persistent.Class != class'X2Effect_PersistentStatChange'
             || Persistent.DamageTypes.Length > 32
             || Persistent.DamageTypes.Find('Poison') == INDEX_NONE
-            || Persistent.bInfiniteDuration || Persistent.bConvertTurnsToActions
+            || Persistent.bInfiniteDuration
             || Persistent.iNumTurns < 0)
             return -1;
         if (Duration >= 0 && Duration != Persistent.iNumTurns)
@@ -880,7 +881,7 @@ private static function X2WeaponTemplate PoisonSourceWeapon(XComGameStateHistory
 private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
     X2WeaponTemplate Weapon)
 {
-    if (Cursor == none || Cursor.Class.Name != 'X2AbilityTarget_Cursor'
+    if (Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor'
         || Cursor.bRestrictToSquadsightRange || Cursor.IncreaseWeaponRange != 0)
         return -1.0;
     if (!Cursor.bRestrictToWeaponRange)
@@ -901,7 +902,7 @@ private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
 private static function float NominalPoisonRadius(X2AbilityMultiTarget_Cylinder Cylinder,
     X2WeaponTemplate Weapon)
 {
-    if (Cylinder == none || Cylinder.Class.Name != 'X2AbilityMultiTarget_Cylinder')
+    if (Cylinder == none || Cylinder.Class != class'X2AbilityMultiTarget_Cylinder')
         return -1.0;
     if (!Cylinder.bUseWeaponRadius)
         return Cylinder.fTargetRadius;
@@ -948,7 +949,7 @@ private static function PopulatePoisonField(X2AbilityTemplate Template, X2Weapon
         Status[Start + PoisonCylinder] = EquipmentAbsent;
         return;
     }
-    if (Cylinder.Class.Name != 'X2AbilityMultiTarget_Cylinder')
+    if (Cylinder.Class != class'X2AbilityMultiTarget_Cylinder')
         return;
     Status[Start + PoisonCylinder] = EquipmentPresent;
     Values[Start + PoisonCylinder] = 1.0;
