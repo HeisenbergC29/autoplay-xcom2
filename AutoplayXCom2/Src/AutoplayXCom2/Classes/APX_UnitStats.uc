@@ -58,6 +58,22 @@ const AbilityUnknownEffectCount = 7;
 const AbilityTemplateStatus = 8;
 const AbilityFactCount = 9;
 
+/** Independent nominal field metadata; status 0 unknown, 1 known, 2 absent. */
+const PoisonWorldEffect = 0;
+const PoisonCylinder = 1;
+const PoisonThrowMeters = 2;
+const PoisonRadiusMeters = 3;
+const PoisonHeightMeters = 4;
+const PoisonFieldTurns = 5;
+const PoisonStatusTurns = 6;
+const PoisonGroundOnly = 7;
+const PoisonDeclaredRadiusMeters = 8;
+const PoisonUsesWeaponRadius = 9;
+const PoisonWeaponRangeTiles = 10;
+const PoisonWeaponRadiusMeters = 11;
+const PoisonSource = 12;
+const PoisonFactCount = 13;
+
 /**
  * Classify a scalar independently of the unit's name or ID. Zero is known.
  * Negative offense/defense modifiers are legitimate; negative HP/shield/
@@ -742,6 +758,308 @@ static function bool ReadUnitAbilities(XComGameStateHistory History, int History
     {
         ResetAbilityFacts(AbilityIDs, TemplateNames, SourceItemIDs, AreaStyles, Facts,
             UnknownAbilityIDs, UnknownScopes, UnknownClasses);
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Recognize the supported stock poison-world mechanism in one bounded list.
+ * A positive exact-type observation survives missing entries. A derived
+ * implementation may override world fill/duration, so it remains unknown.
+ * Absent means no supported mechanism in this list, not no harmful effects.
+ */
+private static function int PoisonWorldEffectStatus(array<X2Effect> Effects)
+{
+    local X2Effect Effect;
+    local bool bIncomplete;
+
+    if (Effects.Length > 32)
+        return EquipmentUnknown;
+    bIncomplete = false;
+    foreach Effects(Effect)
+    {
+        if (Effect == none)
+        {
+            bIncomplete = true;
+            continue;
+        }
+        if (Effect.Class == class'X2Effect_ApplyPoisonToWorld')
+            return EquipmentPresent;
+        if (Effect.IsA('X2Effect_ApplyPoisonToWorld'))
+            bIncomplete = true;
+    }
+    if (bIncomplete)
+        return EquipmentUnknown;
+    return EquipmentAbsent;
+}
+
+/** Merge independent target and multi-target evidence, without inspecting shooter effects. */
+private static function int CombinePoisonEvidence(int TargetStatus, int MultiStatus)
+{
+    if (TargetStatus == EquipmentPresent || MultiStatus == EquipmentPresent)
+        return EquipmentPresent;
+    if (TargetStatus == EquipmentAbsent && MultiStatus == EquipmentAbsent)
+        return EquipmentAbsent;
+    return EquipmentUnknown;
+}
+
+/**
+ * Nominal duration of the directly installed stock poison status (turns).
+ * -2 means no matching effect, -1 means incomplete/ambiguous. Do not call
+ * CreatePoisonedStatusEffect or assume the duration of a world entrant.
+ * Multiple matching durations must agree; arbitrary subclasses are unknown.
+ * iNumTurns is nominal before target/SITREP/ability expiry and action conversion.
+ */
+private static function int DirectPoisonDuration(array<X2Effect> Effects)
+{
+    local X2Effect Effect;
+    local X2Effect_Persistent Persistent;
+    local int Duration;
+
+    if (Effects.Length > 32)
+        return -1;
+    Duration = -2;
+    foreach Effects(Effect)
+    {
+        if (Effect == none)
+            return -1;
+        Persistent = X2Effect_Persistent(Effect);
+        if (Persistent == none)
+            continue;
+        if (Persistent.EffectName != class'X2StatusEffects'.default.PoisonedName)
+            continue;
+        if (Persistent.Class != class'X2Effect_PersistentStatChange'
+            || Persistent.DamageTypes.Length > 32
+            || Persistent.DamageTypes.Find('Poison') == INDEX_NONE
+            || Persistent.bInfiniteDuration
+            || Persistent.iNumTurns < 0)
+            return -1;
+        if (Duration >= 0 && Duration != Persistent.iNumTurns)
+            return -1;
+        Duration = Persistent.iNumTurns;
+    }
+    return Duration;
+}
+
+/** Combine duration evidence; no value is inferred when a list is incomplete or conflicting. */
+private static function int CombinePoisonDuration(int TargetTurns, int MultiTurns)
+{
+    if (TargetTurns == -1 || MultiTurns == -1)
+        return -1;
+    if (TargetTurns == -2)
+        return MultiTurns;
+    if (MultiTurns == -2 || TargetTurns == MultiTurns)
+        return TargetTurns;
+    return -1;
+}
+
+/**
+ * Resolve only the source item already confirmed by ReadUnitAbilities.
+ * Recheck the installed ability's explicit reference and current snapshot;
+ * never guess a weapon slot or call a native effective-range calculation.
+ */
+private static function X2WeaponTemplate PoisonSourceWeapon(XComGameStateHistory History,
+    int HistoryIndex, XComGameState_Ability Ability, int SourceID)
+{
+    local XComGameState_Item Item;
+
+    if (SourceID <= 0 || Ability.SourceWeapon.ObjectID != SourceID
+        || !IsCurrentSnapshot(History, HistoryIndex))
+        return none;
+    Item = XComGameState_Item(History.GetGameStateForObjectID(
+        SourceID, eReturnType_Reference, HistoryIndex));
+    if (Item == none || Item.bRemoved
+        || Item.OwnerStateObject.ObjectID != Ability.OwnerStateObject.ObjectID
+        || EquipmentSlotKind(Item.InventorySlot) != 1
+        || !IsCurrentSnapshot(History, HistoryIndex))
+        return none;
+    return X2WeaponTemplate(Item.GetMyTemplate());
+}
+
+/**
+ * Return nominal cursor range in meters, or -1 when unsupported/unknown.
+ * Stock cursor converts weapon tile range to units then meters; 0 is melee,
+ * -1 is sight-dependent. Use loaded template values, not GetItemRange or
+ * an effective range calculation. A fixed cursor range is independent of
+ * IncreaseWeaponRange; only the weapon-dependent branch rejects that modifier.
+ * Other cursor restrictions (including squadsight) remain unsupported.
+ */
+private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
+    X2WeaponTemplate Weapon)
+{
+    if (Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor'
+        || Cursor.bRestrictToSquadsightRange)
+        return -1.0;
+    if (!Cursor.bRestrictToWeaponRange)
+        return float(Cursor.FixedAbilityRange);
+    if (Cursor.IncreaseWeaponRange != 0 || Weapon == none || Weapon.iRange < 0)
+        return -1.0;
+    if (Weapon.iRange == 0)
+        return class'XComWorldData'.const.WORLD_Melee_Range_Meters;
+    return float(Weapon.iRange) * class'XComWorldData'.const.WORLD_StepSize
+        * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
+}
+
+/**
+ * Base cylinder radius in meters. fTargetRadius is additive when weapon
+ * radius is enabled. No effective scalar, bonus-ability or coverage forecast.
+ * A missing source only invalidates a weapon-dependent radius.
+ */
+private static function float NominalPoisonRadius(X2AbilityMultiTarget_Cylinder Cylinder,
+    X2WeaponTemplate Weapon)
+{
+    if (Cylinder == none || Cylinder.Class != class'X2AbilityMultiTarget_Cylinder')
+        return -1.0;
+    if (!Cylinder.bUseWeaponRadius)
+        return Cylinder.fTargetRadius;
+    if (Weapon == none || Weapon.iRadius < 0)
+        return -1.0;
+    return float(Weapon.iRadius) + Cylinder.fTargetRadius;
+}
+
+/**
+ * Populate one loaded ability row. Each field has its own known/unknown
+ * status; a poison mechanism does not certify target geometry or range.
+ * Geometry is declared base metadata even for an unrelated cylinder.
+ */
+private static function PopulatePoisonField(X2AbilityTemplate Template, X2WeaponTemplate Weapon,
+    int Start, out array<float> Values, out array<int> Status)
+{
+    local X2AbilityMultiTarget_Cylinder Cylinder;
+    local int WorldStatus, Turns;
+
+    // Independent source template fields survive an unavailable ability template.
+    if (Weapon != none)
+    {
+        StoreFact(Values, Status, Start + PoisonWeaponRangeTiles,
+            float(Weapon.iRange), Weapon.iRange >= -1, true);
+        StoreFact(Values, Status, Start + PoisonWeaponRadiusMeters,
+            float(Weapon.iRadius), true, false);
+    }
+    if (Template == none)
+        return;
+    WorldStatus = CombinePoisonEvidence(PoisonWorldEffectStatus(Template.AbilityTargetEffects),
+        PoisonWorldEffectStatus(Template.AbilityMultiTargetEffects));
+    Status[Start + PoisonWorldEffect] = WorldStatus;
+    if (WorldStatus == EquipmentPresent)
+    {
+        Values[Start + PoisonWorldEffect] = 1.0;
+        // The stock static GetTileDataNumTurns returns the loaded class default,
+        // not an instance duration or the direct status effect's iNumTurns.
+        StoreFact(Values, Status, Start + PoisonFieldTurns,
+            float(class'X2Effect_ApplyPoisonToWorld'.default.Duration), true, false);
+    }
+    Turns = CombinePoisonDuration(DirectPoisonDuration(Template.AbilityTargetEffects),
+        DirectPoisonDuration(Template.AbilityMultiTargetEffects));
+    StoreFact(Values, Status, Start + PoisonStatusTurns, float(Turns), true, false);
+    if (Turns == -2)
+        Status[Start + PoisonStatusTurns] = EquipmentAbsent;
+
+    StoreFact(Values, Status, Start + PoisonThrowMeters,
+        NominalPoisonThrow(X2AbilityTarget_Cursor(Template.AbilityTargetStyle), Weapon), true, false);
+    Cylinder = X2AbilityMultiTarget_Cylinder(Template.AbilityMultiTargetStyle);
+    if (Cylinder == none)
+    {
+        Status[Start + PoisonCylinder] = EquipmentAbsent;
+        return;
+    }
+    if (Cylinder.Class != class'X2AbilityMultiTarget_Cylinder')
+        return;
+    Status[Start + PoisonCylinder] = EquipmentPresent;
+    Values[Start + PoisonCylinder] = 1.0;
+    StoreFact(Values, Status, Start + PoisonRadiusMeters,
+        NominalPoisonRadius(Cylinder, Weapon), true, false);
+    StoreFact(Values, Status, Start + PoisonHeightMeters, Cylinder.fTargetHeight, true, false);
+    Status[Start + PoisonGroundOnly] = FactKnown;
+    if (Cylinder.bUseOnlyGroundTiles)
+        Values[Start + PoisonGroundOnly] = 1.0;
+    // Keep the declared offset even when the weapon-dependent sum is unknown.
+    StoreFact(Values, Status, Start + PoisonDeclaredRadiusMeters,
+        Cylinder.fTargetRadius, true, Cylinder.bUseWeaponRadius);
+    Status[Start + PoisonUsesWeaponRadius] = FactKnown;
+    if (Cylinder.bUseWeaponRadius)
+        Values[Start + PoisonUsesWeaponRadius] = 1.0;
+}
+
+/**
+ * Read one indexed installed ability again at the same authorized epoch.
+ * The existing ability index has already checked owner, installation and
+ * source inventory. A missing template leaves just this row unknown.
+ */
+private static function ReadPoisonFieldRow(XComGameStateHistory History, int HistoryIndex,
+    int SubjectID, int AbilityID, int SourceID, int Start,
+    out array<float> Values, out array<int> Status)
+{
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+    local X2WeaponTemplate Weapon;
+
+    if (AbilityID <= 0 || !IsCurrentSnapshot(History, HistoryIndex))
+        return;
+    Ability = XComGameState_Ability(History.GetGameStateForObjectID(
+        AbilityID, eReturnType_Reference, HistoryIndex));
+    if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != SubjectID)
+        return;
+    Template = Ability.GetMyTemplate();
+    if (!IsCurrentSnapshot(History, HistoryIndex))
+        return;
+    Weapon = PoisonSourceWeapon(History, HistoryIndex, Ability, SourceID);
+    if (!IsCurrentSnapshot(History, HistoryIndex))
+        return;
+    PopulatePoisonField(Template, Weapon, Start, Values, Status);
+}
+
+/**
+ * Read nominal poison-world and cylinder facts for each current installed
+ * ability. AbilityIDs and SourceItemIDs align with the existing #122 index;
+ * the source status is independently preserved in PoisonSource. Values and
+ * Status contain PoisonFactCount entries per ID. True means authorized/current,
+ * not readiness, complete facts or actual affected tiles. False clears all
+ * outputs. Work is bounded by the existing 128 abilities and 32/list caps.
+ * No caching, target delegates, action cache, enemy readiness or mutation.
+ */
+static function bool ReadUnitPoisonFields(XComGameStateHistory History, int HistoryIndex,
+    int ObserverID, int SubjectID, out array<int> AbilityIDs,
+    out array<int> SourceItemIDs, out array<float> Values, out array<int> Status)
+{
+    local array<name> TemplateNames;
+    local array<name> AreaStyles;
+    local array<int> Facts;
+    local array<int> UnknownAbilityIDs;
+    local array<name> UnknownScopes;
+    local array<name> UnknownClasses;
+    local int Index, Start;
+
+    AbilityIDs.Length = 0;
+    SourceItemIDs.Length = 0;
+    Values.Length = 0;
+    Status.Length = 0;
+    if (!ReadUnitAbilities(History, HistoryIndex, ObserverID, SubjectID, AbilityIDs,
+        TemplateNames, SourceItemIDs, AreaStyles, Facts, UnknownAbilityIDs,
+        UnknownScopes, UnknownClasses))
+        return false;
+    Values.Length = AbilityIDs.Length * PoisonFactCount;
+    Status.Length = Values.Length;
+    for (Index = 0; Index < AbilityIDs.Length; ++Index)
+    {
+        if (!IsCurrentSnapshot(History, HistoryIndex))
+            break;
+        Start = Index * PoisonFactCount;
+        Status[Start + PoisonSource] = Facts[Index * AbilityFactCount + AbilitySourceStatus];
+        if (Status[Start + PoisonSource] == EquipmentPresent)
+            Values[Start + PoisonSource] = 1.0;
+        if (Facts[Index * AbilityFactCount + AbilityPresence] != EquipmentPresent)
+            continue;
+        ReadPoisonFieldRow(History, HistoryIndex, SubjectID, AbilityIDs[Index],
+            SourceItemIDs[Index], Start, Values, Status);
+    }
+    if (!IsCurrentSnapshot(History, HistoryIndex))
+    {
+        AbilityIDs.Length = 0;
+        SourceItemIDs.Length = 0;
+        Values.Length = 0;
+        Status.Length = 0;
         return false;
     }
     return true;
