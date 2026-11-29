@@ -396,6 +396,169 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(-1200,result[8])
         self.assertEqual([],self.contact_records)
 
+    def test_sweep_query_outcomes_from_actual_single_native_call(self):
+        """False return, short result and wrong origin preserve distinct native evidence."""
+        for case,returned,tiles,expected in (
+                ("failure",False,[0,100],"failed"),
+                ("empty",True,[],"too_short"),
+                ("one",True,[0],"too_short"),
+                ("wrong_start",True,[100,200],"wrong_start")):
+            with self.subTest(case=case):
+                self.setUp()
+
+                def query(unit,start,goal,path,flag):
+                    """Controlled return and output of the one native A* query."""
+                    self.assertEqual((self.unit,0,1100,False),(unit,start,goal,flag))
+                    path[:]=[Tile(tile) for tile in tiles]
+                    return returned
+
+                self.solver.side_effect=query
+                result=self.recovery()
+                self.assertFalse(result[0])
+                self.assertEqual("sweep_native_path_unavailable",result[-2])
+                detail=result[-1]
+                self.assertIn("sweep_goal_x=1100 sweep_goal_y=0 sweep_goal_z=0",detail)
+                self.assertIn("sweep_query="+expected,detail)
+                if returned:
+                    self.assertIn("sweep_path_length="+str(len(tiles)),detail)
+                else:
+                    self.assertNotIn("sweep_path_length=",detail)
+                self.assertEqual(([],0,-1200,""),tuple(result[6:10]))
+                self.solver.assert_called_once()
+                self.native_build.assert_not_called()
+                self.cache.GetAllPathableTiles.assert_not_called()
+
+    def actual_marker_prefix(self,marker):
+        """Execute all of ChooseRoutePrefix using the existing native cache."""
+        body=function_body(self.source,"ChooseRoutePrefix")
+        body=body.replace("local array<TTile> FullPath, CandidatePath;",
+                          "local array<TTile> FullPath; local array<TTile> CandidatePath;")
+        body=body.replace("for (Index = FullPath.Length - 1; Index > 0; --Index)",
+                          "for Index in range(FullPath.Length - 1,0,-1)")
+        body=body.replace("return Path.Length > 1;","return (Path.Length > 1,Path);")
+        body=body.replace("return false;","return (false,Path);")
+        env=dict(self.env,ShouldEvacuate=lambda _:False,AdvanceCoverLevel=lambda *_:0,
+                 AdvanceEndpointScore=load_uc_function(previous.MISSION,"AdvanceEndpointScore"))
+        return previous.compile_fragment("ChooseRoutePrefix",
+            "UnitState,UnitVisualizer,GoalTile,Path,bCombatRoute,RouteTempo,CurrentTurn",
+            body,env)(self.unit,self.visualizer,marker,UCArray(),False,None,1)
+
+    def rejected_prefix_flow(self,reason,query):
+        """Join real native prefix, existing route ranking and existing NoPlan reporter."""
+        source,marker=self.marker_goal()
+        def native_query(unit,start,goal,path,flag):
+            """Return the original legal prefix, or one controlled Sweep result."""
+            self.assertEqual((self.unit,0,False),(unit,start,flag))
+            if goal==marker:
+                path[:]=[Tile(0),Tile(-100)]
+                return True
+            self.assertEqual(1100,goal)
+            if query=="too_short":
+                path[:]=[Tile(0)]
+                return True
+            if query=="wrong_start":
+                path[:]=[Tile(100),Tile(200)]
+                return True
+            return False
+        self.solver.side_effect=native_query
+        found,prefix=self.actual_marker_prefix(marker)
+        self.assertTrue(found)
+        self.assertEqual([0,-100],prefix)
+        self.risk[0]=1
+        self.risk[-100]=5 if reason=="exposure" else 1
+        local=[Tile(0),Tile(100)]
+        gain=self.position(self.unit,local[-1],marker,False,self.enemies,[],[])-self.position(
+            self.unit,local[0],marker,False,self.enemies,[],[])-self.cost(local[-1])*0.25
+        self.assertLess(gain,4)
+        diagnostic=[]
+        evidence=[]
+        deferred=[]
+        remaining=[1024,128,512]
+        visited=[(self.unit.ObjectID,-100)] if reason=="endpoint" else []
+        result=self.route.choose_route(self.unit,prefix,[local],remaining,[],
+            goal=marker,goal_source=source,visualizer=self.visualizer,visited=visited,
+            gains={local[-1]:gain},sweep_recovery=self.recover,
+            diagnostic=diagnostic,evidence=evidence,deferred=deferred,
+            prefix_risk_reader=self.exposure_read)
+        moved,path,score,routine,ticket=result
+        proposal=NS(unit=self.unit,found=moved,path=path,score=score,routine=routine,ticket=ticket,
+                    emergency=0,deferred=deferred[0],deferred_score=deferred[1],
+                    evidence=evidence[0],deferred_evidence=evidence[1])
+        selected=self.route.controller_selection([proposal])
+        recorder,logs,_=self.no_plan.recorder(5)
+        if moved:
+            self.assertFalse(self.no_plan.emit_stop(recorder,diagnostic[0],selected[2],True))
+        else:
+            self.no_plan.unit=self.unit
+            best,have,detail=self.no_plan.selected_stop_inputs(recorder,False,moved,diagnostic[0])
+            self.assertEqual((2,True),(best,have))
+            self.assertTrue(self.no_plan.emit_stop(recorder,detail,best,have))
+        return NS(moved=moved,path=path,score=score,diagnostic=diagnostic[0],
+                  logs=logs,selected=selected)
+
+    def test_e2e_found_prefix_rejected_and_sweep_unavailable(self):
+        """Both early rejection causes survive through the actual existing report record."""
+        for reason in ("endpoint","exposure"):
+            for query in ("failed","too_short","wrong_start"):
+                with self.subTest(reason=reason,query=query):
+                    self.setUp()
+                    result=self.rejected_prefix_flow(reason,query)
+                    self.assertFalse(result.moved)
+                    self.assertEqual([],result.path)
+                    self.assertIn("|kind=autoplay_stop|",result.logs[0])
+                    self.assertIn("|kind=no_plan_move_scan|",result.logs[1])
+                    log=result.logs[1]
+                    self.assertIn("unit=99 ap=2 branch=mission outcome=not_proposed",log)
+                    self.assertIn("prefix_found=True",log)
+                    self.assertIn("goal=map_objective",log)
+                    self.assertIn("gain_risk_rejected=1",log)
+                    self.assertIn("sweep_fallback=sweep_native_path_unavailable",log)
+                    self.assertIn("sweep_goal_x=1100 sweep_goal_y=0 sweep_goal_z=0",log)
+                    self.assertIn("sweep_query="+query,log)
+                    if reason=="endpoint":
+                        self.assertIn("prefix_outcome=hard_endpoint_rejected",log)
+                        self.assertIn("prefix_exposure=not_checked",log)
+                        self.assertNotIn("prefix_risk_before=",log)
+                        self.exposure_read.assert_not_called()
+                    else:
+                        self.assertIn("prefix_outcome=exposure_rejected",log)
+                        self.assertIn("prefix_exposure=checked",log)
+                        self.assertIn("prefix_risk_before=1 prefix_risk_after=5",log)
+                        self.assertEqual([0,-100],[call.args[1] for call in self.exposure_read.call_args_list])
+                    self.assertEqual([-1200,1100],[call.args[2] for call in self.solver.call_args_list])
+                    self.native_build.assert_called_once()
+                    self.cache.GetAllPathableTiles.assert_not_called()
+
+    def test_accepted_prefix_has_no_no_plan_or_sweep_query(self):
+        """Ordinary accepted motion wins without diagnostic-driven retry or stop."""
+        result=self.rejected_prefix_flow("accepted","failed")
+        self.assertTrue(result.moved)
+        self.assertEqual([0,-100],result.path)
+        self.assertGreater(result.score,2)
+        self.assertIn("prefix_outcome=accepted",result.diagnostic)
+        self.assertEqual([],result.logs)
+        self.solver.assert_called_once()
+        self.native_build.assert_called_once()
+        self.cache.GetAllPathableTiles.assert_not_called()
+        self.assertEqual(2,self.exposure_read.call_count)
+
+    def test_no_returned_prefix_and_not_checked_are_not_exposure_rejections(self):
+        """Missing or skipped prefix is not a failed safety test."""
+        for attempted,status in ((True,"no_prefix_returned"),(False,"not_checked")):
+            with self.subTest(attempted=attempted):
+                diagnostic=[]
+                found,*_=self.route.choose_route(self.unit,[],[],[1024,128,512],[],
+                    goal=Tile(-1200),goal_source="map_objective",prioritize=False,
+                    diagnostic=diagnostic,prefix_attempted=attempted,
+                    prefix_risk_reader=self.exposure_read)
+                self.assertFalse(found)
+                self.assertIn("prefix_outcome="+status,diagnostic[0])
+                self.assertIn("prefix_exposure=not_checked",diagnostic[0])
+                self.assertIn("sweep_query=not_checked",diagnostic[0])
+                self.assertNotIn("prefix_risk_before=",diagnostic[0])
+        self.exposure_read.assert_not_called()
+        self.solver.assert_not_called()
+
     def test_existing_marker_route_or_second_blue_does_not_replan(self):
         """A usable original route wins; a failed second blue cannot change the goal."""
         recovery=Mock(side_effect=AssertionError("unexpected recovery"))
