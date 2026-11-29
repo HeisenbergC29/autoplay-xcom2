@@ -452,6 +452,221 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual(11,baseline[0].ObjectID)
         self.assertIn("no_competitive_reduction",baseline[4])
 
+    def test_trace_states_and_bounded_selection(self):
+        """Actual helper keeps one most informative observation, never guesses a score."""
+        trace=previous.preparation_trace()
+        note=self.helpers["NotePreparationTrace"]
+        budget=self.helpers["NotePreparationBudget"]
+        describe=self.helpers["DescribePreparationTrace"]
+        self.assertEqual("aoe_alt_state=no_qualified_evidence",describe(trace))
+        for args in ((0,1,"bad",1),(5,1,"bad",1),(1,0,"bad",1),(1,1,"",1)):
+            note(trace,*args)
+        self.assertEqual(0,trace.Rank)
+        note(trace,1,11,"prefix_early_return")
+        self.assertEqual("aoe_alt_state=not_evaluated aoe_alt_stage=prefix_early_return aoe_alt_unit=11",
+                         describe(trace))
+        for status,reason in ((0,"detector_pair_budget"),(-1,"native_peek_unverified"),
+                              (-1,"incomplete")):
+            budget(trace,12,status,reason)
+            self.assertEqual(1,trace.Rank)
+        for reason in ("decision_budget","detector_pair_budget","tile_budget","detector_budget",
+                       "los_budget","group_budget"):
+            other=previous.preparation_trace()
+            budget(other,12,-1,reason)
+            self.assertEqual(2,other.Rank)
+            self.assertIn("aoe_alt_stage="+reason,describe(other))
+            self.assertNotIn("aoe_alt_score",describe(other))
+        budget(trace,12,-1,"tile_budget")
+        note(trace,3,11,"local_rank_replaced",47)
+        note(trace,3,12,"memory_fallback_outscored",46)
+        note(trace,3,12,"memory_fallback_outscored",47)
+        self.assertEqual((3,11,47),(trace.Rank,trace.UnitID,trace.Score))
+        note(trace,3,12,"local_rank_replaced",48)
+        self.assertEqual((3,12,48),(trace.Rank,trace.UnitID,trace.Score))
+        note(trace,4,11,"controller_final_rejected",33)
+        note(trace,2,12,"los_budget")
+        self.assertEqual("aoe_alt_state=checked_clear aoe_alt_stage=controller_final_rejected aoe_alt_unit=11 aoe_alt_score=33",
+                         describe(trace))
+
+    def normal_entry(self,unit,tempo,entry_fixture):
+        """Execute the actual native AP/context gates of ChooseMove before the route."""
+        eligible,second,single,reason,prioritize,emergency=entry_fixture.route_entry(unit,tempo)
+        self.assertTrue(eligible)
+        self.assertFalse(second)
+        self.assertTrue(single)
+        self.assertTrue(prioritize)
+        self.assertEqual(0,emergency)
+        return single,prioritize
+
+    def actual_blue_checks(self):
+        """Real full-path exposure and cover loops with explicit native risk inputs."""
+        source=previous.MISSION.read_text(encoding="utf-8-sig")
+        risk=Mock(return_value=0)
+        cover=Mock(return_value=0)
+        env=dict(ExposureRisk=risk,Cover=NS(RiskAtTile=cover),
+                 IsRoutineBlueExposureAllowed=load_uc_function(previous.MISSION,"IsRoutineBlueExposureAllowed"))
+        def body(name):
+            """Translate the existing bounded step loop."""
+            return function_body(source,name).replace("for (Index = 1; Index < Path.Length; ++Index)",
+                                                      "for Index in range(1,Path.Length)")
+        exposure=previous.compile_fragment("BlueRouteExposureSafe",
+            "UnitState,Path,VisibleEnemies,MeleeThreatReaches,ThreatWeights,StartRisk",
+            body("BlueRouteExposureSafe"),env)
+        explosive=previous.compile_fragment("BlueRouteExplosiveSafe",
+            "UnitState,Path,VisibleEnemies,RemainingTempoCoverChecks",
+            body("BlueRouteExplosiveSafe").replace("return false;","return (false,RemainingTempoCoverChecks);")
+                 .replace("return true;","return (true,RemainingTempoCoverChecks);"),env)
+        remaining=[128]
+        def checked_cover(unit,path,enemies,_):
+            """Propagate the original UC budget out through the fixture."""
+            ok,remaining[0]=explosive(unit,path,enemies,remaining[0])
+            return ok
+        return (exposure,checked_cover),risk,cover,remaining
+
+    def observed_route(self,unit,prefix,candidates,gains,remaining,tempo,single,priority,enabled,checks):
+        """Join real prefix/local flow to the existing one-candidate controller input."""
+        records,evidence,deferred,trace,path_calls=[],[],[],[],[]
+        found,path,score,routine,ticket=self.route.choose_route(
+            unit,prefix,candidates,remaining,records,gains=gains,tempo=tempo,
+            evidence=evidence,deferred=deferred,prep_trace=trace,path_checks=path_calls,
+            prioritize=priority,single=single,trace_enabled=enabled,blue_checks=checks)
+        return NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=ticket,
+                  evidence=evidence[0],deferred=deferred[0],deferred_score=deferred[1],
+                  deferred_evidence=deferred[1],prep_trace=trace[0]),records,path_calls
+
+    def chosen_record(self,chosen,remaining):
+        """Existing dispatch description and actual ChosenMove record, no new event."""
+        from test_no_plan_move_scan_v54 import RECORDER
+        from test_recorder_terminal_limit_v52 import uc_concat
+        body=function_body(previous.CONTROLLER.read_text(encoding="utf-8-sig"),"BuildDispatchedMissionContact")
+        dispatch=previous.compile_fragment("BuildDispatchedMissionContact",
+            "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",body,
+            dict(XCOMHISTORY=NS(GetCurrentHistoryIndex=lambda:self.history.index),Log=lambda:None))
+        detail=dispatch(chosen[0],chosen[1],chosen[4],remaining[1],remaining[0],remaining[2])
+        source=RECORDER.read_text(encoding="utf-8-sig")
+        record=function_body(source,"ChosenMove")
+        record=record.replace('local string ContactFields;','ContactFields = "";')
+        record=re.sub(r"(ContactFields\s*=\s*)([^;]*\$[^;]*);",
+                      lambda m:m[1]+uc_concat(m[2])+";",record)
+        record=re.sub(r'Emit\("chosen",\s*(.*?)\);',
+                      lambda m:'Emit("chosen",'+uc_concat(m[1])+');',record,flags=re.S)
+        # PreparedChoiceFields is the already frozen native move preview.
+        logs=[]
+        run=previous.compile_fragment("ChosenMove",
+            "UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence",
+            'PreparedChoiceFields = "|kind=move|fixture=true";'+record,
+            dict(IsRecordingMission=lambda:True,Safe=str,Emit=lambda *args:logs.append(args)))
+        run(chosen[0],chosen[1],chosen[2],True,"mission",detail)
+        return logs
+
+    def test_e2e_same_soldier_checked_clear_displaced_without_tactical_change(self):
+        """Actual first-blue entry, Clear27 -> Caution30, ordinary scores 47/50."""
+        from test_reload_reserve_v58 import ReloadReserveTests
+        clear=UCArray([Tile(x) for x in (0,-96,-192,-288,-384,-480,-576)])
+        observations=[]
+        for enabled in (False,True):
+            self.setUp()
+            entry=ReloadReserveTests()
+            entry.setUp()
+            unit,_,_=entry.install(self.opener.ObjectID)
+            unit.TileLocation=Tile(0)
+            tempo=entry.tempo_fixture(unit.ObjectID)
+            tempo.RecordAccepted(unit.ObjectID,clear[-1],unit.TileLocation,5000,1,False)
+            single,priority=self.normal_entry(unit,tempo,entry)
+            checks,risk,cover,cover_left=self.actual_blue_checks()
+            remaining=[1024,128,512]
+            proposal,records,paths=self.observed_route(unit,self.opening[:-1],
+                [clear,self.opening],{clear[-1]:55,self.opening[-1]:54},
+                remaining,tempo,single,priority,enabled,checks)
+            self.assertEqual((True,480,50,0),(proposal.found,proposal.path[-1],proposal.score,proposal.ticket))
+            self.assertEqual([1,0,1],[r[1] for r in records])
+            self.assertEqual([clear[-1],self.opening[-1]],paths)
+            endpoint_reads=[]
+            chosen,_=self.controller([proposal],trace_enabled=enabled,endpoint_reads=endpoint_reads)
+            self.assertEqual((unit.ObjectID,480,50,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
+            self.assertEqual(["standard","standard"],unit.ActionPoints)
+            logs=self.chosen_record(chosen,remaining)
+            self.assertEqual(1,len(logs))
+            self.assertEqual("chosen",logs[0][0])
+            if enabled:
+                self.assertEqual((3,unit.ObjectID,47),(proposal.prep_trace.Rank,proposal.prep_trace.UnitID,
+                                 proposal.prep_trace.Score))
+                self.assertIn("aoe_alt_state=checked_clear aoe_alt_stage=local_rank_replaced",logs[0][1])
+                self.assertIn("aoe_alt_score=47",logs[0][1])
+                self.assertIn("aoe_preparation=no_clear_blue_alternative",logs[0][1])
+            else:
+                self.assertNotIn("aoe_alt_state",logs[0][1])
+            observations.append((list(chosen[1]),chosen[2],list(unit.ActionPoints),remaining[:],
+                records,paths,endpoint_reads,risk.call_count,cover.call_count,cover_left[:],len(logs)))
+        self.assertEqual(*observations)
+
+    def test_e2e_budget_unknown_and_prefix_early_return_not_clear(self):
+        """Ordinary first-blue entry with no extra inspection or inferred alternative."""
+        from test_reload_reserve_v58 import ReloadReserveTests
+        for mode in ("budget","prefix"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                entry=ReloadReserveTests()
+                entry.setUp()
+                unit,_,_=entry.install(self.preparer.ObjectID)
+                unit.TileLocation=Tile(96)
+                tempo=entry.tempo_fixture(unit.ObjectID)
+                single,priority=self.normal_entry(unit,tempo,entry)
+                proposals,_,_=self.proposals()
+                opener=proposals[0]
+                states=[]
+                for enabled in (False,True):
+                    checks,risk,cover,cover_left=self.actual_blue_checks()
+                    if mode=="prefix":
+                        # Clear contact alone is not full-blue proof: this existing
+                        # exposure gate fails, and the legal prefix still returns.
+                        checks=(lambda *_:False,checks[1])
+                    remaining=[1 if mode=="budget" else 1024,128,512]
+                    alternative,records,paths=self.observed_route(unit,self.preparation,
+                        [UCArray([Tile(96),Tile(-96)])],{Tile(-96):60},remaining,
+                        tempo,single,priority,enabled,checks)
+                    self.assertTrue(alternative.found)
+                    self.assertEqual(0,alternative.ticket)
+                    chosen,_=self.controller([opener,alternative],trace_enabled=enabled)
+                    self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
+                    logs=self.chosen_record(chosen,remaining)
+                    self.assertEqual(1,len(logs))
+                    if enabled:
+                        if mode=="budget":
+                            self.assertEqual(2,alternative.prep_trace.Rank)
+                            self.assertIn("aoe_alt_state=budget_unknown",logs[0][1])
+                            self.assertEqual(-1,records[0][1])
+                        else:
+                            self.assertEqual(1,alternative.prep_trace.Rank)
+                            self.assertIn("aoe_alt_stage=prefix_early_return",logs[0][1])
+                            self.assertEqual(1,len(records))
+                            self.assertEqual([],paths)
+                        self.assertNotIn("aoe_alt_score",logs[0][1])
+                    states.append((list(alternative.path),alternative.score,list(chosen[1]),chosen[2],
+                        remaining[:],records,paths,risk.call_count,cover.call_count,cover_left[:],len(logs)))
+                self.assertEqual(*states)
+                self.assertEqual(["standard","standard"],unit.ActionPoints)
+
+    def test_controller_rejected_clear_reports_existing_gate_only(self):
+        """Returned qualified Clear rejected at retention or final existing endpoint gate."""
+        proposals,remaining,records=self.proposals()
+        for kwargs,stage in ((dict(visited=[(12,-576)]),"controller_endpoint_rejected"),
+                             (dict(reject_final=True),"controller_final_rejected")):
+            observed=[]
+            for enabled in (False,True):
+                reads=[]
+                chosen,_=self.controller(proposals,trace_enabled=enabled,endpoint_reads=reads,**kwargs)
+                self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
+                if enabled:
+                    self.assertIn("aoe_alt_state=checked_clear aoe_alt_stage="+stage,chosen[4])
+                    self.assertIn("aoe_alt_score=33",chosen[4])
+                observed.append((reads,chosen[2],list(chosen[1])))
+            self.assertEqual(*observed)
+        for kwargs in (dict(ready=True),dict(patrol=True),dict(threats=True),dict(already=True)):
+            chosen,_=self.controller(proposals,**kwargs)
+            self.assertNotIn("aoe_alt_state=",chosen[4])
+        self.assertEqual(3,len(records))
+
     def test_dispatch_and_reset_contract(self):
         """Evidence follows the actual chosen route; limit only after native acceptance."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")

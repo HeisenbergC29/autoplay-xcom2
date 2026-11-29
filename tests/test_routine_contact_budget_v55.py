@@ -254,7 +254,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      visited=(), emergency=0, deduplicate=True, goal_source="known_enemy_pursuit",
                      sweep_recovery=None, diagnostic=None, visualizer=None,
                      prefix_risk_reader=None,prefix_attempted=True,prep_trace=None,
-                     trace_enabled=True):
+                     trace_enabled=True,single=None,blue_checks=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -302,7 +302,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    bPrefixAttempted=prefix_attempted,
                    SquadPositionScore=lambda _,tile:cohesion_gain if tile!=unit.TileLocation else 0,
                    FMin=min,FMax=max,Log=lambda:None,
-                   BlueRouteExposureSafe=lambda *_:True,BlueRouteExplosiveSafe=lambda *_:True,
+                   BlueRouteExposureSafe=blue_checks[0] if blue_checks else lambda *_:True,
+                   BlueRouteExplosiveSafe=blue_checks[1] if blue_checks else lambda *_:True,
+                   FirstBlue=not second if single is None else single,
                    Concealment=NS(RouteConcealmentPenalty=lambda *_:0,
                                   InspectPathRisk=lambda _,route,*__:stealth_risk and len(route)<len(path)),
                    # Existing cover_risk describes a local alternative, not the
@@ -336,8 +338,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "RiskyContactEvidence = \"\"; CurrentContactEvidence = \"\"; BestContactEvidence = \"\";"
             "LocalContactEvidence = \"\"; MemoryContactEvidence = \"\"; SelectedContactEvidence = \"\"; DeferredContactEvidence = \"\";"
             "DeferredBudgetPrefix = UCArray(); DeferredBudgetScore = 0;"
-            "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0;"
-            "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bInspectContact = true; bSingleBlue = !bSecondBlue;"
+            "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0; bMemoryFallbackFirstClear = false;"
+            "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bInspectContact = true; bSingleBlue = FirstBlue;"
             "CoverRisk = 0.0; bCoverUrgent = false;"
             "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
@@ -623,7 +625,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         call_start=budget_flow.index("bCandidateMove = ")
         call_end=budget_flow.index(";",call_start)+1
         self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",budget_flow[call_start:call_end])
-        self.assertIn("CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints)",budget_flow[call_start:call_end])
+        self.assertIn("CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,",budget_flow[call_start:call_end])
+        self.assertIn("UnitPreparationTrace)",budget_flow[call_start:call_end])
         budget_flow=budget_flow[:call_start]+(
             "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
@@ -634,7 +637,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "bPatrolActive,RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RoutineUnitsRemaining,bVisibleThreats,bContactSearch",
             budget_flow,dict(Choose=choose,Contact=NS(RoutineContactTileShare=share),
                              RoutineBlockedEndpoints=UCArray(),UnitState=NS(ObjectID=1),
-                             CollectRoutineBlockedEndpoints=lambda *_:None))
+                             CollectRoutineBlockedEndpoints=lambda *_:None,
+                             bPreContactPoisonPrepared=False,bCombatThreats=False,
+                             UnitPreparationTrace=preparation_trace(),SquadPreparationTrace=preparation_trace()))
         return run(patrol,ordinary_pairs,routine_pairs,tiles,los,later_units,visible,search)
 
     def test_active_patrol_preserves_original_los_work(self):
