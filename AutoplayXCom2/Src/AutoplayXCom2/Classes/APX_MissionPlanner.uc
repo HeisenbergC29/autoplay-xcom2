@@ -3208,7 +3208,7 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
             return false;
         }
     }
-    Reason = "none";
+    Reason = "sweep_blue_path_ready";
     return true;
 }
 
