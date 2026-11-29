@@ -1849,8 +1849,15 @@ static function float ScoreAidDefense(float HealthFraction, float RangedRisk, in
 
 // Stable labels for the mission recorder; action availability and numeric
 // scores are logged separately and remain the evidence for the final choice.
+/** Report the planner's installed-mechanism classification for an owned
+ * ability. The name is a native lookup key, never a Stasis allowlist.
+ * This is a handler label, not a promise that a target is qualified.
+ */
 static function string GetActionReason(XComGameState_Unit UnitState, name AbilityName)
 {
+    local StateObjectReference AbilityRef;
+    local XComGameState_Ability Ability;
+
     if (default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE)
         return "reserve_reaction_shot";
     if (default.HunkerAbilities.Find(AbilityName) != INDEX_NONE)
@@ -1869,5 +1876,16 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
         return "restore_ammunition";
     if (default.AttackAbilities.Find(AbilityName) != INDEX_NONE)
         return "damage_and_elimination_chance";
+    if (UnitState != none && `XCOMHISTORY != none)
+    {
+        AbilityRef = UnitState.FindAbility(AbilityName);
+        if (AbilityRef.ObjectID > 0)
+        {
+            Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
+            if (Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID
+                && IsSupportedStasis(Ability.GetMyTemplate()))
+                return "temporary_single_target_control";
+        }
+    }
     return "outside_combat_allowlist";
 }
