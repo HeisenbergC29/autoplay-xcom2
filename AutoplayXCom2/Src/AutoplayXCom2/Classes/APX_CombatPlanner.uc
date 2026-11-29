@@ -18,7 +18,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     bool bSquadOverwatchSafe,
     optional bool bRecentContact, optional int BerserkerFocusTargetID,
     optional bool bBerserkerOpeningContact, optional int RangedFocusTargetID,
-    optional bool bNativeBerserkerStrikeOnly)
+    optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
+    optional out AvailableAction DeferredReload, optional out int DeferredReloadTarget,
+    optional out float DeferredReloadScore)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -32,9 +34,12 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int Index, SelfIndex;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
-    local bool bFound;
+    local bool bFound, bDeferReload;
 
     Action = EmptyAction;
+    DeferredReload = EmptyAction;
+    DeferredReloadTarget = INDEX_NONE;
+    DeferredReloadScore = -10000.0;
     TargetIndex = INDEX_NONE;
     Score = -10000.0;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
@@ -214,7 +219,19 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
                 continue;
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
-                bSquadOverwatchSafe, bRecentContact);
+                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, bDeferReload);
+            // Preserve a paid last-point reload as a fallback, not as the
+            // unit's only combat proposal before movement has been evaluated.
+            if (bDeferReload)
+            {
+                if (CandidateScore > DeferredReloadScore)
+                {
+                    DeferredReload = Candidate;
+                    DeferredReloadTarget = SelfIndex;
+                    DeferredReloadScore = CandidateScore;
+                }
+                continue;
+            }
             if (CandidateScore > Score)
             {
                 Action = Candidate;
@@ -1027,22 +1044,34 @@ static function bool HasPlausibleLocalReactionLane(XComGameState_Unit Soldier,
 static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
     array<StateObjectReference> VisibleEnemies, bool bSquadOverwatchSafe,
-    optional bool bRecentContact)
+    optional bool bRecentContact, optional bool bRoutineReloadPolicy,
+    optional out bool bDeferReload)
 {
     local XComGameState_Item Weapon;
-    local int RangedThreats, NearbyMelee;
-    local float RangedRisk, HealthFraction;
+    local int RangedThreats, NearbyMelee, ClipSize, PointCost, RetainedTotal, RetainedStandard;
+    local float RangedRisk, HealthFraction, ReloadScore;
+
+    bDeferReload = false;
 
     if (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE)
     {
         Weapon = XComGameState_Item(`XCOMHISTORY.GetGameStateForObjectID(Ability.SourceWeapon.ObjectID));
         if (Weapon == none)
             Weapon = UnitState.GetItemInSlot(eInvSlot_PrimaryWeapon);
-        if (Weapon == none || Weapon.Ammo >= Weapon.GetClipSize())
+        if (Weapon == none)
+            return -10000.0;
+        ClipSize = Weapon.GetClipSize();
+        if (Weapon.Ammo >= ClipSize)
             return -10000.0;
         if (Weapon.Ammo == 0)
-            return ScoreEmptyReload(VisibleEnemies.Length > 0, bRecentContact);
-        return ScorePartialReload(VisibleEnemies.Length > 0, bRecentContact);
+            ReloadScore = ScoreEmptyReload(VisibleEnemies.Length > 0, bRecentContact);
+        else
+            ReloadScore = ScorePartialReload(VisibleEnemies.Length > 0, bRecentContact);
+        if (!bRoutineReloadPolicy || bRecentContact || VisibleEnemies.Length > 0)
+            return ReloadScore;
+        PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);
+        return ScoreReloadReserve(Weapon.Ammo, ClipSize, PointCost, RetainedTotal,
+            RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore, bDeferReload);
     }
     if (default.OverwatchAbilities.Find(AbilityName) == INDEX_NONE
         && default.HunkerAbilities.Find(AbilityName) == INDEX_NONE)
@@ -1062,6 +1091,126 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
         NearbyMelee, UnitState.IsBurning(), UnitState.IsConcealed());
 }
 
+/**
+ * Native Reload_BuildGameState can bypass ApplyCost through a weapon-upgrade
+ * callback. The stock FreeReloadCost callback spends a UnitValue on success;
+ * never call it during planning. Any unresolved upgrade or callback is unknown.
+ * An ordinary weapon without such a callback has a verifiable AP cost.
+ */
+private static function bool ReloadCostHasNoUpgradeOverride(XComGameState_Item Weapon)
+{
+    local array<name> UpgradeNames;
+    local array<X2WeaponUpgradeTemplate> Upgrades;
+    local int Index;
+
+    if (Weapon == none)
+        return false;
+    UpgradeNames = Weapon.GetMyWeaponUpgradeTemplateNames();
+    if (UpgradeNames.Length > 32)
+        return false;
+    Upgrades = Weapon.GetMyWeaponUpgradeTemplates();
+    if (Upgrades.Length != UpgradeNames.Length)
+        return false;
+    for (Index = 0; Index < Upgrades.Length; ++Index)
+    {
+        if (Upgrades[Index] == none || Upgrades[Index].DataName != UpgradeNames[Index]
+            || Upgrades[Index].FreeReloadCostFn != none)
+            return false;
+    }
+    return true;
+}
+
+/**
+ * Read the supported stock Reload's own typed AP cost, not the enemy's.
+ * Only zero/one exact nonmovement AP cost and a verified source are modeled.
+ * ProjectAfterAction copies typed points and respects free/consume-all/native
+ * point cost. Unknown costs do not participate in reserve prioritization.
+ */
+static function int ReadReloadPointCost(XComGameState_Unit UnitState,
+    XComGameState_Ability Ability, XComGameState_Item Weapon,
+    out int RetainedTotal, out int RetainedStandard)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_ActionPoints APCost;
+    local array<name> SeenTypes, RemainingPoints;
+    local name PointType;
+    local int Cost;
+
+    RetainedTotal = -1;
+    RetainedStandard = -1;
+    if (UnitState == none || Ability == none || Weapon == none || `TACTICALRULES == none
+        || UnitState.GetAssociatedPlayerID() != `TACTICALRULES.GetLocalClientPlayerObjectID()
+        || UnitState.GetTeam() != eTeam_XCom
+        || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID
+        || Ability.GetMyTemplateName() != 'Reload'
+        || Ability.SourceWeapon.ObjectID != Weapon.ObjectID || Weapon.ObjectID <= 0
+        || Weapon.bRemoved || Weapon.OwnerStateObject.ObjectID != UnitState.ObjectID
+        || X2WeaponTemplate(Weapon.GetMyTemplate()) == none
+        || UnitState.ActionPoints.Length > 16)
+        return -1;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityCosts.Length > 1
+        || !ReloadCostHasNoUpgradeOverride(Weapon))
+        return -1;
+    if (Template.AbilityCosts.Length == 1)
+    {
+        APCost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+        if (APCost == none || APCost.Class != class'X2AbilityCost_ActionPoints'
+            || APCost.bMoveCost || APCost.bAddWeaponTypicalCost
+            || APCost.iNumPoints < 0 || APCost.AllowedTypes.Length > 16)
+            return -1;
+        foreach APCost.AllowedTypes(PointType)
+        {
+            if (SeenTypes.Find(PointType) != INDEX_NONE)
+                return -1;
+            SeenTypes.AddItem(PointType);
+        }
+    }
+    if (!class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, UnitState, RemainingPoints))
+        return -1;
+    Cost = UnitState.ActionPoints.Length - RemainingPoints.Length;
+    if (Cost < 0)
+        return -1;
+    RetainedTotal = RemainingPoints.Length;
+    RetainedStandard = 0;
+    foreach RemainingPoints(PointType)
+    {
+        if (PointType == 'standard')
+            ++RetainedStandard;
+    }
+    return Cost;
+}
+
+/**
+ * In peaceful routine travel, fill genuinely low stock before an ordinary
+ * route (capped at 80), if a one-point reload leaves a standard AP.
+ * Confirmed zero-AP reload never forfeits a move. A paid nonempty reload
+ * using all remaining points is deferred until actual alternatives are known.
+ * Unknown cost, invalid evidence and no alternative retain legacy scoring.
+ */
+static function float ScoreReloadReserve(int Ammo, int ClipSize, int PointCost,
+    int RetainedTotal, int RetainedStandard, int StandardBefore, float LegacyScore,
+    out bool bDeferReload)
+{
+    bDeferReload = false;
+    if (ClipSize <= 0 || Ammo < 0 || Ammo >= ClipSize)
+        return -10000.0;
+    if (PointCost < 0 || RetainedTotal < 0 || RetainedStandard < 0)
+        return LegacyScore;
+    if (PointCost == 0)
+        return FMax(LegacyScore, 81.0);
+    if (Ammo > 0 && RetainedTotal == 0)
+    {
+        bDeferReload = true;
+        return LegacyScore;
+    }
+    if (Ammo <= Max(1, ClipSize / 3) && PointCost == 1
+        && StandardBefore >= 2 && RetainedStandard > 0)
+        return FMax(LegacyScore, 81.0);
+    return LegacyScore;
+}
+
+/** Legacy partial-reload context value, also the unknown-cost fallback. */
 static function float ScorePartialReload(bool bVisibleEnemy, bool bRecentContact)
 {
     if (bRecentContact)
