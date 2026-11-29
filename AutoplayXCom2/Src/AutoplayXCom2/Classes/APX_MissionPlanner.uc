@@ -3079,6 +3079,232 @@ private static function PrioritizeRoutineLocalCandidates(out array<LocalRouteCan
     }
 }
 
+/**
+ * The map marker is not a native interaction anchor when the mission's sole
+ * required objective is an unfinished Sweep. Read the actual mission state,
+ * not the map name or an inferred number of remaining enemies. Mixed
+ * objectives (even completed ones), aborted and unavailable missions are
+ * intentionally outside this conservative recovery policy.
+ */
+static function bool HasSolePendingSweep(XComGameState_BattleData BattleData)
+{
+    return BattleData != none && !BattleData.bMissionAborted
+        && BattleData.MapData.ActiveMission.MissionObjectives.Length == 1
+        && BattleData.MapData.ActiveMission.MissionObjectives[0].ObjectiveName == 'Sweep'
+        && BattleData.MapData.ActiveMission.MissionObjectives[0].bIsTacticalObjective
+        && BattleData.MapData.ActiveMission.MissionObjectives[0].bIsStrategyObjective
+        && !BattleData.MapData.ActiveMission.MissionObjectives[0].bCompleted;
+}
+
+/** Recovery is an ordinary first blue only, after the marker's entire existing
+ * search failed. The caller's first-blue gate already reserves an AP and
+ * excludes a ready objective interaction, urgent threats and poison escape.
+ */
+static function bool CanTryMapSweepFallback(string GoalSource, bool bPriority,
+    bool bSingleBlue, int PathLength, int DeferredLength)
+{
+    return GoalSource == "map_objective" && bPriority && bSingleBlue
+        && PathLength < 2 && DeferredLength < 2;
+}
+
+/** Select one current, authorized hostile goal from the already gathered
+ * bounded enemy list, excluding a reclaimable controlled squadmate.
+ * No enemy action state, future position or new whole-map scan.
+ */
+private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitState,
+    const out array<StateObjectReference> Enemies, out TTile Destination)
+{
+    local XComGameState_Unit Enemy;
+    local StateObjectReference Ref;
+    local MissionGoal AlternativeGoal;
+
+    if (UnitState == none || `XCOMHISTORY == none || Enemies.Length < 1 || Enemies.Length > 64)
+        return false;
+    foreach Enemies(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || !Enemy.IsAlive() || Enemy.IsIncapacitated()
+            || Enemy.bRemovedFromPlay || Enemy.IsCivilian()
+            || Enemy.GetMyTemplate() == none || Enemy.GetMyTemplate().bIsCosmetic
+            || !UnitState.IsEnemyUnit(Enemy) || Enemy.GetMyTemplateName() == 'HostileVIPCivilian'
+            || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(UnitState, Enemy)
+            || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Enemy.TileLocation))
+            continue;
+        ConsiderGoal(UnitState, Enemy.TileLocation, 40.0, true, AlternativeGoal);
+    }
+    if (!AlternativeGoal.bFound)
+        return false;
+    Destination = AlternativeGoal.Tile;
+    return true;
+}
+
+/**
+ * One alternative A* query, at most 63 prefix endpoints, and one native
+ * reachable-cache path build. Choose the closest strictly progressing blue
+ * endpoint on that prefix; never scan all reachable tiles again. This is a
+ * bounded proposal, not proof that no other route to Sweep exists.
+ */
+private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitState,
+    XGUnit UnitVisualizer, TTile GoalTile, const out array<TTile> BlockedEndpoints,
+    float StartSupport, out array<TTile> Path, out string Reason)
+{
+    local array<TTile> FullPath;
+    local TTile Destination, CandidateTile;
+    local int Index;
+    local float StartDistance, Distance, BestDistance, Cost;
+    local bool bFound;
+
+    Path.Length = 0;
+    Reason = "sweep_native_path_unavailable";
+    if (!class'X2PathSolver'.static.BuildPath(UnitState,
+        UnitState.TileLocation, GoalTile, FullPath, false)
+        || FullPath.Length < 2 || FullPath[0] != UnitState.TileLocation)
+        return false;
+
+    Reason = "sweep_no_progressing_blue_endpoint";
+    StartDistance = TileDistance(UnitState.TileLocation, GoalTile);
+    BestDistance = StartDistance;
+    for (Index = 1; Index < Min(64, FullPath.Length); ++Index)
+    {
+        CandidateTile = FullPath[Index];
+        Distance = TileDistance(CandidateTile, GoalTile);
+        if (StartDistance - Distance < 1.0 || Distance >= BestDistance
+            || RoutineEndpointBlocked(CandidateTile, BlockedEndpoints, true, 0)
+            || !IsKnownCombatTile(CandidateTile)
+            || !IsSupportedCombatDestination(UnitState, CandidateTile)
+            || !UnitVisualizer.m_kReachableTilesCache.IsTileReachable(CandidateTile)
+            || !IsSupportedAdvanceDestination(StartSupport,
+                NearestSupportDistance(UnitState, CandidateTile)))
+            continue;
+        Cost = UnitVisualizer.m_kReachableTilesCache.GetPathCostToTile(CandidateTile);
+        if (Cost < 0.0 || Cost > UnitVisualizer.GetMobility())
+            continue;
+        BestDistance = Distance;
+        Destination = CandidateTile;
+        bFound = true;
+    }
+    if (!bFound)
+        return false;
+
+    Reason = "sweep_native_blue_path_rejected";
+    if (!UnitVisualizer.m_kReachableTilesCache.BuildPathToTile(Destination, Path)
+        || Path.Length < 2 || Path.Length > 64
+        || Path[0] != UnitState.TileLocation || Path[Path.Length - 1] != Destination)
+    {
+        Path.Length = 0;
+        return false;
+    }
+    // Check the actual cache path rather than trusting the long A* prefix.
+    Reason = "sweep_unsafe_step";
+    for (Index = 1; Index < Path.Length; ++Index)
+    {
+        if (!IsKnownCombatTile(Path[Index])
+            || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Path[Index])
+            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Path[Index])
+            || !IsSupportedAdvanceStep(StartSupport,
+                NearestSupportDistance(UnitState, Path[Index])))
+        {
+            Path.Length = 0;
+            return false;
+        }
+    }
+    Reason = "none";
+    return true;
+}
+
+/**
+ * Try one alternate Sweep approach only after ordinary marker planning failed.
+ * Use the same current unit, threat snapshot and remaining shared allowances.
+ * A clear current route is necessary, not a guarantee of future safety.
+ * Outputs are published only on success; no second-blue ticket is awarded.
+ */
+private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
+    XGUnit UnitVisualizer, const out array<StateObjectReference> VisibleEnemies,
+    const out array<float> MeleeThreatReaches, const out array<float> ThreatWeights,
+    const out array<StateObjectReference> ContactUnits,
+    const out array<StateObjectReference> ContactInteractives,
+    const out array<TTile> BlockedEndpoints, bool bContactSnapshotComplete,
+    string ContactSnapshotReason, APX_RouteTempo RouteTempo, int CurrentTurn,
+    out int RemainingContactDetectors, out int RemainingContactTiles,
+    out int RemainingContactLOS, out int RemainingTempoCoverChecks,
+    out int RemainingConcealmentChecks, out array<TTile> Path,
+    out float Score, out TTile SelectedRouteGoal, out string Evidence, out string Reason)
+{
+    local XComGameState_BattleData BattleData;
+    local TTile AlternativeGoal, Destination;
+    local array<TTile> CandidatePath;
+    local float StartSupport, StartRisk, Gain, MemoryPenalty;
+    local int ContactStatus;
+    local string ContactReason, ConcealmentReason;
+
+    Reason = "sweep_not_sole_pending_objective";
+    BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
+        class'XComGameState_BattleData', true));
+    if (!HasSolePendingSweep(BattleData))
+        return false;
+    Reason = "sweep_no_authorized_enemy";
+    if (!SelectMapSweepFallbackGoal(UnitState, VisibleEnemies, AlternativeGoal))
+        return false;
+    // Do not start another path query with already exhausted shared work.
+    Reason = "sweep_inspection_budget";
+    if (RemainingContactTiles <= 0 || RemainingContactDetectors <= 0
+        || RemainingContactLOS <= 0 || RemainingTempoCoverChecks <= 0
+        || (UnitState.IsConcealed() && RemainingConcealmentChecks <= 0))
+        return false;
+    StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
+    if (!BuildMapSweepFallbackPath(UnitState, UnitVisualizer, AlternativeGoal,
+        BlockedEndpoints, StartSupport, CandidatePath, Reason))
+        return false;
+    Destination = CandidatePath[CandidatePath.Length - 1];
+    // Match the ordinary local position gain, travel cost and memory policy,
+    // with an additional full-blue exposure requirement for this recovery.
+    Gain = PositionScore(UnitState, Destination, AlternativeGoal, false,
+        VisibleEnemies, MeleeThreatReaches, ThreatWeights)
+        - PositionScore(UnitState, UnitState.TileLocation, AlternativeGoal, false,
+            VisibleEnemies, MeleeThreatReaches, ThreatWeights)
+        - UnitVisualizer.m_kReachableTilesCache.GetPathCostToTile(Destination) * 0.25;
+    MemoryPenalty = 0.0;
+    if (RouteTempo != none)
+        MemoryPenalty = RouteTempo.PenaltyFor(UnitState.ObjectID, AlternativeGoal, Destination, CurrentTurn);
+    Gain -= MemoryPenalty;
+    Reason = "sweep_gain_risk_rejected";
+    if (Gain < FMax(1.0, default.MinimumPositionGain))
+        return false;
+    StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies,
+        MeleeThreatReaches, ThreatWeights);
+    Reason = "sweep_exposure_rejected";
+    if (!BlueRouteExposureSafe(UnitState, CandidatePath, VisibleEnemies,
+        MeleeThreatReaches, ThreatWeights, StartRisk))
+        return false;
+    ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(
+        UnitState, CandidatePath, ContactUnits, ContactInteractives,
+        bContactSnapshotComplete, ContactSnapshotReason, 0,
+        RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason, true);
+    if (ContactStatus != 0)
+    {
+        Reason = "sweep_contact_rejected_" $ ContactStatus $ "_" $ ContactReason;
+        return false;
+    }
+    Reason = "sweep_explosive_or_cover_budget";
+    if (!BlueRouteExplosiveSafe(UnitState, CandidatePath, VisibleEnemies, RemainingTempoCoverChecks))
+        return false;
+    if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(UnitState, CandidatePath,
+        ConcealmentReason, RemainingConcealmentChecks))
+    {
+        Reason = "sweep_concealment_rejected_" $ ConcealmentReason;
+        return false;
+    }
+    Path = CandidatePath;
+    Score = ScoreOrdinaryRouteCandidate(Gain);
+    SelectedRouteGoal = AlternativeGoal;
+    Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
+        ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS)
+        @ "goal_source=map_objective_sweep_fallback"
+        @ "goal_x=" $ AlternativeGoal.X @ "goal_y=" $ AlternativeGoal.Y @ "goal_z=" $ AlternativeGoal.Z;
+    Reason = "sweep_clear_progress";
+    return true;
+}
+
 /** Existing bounded movement search. Optional deferred prefix outputs retain a qualified
  * Unknown alternative for the controller's endpoint-specific veto; score is its original
  * adjusted value, never a second-blue ticket. Outputs are cleared at entry and when
@@ -3137,7 +3363,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local float BestAttackNow, BestAttackAfterMove, HealthFraction;
     local float LocalFallbackScore, LocalFallbackRisk;
     local float MemoryPenalty, MemoryFallbackScore, MemoryFallbackRank, MemoryCandidateScore;
-    local string GoalSource;
+    local string GoalSource, SweepFallbackReason;
     local int EndpointRejected, GainRejected, NativePathRejected, UnsafePathRejected, LaterRejected;
     local bool bPrefixFound;
 
@@ -3699,6 +3925,24 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         iAcceptedRoutine = bInspectContact ? 1 : 0;
         iFirstBlueClear = bMemoryFallbackFirstClear ? 1 : 0;
         return true;
+    }
+    // Do not displace any qualified original-marker move or emergency fallback.
+    // The alternate goal is considered only after the existing search failed.
+    if (CanTryMapSweepFallback(GoalSource, bPrioritizeRoutineContact, bSingleBlue,
+        Path.Length, DeferredBudgetPrefix.Length))
+    {
+        if (TryMapSweepFallback(UnitState, UnitVisualizer, VisibleEnemies,
+            MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
+            RoutineBlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason,
+            RouteTempo, CurrentTurn, RemainingContactDetectors, RemainingContactTiles,
+            RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
+            Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason))
+        {
+            iAcceptedRoutine = 1;
+            iFirstBlueClear = 0; // Do not spend the reserved AP on a new goal.
+            return true;
+        }
+        MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=" $ SweepFallbackReason;
     }
     if (Path.Length < 2)
     {
