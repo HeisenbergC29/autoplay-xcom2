@@ -1096,7 +1096,8 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
  * Native Reload_BuildGameState can bypass ApplyCost through a weapon-upgrade
  * callback. The stock FreeReloadCost callback spends a UnitValue on success;
  * never call it during planning. Any unresolved upgrade or callback is unknown.
- * An ordinary weapon without such a callback has a verifiable AP cost.
+ * Under the supported stock Reload builder, an ordinary weapon without
+ * such a callback permits an AP projection.
  */
 private static function bool ReloadCostHasNoUpgradeOverride(XComGameState_Item Weapon)
 {
@@ -1139,8 +1140,10 @@ private static function bool IsOwnedReloadSource(XComGameState_Unit UnitState,
 }
 
 /**
- * Read the supported stock Reload's own typed AP cost, not the enemy's.
- * Only zero/one exact nonmovement AP cost and a verified source are modeled.
+ * Project the supported stock Reload builder's own typed AP cost, not the enemy's.
+ * This is a stock-implementation contract, not proof of arbitrary modded
+ * builders under the same template name. Only zero/one exact nonmovement
+ * AP cost and a verified source are modeled.
  * ProjectAfterAction copies typed points and respects free/consume-all/native
  * point cost. Unknown costs do not participate in reserve prioritization.
  */
@@ -1159,8 +1162,8 @@ static function int ReadReloadPointCost(XComGameState_Unit UnitState,
     if (!IsOwnedReloadSource(UnitState, Ability, Weapon) || UnitState.ActionPoints.Length > 16)
         return -1;
     Template = Ability.GetMyTemplate();
-    if (Template == none || Template.AbilityCosts.Length > 1
-        || !ReloadCostHasNoUpgradeOverride(Weapon))
+    if (Template == none || Template.BuildNewGameStateFn == none
+        || Template.AbilityCosts.Length > 1 || !ReloadCostHasNoUpgradeOverride(Weapon))
         return -1;
     if (Template.AbilityCosts.Length == 1)
     {
@@ -1225,7 +1228,9 @@ static function string DescribeReloadReserve(XComGameState_Unit UnitState,
 /**
  * In peaceful routine travel, fill genuinely low stock before an ordinary
  * route (capped at 80), if a one-point reload leaves a standard AP.
- * Confirmed zero-AP reload never forfeits a move. A paid nonempty reload
+ * This deliberately trades travel for reserve: one remaining AP without a
+ * genuine first-blue ticket cannot authorize routine movement. A zero-AP
+ * projection under the supported builder does not spend a standard point. A paid nonempty reload
  * using all remaining points is deferred until actual alternatives are known.
  * Unknown cost, invalid evidence and no alternative retain legacy scoring.
  */
