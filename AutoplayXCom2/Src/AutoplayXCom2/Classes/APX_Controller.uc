@@ -118,6 +118,8 @@ var private bool bSquadOverwatchSafe;
 var private bool bContactHistoryInitialized;
 var private int ContactHistoryCursor;
 var private int AmbushPreparationActions;
+/** One accepted persistent-AoE preparation per own turn. */
+var private bool bPreContactPoisonPrepared;
 // One scoped contact for the Blood Killer Berserkers, not per-unit targets.
 var private int BerserkerFocusGroupID;
 var private XComGameStateHistory BerserkerFocusHistory;
@@ -457,6 +459,7 @@ function StopAutoplay(string Reason, optional bool bPreservePendingHack = false)
     ResetWaitHeartbeat();
     ResetBerserkerFocus();
     NativeOpeningStrikesThisTurn = 0;
+    bPreContactPoisonPrepared = false;
     ResetRangedFocus();
     if (PatrolAmbushPlanner != none)
         PatrolAmbushPlanner.Reset();
@@ -1344,7 +1347,7 @@ function string BuildDispatchedMissionContact(XComGameState_Unit UnitState,
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
-    local XComGameState_Unit UnitState, BestUnit, AmbushUnit;
+    local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit;
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
     local XComGameState_Ability Ability;
@@ -1352,8 +1355,8 @@ function MakeDecision(XComTacticalController PC)
     local StateObjectReference PlayerRef, AmbushPatrolRef;
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
-    local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints;
-    local float DeferredBudgetScore;
+    local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
+    local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
     local vector CandidateAim, BestAim;
@@ -1361,7 +1364,7 @@ function MakeDecision(XComTacticalController PC)
     local int PatrolReactionIndex, PatrolApproachUnitID;
     local int PatrolReactionUnitID, PatrolReactionAbilityID, PatrolOrderHistory;
     local TTile PatrolApproachDestination, CandidateRouteGoal, BestRouteGoal;
-    local TTile SelectedRouteDestination;
+    local TTile SelectedRouteDestination, PreContactGoal;
     local int SelectedRouteUnitID;
     local int iCandidateRoutine, iCandidateFirstBlue, iCandidateEmergencyRoute;
     local bool bSelectedRoute, bSelectedFirstBlue;
@@ -1371,7 +1374,8 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
-    local string DispatchedContactEvidence;
+    local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
+    local bool bReadyObjectiveCandidate, bAnyReadyObjective, bPreContactChoice;
     local int RemainingTempoCoverChecks, RemainingMedicalSamples;
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
     local string ContactSnapshotReason, PatrolSelectionEvidence;
@@ -1435,6 +1439,7 @@ function MakeDecision(XComTacticalController PC)
             ResetEndTurnRequest();
         AmbushPreparationActions = 0;
         NativeOpeningStrikesThisTurn = 0;
+        bPreContactPoisonPrepared = false;
     }
     if (bEndTurnPending || bEndTurnRequested)
         return;
@@ -1483,6 +1488,7 @@ function MakeDecision(XComTacticalController PC)
     {
         BerserkerFocusGroupID = 0;
         NativeOpeningStrikesThisTurn = 0;
+        bPreContactPoisonPrepared = false;
         // Another battle or a rewind can reuse this turn number, unit ID and tile.
         VisitedPositions.Length = 0;
     }
@@ -1697,7 +1703,10 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             }
         }
-        if (class'APX_MissionPlanner'.static.ChooseInteraction(UnitState, Candidate, TargetIndex, Score)
+        bReadyObjectiveCandidate = class'APX_MissionPlanner'.static.ChooseInteraction(
+            UnitState, Candidate, TargetIndex, Score);
+        bAnyReadyObjective = bAnyReadyObjective || bReadyObjectiveCandidate;
+        if (bReadyObjectiveCandidate
             && TraceCandidateAction(UnitState, "interaction", Candidate, TargetIndex, Score)
             && Score > BestScore && CanUseAction(UnitState, Candidate, TargetIndex))
         {
@@ -1852,6 +1861,21 @@ function MakeDecision(XComTacticalController PC)
                 RemainingContactDetectors = RoutineContactAllowance;
             else
                 RemainingRoutineContactChecks = RoutineContactAllowance;
+        }
+        // Retain one already qualified alternative, even when it loses the
+        // ordinary squad comparison. Never run another movement search here.
+        if (bCandidateMove && MissionMovePlanner == "mission" && !bPreContactPoisonPrepared
+            && !bCombatThreats && !bPatrolActive && iCandidateRoutine > 0
+            && Score > 2.0 && (PreContactUnit == none || Score > PreContactScore)
+            && class'APX_PreContactPoison'.static.IsClearPreparationEvidence(
+                CandidateContactEvidence, iCandidateFirstBlue, iCandidateEmergencyRoute)
+            && CanUseMove(UnitState, CandidatePath))
+        {
+            PreContactUnit = UnitState;
+            PreContactPath = CandidatePath;
+            PreContactScore = Score;
+            PreContactGoal = CandidateRouteGoal;
+            PreContactEvidence = CandidateContactEvidence;
         }
         if (bCandidateMove
             && TraceCandidateMove(UnitState, CandidatePath, Score)
@@ -2197,6 +2221,47 @@ function MakeDecision(XComTacticalController PC)
         bSelectedPatrolReaction = false;
     }
 
+    // Compare just the retained legal blue against the final ordinary opener.
+    // Other planners and the native action competition have already won or lost.
+    // Keep diagnostic evidence in the existing chosen result, not a new entry.
+    if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"
+        && class'APX_PreContactPoison'.static.IsContactOpeningEvidence(BestMissionContactEvidence))
+    {
+        PreContactReason = "context_not_qualified";
+        if (class'APX_PreContactPoison'.static.MayPrepare(bPreContactPoisonPrepared,
+            bCombatThreats, bPatrolActive || PatrolAmbushPlanner.HasActiveStaging(),
+            bSquadUrgentHealAvailable || bAnyReadyObjective
+                || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+                || class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
+                || class'APX_MissionPlanner'.static.ShouldEvacuate(BestUnit),
+            bContactSnapshotComplete, BestMovePlanner, BestMissionContactEvidence))
+        {
+            PreContactReason = "no_clear_blue_alternative";
+            if (PreContactUnit != none && CanUseMove(PreContactUnit, PreContactPath)
+                && class'APX_PreContactPoison'.static.ComparePreparation(BestUnit, BestPath,
+                    BestScore, PreContactUnit, PreContactPath, PreContactScore,
+                    ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason))
+            {
+                PreContactEvidence = PreContactEvidence @ "aoe_preparation=" $ PreContactReason
+                    @ "opener_unit=" $ BestUnit.ObjectID;
+                BestUnit = PreContactUnit;
+                BestPath = PreContactPath;
+                BestScore = PreContactComparedScore;
+                BestMissionContactEvidence = PreContactEvidence;
+                bSelectedRoute = true;
+                bSelectedFirstBlue = false; // Preserve the reserved AP; no second blue ticket.
+                BestRouteGoal = PreContactGoal;
+                SelectedRouteUnitID = BestUnit.ObjectID;
+                SelectedRouteDestination = BestPath[BestPath.Length - 1];
+                bSelectedPatrolMove = false;
+                bSelectedPatrolReaction = false;
+                bPreContactChoice = true;
+            }
+        }
+        if (!bPreContactChoice)
+            BestMissionContactEvidence = BestMissionContactEvidence @ "aoe_preparation=" $ PreContactReason;
+    }
+
     // Avoid burning whole turns on overwatch forever when no objective, attack
     // or useful move can be found. An unknown scripted objective needs a human.
     if ((!bHavePlan || (BestScore <= 2.0 && MeaningfulActionsThisTurn == 0))
@@ -2362,6 +2427,8 @@ function MakeDecision(XComTacticalController PC)
         StopWithStatus("Engine rejected planned action", StatusRejected);
         return;
     }
+    if (bMove && bPreContactChoice)
+        bPreContactPoisonPrepared = true;
     if (!bMove && bNativeStrikeOnly && BestUnit != none
         && BestUnit.ObjectID == NativeStrikeAttackerID
         && ChosenTargetID == FocusTargetID && Ability != none
