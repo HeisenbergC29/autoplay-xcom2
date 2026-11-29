@@ -3,7 +3,7 @@
 class APX_HazardKnowledge extends Object;
 
 /** A witnessed pending delayed field, not a damage-membership mask.
- * Status 1 means a current active center is established; GeometryStatus -1
+ * A true read means a current active center is established; GeometryStatus -1
  * means unit damage membership (including Z/footprints) is unverified.
  * No valid center or radius is exported on failure. Never treat Unknown as safe.
  */
@@ -28,6 +28,7 @@ private static function XComGameState_Effect ReadActiveDelay(XComGameStateHistor
     local StateObjectReference Ref;
     local XComGameState_Effect State, Selected;
     local X2Effect_Persistent Effect;
+    local int AppliedCount;
 
     if (Source.AffectedByEffects.Length > 64 || Source.AppliedEffects.Length > 64)
         return none;
@@ -46,11 +47,20 @@ private static function XComGameState_Effect ReadActiveDelay(XComGameStateHistor
         if (Selected != none || Effect.Class != class'X2Effect_DelayedAbilityActivation'
             || State.iTurnsRemaining != 1
             || State.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Source.ObjectID
-            || State.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Source.ObjectID
-            || Source.AppliedEffects.Find('ObjectID', State.ObjectID) == INDEX_NONE)
+            || State.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Source.ObjectID)
             return none;
         Selected = State;
     }
+    if (Selected == none)
+        return none;
+    AppliedCount = 0;
+    foreach Source.AppliedEffects(Ref)
+    {
+        if (Ref.ObjectID == Selected.ObjectID)
+            ++AppliedCount;
+    }
+    if (AppliedCount != 1)
+        return none;
     return Selected;
 }
 
@@ -69,6 +79,8 @@ private static function X2Effect_MarkValidActivationTiles ReadDelayMark(
         || Delay.EffectRemovedFn == none
         || Delay.EffectRemovedFn != class'X2Effect_DelayedAbilityActivation'.default.EffectRemovedFn
         || Delay.bInfiniteDuration || Delay.iNumTurns != 1
+        || Delay.bRemoveWhenSourceDies || Delay.bRemoveWhenTargetDies
+        || Delay.bIgnorePlayerCheckOnTick || Delay.bConvertTurnsToActions
         || Delay.WatchRule != eGameRule_PlayerTurnBegin
         || Template.AbilityTargetStyle == none
         || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Cursor'
@@ -221,12 +233,13 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
     World = `XWORLD;
     if (History == none || World == none || `TACTICALRULES == none || Source == none
         || PlayerID <= 0 || PlayerID != `TACTICALRULES.GetLocalClientPlayerObjectID()
-        || Source.ObjectID <= 0 || Source.GetAssociatedPlayerID() == PlayerID
-        || Source.GetTeam() == eTeam_XCom
+        || Source.ObjectID <= 0
         || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, Source.ObjectID))
         return false;
     HistoryIndex = History.GetCurrentHistoryIndex();
-    if (History.GetGameStateForObjectID(Source.ObjectID) != Source || Source.bRemoved
+    if (History.GetGameStateForObjectID(Source.ObjectID) != Source
+        || Source.GetAssociatedPlayerID() == PlayerID || Source.GetTeam() == eTeam_XCom
+        || Source.bRemoved
         || Source.bRemovedFromPlay || !Source.IsAlive() || Source.IsCivilian()
         || Source.GetMyTemplate() == none || Source.GetMyTemplate().bIsCosmetic
         || Source.Abilities.Length > 128)
