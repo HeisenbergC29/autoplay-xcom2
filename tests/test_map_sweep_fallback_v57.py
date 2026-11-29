@@ -88,6 +88,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
             enemy.TileLocation=Tile(enemy.TileLocation)
             enemy.GetMyTemplateName=lambda:"Alien"
             enemy.controlled=False
+            enemy.DoesUnitBreaksConcealmentIgnoringDistance=lambda:False
+        self.route.fixture.detectors[1].TileLocation=Tile(1100)
         self.mobility=5
         self.hazard_tiles=set()
         self.unknown_tiles=set()
@@ -270,7 +272,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
 
     def test_select_one_current_authorized_enemy(self):
         """Nearest authorized target; no live enemy actions or new roster scan."""
-        self.assertEqual((True,1000),self.select(self.unit,self.enemies,0))
+        self.assertEqual((True,1100),self.select(self.unit,self.enemies,0))
         nearest=self.route.fixture.detectors[1]
         nearest.controlled=True
         self.assertEqual((True,12000),self.select(self.unit,self.enemies,0))
@@ -283,13 +285,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
     def test_native_blue_path_caps_and_actual_steps(self):
         """One A* and one cache path, checked end-to-end including support and identity."""
         path=UCArray()
-        self.assertEqual((True,"none"),self.build(self.unit,self.visualizer,Tile(1000),
+        self.assertEqual((True,"sweep_blue_path_ready"),self.build(self.unit,self.visualizer,Tile(1000),
             UCArray(),4,path,""))
         self.assertEqual([0,100,200,300,400,500],path)
         self.solver.assert_called_once()
         self.native_build.assert_called_once()
         self.cache.GetAllPathableTiles.assert_not_called()
-        for kind,expected in (("blocked","none"),("hazard","sweep_unsafe_step"),
+        for kind,expected in (("blocked","sweep_blue_path_ready"),("hazard","sweep_unsafe_step"),
                               ("support","sweep_unsafe_step"),("wrong_end","sweep_native_blue_path_rejected"),
                               ("wrong_start","sweep_native_blue_path_rejected"),
                               ("unknown","sweep_unsafe_step"),("no_reachable","sweep_no_progressing_blue_endpoint")):
@@ -310,7 +312,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 self.assertLessEqual(self.native_build.call_count,1)
         self.setUp()
         self.mobility=100
-        self.assertEqual((True,"none"),self.build(self.unit,self.visualizer,Tile(10000),
+        self.assertEqual((True,"sweep_blue_path_ready"),self.build(self.unit,self.visualizer,Tile(10000),
             UCArray(),4,path,""))
         self.assertEqual(6300,path[-1])
         self.assertEqual(64,len(path))
@@ -352,7 +354,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 if case=="native": self.native_rejected=True
                 if case=="gain": self.mobility=1
                 if case=="exposure": self.risk[200]=4
-                if case in ("contact","unknown"): self.mobility=7
+                if case in ("contact","unknown"): self.mobility=8
                 if case=="unknown": self.route.fixture.unknown_los=True
                 if case=="pair_budget": remaining=(39,128,512)
                 if case=="tile_budget": remaining=(1024,4,512)
@@ -396,13 +398,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
         prefix=function_body(self.source,"ChooseRoutePrefix")
         prefix=prefix[:prefix.index("for (Index = FullPath.Length")]
         check=previous.compile_fragment("MarkerPrefix",
-            "UnitState,UnitVisualizer,GoalTile,Path",prefix+"return true;",
+            "UnitState,UnitVisualizer,GoalTile,Path","FullPath = UCArray();"+prefix+"return true;",
             dict(self.env,ShouldEvacuate=lambda _:False))
         original=UCArray()
         self.assertFalse(check(self.unit,self.visualizer,marker,original))
         self.assertEqual([],original)
         if rejected:
-            self.mobility=7 # true native detector Caution on the proposed endpoint
+            self.mobility=8 # true native detector Caution on the proposed endpoint
         local=[Tile(0),Tile(100),Tile(200)]
         gain=self.position(self.unit,local[-1],marker,False,self.enemies,[],[])-self.position(
             self.unit,local[0],marker,False,self.enemies,[],[])-self.cost(local[-1])*0.25
@@ -443,7 +445,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                          (success.found,success.path[-1],success.score,success.routine,success.ticket))
         self.assertFalse(success.stop)
         self.assertEqual(99,success.selected[0].ObjectID)
-        self.assertEqual(1000,success.diagnostic[1])
+        self.assertEqual(1100,success.diagnostic[1])
         self.assertEqual([984,123,512],success.remaining)
         self.assertEqual(2,self.solver.call_count) # original + one alternative A*
         self.native_build.assert_called_once()
