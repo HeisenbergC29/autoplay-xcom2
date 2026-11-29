@@ -47,6 +47,16 @@ class Tile(int):
     """One-row world-unit coordinate with the native tile height field."""
 
     @property
+    def X(self):
+        """Return the synthetic world coordinate for dispatch diagnostics."""
+        return int(self)
+
+    @property
+    def Y(self):
+        """All fixture tiles occupy one row."""
+        return 0
+
+    @property
     def Z(self):
         """All default sample tiles share one level."""
         return 0
@@ -532,7 +542,7 @@ class PreContactPoisonTests(unittest.TestCase):
             prioritize=priority,single=single,trace_enabled=enabled,blue_checks=checks)
         return NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=ticket,
                   evidence=evidence[0],deferred=deferred[0],deferred_score=deferred[1],
-                  deferred_evidence=deferred[1],prep_trace=trace[0]),records,path_calls
+                  deferred_evidence=evidence[1],prep_trace=trace[0]),records,path_calls
 
     def chosen_record(self,chosen,remaining):
         """Existing dispatch description and actual ChosenMove record, no new event."""
@@ -546,7 +556,7 @@ class PreContactPoisonTests(unittest.TestCase):
         source=RECORDER.read_text(encoding="utf-8-sig")
         record=function_body(source,"ChosenMove")
         record=record.replace('local string ContactFields;','ContactFields = "";')
-        record=re.sub(r"(ContactFields\s*=\s*)([^;]*\$[^;]*);",
+        record=re.sub(r"((?:ContactFields|PreparedChoiceFields)\s*=\s*)([^;]*\$[^;]*);",
                       lambda m:m[1]+uc_concat(m[2])+";",record)
         record=re.sub(r'Emit\("chosen",\s*(.*?)\);',
                       lambda m:'Emit("chosen",'+uc_concat(m[1])+');',record,flags=re.S)
@@ -555,7 +565,8 @@ class PreContactPoisonTests(unittest.TestCase):
         run=previous.compile_fragment("ChosenMove",
             "UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence",
             'PreparedChoiceFields = "|kind=move|fixture=true";'+record,
-            dict(IsRecordingMission=lambda:True,Safe=str,Emit=lambda *args:logs.append(args)))
+            dict(IsRecordingMission=lambda:True,Safe=str,Join=lambda *args:"".join(map(str,args)),
+                 Emit=lambda *args:logs.append(args)))
         run(chosen[0],chosen[1],chosen[2],True,"mission",detail)
         return logs
 
