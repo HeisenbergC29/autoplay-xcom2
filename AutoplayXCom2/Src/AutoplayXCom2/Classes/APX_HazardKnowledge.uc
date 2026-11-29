@@ -2,6 +2,331 @@
 // These helpers never query poison in fog or inspect an unseen enemy source.
 class APX_HazardKnowledge extends Object;
 
+/** A witnessed pending delayed field, not a damage-membership mask.
+ * A true read means a current active center is established; GeometryStatus -1
+ * means unit damage membership (including Z/footprints) is unverified.
+ * No valid center or radius is exported on failure. Never treat Unknown as safe.
+ */
+struct PendingDetonationField
+{
+    var int SourceID;
+    var int EffectID;
+    var int Stage2ID;
+    var TTile Center;
+    var float NominalRadiusMeters;
+    var float CoveragePercentage;
+    var int GeometryStatus;
+};
+
+/** Read at most 64 current self-affecting references; require a unique live
+ * delayed effect and the matching source-side link. No history scan.
+ * Other supported fields or duplicate delayed effects are outside this reader.
+ */
+private static function XComGameState_Effect ReadActiveDelay(XComGameStateHistory History,
+    XComGameState_Unit Source)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Effect State, Selected;
+    local X2Effect_Persistent Effect;
+    local int AppliedCount;
+
+    if (Source.AffectedByEffects.Length > 64 || Source.AppliedEffects.Length > 64)
+        return none;
+    foreach Source.AffectedByEffects(Ref)
+    {
+        if (Ref.ObjectID <= 0)
+            return none;
+        State = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
+        if (State == none || State.ObjectID != Ref.ObjectID || State.bRemoved)
+            return none;
+        Effect = State.GetX2Effect();
+        if (Effect == none)
+            return none;
+        if (!Effect.IsA('X2Effect_DelayedAbilityActivation'))
+            continue;
+        if (Selected != none || Effect.Class != class'X2Effect_DelayedAbilityActivation'
+            || State.iTurnsRemaining != 1
+            || State.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Source.ObjectID
+            || State.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Source.ObjectID)
+            return none;
+        Selected = State;
+    }
+    if (Selected == none)
+        return none;
+    AppliedCount = 0;
+    foreach Source.AppliedEffects(Ref)
+    {
+        if (Ref.ObjectID == Selected.ObjectID)
+            ++AppliedCount;
+    }
+    if (AppliedCount != 1)
+        return none;
+    return Selected;
+}
+
+/** Identify the actually applied first stage by its exact mark, delay and
+ * disarm mechanisms, not by character or ability names. The names below
+ * are dynamic links from the installed template and the recorded application.
+ */
+private static function X2Effect_MarkValidActivationTiles ReadDelayMark(
+    X2AbilityTemplate Template, X2Effect_DelayedAbilityActivation Delay, int EffectIndex)
+{
+    local X2Effect Effect;
+    local X2Effect_MarkValidActivationTiles Mark;
+    local int DelayCount, DisableCount;
+
+    if (Template == none || Delay == none || Delay.TriggerEventName == ''
+        || Delay.EffectRemovedFn == none
+        || Delay.bInfiniteDuration || Delay.iNumTurns != 1
+        || Delay.bRemoveWhenSourceDies || Delay.bRemoveWhenTargetDies
+        || Delay.bIgnorePlayerCheckOnTick
+        || Delay.WatchRule != eGameRule_PlayerTurnBegin
+        || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Cursor'
+        || Template.AbilityMultiTargetStyle == none
+        || Template.AbilityMultiTargetStyle.Class != class'X2AbilityMultiTarget_Radius'
+        || Template.AbilityShooterEffects.Length != 2
+        || Template.AbilityMultiTargetEffects.Length > 32
+        || Template.AdditionalAbilities.Length > 32
+        || EffectIndex < 0 || EffectIndex >= Template.AbilityShooterEffects.Length
+        || Template.AbilityShooterEffects[EffectIndex] != Delay)
+        return none;
+    DelayCount = 0;
+    DisableCount = 0;
+    foreach Template.AbilityShooterEffects(Effect)
+    {
+        if (Effect == none)
+            return none;
+        if (Effect.IsA('X2Effect_DelayedAbilityActivation'))
+        {
+            if (Effect != Delay)
+                return none;
+            ++DelayCount;
+        }
+        if (!Effect.IsA('X2Effect_MarkValidActivationTiles'))
+            continue;
+        if (Mark != none || Effect.Class != class'X2Effect_MarkValidActivationTiles')
+            return none;
+        Mark = X2Effect_MarkValidActivationTiles(Effect);
+    }
+    if (DelayCount != 1 || Mark == none || !Mark.OnlyUseTargetLocation
+        || Mark.AbilityToMark == '' || Template.TwoTurnAttackAbility != Mark.AbilityToMark
+        || Template.AdditionalAbilities.Find(Mark.AbilityToMark) == INDEX_NONE)
+        return none;
+    foreach Template.AbilityMultiTargetEffects(Effect)
+    {
+        if (Effect == none || Effect.Class != class'X2Effect_DisableWeapon')
+            return none;
+        ++DisableCount;
+    }
+    if (DisableCount != 1)
+        return none;
+    return Mark;
+}
+
+/** Verify the current second-stage listener and actual fixed native radius
+ * declaration. This is a configuration read, not CanActivateAbility or a
+ * forecast of a future target list. Reject unsupported targeting modifiers.
+ */
+private static function X2AbilityMultiTarget_Radius ReadDetonationRadius(
+    X2AbilityTemplate Template, name TriggerEvent)
+{
+    local X2AbilityTrigger_EventListener Listener;
+    local X2AbilityMultiTarget_Radius Radius;
+    local X2Effect_ApplyWeaponDamage Damage;
+    local X2Condition_UnitProperty Living;
+
+    if (Template == none || TriggerEvent == ''
+        || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Self'
+        || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye'
+        || Template.AbilityMultiTargetStyle == none
+        || Template.AbilityMultiTargetStyle.Class != class'X2AbilityMultiTarget_Radius'
+        || Template.AbilityTriggers.Length != 1
+        || Template.AbilityTriggers[0] == none
+        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_EventListener'
+        || Template.AbilityMultiTargetEffects.Length != 1
+        || Template.AbilityMultiTargetEffects[0] == none
+        || Template.AbilityMultiTargetEffects[0].Class != class'X2Effect_ApplyWeaponDamage'
+        || Template.AbilityMultiTargetConditions.Length != 1
+        || Template.AbilityMultiTargetConditions[0] == none
+        || Template.AbilityMultiTargetConditions[0].Class != class'X2Condition_UnitProperty'
+        || Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects)
+        return none;
+
+    Listener = X2AbilityTrigger_EventListener(Template.AbilityTriggers[0]);
+    if (Listener.ListenerData.EventID != TriggerEvent
+        || Listener.ListenerData.Deferral != ELD_OnStateSubmitted
+        || Listener.ListenerData.Filter != eFilter_Unit
+        || Listener.ListenerData.OverrideListenerSource != none
+        || Listener.ListenerData.EventFn == none)
+        return none;
+    Radius = X2AbilityMultiTarget_Radius(Template.AbilityMultiTargetStyle);
+    if (!(Radius.fTargetRadius > 0.0 && Radius.fTargetRadius <= 1000.0)
+        || !(Radius.fTargetCoveragePercentage >= 0.0 && Radius.fTargetCoveragePercentage <= 100.0)
+        || Radius.bUseWeaponRadius || Radius.bUseWeaponBlockingCoverFlag
+        || !Radius.bIgnoreBlockingCover || Radius.bUseSourceWeaponLocation
+        || Radius.AbilityBonusRadii.Length != 0
+        || Radius.bAddPrimaryTargetAsMultiTarget || Radius.bExcludeSelfAsTargetIfWithinRadius
+        || Radius.bAllowDeadMultiTargetUnits)
+        return none;
+    Damage = X2Effect_ApplyWeaponDamage(Template.AbilityMultiTargetEffects[0]);
+    Living = X2Condition_UnitProperty(Template.AbilityMultiTargetConditions[0]);
+    if (!Damage.bAppliesDamage || !Damage.bApplyOnHit || !Damage.bIgnoreArmor
+        || Living.ExcludeFriendlyToSource || Living.ExcludeHostileToSource
+        || Living.ExcludeAlive || !Living.ExcludeDead || !Living.FailOnNonUnits)
+        return none;
+    return Radius;
+}
+
+/** Verify the actual installed event binding without invoking the listener.
+ * Stock FixupRegisterListener uses this same native registration check.
+ * Comparing a delegate against a class default could instead depend on its
+ * bound object; the private stage-one callback is not invoked or inferred.
+ */
+private static function bool HasNativeDetonationListener(XComGameState_Ability Stage2,
+    name TriggerEvent)
+{
+    if (Stage2 == none || TriggerEvent == '' || `XEVENTMGR == none)
+        return false;
+    return `XEVENTMGR.IsRegistered(Stage2, TriggerEvent, ELD_OnStateSubmitted,
+        class'XComGameState_Ability'.static.AbilityTriggerEventListener_ValidAbilityLocation);
+}
+
+/** Match the exact applied context center to the current single marked tile
+ * including Z, then require current public visibility of that field center.
+ * The mark is not an outline. No tile-radius or LOS approximation is made.
+ */
+private static function bool ReadObservedDetonationCenter(XComWorldData World,
+    int PlayerID, XComGameState_Effect State, XComGameState_Ability Stage2,
+    out TTile Center)
+{
+    local TTile SavedCenter;
+
+    if (World == none || Stage2.ValidActivationTiles.Length != 1
+        || State.ApplyEffectParameters.AbilityInputContext.TargetLocations.Length != 1)
+        return false;
+    SavedCenter = World.GetTileCoordinatesFromPosition(
+        State.ApplyEffectParameters.AbilityInputContext.TargetLocations[0]);
+    if (SavedCenter != Stage2.ValidActivationTiles[0] || World.IsTileOutOfRange(SavedCenter)
+        || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(PlayerID, SavedCenter))
+        return false;
+    Center = SavedCenter;
+    return true;
+}
+
+/** Read one observed, currently active delayed detonation center.
+ * Source must be current and visible to the native local XCOM player.
+ * Bound: 64 affected + 64 applied refs, 128 ability refs (two lookups
+ * and native FindAbility), 32 entries per inspected stage-one list,
+ * fixed-size stage-two declarations, one source/one center visibility test
+ * and one read-only native event registration check.
+ * Returns false/empty on unsupported, stale, unobserved, expired or
+ * conflicting evidence. True is active center only; geometry stays Unknown.
+ * No enemy AP/ammo/cooldown, ability activation or hypothetical query.
+ */
+static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Source,
+    out PendingDetonationField Field)
+{
+    local PendingDetonationField Empty;
+    local XComGameStateHistory History;
+    local XComWorldData World;
+    local XComGameState_Effect State;
+    local X2Effect_DelayedAbilityActivation Delay;
+    local X2Effect_MarkValidActivationTiles Mark;
+    local XComGameState_Ability Stage1, Stage2;
+    local X2AbilityTemplate FirstTemplate, SecondTemplate;
+    local X2AbilityMultiTarget_Radius Radius;
+    local int HistoryIndex, FirstID;
+    local StateObjectReference SecondRef;
+    local TTile Center;
+
+    Field = Empty;
+    Field.GeometryStatus = -1;
+    History = `XCOMHISTORY;
+    World = `XWORLD;
+    if (History == none || World == none || `TACTICALRULES == none || Source == none
+        || PlayerID <= 0 || PlayerID != `TACTICALRULES.GetLocalClientPlayerObjectID()
+        || Source.ObjectID <= 0
+        || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, Source.ObjectID))
+        return false;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (History.GetGameStateForObjectID(Source.ObjectID) != Source
+        || Source.GetAssociatedPlayerID() == PlayerID || Source.GetTeam() == eTeam_XCom
+        || Source.bRemoved
+        || Source.bRemovedFromPlay || !Source.IsAlive() || Source.IsCivilian()
+        || Source.GetMyTemplate() == none || Source.GetMyTemplate().bIsCosmetic
+        || Source.Abilities.Length > 128)
+        return false;
+    State = ReadActiveDelay(History, Source);
+    if (State == none)
+        return false;
+    Delay = X2Effect_DelayedAbilityActivation(State.GetX2Effect());
+    FirstID = State.ApplyEffectParameters.AbilityStateObjectRef.ObjectID;
+    if (FirstID <= 0 || Source.Abilities.Find('ObjectID', FirstID) == INDEX_NONE
+        || State.ApplyEffectParameters.AbilityInputContext.AbilityRef.ObjectID != FirstID
+        || State.ApplyEffectParameters.AbilityInputContext.SourceObject.ObjectID != Source.ObjectID
+        || State.ApplyEffectParameters.EffectRef.LookupType != TELT_AbilityShooterEffects)
+        return false;
+    Stage1 = XComGameState_Ability(History.GetGameStateForObjectID(FirstID));
+    if (Stage1 == none || Stage1.ObjectID != FirstID || Stage1.bRemoved
+        || Stage1.OwnerStateObject.ObjectID != Source.ObjectID)
+        return false;
+    FirstTemplate = Stage1.GetMyTemplate();
+    if (FirstTemplate == none || FirstTemplate.DataName == ''
+        || State.ApplyEffectParameters.AbilityInputContext.AbilityTemplateName != FirstTemplate.DataName
+        || State.ApplyEffectParameters.EffectRef.SourceTemplateName != FirstTemplate.DataName)
+        return false;
+    Mark = ReadDelayMark(FirstTemplate, Delay,
+        State.ApplyEffectParameters.EffectRef.TemplateEffectLookupArrayIndex);
+    if (Mark == none)
+        return false;
+    SecondRef = Source.FindAbility(Mark.AbilityToMark);
+    if (SecondRef.ObjectID <= 0 || SecondRef.ObjectID == FirstID
+        || Source.Abilities.Find('ObjectID', SecondRef.ObjectID) == INDEX_NONE)
+        return false;
+    Stage2 = XComGameState_Ability(History.GetGameStateForObjectID(SecondRef.ObjectID));
+    if (Stage2 == none || Stage2.ObjectID != SecondRef.ObjectID || Stage2.bRemoved
+        || Stage2.OwnerStateObject.ObjectID != Source.ObjectID)
+        return false;
+    SecondTemplate = Stage2.GetMyTemplate();
+    if (SecondTemplate == none || SecondTemplate.DataName != Mark.AbilityToMark)
+        return false;
+    Radius = ReadDetonationRadius(SecondTemplate, Delay.TriggerEventName);
+    if (Radius == none || !ReadObservedDetonationCenter(World, PlayerID, State, Stage2, Center)
+        || !HasNativeDetonationListener(Stage2, Delay.TriggerEventName)
+        || History != `XCOMHISTORY || World != `XWORLD
+        || History.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+
+    Field.SourceID = Source.ObjectID;
+    Field.EffectID = State.ObjectID;
+    Field.Stage2ID = Stage2.ObjectID;
+    Field.Center = Center;
+    Field.NominalRadiusMeters = Radius.fTargetRadius;
+    Field.CoveragePercentage = Radius.fTargetCoveragePercentage;
+    return true;
+}
+
+/** Existing visible unit snapshot detail. Geometry intentionally Unknown:
+ * native Radius.GetValidTilesForLocation and GetMultiTargetsForLocation are
+ * separate opaque implementations. No membership or safe exit is asserted.
+ */
+static function string DescribePendingDetonation(int PlayerID, XComGameState_Unit Source)
+{
+    local PendingDetonationField Field;
+
+    if (!ReadPendingDetonation(PlayerID, Source, Field))
+        return "|pending_detonation=unknown";
+    return "|pending_detonation=active_center|detonation_geometry=unknown"
+        $ "|detonation_effect=" $ Field.EffectID
+        $ "|detonation_stage2=" $ Field.Stage2ID
+        $ "|detonation_x=" $ Field.Center.X $ "|detonation_y=" $ Field.Center.Y
+        $ "|detonation_z=" $ Field.Center.Z $ "|detonation_nominal_radius_m=" $ Field.NominalRadiusMeters
+        $ "|detonation_coverage=" $ Field.CoveragePercentage;
+}
+
 static function bool PoisonCloudIsHarmful(bool bContainsPoison, bool bRobotic,
     bool bImmuneToPoison)
 {

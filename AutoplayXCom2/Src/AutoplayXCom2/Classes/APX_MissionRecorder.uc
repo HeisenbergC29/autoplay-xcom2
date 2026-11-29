@@ -608,7 +608,9 @@ function int UnitIndex(int UnitID)
     return Units.Length - 1;
 }
 
-function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce)
+/** Record the current unit and optional observed delayed-field detail in the existing snapshot. */
+function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
+    optional string DelayedFieldDiagnostic)
 {
     local XComGameState_Item Weapon;
     local UnitValue SpawnedValue, KilledValue;
@@ -639,6 +641,8 @@ function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce)
         $ "|ap=" $ ActionPoints $ "|ammo=" $ Ammo
         $ "|alive=" $ UnitState.IsAlive() $ "|incapacitated=" $ UnitState.IsIncapacitated()
         $ "|removed=" $ UnitState.bRemovedFromPlay;
+    if (!bFriendly)
+        Fields $= DelayedFieldDiagnostic;
     if (bFriendly)
     {
         // Mirror the stock ladder's soldier eligibility checks on owned units
@@ -1025,8 +1029,8 @@ function Observe(string Phase)
     local array<StateObjectReference> VisibleEnemies;
     local array<int> VisibleIDs;
     local StateObjectReference EnemyRef;
-    local string PhaseState;
-    local int Index, PhaseHistoryIndex;
+    local string PhaseState, DelayedFieldDiagnostic;
+    local int Index, PhaseHistoryIndex, DelayedSourcesRead;
 
     if (!IsRecordingMission())
         return;
@@ -1075,7 +1079,16 @@ function Observe(string Phase)
         if (UnitState == none || UnitState.GetMyTemplate().bIsCosmetic)
             continue;
         VisibleIDs.AddItem(UnitState.ObjectID);
-        RecordUnit(UnitState, false, PreviousVisibleIDs.Find(UnitState.ObjectID) == INDEX_NONE);
+        // One bounded current read per visible source, no additional record.
+        DelayedFieldDiagnostic = "|pending_detonation=unknown_budget";
+        if (DelayedSourcesRead < 32)
+        {
+            ++DelayedSourcesRead;
+            DelayedFieldDiagnostic = class'APX_HazardKnowledge'.static.DescribePendingDetonation(
+                OwnerPlayerID, UnitState);
+        }
+        RecordUnit(UnitState, false, PreviousVisibleIDs.Find(UnitState.ObjectID) == INDEX_NONE,
+            DelayedFieldDiagnostic);
         RecordVisibleEnemyScoreRule(UnitState);
         RecordEnemyKnowledge(UnitState);
     }
