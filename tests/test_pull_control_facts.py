@@ -51,6 +51,7 @@ def properties(minimum=None, maximum=None, **overrides):
     fields = dict(ExcludeDead=True, ExcludeRobotic=True, ExcludeAlien=True,
                   ExcludeFriendlyToSource=True, ExcludeLargeUnits=False,
                   ExcludeCivilian=False, ExcludeImpaired=False,
+                  ExcludeCosmetic=True, ExcludeInStasis=True,
                   RequireWithinMinRange=minimum is not None, WithinMinRange=minimum or 0,
                   RequireWithinRange=maximum is not None, WithinRange=maximum or 0)
     fields.update(overrides)
@@ -107,7 +108,7 @@ def bind_template(name="Bind", **kwargs):
     """Stock-style followup with independent range and bound/sustained declarations."""
     fields = dict(target=[bound(), sustained(), effect("X2Effect_ApplyWeaponDamage"),
                           effect("X2Effect_ApplyDirectionalWorldDamage")],
-                  conditions=[properties(maximum=96), exclusions("Bind", "Carry"),
+                  conditions=[properties(maximum=96), exclusions("Bind", "Carry", "VoidConduit"),
                               visibility(bCannotPeek=True, bRequireNotMatchCoverType=True)],
                   shooter_conditions=[properties()])
     fields.update(kwargs)
@@ -130,7 +131,7 @@ class PullControlFactsTests(unittest.TestCase):
                         "X2Condition_Visibility", "X2Condition_UnitEffects",
                         "X2Condition_UnblockedNeighborTile", "X2AbilityTarget_Single")
         self.uc.update(NativeClasses={name: NS(Name=name) for name in native_names},
-                       BoundStatusName="Bind", CarryStatusName="Carry",
+                       BoundStatusName="Bind", CarryStatusName="Carry", VoidConduitStatusName="VoidConduit",
                        eStat_Mobility="eStat_Mobility",
                        MODOP_PostMultiplication="MODOP_PostMultiplication",
                        CT_Standing="CT_Standing", FMax=max, FMin=min)
@@ -200,6 +201,8 @@ class PullControlFactsTests(unittest.TestCase):
                                   ModOp="MODOP_PostMultiplication", StatAmount=0.0)]))):
             self.assertFalse(verify(candidate))
         self.assertEqual(1,classify(bind_template("RenamedControl")))
+        self.assertEqual(0,classify(bind_template("RenamedControl",
+            target_style=effect("CustomSelfTarget"))))
         self.assertEqual(2,classify(template("Bind",target=[effect("X2Effect_ApplyWeaponDamage")])))
         for effects in ([bound()], [sustained()], [bound(),sustained(SustainedAbilityName="")],
                         [bound(),sustained(bApplyOnHit=False)], [bound(EffectAddedFn=None),sustained()],
@@ -232,19 +235,19 @@ class PullControlFactsTests(unittest.TestCase):
         self.assertEqual(-1,declared(UCArray([properties(maximum=float("nan"))]),False))
         self.assertEqual(-1,declared(UCArray([effect("CustomRange","X2Condition_UnitProperty")]),False))
         self.assertEqual(-1,declared(UCArray([visibility()]*33),False))
-        self.assertEqual(127,self.uc["PullPropertyMask"](properties(
+        self.assertEqual(3199,self.uc["PullPropertyMask"](properties(
             ExcludeLargeUnits=True,ExcludeCivilian=True,ExcludeImpaired=True)))
         self.assertEqual(63,self.uc["PullVisibilityMask"](visibility(
             bRequireLOS=True,bRequireBasicVisibility=True,bCannotPeek=True,
             bRequireNotMatchCoverType=True,bAllowSquadsight=True)))
-        self.assertEqual(384,self.uc["PullEffectExclusionMask"](exclusions("Bind","Carry","Other")))
+        self.assertEqual(896,self.uc["PullEffectExclusionMask"](exclusions("Bind","Carry","VoidConduit","Other")))
         self.assertEqual(-1,self.uc["PullEffectExclusionMask"](exclusions(*(["Other"]*33))))
         self.install(101,pull_template(conditions=[properties(1200,900),
                     visibility(),effect("CustomCondition"),exclusions(*(["Other"]*33))]))
         row=self.read()[1][0]
         self.assertEqual((0,0),self.fact(row,"MinRange"))
         self.assertEqual((0,0),self.fact(row,"MaxRange"))
-        self.assertEqual((15,1),self.fact(row,"TargetFlags"))
+        self.assertEqual((3087,1),self.fact(row,"TargetFlags"))
         self.assertEqual((1,1),self.fact(row,"VisibilityFlags"))
         self.assertEqual((2,1),self.fact(row,"TargetUnmodeled"))
 
@@ -260,7 +263,7 @@ class PullControlFactsTests(unittest.TestCase):
         for index, name, link in ((0,"Bind",102),(2,"RenamedControl",104)):
             row=rows[index]
             self.assertEqual((name,link),(row.name,row.followup))
-            self.assertEqual([1,0,1,1,1,0,288,1152,399,1,1,0,1,0,0,1,1],row.values)
+            self.assertEqual([1,0,1,1,1,0,288,1152,3983,1,1,0,1,0,0,1,1],row.values)
             self.assertEqual([1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,1,1],row.status)
         for row in (rows[1],rows[3]):
             self.assertEqual((1,1),self.fact(row,"DirectBind"))

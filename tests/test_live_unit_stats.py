@@ -57,7 +57,8 @@ def expression(source):
             ("class'X2Effect_ApplyPoisonToWorld'.default.Duration", "PoisonFieldDuration"),
             ("class'X2StatusEffects'.default.PoisonedName", "PoisonStatusName"),
             ("class'X2AbilityTemplateManager'.default.BoundName", "BoundStatusName"),
-            ("class'X2Ability_CarryUnit'.default.CarryUnitEffectName", "CarryStatusName")):
+            ("class'X2Ability_CarryUnit'.default.CarryUnitEffectName", "CarryStatusName"),
+            ("class'X2Effect_PersistentVoidConduit'.default.EffectName", "VoidConduitStatusName")):
         source = source.replace(native, fixture)
     for cls in ("X2Effect_ApplyPoisonToWorld", "X2Effect_PersistentStatChange",
                 "X2AbilityTarget_Cursor", "X2AbilityMultiTarget_Cylinder",
@@ -377,10 +378,16 @@ class LiveUnitStatsTests(unittest.TestCase):
     def test_reader_has_no_ranking_or_dispatch(self):
         """This class must remain observational even after future consumers arrive."""
         for forbidden in ("GetAvailableActions(", "CanActivateAbility(", "NumActionPoints(",
-                          ".Ammo", "Cooldown", "Charges", "GetMyTemplateName(",
+                          ".Ammo", "Cooldown", "Charges",
                           "GetBaseStat(", "ModifyStateObject(", "SubmitGameState(",
                           "RollArmorMitigation(", "GetArmorMitigation("):
             self.assertNotIn(forbidden, CHECKS.without_comments(self.source))
+        # Only the native installed ability identity may use the stored name;
+        # never classify a unit or ability by a hardcoded name.
+        clean = CHECKS.without_comments(self.source)
+        self.assertEqual(1, clean.count("GetMyTemplateName("))
+        self.assertIn("Ability.GetMyTemplateName() != ExpectedName",
+                      function_body(clean, "CurrentPullTemplate"))
         self.assertIn("private static function float ReadArmor(", self.source)
         self.assertIn("private static function PopulateFacts(", self.source)
 

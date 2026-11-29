@@ -107,6 +107,9 @@ const PullTargetCivilian = 32;
 const PullTargetImpaired = 64;
 const PullTargetBound = 128;
 const PullTargetCarry = 256;
+const PullTargetVoidConduit = 512;
+const PullTargetCosmetic = 1024;
+const PullTargetStasis = 2048;
 const PullVisibilityGameplay = 1;
 const PullVisibilityLOS = 2;
 const PullVisibilityBasic = 4;
@@ -1243,7 +1246,8 @@ private static function int DeclaredBindControl(X2AbilityTemplate Template)
             && Effect.Class != class'X2Effect_ImmediateAbilityActivation')
             bIncomplete = true;
     }
-    if (bBound && bSustained)
+    if (bBound && bSustained && Template.AbilityTargetStyle != none
+        && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Single')
         return EquipmentPresent;
     if (bBound || bSustained || bIncomplete || Template.AbilityMultiTargetEffects.Length > 0)
         return EquipmentUnknown;
@@ -1350,6 +1354,10 @@ private static function int PullPropertyMask(X2Condition_UnitProperty PropertyCo
         Mask = Mask | PullTargetCivilian;
     if (PropertyCondition.ExcludeImpaired)
         Mask = Mask | PullTargetImpaired;
+    if (PropertyCondition.ExcludeCosmetic)
+        Mask = Mask | PullTargetCosmetic;
+    if (PropertyCondition.ExcludeInStasis)
+        Mask = Mask | PullTargetStasis;
     return Mask;
 }
 
@@ -1388,6 +1396,9 @@ private static function int PullEffectExclusionMask(X2Condition_UnitEffects Effe
     if (EffectsCondition.ExcludeEffects.Find('EffectName',
         class'X2Ability_CarryUnit'.default.CarryUnitEffectName) != INDEX_NONE)
         Mask = Mask | PullTargetCarry;
+    if (EffectsCondition.ExcludeEffects.Find('EffectName',
+        class'X2Effect_PersistentVoidConduit'.default.EffectName) != INDEX_NONE)
+        Mask = Mask | PullTargetVoidConduit;
     return Mask;
 }
 
