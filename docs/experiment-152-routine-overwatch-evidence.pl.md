@@ -116,7 +116,8 @@ Brak nowego dispatcher, odczytów wroga ani natywnej aktywacji w readerze.
   dostarczonych do odczytu, evidence=-2 brak kwalifikowanych rozkazów,
   -1 unknown/unieważnione, 0 zweryfikowane bez reakcji, 1 reakcja;
   streak 0..3 po rozliczeniu. Zmiana kontekstu kolejnej decyzji może
-  później zerować serię. Marker emitowany raz na obserwowaną nową turę.
+  później zerować serię. Marker kolejkowany raz na obserwowaną nową turę,
+  emitowany tylko przy wolnym budżecie po zakończeniu bieżącej decyzji.
 - routine_overwatch_decision: bieżąca tura, streak, evidence poprzedniego
   okna, best_score, meaningful, reason=constructive_selected,
   existing_low_score_fallback, no_plan, existing_end_turn lub
@@ -124,13 +125,36 @@ Brak nowego dispatcher, odczytów wroga ani natywnej aktywacji w readerze.
   Rejestrujemy spokojny low score lub wybór po co najmniej jednym
   zweryfikowanym oknie; istniejący event chosen z polem accepted potwierdza przyjęcie.
 - routine_overwatch_move_scan: istniejące ograniczone MoveStopDiagnostics
-  (do 16 na decyzję, omitted), emitowane przy spokojnym braku alternatywy
-  >2. outcome=not_proposed/selected/outscored/controller_rejected oraz
+  (do 16 na decyzję, omitted), kolejkowane przy spokojnym braku alternatywy
+  >2 po wcześniejszym postępie. Przy NoPlan przed postępem pozostaje tylko
+  istniejący no_plan_move_scan, nie drugi komplet tych samych szczegółów. outcome=not_proposed/selected/outscored/controller_rejected oraz
   przyczyna z faktycznie wywołanego planera. Outscored nie dowodzi
   wykonania CanUseMove, controller_rejected wskazuje rzeczywisty wynik
   tej bramki po wyższej ocenie. Inni planiści mogą nie mieć kandydatury;
   nie jest to dowód niemożliwości całej misji. Odczyt i ranking są
   niezależne od MissionRecorder; marker podlega jego limitowi rekordów.
+
+### Poprawka po review 5c0bed1a
+
+LEAD odtworzył utratę autoplay_stop z history/turn przy MaxRecords=100,
+Sequence=99. Nowe markery wyczerpywały ostatnie miejsce przed istniejącą
+ścieżką NoPlan. Wszystkie trzy nowe rodzaje markerów są teraz opcjonalne:
+QueueRoutineOverwatchMarker zamraża treść bez Emit, do 18 pozycji (okno,
+podsumowanie, 16 szczegółów). Tick wywołuje FlushRoutineOverwatchMarkers
+bezpośrednio po powrocie MakeDecision, także po wczesnym return. Zatem
+istniejące rekordy decyzji, autoplay_stop, no_plan_move_scan, chosen
+z accepted i end_turn_requested (oraz natychmiastowe potwierdzenie, jeśli
+wystąpi) są emitowane przed nowymi. Przy odroczonym potwierdzeniu kolejka
+pozostawia co najmniej jedno zwykłe miejsce na następny istniejący rekord.
+Nie jest to rezerwacja dla dowolnej przyszłej granicy: inne dotychczasowe
+rekordy nadal mogą zużyć to miejsce. Clamp 100..100000 i Emit, limit oraz
+terminalne wyjątki nie zmieniają się. Kolejka odrzuca nadmiar bez własnego
+limitu, sprawdza istniejącą epokę nagrania i opróżnia się w całości przy
+każdym flush, również przy nieważnej epoce lub zamkniętym raporcie.
+Nie przesuwamy stanu natywnej decyzji ani nie ponawiamy skanu trasy.
+Numer decyzji nowych markerów odpowiada decyzji, po której zapisano
+zamrożone pola (w tym turn poprzedniego okna). Możliwy brak wpisu przy
+limicie nie oznacza braku natywnej reakcji.
 
 Nie odtworzono zwykłego legalnego konstruktywnego ruchu >2, który
 przegrywałby z idle OW2 w istniejącym porównaniu. Nie zmieniono
@@ -167,6 +191,19 @@ submission/stop i native end-turn są jawne fixtures. Nie wymusza
 ruchu w grze, nie odtwarza ukrytej AI. Zaktualizowano granicę
 ekstrakcji poprzedniego testu przygotowania AoE, bez zmiany jego
 porównania.
+
+Regresja limitu: rzeczywiste Queue/Flush, Marker, Emit, IsRecordingMission,
+TurnAtHistory, fragment Tick i zwykłe ścieżki decyzji na kontrolowanej
+historii. Nowe okno z potwierdzonym brakiem reakcji jest gotowe przed
+konkurencją. Przy Sequence=99/MaxRecords=100 zapis stop z natywnymi
+history/turn ma pierwszeństwo, istniejący no_plan_move_scan uruchamia
+normalny limit. Analogicznie wybrana akcja (przyjęta/odrzucona) i wniosek
+końca tury zachowują swoje miejsce. Przy dwóch wolnych miejscach odrzucony
+chosen i stop lub wniosek oraz późniejsze potwierdzenie końca tury pozostają
+widoczne. Przy większym budżecie pozostaje użyteczne okno i powód decyzji,
+bez duplikatu szczegółów NoPlan. Osobno ograniczenie 18 wpisów, rezerwa
+jednego miejsca, czyszczenie kolejki, zmiana epoki/cofnięcie/zamknięcie.
+Kontrolowane wywołania natywnego dispatch/poll nie są wykonaniem w WOTC.
 
 Po integracji i Windows make: odtworzyć Trainyard i porównać liczbę
 przyjętych zwykłych OW, ukończone okna i rzeczywiste reakcje, wybraną
