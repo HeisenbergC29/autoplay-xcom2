@@ -4,6 +4,168 @@
  */
 class APX_RoutineOverwatchEvidence extends Object;
 
+var private XComGameStateHistory WindowHistory;
+var private int WindowStart, WindowBattle, WindowPlayer, WindowTurn, LastHistory;
+var private int QuietStreak, CompletedEvidence, CompletedTurn, CompletedOrders;
+var private bool bWindowInvalid;
+var private array<int> PendingSources, PendingAbilities, PendingHistories;
+var private array<name> PendingNames;
+
+/** Discard pending observations; never change game state or a patrol ticket. */
+function ClearOrders()
+{
+    PendingSources.Length = 0;
+    PendingAbilities.Length = 0;
+    PendingHistories.Length = 0;
+    PendingNames.Length = 0;
+}
+
+/** OFF, new battle and rewind start an independent observation epoch. */
+function ResetTracking()
+{
+    ClearOrders();
+    WindowHistory = none;
+    WindowStart = INDEX_NONE;
+    WindowBattle = 0;
+    WindowPlayer = 0;
+    WindowTurn = INDEX_NONE;
+    LastHistory = INDEX_NONE;
+    QuietStreak = 0;
+    CompletedEvidence = -2;
+    CompletedTurn = INDEX_NONE;
+    CompletedOrders = 0;
+    bWindowInvalid = false;
+}
+
+/** Contact or actual preparation breaks the streak and disqualifies this turn.
+ * Do not allow a later calm decision in the same turn to repair that gap.
+ */
+function InvalidateTurn()
+{
+    ClearOrders();
+    QuietStreak = 0;
+    bWindowInvalid = true;
+}
+
+/** A read is attempted at most once on an observed new own turn. The reader
+ * itself verifies the native End/Begin boundary. A skipped counter or an
+ * incomplete window breaks the streak; -2 means no eligible orders.
+ */
+function bool AdvanceWindow(XComGameStateHistory History, int PlayerID, int Turn)
+{
+    local XComGameState_BattleData Battle;
+    local int CurrentHistory, Start, BattleID;
+    local bool bCompleted;
+
+    if (History == none || History != `XCOMHISTORY || PlayerID <= 0 || Turn < 1)
+    {
+        ResetTracking();
+        return false;
+    }
+    Battle = XComGameState_BattleData(History.GetSingleGameStateObjectForClass(
+        class'XComGameState_BattleData', true));
+    if (Battle == none)
+    {
+        ResetTracking();
+        return false;
+    }
+    BattleID = Battle.ObjectID;
+    CurrentHistory = History.GetCurrentHistoryIndex();
+    Start = History.FindStartStateIndex();
+    if (Start < 0 || BattleID <= 0 || CurrentHistory < Start
+        || PlayerTurnAt(History, PlayerID, CurrentHistory) != Turn)
+    {
+        ResetTracking();
+        return false;
+    }
+    if (WindowHistory != History || WindowStart != Start || WindowBattle != BattleID
+        || WindowPlayer != PlayerID || CurrentHistory < LastHistory || Turn < WindowTurn)
+    {
+        ResetTracking();
+        WindowHistory = History;
+        WindowStart = Start;
+        WindowBattle = BattleID;
+        WindowPlayer = PlayerID;
+        WindowTurn = Turn;
+    }
+    if (Turn != WindowTurn)
+    {
+        CompletedTurn = WindowTurn;
+        CompletedOrders = PendingSources.Length;
+        CompletedEvidence = -2;
+        if (bWindowInvalid || Turn != WindowTurn + 1)
+            CompletedEvidence = -1;
+        else if (CompletedOrders > 0)
+            CompletedEvidence = ReadCompletedWindow(History, WindowStart, WindowBattle,
+                WindowPlayer, WindowTurn, PendingSources, PendingAbilities, PendingNames, PendingHistories);
+        QuietStreak = NextStreak(QuietStreak, CompletedEvidence, !bWindowInvalid,
+            Turn == WindowTurn + 1);
+        ClearOrders();
+        WindowTurn = Turn;
+        bWindowInvalid = false;
+        bCompleted = true;
+    }
+    LastHistory = CurrentHistory;
+    return bCompleted;
+}
+
+/** Store only accepted routine arming submissions with the predispatch identity.
+ * No pending record is made for a rejected submission. Unsupported/duplicate
+ * orders conservatively break the window instead of truncating evidence.
+ */
+function NoteAccepted(int PlayerID, int Turn, int SourceID, int AbilityID,
+    name ArmName, int BeforeHistory)
+{
+    if (bWindowInvalid)
+        return;
+    if (WindowHistory == none || WindowHistory != `XCOMHISTORY
+        || PlayerID != WindowPlayer || Turn != WindowTurn
+        || BeforeHistory < LastHistory || BeforeHistory < WindowStart
+        || SourceID <= 0 || AbilityID <= 0 || ArmFamily(ArmName) == 0
+        || PendingSources.Length >= 32 || PendingSources.Find(SourceID) != INDEX_NONE
+        || !EpochMatches(WindowHistory, WindowStart, WindowBattle, WindowPlayer)
+        || WindowHistory.GetCurrentHistoryIndex() < BeforeHistory)
+    {
+        InvalidateTurn();
+        return;
+    }
+    PendingSources.AddItem(SourceID);
+    PendingAbilities.AddItem(AbilityID);
+    PendingNames.AddItem(ArmName);
+    PendingHistories.AddItem(BeforeHistory);
+    LastHistory = WindowHistory.GetCurrentHistoryIndex();
+}
+
+/** Current diagnostic count, never an action score or permission. */
+function int Streak()
+{
+    return QuietStreak;
+}
+
+/** Previous completed observation status: -2 no orders, -1 unknown, 0 none, 1 reaction. */
+function int Evidence()
+{
+    return CompletedEvidence;
+}
+
+/** Own turn of the last resolved window. */
+function int EvidenceTurn()
+{
+    return CompletedTurn;
+}
+
+/** Number of accepted orders supplied to the most recent window. */
+function int EvidenceOrders()
+{
+    return CompletedOrders;
+}
+
+/** Only an unbroken calm turn can contribute an ordinary accepted order. */
+function bool IsTracking()
+{
+    return WindowHistory != none && !bWindowInvalid;
+}
+
 /** Supported stock arming families: 1 = rifle/long watch, 2 = pistol, 0 = unknown. */
 static function int ArmFamily(name ArmName)
 {
