@@ -343,7 +343,7 @@ class ReloadReserveTests(unittest.TestCase):
         result=self.choose()
         self.assertEqual((120,81,-10000),(result[1].AbilityObjectRef.ObjectID,result[3],result[6]))
 
-    def route_proposal(self,uid=1,mode="clear"):
+    def route_proposal(self,uid=1,mode="clear",gain_override=None):
         """Actual route prefix/local scoring and contact gates on a native-cache fixture."""
         unit=self.objects[uid]
         evidence,deferred,checks,records=[],[],[],[]
@@ -359,6 +359,8 @@ class ReloadReserveTests(unittest.TestCase):
             candidates=[[0,-100,-200,-300,-400,-500,-600]]
             gain=60
             tempo=None
+        if gain_override is not None:
+            gain=gain_override
         result=self.route.choose_route(unit,[],candidates,[1024,128,512],records,
                                       local_gain=gain,tempo=tempo,evidence=evidence,
                                       deferred=deferred,path_checks=checks)
@@ -450,6 +452,13 @@ class ReloadReserveTests(unittest.TestCase):
         other=self.route_proposal(uid=2,mode="memory")
         chosen=self.controller_selection([self.route_proposal(mode="none"),other])
         self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        # A legal ordinary proposal need not have a full-intel route ticket.
+        # It is useful even when already outscored by another soldier.
+        other=self.route_proposal(uid=2,mode="memory",gain_override=18)
+        self.assertEqual(10,other.score)
+        memory.routine=0
+        chosen=self.controller_selection([other,memory])
+        self.assertEqual((2,10,True),(chosen[0].ObjectID,chosen[3],chosen[4]))
 
     def test_e2e_unknown_cost_and_reaction_context_preserved(self):
         """No inferred wasted AP; unchanged urgent/combat and actual reaction competition."""

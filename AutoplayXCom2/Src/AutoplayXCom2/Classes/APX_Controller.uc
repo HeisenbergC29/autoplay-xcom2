@@ -1877,7 +1877,7 @@ function MakeDecision(XComTacticalController PC)
         // hard endpoint veto can displace a paid last-point partial reload.
         // Do not depend on which soldier currently leads the global ranking.
         if (DeferredReloadScore > -1000.0 && bCandidateMove && MissionMovePlanner == "mission")
-            bUsefulReloadMove = (iCandidateRoutine > 0 && iCandidateEmergencyRoute == 0
+            bUsefulReloadMove = (iCandidateEmergencyRoute == 0
                 && IsUsefulReloadMove(UnitState, CandidatePath, Score))
                 || IsUsefulReloadMove(UnitState, DeferredBudgetPrefix, DeferredBudgetScore);
         // Retain one already qualified alternative, even when it loses the
