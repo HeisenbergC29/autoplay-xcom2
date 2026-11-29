@@ -239,7 +239,8 @@ class PriorityContactTileTests(unittest.TestCase):
                     deferred=deferred,evidence=evidence,path_checks=checks)
                 self.assertEqual((True,expected[-1],expected_score,ticket),
                                  (found,path[-1],score,first))
-                self.assertEqual((0,935,511),(remaining[1],remaining[0],remaining[2]))
+                self.assertEqual((0,943,511),(remaining[1],remaining[0],remaining[2]))
+                self.assertEqual(81,sum(r[2] for r in records))
                 self.assertIn("status="+str(contact_status),evidence[0])
                 proposal=NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=first,
                     deferred=deferred[0],deferred_score=deferred[1],
