@@ -282,7 +282,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         end = self.move_body.index("bSafe = true;", start)
         gate = self.move_body[start:end]
         start = self.move_body.index('if (Path.Length < 2)\n    {\n        LaterRejected =')
-        end = self.move_body.index("if (bInspectContact)", start)
+        end = self.move_body.index("if (bCombatGoal)", start)
         tail = self.move_body[start:end].replace("return false;", "return (false, MoveDiagnostic);")
         body = ("NativePathRejected = 0; EndpointRejected = 0; GainRejected = 0;"
                 "UnsafePathRejected = 0; SampleCount = 1; bPrefixFound = false;"

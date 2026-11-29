@@ -122,6 +122,70 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.assertTrue(self.uc["bLimitReported"])
         self.assertEqual(1, sum("|event=limit|" in row for row in self.logs))
 
+    def chosen_move(self):
+        """Bind the real chosen result method to the actual bounded Emit and epoch."""
+        body=function_body(SOURCE,"ChosenMove")
+        body=re.sub(r'(?m)^(\s*(?:ContactFields|PreparedChoiceFields))\s*=(?!=)\s*(.*?);',
+                    lambda m:m[1]+" = "+uc_concat(m[2])+";",body,flags=re.S)
+        body=re.sub(r'Emit\("chosen",\s*(.*?)\);',
+                    lambda m:'Emit("chosen",'+uc_concat(m[1])+");",body,flags=re.S)
+        code=("def ChosenMove(UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence=''):\n"
+              "    global PreparedChoiceFields\n    ContactFields = ''\n"+translate_body(body))
+        exec(compile(code,"APX_MissionRecorder.uc:ChosenMove","exec"),self.uc)
+        return self.uc["ChosenMove"]
+
+    def test_last_detail_slot_preserves_chosen_native_result_and_frozen_evidence(self):
+        """Real controller evidence builder + ChosenMove + Emit, accepted or rejected."""
+        from test_routine_contact_budget_v55 import compile_fragment, CONTROLLER
+        from test_live_unit_stats import UCArray
+        source=CONTROLLER.read_text(encoding="utf-8-sig")
+        make=function_body(source,"MakeDecision")
+        self.assertLess(make.index("DispatchedContactEvidence = BuildDispatchedMissionContact"),
+                        make.index("bSuccess = PC.GameStateMoveUnitSingle"))
+        self.assertLess(make.index("bSuccess = PC.GameStateMoveUnitSingle"),
+                        make.index("MissionRecorder.ChosenMove("))
+        self.assertIn("DispatchedContactEvidence);",make)
+        for accepted in (True,False):
+            with self.subTest(accepted=accepted):
+                self.setUp()
+                self.uc["Sequence"]=99
+                self.uc["PreparedChoiceFields"]="|kind=move|unit=1|score=40"
+                builder=compile_fragment("BuildDispatchedMissionContact",
+                    "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",
+                    function_body(source,"BuildDispatchedMissionContact"),
+                    dict(XCOMHISTORY=self.history,Log=lambda *_:None))
+                unit=SimpleNamespace(ObjectID=1)
+                path=UCArray([SimpleNamespace(X=i,Y=0,Z=0) for i in range(8)])
+                frozen=builder(unit,path,"status=0 reason=clear_current_snapshot_only",0,935,511)
+                self.assertEqual([],self.logs)
+                self.assertEqual("",builder(unit,path,"",0,935,511))
+                self.history.index=12 # native submission may advance history
+                self.chosen_move()(unit,path,40,accepted,"mission",frozen)
+                self.assertEqual(1,len(self.logs))
+                self.assertIn("|seq=100|event=chosen|",self.logs[0])
+                self.assertIn("|accepted="+str(accepted)+"|route_contact_assessment=",self.logs[0])
+                self.assertIn("history=10 steps=7 end_x=7",self.logs[0])
+                self.assertIn("status=0 reason=clear_current_snapshot_only",self.logs[0])
+                self.uc["Emit"]("unit","|id=1")
+                self.assertIn("|seq=101|event=limit|",self.logs[-1])
+                self.assertEqual(1,sum("|event=chosen|" in row for row in self.logs))
+
+    def test_contact_evidence_cannot_cross_recording_epoch(self):
+        """No frozen choice is attached after a battle change or rewind."""
+        for mutation in ("battle","rewind","history"):
+            self.setUp()
+            self.uc["Sequence"]=99
+            self.uc["PreparedChoiceFields"]="|kind=move|unit=1"
+            if mutation=="battle":
+                self.history.battle.ObjectID=9
+            elif mutation=="rewind":
+                self.history.index=9
+            else:
+                self.uc["XCOMHISTORY"]=History()
+            self.chosen_move()(SimpleNamespace(ObjectID=1),[],40,True,"mission","history=10 status=0")
+            self.assertEqual([],self.logs)
+            self.assertTrue(self.uc["bRecordingEpochInvalid"])
+
     def test_limit_reserves_only_terminal_and_close_is_idempotent(self):
         """Low configured limit still clamps to 100; no later detail passes."""
         self.cap()

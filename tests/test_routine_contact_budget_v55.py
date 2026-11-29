@@ -26,7 +26,8 @@ def compile_fragment(name, params, body, env):
     for cls, alias in (("APX_ContactEnvelope", "Contact"),
                        ("APX_ConcealmentPlanner", "Concealment"),
                        ("APX_ExplosiveCoverKnowledge", "Cover"),
-                       ("X2PathSolver", "PathSolver")):
+                       ("X2PathSolver", "PathSolver"),
+                       ("APX_HazardKnowledge", "Hazard")):
         body = body.replace("class'" + cls + "'.static.", alias + ".")
         body = body.replace("class'" + cls + "'.default.", alias + "Defaults.")
     body = body.replace("class'XComGameState_ChallengeData'", "'challenge'")
@@ -34,6 +35,12 @@ def compile_fragment(name, params, body, env):
     body = re.sub(r"--(Remaining\w+);", r"\1 -= 1;", body)
     body = body.replace("for (Step = 1; Step < Path.Length; ++Step)",
                         "for Step in range(1, Path.Length)")
+    body = body.replace("for (PathIndex = 1; PathIndex < CandidatePath.Length; ++PathIndex)",
+                        "for PathIndex in range(1, CandidatePath.Length)")
+    body = body.replace("for (Rank = 0; Rank < PriorityCount; ++Rank)",
+                        "for Rank in range(PriorityCount)")
+    body = body.replace("for (Index = Rank + 1; Index < Candidates.Length; ++Index)",
+                        "for Index in range(Rank + 1, Candidates.Length)")
     for array_name in ("VisitedPositions", "Visits"):
         body = body.replace(f"for (Index = {array_name}.Length - 1; Index >= 0; --Index)",
                             f"for Index in range({array_name}.Length - 1, -1, -1)")
@@ -62,13 +69,13 @@ def compile_fragment(name, params, body, env):
                   r"ContactStatus, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason = Contact.AssessRoute(\1);",
                   body, flags=re.S)
     def concat(match):
-        """Adapt the real diagnostic's UC string operators."""
-        parts=re.split(r"\s*([@$])\s*",match[1])
+        """Adapt the real diagnostic's UC string operators, preserving field order."""
+        parts=re.split(r"\s*([@$])\s*",match[2])
         value="str("+parts[0]+")"
         for op,part in zip(parts[1::2],parts[2::2]):
             value+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
-        return "MoveDiagnostic = "+value+";"
-    body=re.sub(r"MoveDiagnostic\s*=\s*([^;]*[@$][^;]*);",concat,body)
+        return match[1]+value+";"
+    body=re.sub(r"((?:MoveDiagnostic|Detail)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
     body=re.sub(r"\+\+(\w+);",r"\1 += 1;",body)
     translated = re.sub(r"\bif __UC_ELIF__\s+and\s+", "elif ", translate_body(body))
     translated = translated.replace("if __UC_ELSE__:", "else:")
@@ -76,6 +83,18 @@ def compile_fragment(name, params, body, env):
     ns = dict(env, UCArray=UCArray, string=str)
     exec(compile(code, name, "exec"), ns)
     return ns[name]
+
+
+class RouteCandidateArray(UCArray):
+    """Native dynamic array operations for the internal endpoint sample struct."""
+
+    def Remove(self, index, count):
+        """Remove the selected contiguous entries."""
+        del self[index:index+count]
+
+    def InsertItem(self, index, item):
+        """Insert a copied struct at the requested rank."""
+        self.insert(index,item)
 
 
 class DetectorFixture:
@@ -129,6 +148,18 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.choose = function_body(MISSION.read_text(encoding="utf-8-sig"), "ChooseMove")
         self.budget = load_uc_function(CONTACT, "RoutineDetectorBudget")
         self.preflight = load_uc_function(CONTACT, "HasRoutinePairBudget")
+        self.share = load_uc_function(CONTACT, "RoutineContactTileShare")
+        self.describe = compile_fragment("DescribeRouteContact",
+            "Status,Reason,RemainingDetectors,RemainingTiles,RemainingLOS",
+            function_body(self.contact,"DescribeRouteContact"),{})
+        self.has_destination = compile_fragment("HasRoutineLocalDestination",
+            "Candidates,Destination",
+            function_body(MISSION.read_text(encoding="utf-8-sig"),"HasRoutineLocalDestination"),{})
+        self.endpoint_blocked = compile_fragment("RoutineEndpointBlocked",
+            "Destination,BlockedEndpoints,bPriority,EmergencyRoute",
+            function_body(MISSION.read_text(encoding="utf-8-sig"),"RoutineEndpointBlocked"),{})
+        self.prioritize = compile_fragment("PrioritizeRoutineLocalCandidates","Candidates",
+            function_body(MISSION.read_text(encoding="utf-8-sig"),"PrioritizeRoutineLocalCandidates"),dict(Min=min))
         self.penalty = load_uc_function(CONTACT, "PathStatusPenalty")
         self.penalty.__globals__["default"] = NS(CautionRoutePenalty=24, UnknownRoutePenalty=8)
         self.env = dict(XWORLD=self.fixture.world, XCOMHISTORY=self.fixture.history,
@@ -185,18 +216,49 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertEqual("native_peek_unverified",result[-1])
         self.assertEqual(-1,self.assess(unit,route,self.fixture.refs,UCArray(),False,"incomplete",0,1024,128,512,"",True)[0])
 
+    def blocked_endpoints(self, unit_id, visited):
+        """Execute controller collection with same per-unit identity as CanUseMove."""
+        entries=UCArray([NS(UnitID=uid,Tile=tile,bLeftWhileConcealed=False)
+                         for uid,tile in visited])
+        collect=compile_fragment("CollectRoutineBlockedEndpoints","UnitID,BlockedEndpoints",
+            function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"CollectRoutineBlockedEndpoints"),
+            dict(VisitedPositions=entries))
+        result=UCArray([999999]) # stale output must be cleared
+        collect(unit_id,result)
+        return result
+
     def choose_route(self, unit, path, candidates, remaining, results, preserve=False,
                      local_gain=12, second=False, cover_risk=0, stealth_risk=False, cohesion_gain=0,
-                     tempo=None, goal=5000, turn=1, deferred=None):
+                     tempo=None, goal=5000, turn=1, deferred=None, evidence=None,
+                     gains=None, prioritize=None, rejected=(), hazards=(), path_checks=None,
+                     visited=(), emergency=0, deduplicate=True):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
             before = self.fixture.pair_reads
             result = self.assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require)
             remaining[:] = result[1:4]
-            results.append((unit.ObjectID,result[0],self.fixture.pair_reads-before,result[-1],path[-1]))
+            results.append((unit.ObjectID,result[0],self.fixture.pair_reads-before,result[-1],path[-1],
+                            tiles-result[2],los-result[3],tiles))
             return result
-        env = dict(Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty),
+        by_destination={p[-1]:p for p in candidates}
+        def build(tile, output):
+            """Synthetic native path cache; execute the production path gate."""
+            if path_checks is not None:
+                path_checks.append(tile)
+            if tile in rejected:
+                return False
+            output[:] = by_destination[tile]
+            return True
+
+        env = dict(Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
+                              DescribeRouteContact=self.describe),
+                   PrioritizeRoutineLocalCandidates=self.prioritize,
+                   RoutineEndpointBlocked=self.endpoint_blocked,
+                   HasRoutineLocalDestination=self.has_destination if deduplicate else lambda *_:False,
+                   MakeCandidateArray=RouteCandidateArray, MakeSample=NS,
+                   Hazard=NS(HasBlockingHazard=lambda _,tile:tile in hazards),
+                   UnitVisualizer=NS(m_kReachableTilesCache=NS(BuildPathToTile=build)),
                    ApplyConstructiveSoftPenalty=load_uc_function(MISSION,"ApplyConstructiveSoftPenalty"),
                    ScoreOrdinaryRouteCandidate=load_uc_function(MISSION,"ScoreOrdinaryRouteCandidate"),
                    ScoreRouteAdvance=load_uc_function(MISSION,"ScoreRouteAdvance"),
@@ -217,16 +279,23 @@ class RoutineContactBudgetTests(unittest.TestCase):
         # The enclosing exposure/route blocks were opened before this fragment.
         for _ in range(3):
             prefix = prefix[:prefix.rfind("}")].rstrip()
-        start = self.choose.index("if (bSafe)", self.choose.index("++UnsafePathRejected"))
-        end = self.choose.index("\n    }\n    if (!bSecondBlue && Path.Length < 2 && DeferredBudgetPrefix.Length > 1)",start)
-        local = self.choose[start:end]
-        gain_start=self.choose.rindex("if (CandidateScore <= BestScore)",0,start)
-        gain_end=self.choose.index("CandidatePath.Length = 0;",gain_start)
-        gain_gate=self.choose[gain_start:gain_end]
-        fallback = self.choose[end+len("\n    }\n"):]
+        guard_start=self.choose.index("if (RoutineEndpointBlocked(Path[Path.Length - 1]")
+        guard_end=self.choose.index("else if (bSabotageRush)",guard_start)
+        prefix=self.choose[guard_start:guard_end]+"else {"+prefix+"}"
+        # Reuse actual sampled-endpoint storage/order and the native path/hazard
+        # gates; pre-contact position values are fixture inputs, not recalculated.
+        sample_start=self.choose.index("if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,")
+        sample_end=self.choose.index("\n    }\n    if (bPrioritizeRoutineContact)",sample_start)
+        sample_store=self.choose[sample_start:sample_end]
+        loop_start=self.choose.index("foreach LocalCandidates(LocalCandidate)",sample_end)
+        rank_call=self.choose[sample_end+len("\n    }\n"):loop_start]
+        end=self.choose.index("\n    }\n    if (!bSecondBlue && Path.Length < 2 && DeferredBudgetPrefix.Length > 1)",loop_start)
+        local=self.choose[loop_start:end+len("\n    }")]
+        fallback=self.choose[end+len("\n    }\n"):]
         body = (
             "RiskyRoute = UCArray(); RiskyRouteScore = 0; RiskyRouteCoverRisk = 0;"
-            "RiskyContactStatus = -1; RiskyContactReason = \"\";"
+            "RiskyContactEvidence = \"\"; CurrentContactEvidence = \"\"; BestContactEvidence = \"\";"
+            "LocalContactEvidence = \"\"; MemoryContactEvidence = \"\"; SelectedContactEvidence = \"\"; DeferredContactEvidence = \"\";"
             "DeferredBudgetPrefix = UCArray(); DeferredBudgetScore = 0;"
             "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0;"
             "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bInspectContact = true; bSingleBlue = !bSecondBlue;"
@@ -236,25 +305,33 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
             + self.choose[score_start:score_end] + prefix
             + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = 0;"
-            "LocalFallbackPath = UCArray(); BestContactStatus = -1;"
+            "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
             "bBestBlueFullyClear = false; bUsedLocalFallback = false;"
             "SampleCount = 0; EndpointRejected = 0; GainRejected = 0;"
             "NativePathRejected = 0; UnsafePathRejected = 0; bPrefixFound = true;"
             "MoveDiagnostic = \"\";"
+            "LocalCandidates = MakeCandidateArray(); bRequireSupport = false;"
             "for CandidatePath in Candidates {"
-            "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGain; CandidateRisk = 0; bSafe = true;"
-            + gain_gate + local + "}" + fallback)
-        body = body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore);")
-        body = body.replace("return false;","return (false,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore);")
+            "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = 0;"
+            "LocalCandidate = MakeSample();"
+            + sample_store + "}" + rank_call + local + fallback)
+        body = body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence);")
+        body = body.replace("return false;","return (false,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence);")
         result = compile_fragment("Choose",
-            "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGain,bSecondBlue,bConcealmentUrgent",
+            "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
-                      True,"snapshot",*remaining,preserve,local_gain,second,not stealth_risk)
+                      True,"snapshot",*remaining,preserve,
+                      {p[-1]:local_gain for p in candidates} if gains is None else gains,
+                      second,not stealth_risk,not preserve if prioritize is None else prioritize,
+                      self.blocked_endpoints(unit.ObjectID,visited),emergency)
         if deferred is not None:
-            deferred[:] = result[5:]
+            deferred[:] = result[5:7]
+        if evidence is not None:
+            evidence[:] = result[7:]
         return result[:5]
 
-    def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None):
+    def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None,
+                             dispatch=None, remaining=(1024,128,512)):
         """Execute the actual controller comparison and native-validation gate."""
         make = function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
         start = make.index("if (bCandidateMove\n            && TraceCandidateMove")
@@ -262,20 +339,32 @@ class RoutineContactBudgetTests(unittest.TestCase):
         gate = make[start:end]
         body = ("BestScore = Initial; BestUnit = none; BestPath = UCArray(); BestLocations = UCArray();"
                 "bHavePlan = true; bSelectedFirstBlue = false; bContactSearch = false;"
+                "BestMissionContactEvidence = \"\"; BestMovePlanner = \"\"; DispatchedContactEvidence = \"\";"
                 "iCandidateEmergencyRoute = 0; MissionMovePlanner = \"mission\"; CandidateRouteGoal = 0;"
                 "for Proposal in Proposals {"
                 "UnitState = Proposal.unit; bCandidateMove = Proposal.found;"
                 "CandidatePath = Proposal.path; Score = Proposal.score;"
                 "iCandidateRoutine = Proposal.routine; iCandidateFirstBlue = Proposal.ticket;"
+                "iCandidateEmergencyRoute = Proposal.emergency;"
                 "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
-                +gate+"} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue);")
+                "CandidateContactEvidence = Proposal.evidence; DeferredContactEvidence = Proposal.deferred_evidence;"
+                +gate+"}"
+                "if (BestUnit != none) {"
+                + make[make.index('if (BestMovePlanner == "mission")\n            DispatchedContactEvidence = BuildDispatchedMissionContact'):
+                       make.index("bSuccess = PC.GameStateMoveUnitSingle")] +
+                "Capture(DispatchedContactEvidence);"
+                "} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue);")
         source=CONTROLLER.read_text(encoding="utf-8-sig")
         # Use the actual endpoint gate, not a mock keyed only by unit ID.
         visits=UCArray([NS(UnitID=uid,Tile=tile,bLeftWhileConcealed=False)
                         for uid,tile in visited])
         for proposal in proposals:
+            if not hasattr(proposal,"emergency"):
+                proposal.emergency=0
             if not hasattr(proposal,"deferred"):
                 proposal.deferred,proposal.deferred_score=UCArray(),0
+            if not hasattr(proposal,"evidence"):
+                proposal.evidence,proposal.deferred_evidence="",""
             if proposal.unit.ObjectID in reject:
                 for route in (proposal.path,proposal.deferred):
                     if len(route)>1:
@@ -290,7 +379,23 @@ class RoutineContactBudgetTests(unittest.TestCase):
             dict(MissionRecorder=NS(CandidateMove=lambda unit,path,score:
                     traces.append((unit.ObjectID,path[-1],score))) if traces is not None else None,
                  RecordCandidateScores=True))
-        env = dict(TraceCandidateMove=trace,CanUseMove=can_use,Log=lambda:None)
+        # Execute the real pre-dispatch evidence builder; translate 1D fixture tiles.
+        marker=compile_fragment("BuildDispatchedMissionContact",
+            "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",
+            function_body(source,"BuildDispatchedMissionContact"),
+            dict(XCOMHISTORY=NS(GetCurrentHistoryIndex=lambda:42),Log=lambda:None))
+        def record(unit,path,evidence,tiles,pairs,los):
+            """Bridge the selected synthetic tile coordinates to TTile fields."""
+            return marker(unit,UCArray([NS(X=x,Y=0,Z=0) for x in path]),evidence,tiles,pairs,los)
+
+        def capture(detail):
+            """Capture the frozen field, not a recorder event."""
+            if detail and dispatch is not None:
+                dispatch.append(("route_contact_assessment",detail))
+
+        env = dict(TraceCandidateMove=trace,CanUseMove=can_use,Log=lambda:None,
+                   BuildDispatchedMissionContact=record,Capture=capture,RemainingContactTiles=remaining[1],
+                   RemainingRoutineContactChecks=remaining[0],RemainingContactLOS=remaining[2])
         return compile_fragment("Select","Proposals,Initial",body,env)(proposals,initial)
 
     def run_squad(self, configured, preserve, alternative=True, paths=None):
@@ -378,10 +483,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
             unit,long,[[0,1000]],[64,128,512],[])
         self.assertEqual((True,-1200,17,0),(found,path[-1],score,ticket))
 
-    def tempo_memory(self, goal):
+    def tempo_memory(self, goal, tile=-600):
         """Actual soft visit penalty for a prior return tile in the supplied goal."""
         body=function_body(TEMPO.read_text(encoding="utf-8-sig"),"PenaltyFor")
-        visits=UCArray([NS(UnitID=1,GoalTile=goal,FromTile=-600,ToTile=0,Turn=1)])
+        visits=UCArray([NS(UnitID=1,GoalTile=goal,FromTile=tile,ToTile=0,Turn=1)])
         penalty=compile_fragment("PenaltyFor","UnitID,Goal,Destination,CurrentTurn",body,
             dict(Visits=visits,EnableSoftRouteMemory=True,FMax=max,MaxMemoryTurns=3,
                  ReturnTilePenalty=28,RevisitTilePenalty=12,
@@ -464,22 +569,33 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertEqual((True,route[-1],17,0),(found,path[-1],score,ticket))
         self.assertEqual((-1,0,"detector_pair_budget"),records[0][1:4])
 
-    def test_active_patrol_preserves_original_los_work(self):
-        """Execute controller budget routing, real assessor, lanes and variant score."""
+    def budget_flow(self, choose, patrol, ordinary_pairs, routine_pairs, tiles, los,
+                    later_units=0, visible=False, search=False, fair=True):
+        """Execute controller allowance routing and reconcile actual out parameters."""
         make=function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
         start=make.index("if (bPatrolActive)\n                RoutineContactAllowance")
         end=make.index("\n        }\n        if (bCandidateMove",start)
         budget_flow=make[start:end]
         call_start=budget_flow.index("bCandidateMove = ")
         call_end=budget_flow.index(";",call_start)+1
-        self.assertIn("RoutineContactAllowance, RemainingContactTiles, RemainingContactLOS",budget_flow[call_start:call_end])
-        self.assertIn("bPatrolActive, DeferredBudgetPrefix, DeferredBudgetScore)",budget_flow[call_start:call_end])
-        # Out-parameter bridge to the actual route flow, not an independent LOS model.
+        self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",budget_flow[call_start:call_end])
+        self.assertIn("CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints)",budget_flow[call_start:call_end])
         budget_flow=budget_flow[:call_start]+(
-            "RoutineContactAllowance,RemainingContactTiles,RemainingContactLOS = "
-            "Choose(RoutineContactAllowance,RemainingContactTiles,RemainingContactLOS,bPatrolActive);"
+            "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
+            "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
         )+budget_flow[call_end:]
         budget_flow+="return (RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS);"
+        share=self.share if fair else lambda available,_:available
+        run=compile_fragment("Budget",
+            "bPatrolActive,RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RoutineUnitsRemaining,bVisibleThreats,bContactSearch",
+            budget_flow,dict(Choose=choose,Contact=NS(RoutineContactTileShare=share),
+                             RoutineBlockedEndpoints=UCArray(),UnitState=NS(ObjectID=1),
+                             CollectRoutineBlockedEndpoints=lambda *_:None))
+        return run(patrol,ordinary_pairs,routine_pairs,tiles,los,later_units,visible,search)
+
+    def test_active_patrol_preserves_original_los_work(self):
+        """Execute controller budget routing, real assessor, lanes and variant score."""
+        make=function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
         self.fixture.unknown_los=True
         self.fixture.detectors[1].TileLocation=0
         unit=self.fixture.soldier()
@@ -489,9 +605,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             remaining=[pairs,tiles,los]
             self.choose_route(unit,route,[],remaining,[],preserve)
             return tuple(remaining)
-        budget_run=compile_fragment("Budget","bPatrolActive,RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS",budget_flow,dict(Choose=choose))
-        active=budget_run(True,64,1024,128,11)
-        inactive=budget_run(False,64,1024,128,11)
+        active=self.budget_flow(choose,True,64,1024,128,11,later_units=3)
+        inactive=self.budget_flow(choose,False,64,1024,128,11,later_units=3)
         self.assertEqual((0,1024,119,3),active)
         self.assertEqual(0,inactive[-1])
         # Variant geometry uses three native LOS samples; adapt vector fields only.
@@ -521,7 +636,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         """Keep nonroutine consumers, snapshot caps and LOS/tile limits unchanged."""
         make = function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
         self.assertEqual(2,make.count("RemainingRoutineContactChecks = "))
-        self.assertIn("RoutineContactAllowance, RemainingContactTiles, RemainingContactLOS",make)
+        self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",make)
         self.assertIn("RemainingContactDetectors = RoutineContactAllowance",make)
         self.assertIn("RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS",make)
         self.assertEqual(2,self.choose.count("RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget)"))

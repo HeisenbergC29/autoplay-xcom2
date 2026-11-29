@@ -51,6 +51,31 @@ static function int RoutineDetectorBudget(int Configured)
 }
 
 /**
+ * Allocate the remaining shared tile work across acting own units, including
+ * this one. Unspent work returns to the same decision pool; no new allowance.
+ * At least one tile may be attempted while work remains. Other consumers and
+ * active patrol preparation keep the original shared-budget policy.
+ */
+static function int RoutineContactTileShare(int RemainingTiles, int UnitsRemaining)
+{
+    if (RemainingTiles <= 0)
+        return 0;
+    return Min(RemainingTiles, Max(1, int(RemainingTiles / Max(1, UnitsRemaining))));
+}
+
+/** Capture the assessment of this particular path, not a later candidate.
+ * Tiles are the local allowance at assessment time; pairs and LOS are shared.
+ * This string is forwarded with the candidate and emitted only at dispatch.
+ */
+static function string DescribeRouteContact(int Status, string Reason,
+    int RemainingDetectors, int RemainingTiles, int RemainingLOS)
+{
+    return "status=" $ Status @ "reason=" $ Reason
+        @ "tile_allowance_left=" $ RemainingTiles
+        @ "pairs_left=" $ RemainingDetectors @ "los_left=" $ RemainingLOS;
+}
+
+/**
  * Bound worst-case routine detector/tile work before starting another route.
  * The current route may finish earlier on positive caution evidence.
  * This is a work reservation, never a proof of clear geometry or LOS.

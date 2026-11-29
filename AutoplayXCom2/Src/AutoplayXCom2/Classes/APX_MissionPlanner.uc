@@ -30,6 +30,14 @@ struct MissionGoal
     var string BerserkerSabotageGoalSource;
 };
 
+/** Internal bounded endpoint sample: native path remains to be verified. */
+struct LocalRouteCandidate
+{
+    var TTile Destination;
+    var float PositionValue;
+    var float Risk;
+};
+
 /** First tile check to fail, counted once for an endpoint or for an intermediate step. */
 struct SabotageStepRejections
 {
@@ -3004,10 +3012,80 @@ static function bool EmergencyRouteRevisitAllowed(bool bEvacGoal,
     return bEvacGoal || (bActiveDeadline && !bCombatMovement && !bCombatGoal);
 }
 
+/** Test the exact native tile against this unit's current hard visit veto.
+ * No soft-memory or other-unit entries are consulted. Nonroutine and emergency
+ * proposals keep their original final controller policy.
+ */
+private static function bool RoutineEndpointBlocked(TTile Destination,
+    const out array<TTile> BlockedEndpoints, bool bPriority, int EmergencyRoute)
+{
+    local TTile Blocked;
+
+    if (!bPriority || EmergencyRoute > 0)
+        return false;
+    foreach BlockedEndpoints(Blocked)
+    {
+        if (Blocked == Destination)
+            return true;
+    }
+    return false;
+}
+
+/**
+ * An endpoint already retained in this decision's bounded local sample list
+ * needs no second path or contact assessment. Compare the exact native tile
+ * (including height); retain the first sample, including the injected closest
+ * tile. This is not a visited-position veto or a cache across decisions.
+ */
+private static function bool HasRoutineLocalDestination(
+    const out array<LocalRouteCandidate> Candidates, TTile Destination)
+{
+    local LocalRouteCandidate Candidate;
+
+    foreach Candidates(Candidate)
+    {
+        if (Candidate.Destination == Destination)
+            return true;
+    }
+    return false;
+}
+
+/**
+ * Give up to eight strongest endpoint samples first access to the existing
+ * route checks. Stable ties and original order of the remaining samples
+ * preserve all fallback opportunities. No extra path or geometry query.
+ * The pre-contact value is an optimistic ordering, not a legality certificate.
+ */
+private static function PrioritizeRoutineLocalCandidates(out array<LocalRouteCandidate> Candidates)
+{
+    local int Rank, Index, BestIndex, PriorityCount;
+    local LocalRouteCandidate BestCandidate;
+
+    PriorityCount = Min(8, Candidates.Length);
+    for (Rank = 0; Rank < PriorityCount; ++Rank)
+    {
+        BestIndex = Rank;
+        for (Index = Rank + 1; Index < Candidates.Length; ++Index)
+        {
+            if (Candidates[Index].PositionValue > Candidates[BestIndex].PositionValue)
+                BestIndex = Index;
+        }
+        if (BestIndex != Rank)
+        {
+            BestCandidate = Candidates[BestIndex];
+            Candidates.Remove(BestIndex, 1);
+            Candidates.InsertItem(Rank, BestCandidate);
+        }
+    }
+}
+
 /** Existing bounded movement search. Optional deferred prefix outputs retain a qualified
  * Unknown alternative for the controller's endpoint-specific veto; score is its original
  * adjusted value, never a second-blue ticket. Outputs are cleared at entry and when
- * the prefix itself is returned. No additional path searches on controller rejection. */
+ * the prefix itself is returned. Evidence follows the exact path through each
+ * fallback, not the most recently evaluated path. The optional blocked endpoints
+ * are the current unit's ordinary turn visits, not soft route memory. No new
+ * searches on controller rejection. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
@@ -3027,11 +3105,15 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out int iFirstBlueClear, optional out int RemainingTempoCoverChecks,
     optional out int iEmergencyRoute, optional out string MoveDiagnostic,
     optional bool bPreservePatrolContactBudget,
-    optional out array<TTile> DeferredBudgetPrefix, optional out float DeferredBudgetScore)
+    optional out array<TTile> DeferredBudgetPrefix, optional out float DeferredBudgetScore,
+    optional out string SelectedContactEvidence, optional out string DeferredContactEvidence,
+    optional const out array<TTile> RoutineBlockedEndpoints)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
     local array<TTile> Tiles, CandidatePath, RiskyRoute, LocalFallbackPath, MemoryFallbackPath;
+    local array<LocalRouteCandidate> LocalCandidates;
+    local LocalRouteCandidate LocalCandidate;
     local AvailableAction ReadyObjectiveAction;
     local int ReadyObjectiveTarget;
     local float ReadyObjectiveScore;
@@ -3044,9 +3126,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local bool bConcealmentUrgent, bCoverUrgent, bUsedLocalFallback;
     local bool bTempoCandidate, bSecondBlue, bSingleBlue, bStealthRisk;
     local bool bBestBlueFullyClear, bTempoCurrentPathSafe, bMemoryFallbackFirstClear;
-    local string ConcealmentRiskReason, ContactReason, BestContactReason, LocalContactReason, RiskyContactReason;
-    local int ContactStatus, BestContactStatus, LocalContactStatus, RiskyContactStatus;
-    local bool bInspectContact;
+    local string ConcealmentRiskReason, ContactReason;
+    local int ContactStatus;
+    local bool bInspectContact, bPrioritizeRoutineContact;
+    local string CurrentContactEvidence, RiskyContactEvidence, BestContactEvidence;
+    local string LocalContactEvidence, MemoryContactEvidence;
     local int Index, PathIndex, SampleIndex, SampleCount;
     local float CoverRisk, RiskyRouteCoverRisk, LocalFallbackCoverRisk, RiskyRouteScore;
     local float CurrentScore, CandidateScore, BestScore, CurrentRisk, CandidateRisk, PathCost, StartSupport, BestRisk;
@@ -3061,6 +3145,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     Score = 0;
     DeferredBudgetPrefix.Length = 0;
     DeferredBudgetScore = 0.0;
+    SelectedContactEvidence = "";
+    DeferredContactEvidence = "";
     MoveDiagnostic = "reason=no_legal_move";
     iAcceptedRoutine = 0;
     iFirstBlueClear = 0;
@@ -3106,6 +3192,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     // rescue, timer, X4 plant/relay, combat reposition or hazard escape.
     bInspectContact = !bCoverUrgent && !Goal.bImmediateThreats
         && !bCombatGoal && !Goal.bBerserkerSabotageGoal;
+    bPrioritizeRoutineContact = bInspectContact && bContactSnapshotComplete
+        && !bPreservePatrolContactBudget && !bRecentContact;
     // Exact current-state checks, not next-turn corridor certification.
     // Never spend the last AP on routine tempo when any urgent gameplay,
     // recent contact, or a genuinely staged/armed patrol ambush exists.
@@ -3168,7 +3256,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         bPrefixFound = true;
         Score = ScoreRouteAdvance(SquadPositionScore(UnitState, UnitState.TileLocation),
             SquadPositionScore(UnitState, Path[Path.Length - 1]));
-        if (bSabotageRush)
+        if (RoutineEndpointBlocked(Path[Path.Length - 1], RoutineBlockedEndpoints,
+            bPrioritizeRoutineContact, iEmergencyRoute))
+        {
+            // This ordinary prefix cannot pass the current-turn endpoint gate.
+            // Do not spend contact work or preserve it as a fallback.
+            Path.Length = 0;
+        }
+        else if (bSabotageRush)
         {
             Score = ScoreBerserkerObjectivePath(UnitState, Path, VisibleEnemies,
                 GoalTile, Goal.BerserkerSabotageGoalSource);
@@ -3207,6 +3302,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         bContactSnapshotComplete, ContactSnapshotReason, 0,
                         RemainingContactDetectors, RemainingContactTiles,
                         RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget);
+                    CurrentContactEvidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
+                        ContactStatus, ContactReason, RemainingContactDetectors,
+                        RemainingContactTiles, RemainingContactLOS);
                     Score = ApplyConstructiveSoftPenalty(Score,
                         class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus));
                 }
@@ -3228,8 +3326,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     // Confirmed contact is less attractive than a verified
                     // safe local alternative; it remains a legal fallback.
                     RiskyRoute = Path;
-                    RiskyContactStatus = ContactStatus;
-                    RiskyContactReason = ContactReason;
+                    RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
                     // Contact caution does not erase independently observed
                     // explosive cover risk when this route is unavoidable.
@@ -3241,8 +3338,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     // Reconsider a car-side exposed endpoint; keep a bounded
                     // fallback if every legal approach runs through this cover.
                     RiskyRoute = Path;
-                    RiskyContactStatus = ContactStatus;
-                    RiskyContactReason = ContactReason;
+                    RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
                     RiskyRouteCoverRisk = CoverRisk;
                     Path.Length = 0;
@@ -3252,8 +3348,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         UnitState, Path, ConcealmentRiskReason, RemainingConcealmentChecks))
                 {
                     RiskyRoute = Path;
-                    RiskyContactStatus = ContactStatus;
-                    RiskyContactReason = ContactReason;
+                    RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
                     Path.Length = 0;
                 }
@@ -3264,13 +3359,17 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         MemoryPenalty = RouteTempo.PenaltyFor(
                             UnitState.ObjectID, GoalTile,
                             Path[Path.Length - 1], CurrentTurn);
-                    if (bInspectContact && ContactStatus < 0 && ContactReason == "detector_pair_budget"
+                    if (bInspectContact && ContactStatus < 0
+                        && (ContactReason == "detector_pair_budget"
+                            || (bPrioritizeRoutineContact && ContactReason == "decision_budget"
+                                && RemainingContactTiles < Path.Length - 1))
                         && !bSecondBlue)
                     {
                         // A skipped but otherwise qualified prefix must not hide a
                         // shorter finishable route. Keep its original fallback score.
                         DeferredBudgetPrefix = Path;
                         DeferredBudgetScore = Score;
+                        DeferredContactEvidence = CurrentContactEvidence;
                         if (MemoryPenalty > 0.0)
                             DeferredBudgetScore = FMax(8.0, Score - MemoryPenalty);
                         Path.Length = 0;
@@ -3278,6 +3377,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     else if (MemoryPenalty > 0.0 && !bSecondBlue)
                     {
                         MemoryFallbackPath = Path;
+                        MemoryContactEvidence = CurrentContactEvidence;
                         // It remains useful when this is the *only* legal
                         // return; a soft penalty must not induce StatusNoPlan.
                         MemoryFallbackRank = Score - MemoryPenalty;
@@ -3296,11 +3396,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                                 $ "|goal_x=" $ GoalTile.X
                                 $ "|goal_y=" $ GoalTile.Y
                                 $ "|source=native_blue_clear", true, 'AutoplayXCom2');
-                        if (bInspectContact)
-                            `log("Contact envelope|unit=" $ UnitState.ObjectID
-                            $ "|horizon_ai_turns=0|status=" $ ContactStatus
-                            $ "|reason=" $ ContactReason
-                            $ "|source=route_prefix", true, 'AutoplayXCom2');
+                        SelectedContactEvidence = CurrentContactEvidence;
                         return true;
                     }
                 }
@@ -3320,8 +3416,6 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     HealthFraction = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     BestRisk = CurrentRisk;
-    BestContactStatus = -1;
-    BestContactReason = "not_inspected";
 
     // Include the closest goal tile and distribute the remaining samples over
     // the entire native list, even when tile count is just above the budget.
@@ -3371,6 +3465,34 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             ++GainRejected;
             continue;
         }
+        // Filter the controller's per-unit hard revisit veto before ranking.
+        // Urgent moves and active patrols keep their existing exceptions.
+        if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,
+            bPrioritizeRoutineContact, iEmergencyRoute))
+        {
+            ++EndpointRejected;
+            continue;
+        }
+        // ClosestTile was inserted first and can also occur in the native list.
+        // Deduplicate only the prioritized sample list, before either copy
+        // could spend the shared route work; keep original sampling and order.
+        if (bPrioritizeRoutineContact && HasRoutineLocalDestination(LocalCandidates, Tile))
+            continue;
+        LocalCandidate.Destination = Tile;
+        LocalCandidate.PositionValue = CandidateScore;
+        LocalCandidate.Risk = CandidateRisk;
+        LocalCandidates.AddItem(LocalCandidate);
+    }
+    if (bPrioritizeRoutineContact)
+        PrioritizeRoutineLocalCandidates(LocalCandidates);
+
+    // All endpoint checks were read-only and use the same decision snapshot.
+    // The following native path, hazard and support checks still decide legality.
+    foreach LocalCandidates(LocalCandidate)
+    {
+        Tile = LocalCandidate.Destination;
+        CandidateScore = LocalCandidate.PositionValue;
+        CandidateRisk = LocalCandidate.Risk;
         if (CandidateScore <= BestScore)
         {
             ++GainRejected;
@@ -3382,6 +3504,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             || CandidatePath.Length < 2)
         {
             ++NativePathRejected;
+            continue;
+        }
+        // Recheck the actual native endpoint too, not just the requested sample.
+        if (RoutineEndpointBlocked(CandidatePath[CandidatePath.Length - 1],
+            RoutineBlockedEndpoints, bPrioritizeRoutineContact, iEmergencyRoute))
+        {
+            ++EndpointRejected;
             continue;
         }
         bSafe = true;
@@ -3417,6 +3546,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     bContactSnapshotComplete, ContactSnapshotReason, 0,
                     RemainingContactDetectors, RemainingContactTiles,
                     RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget);
+                CurrentContactEvidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
+                    ContactStatus, ContactReason, RemainingContactDetectors,
+                    RemainingContactTiles, RemainingContactLOS);
                 CandidateScore -= class'APX_ContactEnvelope'.static.PathStatusPenalty(
                     ContactStatus);
                 if (bSecondBlue && ContactStatus != 0)
@@ -3442,8 +3574,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 LocalFallbackPath = CandidatePath;
                 LocalFallbackScore = CandidateScore;
                 LocalFallbackRisk = CandidateRisk;
-                LocalContactStatus = ContactStatus;
-                LocalContactReason = ContactReason;
+                LocalContactEvidence = CurrentContactEvidence;
                 LocalFallbackCoverRisk = 0.0;
             }
             // #10: rank alternate endpoints with expiring penalty, but
@@ -3502,6 +3633,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 if (MemoryFallbackPath.Length < 2 || MemoryCandidateScore > MemoryFallbackRank)
                 {
                     MemoryFallbackPath = CandidatePath;
+                    MemoryContactEvidence = CurrentContactEvidence;
                     MemoryFallbackRank = MemoryCandidateScore;
                     MemoryFallbackScore = ScoreOrdinaryRouteCandidate(
                         CandidateScore - CurrentScore, true);
@@ -3514,10 +3646,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             // no-memory policy; necessary returns remain in the fallback.
             if (MemoryPenalty > 0.0 && CandidateScore <= BestScore)
                 continue;
+            // Priority order is optimistic. Do not replace an already retained
+            // better path with a lower post-contact value in no-cover missions.
+            if (bPrioritizeRoutineContact && Path.Length > 1 && CandidateScore <= BestScore)
+                continue;
             BestScore = CandidateScore;
             BestRisk = CandidateRisk;
-            BestContactStatus = ContactStatus;
-            BestContactReason = ContactReason;
+            BestContactEvidence = CurrentContactEvidence;
             bBestBlueFullyClear = bInspectContact && ContactStatus == 0
                 && CoverRisk <= 0.0 && !bStealthRisk
                 && bTempoCurrentPathSafe;
@@ -3530,11 +3665,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         Score = DeferredBudgetScore;
         DeferredBudgetPrefix.Length = 0; // Do not offer the same route twice.
         DeferredBudgetScore = 0.0;
+        SelectedContactEvidence = DeferredContactEvidence;
+        DeferredContactEvidence = "";
         iAcceptedRoutine = 1;
         iFirstBlueClear = 0;
-        `log("Contact envelope|unit=" $ UnitState.ObjectID
-            $ "|horizon_ai_turns=0|status=-1|reason=detector_pair_budget"
-            $ "|source=budget_prefix_fallback", true, 'AutoplayXCom2');
         return true;
     }
     if (!bSecondBlue && Path.Length < 2 && RiskyRoute.Length > 1)
@@ -3546,11 +3680,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 UnitState.IsConcealed(), true, true,
                 class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty)
             + FMin(18.0, RiskyRouteCoverRisk));
-        if (bInspectContact)
-            `log("Contact envelope|unit=" $ UnitState.ObjectID
-                $ "|horizon_ai_turns=0|status=" $ RiskyContactStatus
-                $ "|reason=" $ RiskyContactReason
-                $ "|source=risky_fallback", true, 'AutoplayXCom2');
+        SelectedContactEvidence = RiskyContactEvidence;
         return true;
     }
     if (!bSecondBlue && Path.Length < 2 && LocalFallbackPath.Length > 1)
@@ -3558,14 +3688,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         Path = LocalFallbackPath;
         BestScore = LocalFallbackScore;
         BestRisk = LocalFallbackRisk;
-        BestContactStatus = LocalContactStatus;
-        BestContactReason = LocalContactReason;
+        BestContactEvidence = LocalContactEvidence;
         bUsedLocalFallback = true;
     }
     if (Path.Length < 2 && MemoryFallbackPath.Length > 1)
     {
         Path = MemoryFallbackPath;
         Score = MemoryFallbackScore;
+        SelectedContactEvidence = MemoryContactEvidence;
         iAcceptedRoutine = bInspectContact ? 1 : 0;
         iFirstBlueClear = bMemoryFallbackFirstClear ? 1 : 0;
         return true;
@@ -3581,14 +3711,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             @ "later_rejected=" $ LaterRejected;
         return false;
     }
-    if (bInspectContact)
-        `log("Contact envelope|unit=" $ UnitState.ObjectID
-            $ "|horizon_ai_turns=0|status=" $ BestContactStatus
-            $ "|reason=" $ BestContactReason
-            $ "|tiles_left=" $ RemainingContactTiles
-            $ "|detectors_left=" $ RemainingContactDetectors
-            $ "|los_left=" $ RemainingContactLOS,
-            true, 'AutoplayXCom2');
+
     if (bCombatGoal)
     {
         Score = ScoreCombatReposition(BestScore - CurrentScore, CurrentRisk, BestRisk,
@@ -3603,6 +3726,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     {
         Path = MemoryFallbackPath;
         Score = MemoryFallbackScore;
+        SelectedContactEvidence = MemoryContactEvidence;
         iAcceptedRoutine = bInspectContact ? 1 : 0;
         iFirstBlueClear = bMemoryFallbackFirstClear ? 1 : 0;
         return true;
@@ -3617,6 +3741,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty)
             + FMin(18.0, LocalFallbackCoverRisk));
     }
+    SelectedContactEvidence = BestContactEvidence;
     iAcceptedRoutine = (bInspectContact && !bUsedLocalFallback) ? 1 : 0;
     iFirstBlueClear = (iAcceptedRoutine > 0 && bSingleBlue && bBestBlueFullyClear) ? 1 : 0;
     return true;

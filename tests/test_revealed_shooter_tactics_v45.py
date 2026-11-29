@@ -220,7 +220,7 @@ class RevealedShooterSourceContracts(unittest.TestCase):
             self.assertIn(f' = "{label}";', main)
         fallback = main[main.index("&& SelectSquadSabotageRecovery("):]
         self.assertIn('BestMovePlanner = "objective_recovery";', fallback.split("}", 1)[0])
-        self.assertIn("ChosenMove(BestUnit, BestPath, BestScore, bSuccess, BestMovePlanner)", main)
+        self.assertIn("ChosenMove(BestUnit, BestPath, BestScore, bSuccess, BestMovePlanner,\n                DispatchedContactEvidence)", main)
         chosen = function_body((SRC / "APX_MissionRecorder.uc").read_text(), "ChosenMove")
         self.assertIn('"|move_planner=" $ MovePlanner $ "|accepted=" $ bAccepted', chosen)
 

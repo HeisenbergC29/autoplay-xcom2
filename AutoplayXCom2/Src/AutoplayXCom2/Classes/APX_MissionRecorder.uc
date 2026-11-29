@@ -117,7 +117,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v55|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v56|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1659,14 +1659,26 @@ function ChosenAction(XComGameState_Unit UnitState, AvailableAction Action,
     Emit("chosen", PreparedChoiceFields $ "|accepted=" $ bAccepted);
 }
 
-/** Record the planner that won squad selection and whether the native move was accepted. */
+/** Record the planner and native result in one existing detail entry.
+ * Optional contact evidence was frozen before dispatch. It must not consume
+ * a separate record or be attached to a different recording epoch.
+ */
 function ChosenMove(XComGameState_Unit UnitState, const out array<TTile> Path,
-    float Score, bool bAccepted, string MovePlanner)
+    float Score, bool bAccepted, string MovePlanner, optional string ContactEvidence)
 {
+    local string ContactFields;
+
+    if (ContactEvidence != "")
+    {
+        if (!IsRecordingMission())
+            return;
+        ContactFields = "|route_contact_assessment=" $ Safe(ContactEvidence);
+    }
     if (PreparedChoiceFields == "")
         PreparedChoiceFields = "|kind=move|unit=" $ UnitState.ObjectID
             $ "|score=" $ Score $ "|preview_missing=true";
-    Emit("chosen", PreparedChoiceFields $ "|move_planner=" $ MovePlanner $ "|accepted=" $ bAccepted);
+    Emit("chosen", PreparedChoiceFields $ "|move_planner=" $ MovePlanner $ "|accepted=" $ bAccepted
+        $ ContactFields);
 }
 
 /** Close exactly once; a capped session still records its native winner if

@@ -136,7 +136,7 @@ class ConcealmentRouteContracts(unittest.TestCase):
         restored = choose.index('Path = LocalFallbackPath;')
         failure = choose.index('if (Path.Length < 2)\n    {\n        LaterRejected =')
         self.assertLess(restored, failure)
-        self.assertIn('return false;', choose[failure:choose.index('if (bInspectContact)', failure)])
+        self.assertIn('return false;', choose[failure:choose.index('if (bCombatGoal)', failure)])
         self.assertIn('MoveOpportunityPenalty(', choose[restored:])
         self.assertIn('ScoreCombatReposition(', choose[restored:])
 

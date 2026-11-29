@@ -1277,6 +1277,70 @@ static function bool ShouldCompareTimedObjective(bool bBerserkerMission,
         && NativeTimerTurns > 0 && NativeTimerTurns <= 4;
 }
 
+/** Count the same able own units that can enter the decision's candidate loop.
+ * This only divides an existing inspection allowance, not native action eligibility.
+ */
+function int CountRoutineContactUnits(int PlayerID)
+{
+    local XComGameState_Unit UnitState;
+    local int Count;
+
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)
+    {
+        if (UnitState.GetAssociatedPlayerID() == PlayerID
+            && UnitState.GetTeam() == eTeam_XCom && UnitState.IsAlive()
+            && UnitState.GetMyTemplate() != none && !UnitState.GetMyTemplate().bIsCosmetic
+            && UnitState.IsAbleToAct())
+            ++Count;
+    }
+    return Count;
+}
+
+/** Copy the current turn's blocked ordinary endpoints for this unit only.
+ * Ordinary mission proposals have no verified post-reveal shot exception.
+ * The planner applies this snapshot only in the non-emergency #146 context;
+ * the final CanUseMove gate still decides whether any proposal may be sent.
+ */
+function CollectRoutineBlockedEndpoints(int UnitID, out array<TTile> BlockedEndpoints)
+{
+    local VisitedPosition Entry;
+
+    BlockedEndpoints.Length = 0;
+    foreach VisitedPositions(Entry)
+    {
+        if (Entry.UnitID == UnitID)
+            BlockedEndpoints.AddItem(Entry.Tile);
+    }
+}
+
+/**
+ * Freeze only the mission path that is actually about to be submitted, after
+ * the controller's endpoint gate and all competing action comparisons.
+ * The evidence carries the counters at this path's evaluation; the final
+ * global counters are recorded separately. Return the pre-dispatch detail
+ * for the existing chosen result, without spending a recorder entry.
+ */
+function string BuildDispatchedMissionContact(XComGameState_Unit UnitState,
+    const out array<TTile> Path, string Evidence, int RemainingTiles,
+    int RemainingPairs, int RemainingLOS)
+{
+    local string Detail;
+
+    if (UnitState == none || Path.Length < 2 || Evidence == "")
+        return "";
+    Detail = "unit=" $ UnitState.ObjectID
+        @ "history=" $ `XCOMHISTORY.GetCurrentHistoryIndex()
+        @ "steps=" $ (Path.Length - 1)
+        @ "end_x=" $ Path[Path.Length - 1].X
+        @ "end_y=" $ Path[Path.Length - 1].Y
+        @ "end_z=" $ Path[Path.Length - 1].Z
+        @ Evidence @ "global_tiles_left=" $ RemainingTiles
+        @ "global_routine_pairs_left=" $ RemainingPairs
+        @ "global_los_left=" $ RemainingLOS;
+    `log("Dispatched mission contact|" $ Detail, true, 'AutoplayXCom2');
+    return Detail;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -1288,7 +1352,7 @@ function MakeDecision(XComTacticalController PC)
     local StateObjectReference PlayerRef, AmbushPatrolRef;
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
-    local array<TTile> DeferredBudgetPrefix;
+    local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints;
     local float DeferredBudgetScore;
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
@@ -1305,6 +1369,9 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactGroups, RemainingContactMembers;
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
+    local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
+    local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
+    local string DispatchedContactEvidence;
     local int RemainingTempoCoverChecks, RemainingMedicalSamples;
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
     local string ContactSnapshotReason, PatrolSelectionEvidence;
@@ -1548,6 +1615,8 @@ function MakeDecision(XComTacticalController PC)
         MissionRecorder.Marker("recent_contacts", "count=" $ RecentContacts.Length);
 
     BestScore = -10000.0;
+    if (!bVisibleThreats && !bContactSearch)
+        RoutineUnitsRemaining = CountRoutineContactUnits(PlayerRef.ObjectID);
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)
     {
         if (UnitState.GetAssociatedPlayerID() != PlayerRef.ObjectID
@@ -1560,6 +1629,8 @@ function MakeDecision(XComTacticalController PC)
             || class'APX_MissionPlanner'.static.HasCombatThreats(UnitState);
         if (!UnitState.IsAbleToAct())
             continue;
+        if (RoutineUnitsRemaining > 0)
+            --RoutineUnitsRemaining;
         if (!bContactSnapshotReady)
         {
             // One contact snapshot per controller decision, shared by all
@@ -1733,6 +1804,8 @@ function MakeDecision(XComTacticalController PC)
         iCandidateEmergencyRoute = 0;
         DeferredBudgetPrefix.Length = 0;
         DeferredBudgetScore = 0.0;
+        CandidateContactEvidence = "";
+        DeferredContactEvidence = "";
         MissionMoveDiagnostic = "reason=not_evaluated";
         MissionMoveOutcome = "not_proposed";
         if (bContactSearch && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState))
@@ -1751,18 +1824,30 @@ function MakeDecision(XComTacticalController PC)
                 RoutineContactAllowance = RemainingContactDetectors;
             else
                 RoutineContactAllowance = RemainingRoutineContactChecks;
+            // Keep a share for each later acting soldier. Unused local
+            // allowance flows forward; active patrols keep the old full pool.
+            RoutineTileAllowance = RemainingContactTiles;
+            if (!bPatrolActive && !bVisibleThreats && !bContactSearch)
+                RoutineTileAllowance = class'APX_ContactEnvelope'.static.RoutineContactTileShare(
+                    RemainingContactTiles, RoutineUnitsRemaining + 1);
+            RoutineTilesBefore = RoutineTileAllowance;
+            RoutineBlockedEndpoints.Length = 0;
+            if (!bPatrolActive && !bVisibleThreats && !bContactSearch)
+                CollectRoutineBlockedEndpoints(UnitState.ObjectID, RoutineBlockedEndpoints);
             bCandidateMove = class'APX_MissionPlanner'.static.ChooseMove(
                 UnitState, CandidatePath, Score, RemainingConcealmentChecks,
                 RemainingCoverChecks, FocusTargetID, bFocusedGoal,
                 RangedTargetID, bRangedFocusGoal,
                 ContactSnapshotUnits, ContactSnapshotInteractives,
                 bContactSnapshotComplete, ContactSnapshotReason,
-                RoutineContactAllowance, RemainingContactTiles, RemainingContactLOS,
+                RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS,
                 RouteTempo, PlayerState.PlayerTurnCount,
                 PatrolAmbushPlanner.HasActiveStaging(), bContactSearch || bVisibleThreats,
                 CandidateRouteGoal, iCandidateRoutine, iCandidateFirstBlue,
                 RemainingTempoCoverChecks, iCandidateEmergencyRoute, MissionMoveDiagnostic,
-                bPatrolActive, DeferredBudgetPrefix, DeferredBudgetScore);
+                bPatrolActive, DeferredBudgetPrefix, DeferredBudgetScore,
+                CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints);
+            RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (bPatrolActive)
                 RemainingContactDetectors = RoutineContactAllowance;
             else
@@ -1790,15 +1875,14 @@ function MakeDecision(XComTacticalController PC)
                 iCandidateFirstBlue = 0;
                 iCandidateEmergencyRoute = 0;
                 bMissionMoveAccepted = true;
-                `log("Contact envelope|unit=" $ UnitState.ObjectID
-                    $ "|horizon_ai_turns=0|status=-1|reason=detector_pair_budget"
-                    $ "|source=controller_budget_prefix_fallback", true, 'AutoplayXCom2');
+                CandidateContactEvidence = DeferredContactEvidence;
             }
         }
         if (bMissionMoveAccepted)
         {
             BestPath = CandidatePath;
             BestMovePlanner = MissionMovePlanner;
+            BestMissionContactEvidence = CandidateContactEvidence;
             MissionMoveOutcome = "selected";
             BestScore = Score;
             BestUnit = UnitState;
@@ -2216,6 +2300,9 @@ function MakeDecision(XComTacticalController PC)
         PC.m_kPathingPawn.ClearAllWaypoints();
         bLeftWhileConcealed = BestPath.Length > 1 && BestPath[0] == BestUnit.TileLocation
             && BestUnit.IsConcealed();
+        if (BestMovePlanner == "mission")
+            DispatchedContactEvidence = BuildDispatchedMissionContact(BestUnit, BestPath, BestMissionContactEvidence,
+                RemainingContactTiles, RemainingRoutineContactChecks, RemainingContactLOS);
         bSuccess = PC.GameStateMoveUnitSingle(XGUnit(BestUnit.GetVisualizer()), BestPath);
         `log("Move unit" @ BestUnit.ObjectID @ "tiles" @ BestPath.Length
             @ "to" @ BestPath[BestPath.Length - 1].X @ BestPath[BestPath.Length - 1].Y
@@ -2265,7 +2352,8 @@ function MakeDecision(XComTacticalController PC)
     if (MissionRecorder != none)
     {
         if (bMove)
-            MissionRecorder.ChosenMove(BestUnit, BestPath, BestScore, bSuccess, BestMovePlanner);
+            MissionRecorder.ChosenMove(BestUnit, BestPath, BestScore, bSuccess, BestMovePlanner,
+                DispatchedContactEvidence);
         else
             MissionRecorder.ChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, bSuccess);
     }
