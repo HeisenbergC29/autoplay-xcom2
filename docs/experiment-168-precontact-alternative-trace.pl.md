@@ -40,6 +40,7 @@ pierwszy obserwowany powód. Nie dodaje ścieżki do porównania.
 | not_evaluated | gain_prefilter | Istniejąca ocena przed budowaniem ścieżki odrzuciła próbkę |
 | budget_unknown | rzeczywisty powód z AssessRoute | Unknown z decision_budget, detector_pair_budget, tile_budget, detector_budget, los_budget lub group_budget |
 | checked_clear | local_rank_replaced | Dotychczasowy lokalny zwycięzca spełniał warunek first-blue Clear, inny kandydat go zastąpił |
+| checked_clear | deferred_prefix_outscored | Inny koniec i pełne istniejące first-blue Clear, zwykła ocena nie przekracza zachowanego prefiksu Unknown; także remis |
 | checked_clear | memory_rank_replaced | Poprzedni kwalifikowany fallback pamięci został zastąpiony |
 | checked_clear | memory_fallback_won | Kwalifikowany lokalny zwycięzca przegrał z fallbackiem pamięci |
 | checked_clear | memory_fallback_outscored | Kwalifikowany fallback pamięci przegrał z innym wynikiem |
@@ -117,3 +118,35 @@ przez HELPER. Dokładne SHA i wynik CI w PR. Po integracji w
 Gas Station Legacy 1/1 Commander sprawdzić pierwszy wybrany
 ruch z Caution oraz aoe_alt_state/stage/score. Nie zmieniano
 markera v58 i nie pakowano wersji.
+
+
+## Ponowny przegląd LEAD — utracona alternatywa przy DeferredBudgetPrefix
+
+Nowa baza `9d88460b93365f6a42bbc5f9e600bf524993fbde` zawiera scalone
+#171 i #172. Wspólne pliki tego PR nie były modyfikowane przez te zmiany;
+scalono aktualne main w gałąź HELPER, bez nadpisywania ich zawartości.
+
+LEAD odtworzył na produkcyjnych fragmentach ChooseMove przypadek
+prefiksu długości 12 kroków, lokalnej trasy 6 kroków, budżetu
+64/128/512, local_gain=5 oraz cohesion_gain=8. Prefiks ma Unknown
+detector_pair_budget i ocenę 25; lokalna trasa uzyskuje Clear i też 25.
+Dotychczasowe porównanie wymaga ścisłej przewagi i zachowuje prefiks.
+Przed poprawką ślad pozostawał rangą 2.
+
+W istniejącym odrzuceniu DeferredBudgetPrefix rejestrujemy rangę 3,
+deferred_prefix_outscored, identyfikator wykonawcy i zwykłą ocenę,
+tylko jeśli bSingleBlue, bInspectContact, ContactStatus==0,
+bTempoCurrentPathSafe, CoverRisk<=0, brak bStealthRisk, odrębny koniec
+oraz CandidateScore>BestScore. Ostatni warunek izoluje rzeczywistą
+przyczynę odrzucenia przez zachowany prefiks, zamiast przypisywać mu
+odmowę już przegraną z lokalnym zwycięzcą. Bramka taktyczna i jej
+short-circuit pozostają dokładnie takie same. Dodatkowe obliczenie
+ScoreOrdinaryRouteCandidate jest czystym skalarem raportu, nie nową oceną
+natywną ani korektą rankingu.
+
+Regresje: bezpieczny remis, brak kwalifikacji ekspozycji/wybuchów,
+ryzyko osłony lub ścieżki; ponadto rzeczywiste wejście first-blue,
+konkurencyjne Caution innej jednostki i istniejący rekord chosen.
+Porównanie obserwator off/on obejmuje końce, oceny, AP, budżety,
+odczyty risk/cover, path cache i CanUseMove oraz liczbę rekordów.
+Scenariusz gry i granice dowodu bez zmian; wyniki końcowego CI w PR.
