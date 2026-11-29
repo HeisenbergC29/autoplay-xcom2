@@ -13,6 +13,7 @@ from test_ui_gating import function_body
 from uc_math import load_uc_function
 import test_reload_reserve_v58 as reload_fixture
 import test_routine_contact_budget_v55 as routes
+from test_recorder_terminal_limit_v52 import compile_lifecycle, uc_concat
 
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes"
@@ -111,7 +112,9 @@ class History:
 
     def GetSingleGameStateObjectForClass(self, cls, _):
         """Only the current battle identity is supported."""
-        return NS(kind="battle", ObjectID=self.battle) if cls == "battle" else None
+        return NS(kind="battle", ObjectID=self.battle,
+                  MapData=NS(ActiveMission=NS(sType="Test"))) if cls in (
+                      "battle","XComGameState_BattleData") else None
 
     def GetGameStateFromHistory(self, index):
         """Return an exact frame or a missing-history sentinel."""
@@ -348,12 +351,12 @@ def adapt_markers(body):
     """Translate the existing diagnostic concatenations, not their meaning."""
     def marker(match):
         """Keep every real marker field and UC concatenation operand."""
-        parts=re.split(r"\s*([@$])\s*",match[2])
+        parts=re.split(r"\s*([@$])\s*",match[3])
         result="str("+parts[0]+")"
         for op,part in zip(parts[1::2],parts[2::2]):
             result+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
-        return 'MissionRecorder.Marker("'+match[1]+'", '+result+');'
-    return re.sub(r'MissionRecorder.Marker\("([^"]+)",\s*(.*?)\);',marker,body,flags=re.S)
+        return 'MissionRecorder.'+match[1]+'("'+match[2]+'", '+result+');'
+    return re.sub(r'MissionRecorder\.(Marker|QueueRoutineOverwatchMarker)\("([^"]+)",\s*(.*?)\);',marker,body,flags=re.S)
 
 
 class ControllerWindowTests(unittest.TestCase):
@@ -373,7 +376,10 @@ class ControllerWindowTests(unittest.TestCase):
         self.source=(CLASSES/"APX_Controller.uc").read_text(encoding="utf-8-sig")
         self.decision=function_body(self.source,"MakeDecision")
         self.markers=[]
-        self.recorder=NS(Marker=lambda kind,detail:self.markers.append((kind,detail)))
+        # Unbounded capture for the existing behavioral fixtures; the real
+        # deferred queue and Emit are exercised by the recorder-budget tests.
+        capture=lambda kind,detail:self.markers.append((kind,detail))
+        self.recorder=NS(Marker=capture,QueueRoutineOverwatchMarker=capture)
         self.events=[]
         self.diagnostics=UCArray()
         self.patrol=NS(HasActiveStaging=lambda:False,CanWaitForContact=lambda:False)
@@ -425,6 +431,10 @@ class ControllerWindowTests(unittest.TestCase):
         self.events.append(("stop",reason,status))
         self.tracker.ResetTracking()
 
+    def request_end(self,pc):
+        """Capture the native end-turn request boundary in behavioral fixtures."""
+        self.events.append(("end",self.turn))
+
     def final_gate(self,chosen,meaningful,combat=False,patrol=False,preparations=0,auto=True):
         """Execute actual final context, diagnostics and no-plan/wait/skip gates."""
         unit_state,action,path,score,move,have=chosen
@@ -454,7 +464,7 @@ class ControllerWindowTests(unittest.TestCase):
                  Mission=NS(HasActiveMissionDeadline=lambda:False,
                             HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False),
                  MissionRecorder=self.recorder,PC=object(),
-                 RequestEndTurn=lambda _:self.events.append(("end",self.turn)),
+                 RequestEndTurn=self.request_end,
                  StopWithStatus=self.stop,StatusNoPlan="NoPlan",bVisibleThreats=combat,
                  RecentContacts=UCArray())
         return routes.compile_fragment("FinalGate","",adapt_markers(body)+
@@ -660,6 +670,240 @@ class ControllerWindowTests(unittest.TestCase):
         self.assertIn("HasSquadReloadPriorityVeto(",d)
         self.assertIn("PatrolAmbushPlanner.CanWaitForContact()",d)
         self.assertIn("RoutineOverwatch.InvalidateTurn()",d)
+
+
+class RecorderBudgetTests(unittest.TestCase):
+    """Run actual deferred recording and native-result branches at the detail cap."""
+
+    # Reuse the actual controller fragment adapters without rediscovering tests.
+    setUp=ControllerWindowTests.setUp
+    refresh=ControllerWindowTests.refresh
+    choose=ControllerWindowTests.choose
+    reason=ControllerWindowTests.reason
+    final_gate=ControllerWindowTests.final_gate
+    dispatch=ControllerWindowTests.dispatch
+
+    def install_recorder(self,remaining):
+        """Compile real Marker/Emit/epoch/queue/flush/chosen on the same history."""
+        source=(CLASSES/"APX_MissionRecorder.uc").read_text(encoding="utf-8-sig")
+        logs=[]
+        index=self.h.GetCurrentHistoryIndex()
+        uc=compile_lifecycle(dict(
+            bStarted=True,bFinished=False,bLimitReported=False,bRecordingEpochInvalid=False,
+            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=100,
+            Decision=56,SessionID="fixture",HistoryCursor=index,RecordingStartHistory=index,
+            LastObservedMissionHistory=index,RecordedHistory=self.h,XCOMHISTORY=self.h,
+            RecordedStartStateIndex=self.h.start,RecordedBattleID=self.h.battle,
+            RecordedMissionType="Test",Clamp=lambda v,lo,hi:max(lo,min(hi,v)),Max=max,
+            Safe=str,XComGameState_BattleData=lambda x:x,Join=lambda *xs:"".join(map(str,xs)),
+            Log=logs.append,OwnerPlayerID=1,eReturnType_Reference="reference",
+            XComGameState_Player=lambda x:x,PendingRoutineKinds=UCArray(),
+            PendingRoutineDetails=UCArray(),PreparedChoiceFields="|kind=action|unit=2|score=2"))
+        specs=(("TurnAtHistory","HistoryIndex"),("Marker","Kind,Details"),
+               ("QueueRoutineOverwatchMarker","Kind,Details"),("FlushRoutineOverwatchMarkers",""),
+               ("ChosenAction","UnitState,Action,TargetIndex,Score,bAccepted"))
+        for name,args in specs:
+            body=function_body(source,name)
+            body=body.replace("local int CurrentHistory;","local int CurrentHistory; Clock = \"\";")
+            body=body.replace("PlayerState != none ? PlayerState.PlayerTurnCount : -1",
+                              "(PlayerState.PlayerTurnCount if PlayerState != none else -1)")
+            body=body.replace("for (Index = 0; Index < PendingRoutineKinds.Length; ++Index)",
+                              "for Index in range(PendingRoutineKinds.Length)")
+            body=re.sub(r"(Clock = |PreparedChoiceFields = )([^;]*\$[^;]*);",
+                        lambda m:m[1]+uc_concat(m[2])+";",body,flags=re.S)
+            body=re.sub(r'Emit\("([^"]+)",\s*(.*?)\);',
+                        lambda m:'Emit("'+m[1]+'",'+uc_concat(m[2])+');',body,flags=re.S)
+            code=("def "+name+"("+args+"):\n    global PreparedChoiceFields\n"+
+                  translate_body(body))
+            exec(compile(code,name,"exec"),uc)
+        self.recorder=NS(**{name:uc[name] for name,_ in specs})
+        return logs,uc
+
+    def stop(self,reason,status):
+        """Execute actual tracker reset and StopAutoplay's existing stop marker."""
+        self.events.append(("stop",reason,status))
+        body=function_body(self.source,"StopAutoplay")
+        start=body.index("if (RoutineOverwatch != none)")
+        end=body.index("if (PatrolAmbushPlanner != none)",start)
+        reset=body[start:end]
+        start=body.index("if (MissionRecorder != none)")
+        end=body.index(";",start)+1
+        routes.compile_fragment("StopAutoplay","Reason",reset+body[start:end],
+            dict(RoutineOverwatch=self.tracker,MissionRecorder=self.recorder))(reason)
+
+    def request_end(self,pc):
+        """Run actual native submission and request marker; poll is a fixture."""
+        self.events.append(("end",self.turn))
+        body=function_body(self.source,"RequestEndTurn")
+        start=body.index("bNativeReturn = PC.PerformEndTurn(")
+        body=adapt_markers(body[start:])
+        routes.compile_fragment("RequestEndTurn","PC",body,
+            dict(MissionRecorder=self.recorder,EndTurnPlayerID=1,
+                 EndTurnPlayerTurn=self.turn,EndTurnRequestHistory=self.h.GetCurrentHistoryIndex(),
+                 ePlayerEndTurnType_PlayerInput="input",string=str,
+                 PollEndTurnRequest=lambda _:None))(
+                     NS(PerformEndTurn=lambda _:False))
+
+    def confirm_end(self):
+        """Execute existing confirmation marker on a distinct native handoff."""
+        body=function_body(self.source,"ConfirmEndTurnRequest")
+        start=body.index("if (MissionRecorder != none)")
+        routes.compile_fragment("ConfirmEndTurnRequest","Evidence,EvidenceHistory",
+            adapt_markers(body[start:]),dict(MissionRecorder=self.recorder,
+                EndTurnPlayerID=1,EndTurnPlayerTurn=self.turn))("native",self.h.GetCurrentHistoryIndex())
+
+    def chosen_result(self,chosen,accepted):
+        """Run actual controller result/stop boundary with the real ChosenAction."""
+        unit_state,action,path,score,move,have=chosen
+        start=self.decision.index("if (MissionRecorder != none)\n    {\n        if (bMove)\n            MissionRecorder.ChosenMove(")
+        end=self.decision.index("if (bMove && bPreContactChoice)",start)
+        body=self.decision[start:end]
+        routes.compile_fragment("ChosenResult","",body,
+            dict(MissionRecorder=self.recorder,bMove=move,BestUnit=unit_state,
+                 BestAction=action,BestTargetIndex=0,BestScore=score,bSuccess=accepted,
+                 StopWithStatus=self.stop,StatusRejected="Rejected"))()
+
+    def tick_decision(self,decision):
+        """Execute actual Tick call and flush tail, including early-returned decisions."""
+        tick=function_body(self.source,"Tick")
+        start=tick.index("MakeDecision(PC);")
+        routes.compile_fragment("TickDecision","",tick[start:],
+            dict(MakeDecision=lambda _:decision(),PC=object(),MissionRecorder=self.recorder))()
+
+    def previous_window(self):
+        """Make a confirmed, accepted prior arm and advance without yet reading it."""
+        self.refresh()
+        chosen=self.choose(move=False)
+        self.assertTrue(self.dispatch(chosen,True))
+        self.h.add(rule("end"))
+        self.turn+=1
+        self.h.add(rule("begin"),{1:NS(kind="player",PlayerTurnCount=self.turn),2:unit()})
+
+    def test_limit_no_plan_stop_precedes_new_markers(self):
+        """Window and decision both enabled, but the last slot is the real stop."""
+        for remaining in (1,8):
+            with self.subTest(remaining=remaining):
+                self.setUp()
+                self.previous_window()
+                logs,uc=self.install_recorder(remaining)
+                chosen=self.choose(move=False)
+                def decide():
+                    """Execute the actual refresh and final NoPlan gate before Tick flush."""
+                    self.refresh()
+                    self.assertEqual(0,self.tracker.Evidence())
+                    self.assertEqual([],logs)
+                    self.assertEqual((False,True),self.final_gate(chosen,0))
+                self.tick_decision(decide)
+                self.assertIn("|kind=autoplay_stop|",logs[0])
+                self.assertIn(f"|history={self.h.GetCurrentHistoryIndex()}|turn=2",logs[0])
+                if remaining==1:
+                    self.assertIn("|seq=100|event=marker|",logs[0])
+                    self.assertIn("|event=limit|",logs[1])
+                    self.assertEqual(2,len(logs))
+                    self.assertTrue(uc["bLimitReported"])
+                else:
+                    self.assertIn("|kind=no_plan_move_scan|",logs[1])
+                    self.assertEqual(1,sum("|kind=no_plan_move_scan|" in x for x in logs))
+                    self.assertFalse(any("routine_overwatch_move_scan" in x for x in logs))
+                    self.assertTrue(any("routine_overwatch_window" in x and "evidence=0" in x for x in logs))
+                    self.assertTrue(any("routine_overwatch_decision" in x and "reason=no_plan" in x for x in logs))
+                self.assertEqual([],uc["PendingRoutineKinds"])
+                self.assertEqual([],uc["PendingRoutineDetails"])
+
+    def test_limit_native_end_turn_request_and_confirmation(self):
+        """Protect the old request and later confirmation, without new limit events."""
+        for remaining in (1,2,8):
+            with self.subTest(remaining=remaining):
+                self.setUp()
+                self.previous_window()
+                logs,uc=self.install_recorder(remaining)
+                self.selection.caches[2].clear()
+                chosen=self.choose(move=False)
+                def decide():
+                    """Use the ordinary no-candidate end-turn branch."""
+                    self.refresh()
+                    self.assertEqual([],logs)
+                    self.assertEqual((False,True),self.final_gate(chosen,1))
+                self.tick_decision(decide)
+                self.assertIn("|kind=end_turn_requested|",logs[0])
+                if remaining<=2:
+                    self.assertEqual(1,len(logs))
+                    self.assertFalse(uc["bLimitReported"])
+                self.h.add(rule("end"))
+                self.confirm_end()
+                if remaining==1:
+                    self.assertIn("|event=limit|",logs[-1])
+                else:
+                    self.assertIn("|kind=end_turn_confirmed|",logs[-1])
+                    self.assertFalse(uc["bLimitReported"])
+                if remaining==8:
+                    self.assertTrue(any("routine_overwatch_window" in x and "evidence=0" in x for x in logs))
+                    self.assertTrue(any("routine_overwatch_decision" in x and "reason=existing_end_turn" in x for x in logs))
+                self.assertEqual([],uc["PendingRoutineKinds"])
+
+    def test_limit_chosen_accepted_or_rejected_action(self):
+        """Native result keeps its last slot; rejection stop retains its second slot."""
+        for remaining,accepted in ((1,True),(1,False),(2,False),(8,True)):
+            with self.subTest(remaining=remaining,accepted=accepted):
+                self.setUp()
+                self.previous_window()
+                logs,uc=self.install_recorder(remaining)
+                chosen=self.choose(move=False)
+                def decide():
+                    """Run actual final gate, native submission and chosen result."""
+                    self.refresh()
+                    self.assertEqual([],logs)
+                    self.assertEqual((True,True),self.final_gate(chosen,1))
+                    success=self.dispatch(chosen,True,accepted=accepted)
+                    self.assertEqual(accepted,success)
+                    self.chosen_result(chosen,success)
+                self.tick_decision(decide)
+                self.assertIn("|event=chosen|",logs[0])
+                self.assertIn("|accepted="+str(accepted),logs[0])
+                if remaining==1:
+                    self.assertIn("|seq=100|event=chosen|",logs[0])
+                    self.assertEqual(1 if accepted else 2,len(logs))
+                if remaining==2:
+                    self.assertIn("|kind=autoplay_stop|",logs[1])
+                if remaining==8:
+                    self.assertTrue(any("routine_overwatch_window" in x and "evidence=0" in x for x in logs))
+                self.assertEqual([],uc["PendingRoutineKinds"])
+
+    def test_optional_queue_bounds_spare_slot_and_epoch(self):
+        """Real queue/flush never grow past 18 or spend the last ordinary slot."""
+        for remaining in (0,1,2,25):
+            with self.subTest(remaining=remaining):
+                self.setUp()
+                logs,uc=self.install_recorder(remaining)
+                for index in range(25):
+                    self.recorder.QueueRoutineOverwatchMarker("routine_overwatch_window",str(index))
+                self.assertEqual(18,len(uc["PendingRoutineKinds"]))
+                self.assertEqual([],logs)
+                self.recorder.FlushRoutineOverwatchMarkers()
+                self.assertEqual(min(18,max(0,remaining-1)),len(logs))
+                self.assertFalse(uc["bLimitReported"])
+                self.assertEqual([],uc["PendingRoutineKinds"])
+                self.assertEqual([],uc["PendingRoutineDetails"])
+                before=list(logs)
+                self.recorder.FlushRoutineOverwatchMarkers()
+                self.assertEqual(before,logs)
+        for mutation in ("battle","rewind","finished"):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                logs,uc=self.install_recorder(25)
+                self.recorder.QueueRoutineOverwatchMarker("routine_overwatch_window","turn=1 evidence=0")
+                if mutation=="battle":
+                    self.h.battle+=1
+                elif mutation=="rewind":
+                    self.h.frames.pop()
+                    self.h.objects.pop()
+                else:
+                    uc["bFinished"]=True
+                self.recorder.FlushRoutineOverwatchMarkers()
+                self.assertEqual([],logs)
+                self.assertEqual([],uc["PendingRoutineKinds"])
+                self.assertEqual([],uc["PendingRoutineDetails"])
+
 
 
 if __name__ == "__main__":
