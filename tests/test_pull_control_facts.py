@@ -39,7 +39,7 @@ def bound(**overrides):
 
 def sustained(**overrides):
     """The actual sustained effect links its target cleanup to the bound status."""
-    fields = dict(SustainedAbilityName="ContinueHolding", bApplyOnHit=True,
+    fields = dict(EffectName="BindSustained", SustainedAbilityName="ContinueHolding", bApplyOnHit=True,
                   EffectsToRemoveFromTarget=UCArray(["Bind"]))
     fields.update(overrides)
     return effect("X2Effect_ViperBindSustained", "X2Effect_Sustained",
@@ -97,7 +97,7 @@ def pull_template(name="GetOverHere", followup="Bind", **kwargs):
         target.append(immediate(followup))
     fields = dict(target=target,
                   shooter=[effect("X2Effect_GrantActionPoints")],
-                  conditions=[properties(288, 1152), exclusions("Bind", "Carry", "VoidConduit"),
+                  conditions=[properties(288, 1152), exclusions("Bind", "CarryUnit", "VoidConduit"),
                               visibility()],
                   shooter_conditions=[properties(), neighbor()])
     fields.update(kwargs)
@@ -108,7 +108,7 @@ def bind_template(name="Bind", **kwargs):
     """Stock-style followup with independent range and bound/sustained declarations."""
     fields = dict(target=[bound(), sustained(), effect("X2Effect_ApplyWeaponDamage"),
                           effect("X2Effect_ApplyDirectionalWorldDamage")],
-                  conditions=[properties(maximum=96), exclusions("Bind", "Carry", "VoidConduit"),
+                  conditions=[properties(maximum=96), exclusions("Bind", "CarryUnit", "VoidConduit"),
                               visibility(bCannotPeek=True, bRequireNotMatchCoverType=True)],
                   shooter_conditions=[properties()])
     fields.update(kwargs)
@@ -131,7 +131,7 @@ class PullControlFactsTests(unittest.TestCase):
                         "X2Condition_Visibility", "X2Condition_UnitEffects",
                         "X2Condition_UnblockedNeighborTile", "X2AbilityTarget_Single")
         self.uc.update(NativeClasses={name: NS(Name=name) for name in native_names},
-                       BoundStatusName="Bind", CarryStatusName="Carry", VoidConduitStatusName="VoidConduit",
+                       BoundStatusName="Bind", CarryStatusName="CarryUnit", VoidConduitStatusName="VoidConduit",
                        eStat_Mobility="eStat_Mobility",
                        MODOP_PostMultiplication="MODOP_PostMultiplication",
                        CT_Standing="CT_Standing", FMax=max, FMin=min)
@@ -212,6 +212,119 @@ class PullControlFactsTests(unittest.TestCase):
             self.assertEqual(0,classify(template("Bind",target=effects)))
         self.assertEqual(0,classify(None))
 
+    @staticmethod
+    def ambiguous_bind_declarations():
+        """Cases for each repeated identity, including mixed validity and derived classes."""
+        derived_bound=effect("DerivedBound", "X2Effect_PersistentStatChange",
+                             "X2Effect_Persistent", EffectName="Bind")
+        derived_sustain=effect("DerivedSustain", "X2Effect_ViperBindSustained",
+                               "X2Effect_Sustained", "X2Effect_Persistent",
+                               EffectName="BindSustained")
+        return (
+            ("bound_duplicate", [bound(), bound(), sustained()]),
+            ("sustain_duplicate", [bound(), sustained(), sustained()]),
+            ("bound_conflict", [bound(), bound(bApplyOnHit=False), sustained()]),
+            ("bound_wrong_multiplier", [bound(), bound(m_aStatChanges=UCArray([
+                NS(StatType="eStat_Mobility", ModOp="MODOP_PostMultiplication",
+                   StatAmount=1.0)])), sustained()]),
+            ("sustain_conflict", [bound(), sustained(), sustained(
+                EffectsToRemoveFromTarget=UCArray(["Other"]))]),
+            ("sustain_name_conflict", [bound(), sustained(),
+                                       sustained(SustainedAbilityName="")]),
+            ("sustain_valid_but_different", [bound(), sustained(),
+                                             sustained(SustainedAbilityName="OtherTick")]),
+            ("both_duplicated", [bound(), sustained(), bound(), sustained()]),
+            ("derived_bound", [bound(), derived_bound, sustained()]),
+            ("derived_sustain", [bound(), sustained(), derived_sustain]),
+            ("other_class_same_bound_identity", [bound(), sustained(),
+                effect("X2Effect_Persistent", EffectName="Bind")]),
+        )
+
+    def test_duplicate_and_conflicting_bind_declarations(self):
+        """One valid match cannot hide a second declaration of the same identity."""
+        classify=self.uc["DeclaredBindControl"]
+        for label, entries in self.ambiguous_bind_declarations():
+            for ordered in (entries, list(reversed(entries))):
+                with self.subTest(case=label, reversed=ordered is not entries):
+                    self.assertEqual(0, classify(bind_template(target=ordered)))
+        # A distinct persistent status or unrelated opaque effect does not
+        # erase the supported positive pair; it still cannot prove completeness.
+        self.assertEqual(1, classify(bind_template(target=[
+            bound(), sustained(), bound(EffectName="DifferentStatus")])))
+        self.assertEqual(1, classify(bind_template(target=[
+            bound(), sustained(), effect("UnknownUnrelated")])))
+        self.assertEqual(1, classify(bind_template("RenamedControl")))
+
+    def test_e2e_ambiguous_control_preserves_independent_pull_facts(self):
+        """Read authorized installed rows; only bound/control certainty is lost."""
+        opener=self.install(101,pull_template())
+        control=self.install(102,bind_template())
+        renamed_opener=self.install(103,pull_template("RenamedPull","RenamedControl"))
+        renamed_control=self.install(104,bind_template("RenamedControl"))
+        ok, baseline=self.read()
+        self.assertTrue(ok)
+        for label, entries in self.ambiguous_bind_declarations():
+            for ordered in (entries,list(reversed(entries))):
+                with self.subTest(case=label, reversed=ordered is not entries):
+                    control.GetMyTemplate.return_value=bind_template(target=ordered)
+                    renamed_control.GetMyTemplate.return_value=bind_template(
+                        "RenamedControl",target=ordered)
+                    ok,rows=self.read()
+                    self.assertTrue(ok)
+                    self.assertEqual(4,len(rows))
+                    for i,row in enumerate(rows):
+                        original=baseline[i]
+                        self.assertEqual((original.id,original.name,original.followup),
+                                         (row.id,row.name,row.followup))
+                        affected="ChainedControl" if i%2==0 else "DirectBind"
+                        self.assertEqual((0,0),self.fact(row,affected))
+                        index=self.uc["Pull"+affected]
+                        self.assertEqual(original.values[:index]+original.values[index+1:],
+                                         row.values[:index]+row.values[index+1:])
+                        self.assertEqual(original.status[:index]+original.status[index+1:],
+                                         row.status[:index]+row.status[index+1:])
+        control.GetMyTemplate.return_value=bind_template()
+        renamed_control.GetMyTemplate.return_value=bind_template("RenamedControl")
+        self.assertEqual(baseline,self.read()[1])
+
+    def test_carry_identity_and_visibility_metadata(self):
+        """Carrier exclusion is not carried-unit exclusion; Squadsight is a mode."""
+        mask=self.uc["PullEffectExclusionMask"]
+        self.assertEqual(256,mask(exclusions("CarryUnit")))
+        self.assertEqual(0,mask(exclusions("BeingCarried")))
+        self.assertEqual(256,mask(exclusions("CarryUnit","BeingCarried")))
+        vis=self.uc["PullVisibilityMask"]
+        self.assertEqual(32,vis(visibility(bRequireGameplayVisible=False,bAllowSquadsight=True)))
+        self.assertEqual(32,vis(visibility(bRequireGameplayVisible=False,bActAsSquadsight=True)))
+        self.assertEqual(33,vis(visibility(bAllowSquadsight=True,bActAsSquadsight=True)))
+        opener=self.install(101,pull_template(conditions=[
+            exclusions("BeingCarried"),visibility(bAllowSquadsight=True)]))
+        self.assertEqual((0,1),self.fact(self.read()[1][0],"TargetFlags"))
+        self.assertEqual((33,1),self.fact(self.read()[1][0],"VisibilityFlags"))
+        opener.GetMyTemplate.return_value=pull_template(conditions=[
+            exclusions("CarryUnit"),visibility(bActAsSquadsight=True)])
+        self.assertEqual((256,1),self.fact(self.read()[1][0],"TargetFlags"))
+        self.assertEqual((33,1),self.fact(self.read()[1][0],"VisibilityFlags"))
+
+    def test_target_condition_bound_distinguishes_partial_count_from_unknown(self):
+        """Within-bound count covers visited entries; oversized whole list is unknown."""
+        conditions=[properties(288,1152),visibility(),None,
+                    effect("CustomCondition"),exclusions(*(["Other"]*33))]
+        opener=self.install(101,pull_template(conditions=conditions))
+        row=self.read()[1][0]
+        self.assertEqual((3,1),self.fact(row,"TargetUnmodeled"))
+        self.assertEqual((288,1),self.fact(row,"MinRange"))
+        self.assertEqual((1152,1),self.fact(row,"MaxRange"))
+        self.assertEqual((3087,1),self.fact(row,"TargetFlags"))
+        self.assertEqual((1,1),self.fact(row,"VisibilityFlags"))
+        opener.GetMyTemplate.return_value=pull_template(conditions=[visibility()]*32)
+        self.assertEqual((0,1),self.fact(self.read()[1][0],"TargetUnmodeled"))
+        opener.GetMyTemplate.return_value=pull_template(conditions=[visibility()]*33)
+        row=self.read()[1][0]
+        for field in ("MinRange","MaxRange","TargetFlags","VisibilityFlags","TargetUnmodeled"):
+            self.assertEqual((0,0),self.fact(row,field))
+        self.assertEqual((1,1),self.fact(row,"Effect"))
+
     def test_installed_link_resolution(self):
         """Unique current same-owner template only; ambiguity and missing rows differ."""
         resolve = self.uc["FindInstalledPullFollowup"]
@@ -240,7 +353,7 @@ class PullControlFactsTests(unittest.TestCase):
         self.assertEqual(63,self.uc["PullVisibilityMask"](visibility(
             bRequireLOS=True,bRequireBasicVisibility=True,bCannotPeek=True,
             bRequireNotMatchCoverType=True,bAllowSquadsight=True)))
-        self.assertEqual(896,self.uc["PullEffectExclusionMask"](exclusions("Bind","Carry","VoidConduit","Other")))
+        self.assertEqual(896,self.uc["PullEffectExclusionMask"](exclusions("Bind","CarryUnit","VoidConduit","Other")))
         self.assertEqual(-1,self.uc["PullEffectExclusionMask"](exclusions(*(["Other"]*33))))
         self.install(101,pull_template(conditions=[properties(1200,900),
                     visibility(),effect("CustomCondition"),exclusions(*(["Other"]*33))]))
