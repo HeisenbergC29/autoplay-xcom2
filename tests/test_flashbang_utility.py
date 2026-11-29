@@ -142,7 +142,7 @@ class FlashbangTests(unittest.TestCase):
             GetPositionFromTileCoordinates=lambda x:x,GetActorsOnTile=lambda *_:UCArray()),
             X2StatusEffects=NS(),StockAddedDelegate=self.added,DisorientName="Disoriented",
             DisorientType="Disorient",DisorientTurns=2,DisorientMobility=-6,DisorientAim=-20,
-            eStat_Mobility="mobility",MODOP_Addition="addition",eDupe_Refresh="refresh",
+            eStat_Mobility="mobility",eStat_Offense="eStat_Offense",MODOP_Addition="addition",eDupe_Refresh="refresh",
             eGameRule_PlayerTurnBegin="PlayerTurnBegin",eHostility_Offensive="offensive",
             Mission=NS(ThreatRiskAtTile=self.risk),Combat=NS(
                 IsVisibleHostile=self.fx.env["IsVisibleHostile"],
@@ -329,7 +329,7 @@ class FlashbangTests(unittest.TestCase):
         """Execute normal native area scan through actual qualification, trajectory and safety."""
         body=function_body(self.source,"ChooseAction")
         body=body.replace("|| !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache)","|| UnitCache == none")
-        body="UnitCache = ReadCache(UnitState); bFound = false;"+body
+        body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray();"+body
         body=body.replace("return EndScan(false);","return (false,Action,TargetIndex,Locations,AimLocation,Score);")
         body=body.replace("return EndScan(bFound);","return (bFound,Action,TargetIndex,Locations,AimLocation,Score);")
         return self.compile("ChooseAreaFixture","UnitState,Locations,AimLocation",body)(
