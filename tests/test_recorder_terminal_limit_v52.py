@@ -125,11 +125,10 @@ class TerminalLifecycleTests(unittest.TestCase):
     def chosen_move(self):
         """Bind the real chosen result method to the actual bounded Emit and epoch."""
         body=function_body(SOURCE,"ChosenMove")
-        body=re.sub(r'(ContactFields|PreparedChoiceFields)\s*=\s*(.*?);',
+        body=re.sub(r'(?m)^(\s*(?:ContactFields|PreparedChoiceFields))\s*=(?!=)\s*(.*?);',
                     lambda m:m[1]+" = "+uc_concat(m[2])+";",body,flags=re.S)
         body=re.sub(r'Emit\("chosen",\s*(.*?)\);',
                     lambda m:'Emit("chosen",'+uc_concat(m[1])+");",body,flags=re.S)
-        body=re.sub(r'\s*\n\s*\, ContactFields',", ContactFields",body)
         code=("def ChosenMove(UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence=''):\n"
               "    global PreparedChoiceFields\n    ContactFields = ''\n"+translate_body(body))
         exec(compile(code,"APX_MissionRecorder.uc:ChosenMove","exec"),self.uc)
