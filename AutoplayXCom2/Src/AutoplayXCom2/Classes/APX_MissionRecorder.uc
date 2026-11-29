@@ -988,7 +988,7 @@ function Observe(string Phase)
     local array<int> VisibleIDs;
     local StateObjectReference EnemyRef;
     local string PhaseState;
-    local int Index;
+    local int Index, PhaseHistoryIndex;
 
     if (!IsRecordingMission())
         return;
@@ -1015,8 +1015,12 @@ function Observe(string Phase)
         PhaseState $= "|active_team=" $ string(`TACTICALRULES.GetUnitActionTeam());
     if (PhaseState != LastPhase)
     {
-        Emit("phase", PhaseState $ "|history=" $ RecordedHistory.GetCurrentHistoryIndex()
-            $ "|history_drained=" $ HistoryCursor);
+        // Both the record and the rescue reader use the same history epoch.
+        PhaseHistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
+        Emit("phase", PhaseState $ "|history=" $ PhaseHistoryIndex
+            $ "|history_drained=" $ HistoryCursor
+            $ class'APX_CivilianRescueKnowledge'.static.DescribeRescuePressure(
+                RecordedHistory, PhaseHistoryIndex));
         LastPhase = PhaseState;
     }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)
