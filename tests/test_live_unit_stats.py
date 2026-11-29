@@ -55,10 +55,18 @@ def expression(source):
             ("class'XComWorldData'.const.WORLD_StepSize", "WorldStepUnits"),
             ("class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER", "WorldUnitsToMeters"),
             ("class'X2Effect_ApplyPoisonToWorld'.default.Duration", "PoisonFieldDuration"),
-            ("class'X2StatusEffects'.default.PoisonedName", "PoisonStatusName")):
+            ("class'X2StatusEffects'.default.PoisonedName", "PoisonStatusName"),
+            ("class'X2AbilityTemplateManager'.default.BoundName", "BoundStatusName"),
+            ("class'X2Ability_CarryUnit'.default.CarryUnitEffectName", "CarryStatusName")):
         source = source.replace(native, fixture)
     for cls in ("X2Effect_ApplyPoisonToWorld", "X2Effect_PersistentStatChange",
-                "X2AbilityTarget_Cursor", "X2AbilityMultiTarget_Cylinder"):
+                "X2AbilityTarget_Cursor", "X2AbilityMultiTarget_Cylinder",
+                "X2Effect_GetOverHere", "X2Effect_ImmediateAbilityActivation",
+                "X2Effect_ViperBindSustained", "X2Effect_ApplyWeaponDamage",
+                "X2Effect_ApplyDirectionalWorldDamage", "X2Effect_GrantActionPoints",
+                "X2Effect_Knockback", "X2Condition_UnitProperty", "X2Condition_Visibility",
+                "X2Condition_UnitEffects", "X2Condition_UnblockedNeighborTile",
+                "X2AbilityTarget_Single"):
         source = source.replace("class'" + cls + "'", "NativeClasses['" + cls + "']")
     source = source.replace("class'APX_EnemyKnowledge'.static.", "EnemyKnowledge.")
     source = source.replace("class'X2ItemTemplateManager'.static.GetItemTemplateManager()",
@@ -87,6 +95,9 @@ def translate_body(body):
                         "for Index in range(AbilityIDs.Length)")
     body = body.replace("for (MarkupIndex = 0; MarkupIndex < Armor.UIStatMarkups.Length; ++MarkupIndex)",
                         "for MarkupIndex in range(Armor.UIStatMarkups.Length)")
+    body = body.replace("for (Index = 0; Index < BoundStatus.m_aStatChanges.Length; ++Index)",
+                        "for Index in range(BoundStatus.m_aStatChanges.Length)")
+    body = re.sub(r"\+\+(\w+);", r"\1 += 1;", body)
     tokens = [s.strip() for s in re.split(r"([{};])", body)
               if s.strip() and s != ";"]
     lines = []
@@ -108,9 +119,18 @@ def translate_body(body):
         if token.startswith("local "):
             if token.startswith("local array<"):
                 lines.append(prefix + token.split()[-1] + " = UCArray()")
-        elif token.startswith("if "):
+        elif token.startswith(("if ", "else if ")):
             condition, inline = split_condition(token)
-            lines.append(prefix + "if " + expression(condition) + ":")
+            keyword = "elif " if token.startswith("else if ") else "if "
+            lines.append(prefix + keyword + expression(condition) + ":")
+            if inline:
+                lines.append(prefix + "    " + expression(inline))
+            else:
+                pending_block = True
+        elif token == "else" or token.startswith("else\n") or token.startswith("else "):
+            # Preserve the real branch; the old adapter only used independent ifs.
+            lines.append(prefix + "else:")
+            inline = token[4:].strip()
             if inline:
                 lines.append(prefix + "    " + expression(inline))
             else:
