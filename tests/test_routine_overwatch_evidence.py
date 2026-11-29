@@ -488,7 +488,7 @@ class ControllerWindowTests(unittest.TestCase):
                  OwnedSourceID=unit_state.ObjectID,OwnedAbilityID=aid,
                  PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=self.turn),
                  XCOMHISTORY=self.h,BestAction=action,BestTargetIndex=0,BestLocations=UCArray(),
-                 Submit=submit)
+                 Submit=submit,INDEX_NONE=-1)
         return routes.compile_fragment("SubmitChosen","",body+"return bSuccess;",env)()
 
     def count_progress(self,chosen):
