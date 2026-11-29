@@ -3925,7 +3925,21 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 && (ContactStatus != 0 || CoverRisk > 0.0 || bStealthRisk
                     || CandidateScore <= BestScore
                     || ScoreOrdinaryRouteCandidate(CandidateScore - CurrentScore) <= DeferredBudgetScore))
+            {
+                // #168: this distinct first-blue alternative already passed the
+                // native route, exposure, explosion and soft-risk checks. It
+                // lost only to the retained prefix's ordinary rank (ties
+                // included). Observe that loss without another native query.
+                if (bSingleBlue && bInspectContact && ContactStatus == 0
+                    && bTempoCurrentPathSafe && CoverRisk <= 0.0 && !bStealthRisk
+                    && CandidateScore > BestScore
+                    && CandidatePath[CandidatePath.Length - 1]
+                        != DeferredBudgetPrefix[DeferredBudgetPrefix.Length - 1])
+                    class'APX_PreContactPoison'.static.NotePreparationTrace(
+                        PreparationTrace, 3, UnitState.ObjectID, "deferred_prefix_outscored",
+                        ScoreOrdinaryRouteCandidate(CandidateScore - CurrentScore));
                 continue;
+            }
             if (!bSecondBlue && MemoryPenalty > 0.0)
             {
                 // Compare full costs before applying the floor, so equally
