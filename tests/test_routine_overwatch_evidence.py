@@ -425,6 +425,9 @@ class ControllerWindowTests(unittest.TestCase):
                           "for MoveStopIndex in range(MoveStopDiagnostics.Length)")
         body=body.replace("class'APX_MissionPlanner'.static.","Mission.")
         body=body.replace("return;","return (false,bRoutineOverwatchContext);")
+        # The limited statement tokenizer splits on semicolons even in strings.
+        # Preserve the exact native messages with an equivalent Python escape.
+        body=re.sub(r'"(?:\\.|[^"\\])*"', lambda m:m[0].replace(";","\\x3b"),body)
         diagnostic_body=adapt_markers(function_body(self.source,"RecordRoutineOverwatchDecision"))
         record=routes.compile_fragment("RecordRoutineOverwatchDecision",
             "Turn,bHavePlan,BestScore,MoveDiagnostics,Omitted",diagnostic_body,
