@@ -1016,7 +1016,9 @@ function Observe(string Phase)
     if (PhaseState != LastPhase)
     {
         Emit("phase", PhaseState $ "|history=" $ RecordedHistory.GetCurrentHistoryIndex()
-            $ "|history_drained=" $ HistoryCursor);
+            $ "|history_drained=" $ HistoryCursor
+            $ class'APX_CivilianRescueKnowledge'.static.DescribeRescuePressure(
+                RecordedHistory, RecordedHistory.GetCurrentHistoryIndex()));
         LastPhase = PhaseState;
     }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)

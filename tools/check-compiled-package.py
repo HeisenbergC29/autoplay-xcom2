@@ -40,6 +40,7 @@ EXPECTED_CLASSES = {
 OPTIONAL_CLASSES = {
     "APX_ActionEconomy": "Object",
     "APX_BerserkerFocus": "Object",
+    "APX_CivilianRescueKnowledge": "Object",
     "APX_ComparisonScore": "Object",
     "APX_ConcealmentPlanner": "Object",
     "APX_ContactEnvelope": "Object",
