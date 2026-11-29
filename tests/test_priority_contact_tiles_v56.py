@@ -116,6 +116,97 @@ class PriorityContactTileTests(unittest.TestCase):
         self.route.prioritize(small)
         self.assertEqual(9,small[0].Destination)
 
+    def test_exact_endpoint_identity_and_first_sample_retained(self):
+        """Use full tile identity; neither coordinate aliases nor rank replace the first copy."""
+        tile=NS(X=12,Y=34,Z=1)
+        same=NS(X=12,Y=34,Z=1)
+        above=NS(X=12,Y=34,Z=2)
+        samples=previous.RouteCandidateArray()
+        self.assertFalse(self.route.has_destination(samples,tile))
+        first=NS(Destination=tile,PositionValue=5,Risk=2)
+        samples.append(first)
+        self.assertTrue(self.route.has_destination(samples,same))
+        self.assertFalse(self.route.has_destination(samples,above))
+        self.assertIs(first,samples[0])
+        choose=function_body(previous.MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
+        insert=choose.index("Tiles.InsertItem(0, ClosestTile)")
+        sample=choose.index("Tile = Tiles[Index]",insert)
+        dedup=choose.index("if (bPrioritizeRoutineContact && HasRoutineLocalDestination(LocalCandidates, Tile))",sample)
+        self.assertLess(sample,dedup)
+        self.assertLess(dedup,choose.index("LocalCandidates.AddItem(LocalCandidate)",dedup))
+        self.assertLess(dedup,choose.index("PrioritizeRoutineLocalCandidates(LocalCandidates)",dedup))
+
+    def test_duplicate_closest_endpoint_cannot_starve_fresh_blue(self):
+        """Same 15 tiles, prefix, and closest/fresh/closest samples; real assessor and selection."""
+        unit=self.route.fixture.soldier()
+        nearest=[0,100,200,300,1100]
+        fresh=self.clear_path(7,4)
+        gains={nearest[-1]:30,fresh[-1]:25}
+        # Use the real ordinary soft return penalty to retain the better fresh
+        # route in the original unsorted reference; it is not a hard visit.
+        tempo=self.route.tempo_memory(5000,nearest[-1])
+        self.assertEqual(28,tempo.PenaltyFor(1,5000,nearest[-1],1))
+        for second in (False,True):
+            for priority,dedup in ((False,True),(True,False),(True,True)):
+                with self.subTest(second=second,priority=priority,dedup=dedup):
+                    records,evidence,deferred,checks=[],[],[],[]
+                    remaining=[1024,15,512]
+                    found,path,score,routine,ticket=self.route.choose_route(
+                        unit,self.caution_prefix(),[nearest,fresh,nearest],remaining,records,
+                        gains=gains,tempo=tempo,prioritize=priority,deduplicate=dedup,
+                        second=second,evidence=evidence,deferred=deferred,path_checks=checks)
+                    broken=priority and not dedup
+                    expected_checks=([nearest[-1],nearest[-1],fresh[-1]] if broken
+                        else [nearest[-1],fresh[-1]] if priority
+                        else [nearest[-1],fresh[-1],nearest[-1]])
+                    self.assertEqual(expected_checks,checks)
+                    self.assertEqual([self.caution_prefix()[-1]]+expected_checks,
+                                     [r[4] for r in records])
+                    self.assertEqual([1,1,1,-1] if broken else
+                        [1,1,0] if priority else [1,1,0,-1],[r[1] for r in records])
+                    self.assertEqual([4,4,4,0] if broken else
+                        [4,4,7] if priority else [4,4,7,0],[r[5] for r in records])
+                    self.assertEqual([949,3,509] if broken else [918,0,510],remaining)
+                    self.assertEqual(1024-remaining[0],sum(r[2] for r in records))
+                    self.assertEqual(15-remaining[1],sum(r[5] for r in records))
+                    self.assertEqual(512-remaining[2],sum(r[6] for r in records))
+                    if broken and second:
+                        self.assertFalse(found)
+                        self.assertEqual(0,ticket)
+                        self.assertEqual("",evidence[0])
+                    else:
+                        self.assertEqual((True,fresh[-1],37 if broken else 45,
+                                          0 if broken or second else 1),
+                                         (found,path[-1],score,ticket))
+                        self.assertIn("status=-1 reason=decision_budget" if broken
+                            else "status=0 reason=clear_current_snapshot_only",evidence[0])
+                    proposal=NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=ticket,
+                        deferred=deferred[0],deferred_score=deferred[1],
+                        evidence=evidence[0],deferred_evidence=evidence[1])
+                    dispatch=[]
+                    chosen=self.route.controller_selection([proposal],dispatch=dispatch,remaining=remaining)
+                    if broken and second:
+                        self.assertIsNone(chosen[0])
+                        self.assertEqual([],dispatch)
+                    else:
+                        self.assertEqual((fresh[-1],37 if broken else 45,
+                                          not (broken or second)),
+                                         (chosen[1][-1],chosen[2],chosen[3]))
+                        self.assertIn("steps=7 end_x="+str(fresh[-1]),dispatch[0][1])
+                        self.assertIn("status=-1" if broken else "status=0",dispatch[0][1])
+
+    def test_duplicate_filter_does_not_change_active_patrol_sampling(self):
+        """Active patrol retains the former sample order, including repeated endpoints."""
+        unit=self.route.fixture.soldier()
+        nearest=[0,100,200,300,1100]
+        fresh=self.clear_path(7,4)
+        checks=[]
+        self.route.choose_route(unit,self.caution_prefix(),[nearest,fresh,nearest],
+            [64,15,512],[],preserve=True,
+            gains={nearest[-1]:30,fresh[-1]:25},path_checks=checks,
+            tempo=self.route.tempo_memory(5000,nearest[-1]))
+        self.assertEqual([nearest[-1],fresh[-1],nearest[-1]],checks)
+
     def squad(self, prioritized):
         """Four units, eight detectors, multiple local routes and one 7-step winner.
 
