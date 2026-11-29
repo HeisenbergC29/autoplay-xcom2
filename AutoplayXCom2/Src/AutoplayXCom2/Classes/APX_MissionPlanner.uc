@@ -3012,6 +3012,25 @@ static function bool EmergencyRouteRevisitAllowed(bool bEvacGoal,
     return bEvacGoal || (bActiveDeadline && !bCombatMovement && !bCombatGoal);
 }
 
+/** Test the exact native tile against this unit's current hard visit veto.
+ * No soft-memory or other-unit entries are consulted. Nonroutine and emergency
+ * proposals keep their original final controller policy.
+ */
+private static function bool RoutineEndpointBlocked(TTile Destination,
+    const out array<TTile> BlockedEndpoints, bool bPriority, int EmergencyRoute)
+{
+    local TTile Blocked;
+
+    if (!bPriority || EmergencyRoute > 0)
+        return false;
+    foreach BlockedEndpoints(Blocked)
+    {
+        if (Blocked == Destination)
+            return true;
+    }
+    return false;
+}
+
 /**
  * Give up to eight strongest endpoint samples first access to the existing
  * route checks. Stable ties and original order of the remaining samples
@@ -3218,8 +3237,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         bPrefixFound = true;
         Score = ScoreRouteAdvance(SquadPositionScore(UnitState, UnitState.TileLocation),
             SquadPositionScore(UnitState, Path[Path.Length - 1]));
-        if (bPrioritizeRoutineContact && iEmergencyRoute == 0
-            && RoutineBlockedEndpoints.Find(Path[Path.Length - 1]) != INDEX_NONE)
+        if (RoutineEndpointBlocked(Path[Path.Length - 1], RoutineBlockedEndpoints,
+            bPrioritizeRoutineContact, iEmergencyRoute))
         {
             // This ordinary prefix cannot pass the current-turn endpoint gate.
             // Do not spend contact work or preserve it as a fallback.
@@ -3429,8 +3448,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         }
         // Filter the controller's per-unit hard revisit veto before ranking.
         // Urgent moves and active patrols keep their existing exceptions.
-        if (bPrioritizeRoutineContact && iEmergencyRoute == 0
-            && RoutineBlockedEndpoints.Find(Tile) != INDEX_NONE)
+        if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,
+            bPrioritizeRoutineContact, iEmergencyRoute))
         {
             ++EndpointRejected;
             continue;
@@ -3461,6 +3480,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             || CandidatePath.Length < 2)
         {
             ++NativePathRejected;
+            continue;
+        }
+        // Recheck the actual native endpoint too, not just the requested sample.
+        if (RoutineEndpointBlocked(CandidatePath[CandidatePath.Length - 1],
+            RoutineBlockedEndpoints, bPrioritizeRoutineContact, iEmergencyRoute))
+        {
+            ++EndpointRejected;
             continue;
         }
         bSafe = true;
