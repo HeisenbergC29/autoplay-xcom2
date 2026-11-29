@@ -546,7 +546,7 @@ class PreContactPoisonTests(unittest.TestCase):
 
     def chosen_record(self,chosen,remaining):
         """Existing dispatch description and actual ChosenMove record, no new event."""
-        from test_no_plan_move_scan_v54 import RECORDER
+        from test_no_plan_move_scan_v54 import RECORDER, NoPlanMoveScanTests
         from test_recorder_terminal_limit_v52 import uc_concat
         body=function_body(previous.CONTROLLER.read_text(encoding="utf-8-sig"),"BuildDispatchedMissionContact")
         dispatch=previous.compile_fragment("BuildDispatchedMissionContact",
@@ -556,17 +556,17 @@ class PreContactPoisonTests(unittest.TestCase):
         source=RECORDER.read_text(encoding="utf-8-sig")
         record=function_body(source,"ChosenMove")
         record=record.replace('local string ContactFields;','ContactFields = "";')
-        record=re.sub(r"((?:ContactFields|PreparedChoiceFields)\s*=\s*)([^;]*\$[^;]*);",
+        record=re.sub(r"((?:ContactFields|PreparedChoiceFields)\s*=(?!=)\s*)([^;]*\$[^;]*);",
                       lambda m:m[1]+uc_concat(m[2])+";",record)
         record=re.sub(r'Emit\("chosen",\s*(.*?)\);',
                       lambda m:'Emit("chosen",'+uc_concat(m[1])+');',record,flags=re.S)
         # PreparedChoiceFields is the already frozen native move preview.
-        logs=[]
+        _,logs,recorder=NoPlanMoveScanTests().recorder(5)
         run=previous.compile_fragment("ChosenMove",
             "UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence",
             'PreparedChoiceFields = "|kind=move|fixture=true";'+record,
-            dict(IsRecordingMission=lambda:True,Safe=str,Join=lambda *args:"".join(map(str,args)),
-                 Emit=lambda *args:logs.append(args)))
+            dict(IsRecordingMission=recorder["IsRecordingMission"],Safe=str,
+                 Join=lambda *args:"".join(map(str,args)),Emit=recorder["Emit"]))
         run(chosen[0],chosen[1],chosen[2],True,"mission",detail)
         return logs
 
@@ -598,15 +598,15 @@ class PreContactPoisonTests(unittest.TestCase):
             self.assertEqual(["standard","standard"],unit.ActionPoints)
             logs=self.chosen_record(chosen,remaining)
             self.assertEqual(1,len(logs))
-            self.assertEqual("chosen",logs[0][0])
+            self.assertIn("|event=chosen|",logs[0])
             if enabled:
                 self.assertEqual((3,unit.ObjectID,47),(proposal.prep_trace.Rank,proposal.prep_trace.UnitID,
                                  proposal.prep_trace.Score))
-                self.assertIn("aoe_alt_state=checked_clear aoe_alt_stage=local_rank_replaced",logs[0][1])
-                self.assertIn("aoe_alt_score=47",logs[0][1])
-                self.assertIn("aoe_preparation=no_clear_blue_alternative",logs[0][1])
+                self.assertIn("aoe_alt_state=checked_clear aoe_alt_stage=local_rank_replaced",logs[0])
+                self.assertIn("aoe_alt_score=47",logs[0])
+                self.assertIn("aoe_preparation=no_clear_blue_alternative",logs[0])
             else:
-                self.assertNotIn("aoe_alt_state",logs[0][1])
+                self.assertNotIn("aoe_alt_state",logs[0])
             observations.append((list(chosen[1]),chosen[2],list(unit.ActionPoints),remaining[:],
                 records,paths,endpoint_reads,risk.call_count,cover.call_count,cover_left[:],len(logs)))
         self.assertEqual(*observations)
@@ -631,7 +631,7 @@ class PreContactPoisonTests(unittest.TestCase):
                     if mode=="prefix":
                         # Clear contact alone is not full-blue proof: this existing
                         # exposure gate fails, and the legal prefix still returns.
-                        checks=(lambda *_:False,checks[1])
+                        risk.return_value=5
                     remaining=[1 if mode=="budget" else 1024,128,512]
                     alternative,records,paths=self.observed_route(unit,self.preparation,
                         [UCArray([Tile(96),Tile(-96)])],{Tile(-96):60},remaining,
@@ -645,14 +645,14 @@ class PreContactPoisonTests(unittest.TestCase):
                     if enabled:
                         if mode=="budget":
                             self.assertEqual(2,alternative.prep_trace.Rank)
-                            self.assertIn("aoe_alt_state=budget_unknown",logs[0][1])
+                            self.assertIn("aoe_alt_state=budget_unknown",logs[0])
                             self.assertEqual(-1,records[0][1])
                         else:
                             self.assertEqual(1,alternative.prep_trace.Rank)
-                            self.assertIn("aoe_alt_stage=prefix_early_return",logs[0][1])
+                            self.assertIn("aoe_alt_stage=prefix_early_return",logs[0])
                             self.assertEqual(1,len(records))
                             self.assertEqual([],paths)
-                        self.assertNotIn("aoe_alt_score",logs[0][1])
+                        self.assertNotIn("aoe_alt_score",logs[0])
                     states.append((list(alternative.path),alternative.score,list(chosen[1]),chosen[2],
                         remaining[:],records,paths,risk.call_count,cover.call_count,cover_left[:],len(logs)))
                 self.assertEqual(*states)
