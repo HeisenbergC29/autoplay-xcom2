@@ -3345,7 +3345,9 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
  * are the current unit's ordinary turn visits, not soft route memory. No new
  * searches on controller rejection. MoveDiagnostic records only checks that
  * actually ran, and distinguishes discarded prefixes from retained fallbacks.
- * The controller retains its existing bounded NoPlan marker policy. */
+ * The controller retains its existing bounded NoPlan marker policy.
+ * PreparationTrace is a fresh, observational summary of already performed
+ * #140 first-blue checks, never a second candidate or permission to move. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
