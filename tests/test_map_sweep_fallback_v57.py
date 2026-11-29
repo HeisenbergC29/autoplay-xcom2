@@ -318,10 +318,10 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(64,len(path))
         self.assertEqual(63,self.reachability.call_count)
 
-    def recovery(self,remaining=(1024,128,512),cover=64,conceal=6,complete=True,visited=()):
+    def recovery(self,remaining=(1024,128,512),cover=64,conceal=6,complete=True,visited=(),tempo=None):
         """Execute the actual recovery function and return all of its out parameters."""
         return self.recover(self.unit,self.visualizer,self.enemies,UCArray(),UCArray(),
-            self.enemies,UCArray(),UCArray(visited),complete,"snapshot",None,1,
+            self.enemies,UCArray(),UCArray(visited),complete,"snapshot",tempo,1,
             *remaining,cover,conceal,UCArray(),0,Tile(-1200),"","")
 
     def test_recovery_rejects_missing_budget_and_unsafe_alternatives(self):
@@ -373,6 +373,34 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 self.assertLessEqual(result[2],remaining[1])
                 self.assertLessEqual(result[3],remaining[2])
                 self.cache.GetAllPathableTiles.assert_not_called()
+
+    def test_marker_memory_is_not_reset_by_temporary_pursuit(self):
+        """The actual soft return penalty remains keyed to the original mission marker."""
+        tempo=self.route.tempo_memory(Tile(-1200),Tile(500),unit_id=99)
+        self.assertEqual(28,tempo.PenaltyFor(99,-1200,500,1))
+        self.assertEqual(0,tempo.PenaltyFor(99,1100,500,1))
+        result=self.recovery(tempo=tempo)
+        self.assertFalse(result[0])
+        self.assertEqual("sweep_gain_risk_rejected",result[-1])
+        self.assertEqual((1024,128,512),tuple(result[1:4]))
+        self.assertEqual(-1200,result[8])
+        self.assertEqual([],self.contact_records)
+
+    def test_existing_marker_route_or_second_blue_does_not_replan(self):
+        """A usable original route wins; a failed second blue cannot change the goal."""
+        recovery=Mock(side_effect=AssertionError("unexpected recovery"))
+        found,path,_,_,ticket=self.route.choose_route(self.unit,[Tile(0),Tile(-100)],[],
+            [1024,128,512],[],goal=Tile(-1200),goal_source="map_objective",
+            sweep_recovery=recovery)
+        self.assertEqual((True,-100,1),(found,path[-1],ticket))
+        diagnostic=[]
+        found,_,_,_,ticket=self.route.choose_route(self.unit,[],[],
+            [1024,128,512],[],goal=Tile(-1200),goal_source="map_objective",
+            second=True,sweep_recovery=recovery,diagnostic=diagnostic)
+        self.assertFalse(found)
+        self.assertEqual(0,ticket)
+        self.assertIn("sweep_fallback=not_qualified_first_blue",diagnostic[0])
+        recovery.assert_not_called()
 
     def marker_goal(self):
         """Run the actual FindGoal tail on the same mission/hostile snapshot."""
@@ -445,12 +473,14 @@ class MapSweepRecoveryTests(unittest.TestCase):
                          (success.found,success.path[-1],success.score,success.routine,success.ticket))
         self.assertFalse(success.stop)
         self.assertEqual(99,success.selected[0].ObjectID)
-        self.assertEqual(1100,success.diagnostic[1])
+        self.assertEqual(-1200,success.diagnostic[1])
         self.assertEqual([984,123,512],success.remaining)
         self.assertEqual(2,self.solver.call_count) # original + one alternative A*
         self.native_build.assert_called_once()
         self.cache.GetAllPathableTiles.assert_not_called()
         self.assertIn("goal_source=map_objective_sweep_fallback",success.dispatch[0][1])
+        self.assertIn("goal_x=1100 goal_y=0 goal_z=0",success.dispatch[0][1])
+        self.assertIn("memory_goal_x=-1200",success.dispatch[0][1])
         self.assertIn("status=0 reason=clear_current_snapshot_only",success.dispatch[0][1])
         self.setUp()
         denied=self.e2e(rejected=True)

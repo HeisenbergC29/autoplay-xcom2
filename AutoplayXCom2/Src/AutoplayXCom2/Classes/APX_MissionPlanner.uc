@@ -3217,6 +3217,8 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
  * Use the same current unit, threat snapshot and remaining shared allowances.
  * A clear current route is necessary, not a guarantee of future safety.
  * Outputs are published only on success; no second-blue ticket is awarded.
+ * The original marker remains the route-memory key. The actual pursuit goal
+ * is recorded independently so a temporary recovery cannot reset that memory.
  */
 private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     XGUnit UnitVisualizer, const out array<StateObjectReference> VisibleEnemies,
@@ -3228,7 +3230,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     out int RemainingContactDetectors, out int RemainingContactTiles,
     out int RemainingContactLOS, out int RemainingTempoCoverChecks,
     out int RemainingConcealmentChecks, out array<TTile> Path,
-    out float Score, out TTile SelectedRouteGoal, out string Evidence, out string Reason)
+    out float Score, TTile SelectedRouteGoal, out string Evidence, out string Reason)
 {
     local XComGameState_BattleData BattleData;
     local TTile AlternativeGoal, Destination;
@@ -3269,7 +3271,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
         - UnitVisualizer.m_kReachableTilesCache.GetPathCostToTile(Destination) * 0.25;
     MemoryPenalty = 0.0;
     if (RouteTempo != none)
-        MemoryPenalty = RouteTempo.PenaltyFor(UnitState.ObjectID, AlternativeGoal, Destination, CurrentTurn);
+        MemoryPenalty = RouteTempo.PenaltyFor(UnitState.ObjectID, SelectedRouteGoal, Destination, CurrentTurn);
     Gain -= MemoryPenalty;
     Reason = "sweep_gain_risk_rejected";
     if (Gain < FMax(1.0, default.MinimumPositionGain))
@@ -3300,11 +3302,12 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     }
     Path = CandidatePath;
     Score = ScoreOrdinaryRouteCandidate(Gain);
-    SelectedRouteGoal = AlternativeGoal;
     Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
         ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS)
         @ "goal_source=map_objective_sweep_fallback"
-        @ "goal_x=" $ AlternativeGoal.X @ "goal_y=" $ AlternativeGoal.Y @ "goal_z=" $ AlternativeGoal.Z;
+        @ "goal_x=" $ AlternativeGoal.X @ "goal_y=" $ AlternativeGoal.Y @ "goal_z=" $ AlternativeGoal.Z
+        @ "memory_goal_x=" $ SelectedRouteGoal.X @ "memory_goal_y=" $ SelectedRouteGoal.Y
+        @ "memory_goal_z=" $ SelectedRouteGoal.Z;
     Reason = "sweep_clear_progress";
     return true;
 }

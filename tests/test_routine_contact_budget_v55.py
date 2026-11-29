@@ -497,10 +497,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
             unit,long,[[0,1000]],[64,128,512],[])
         self.assertEqual((True,-1200,17,0),(found,path[-1],score,ticket))
 
-    def tempo_memory(self, goal, tile=-600):
+    def tempo_memory(self, goal, tile=-600, unit_id=1):
         """Actual soft visit penalty for a prior return tile in the supplied goal."""
         body=function_body(TEMPO.read_text(encoding="utf-8-sig"),"PenaltyFor")
-        visits=UCArray([NS(UnitID=1,GoalTile=goal,FromTile=tile,ToTile=0,Turn=1)])
+        visits=UCArray([NS(UnitID=unit_id,GoalTile=goal,FromTile=tile,ToTile=0,Turn=1)])
         penalty=compile_fragment("PenaltyFor","UnitID,Goal,Destination,CurrentTurn",body,
             dict(Visits=visits,EnableSoftRouteMemory=True,FMax=max,MaxMemoryTurns=3,
                  ReturnTilePenalty=28,RevisitTilePenalty=12,
