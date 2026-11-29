@@ -1703,8 +1703,7 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             }
         }
-        bReadyObjectiveCandidate = class'APX_MissionPlanner'.static.ChooseInteraction(
-            UnitState, Candidate, TargetIndex, Score);
+        bReadyObjectiveCandidate = class'APX_MissionPlanner'.static.ChooseInteraction(UnitState, Candidate, TargetIndex, Score);
         bAnyReadyObjective = bAnyReadyObjective || bReadyObjectiveCandidate;
         if (bReadyObjectiveCandidate
             && TraceCandidateAction(UnitState, "interaction", Candidate, TargetIndex, Score)
@@ -2247,6 +2246,7 @@ function MakeDecision(XComTacticalController PC)
                     @ "opener_unit=" $ BestUnit.ObjectID;
                 BestUnit = PreContactUnit;
                 BestPath = PreContactPath;
+                BestMovePlanner = "mission"; // Existing qualified mission path, with AoE evidence.
                 BestScore = PreContactComparedScore;
                 BestMissionContactEvidence = PreContactEvidence;
                 bSelectedRoute = true;

@@ -574,7 +574,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         """Execute controller allowance routing and reconcile actual out parameters."""
         make=function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
         start=make.index("if (bPatrolActive)\n                RoutineContactAllowance")
-        end=make.index("\n        }\n        if (bCandidateMove",start)
+        end=make.index("RemainingRoutineContactChecks = RoutineContactAllowance;",start)+len("RemainingRoutineContactChecks = RoutineContactAllowance;")
         budget_flow=make[start:end]
         call_start=budget_flow.index("bCandidateMove = ")
         call_end=budget_flow.index(";",call_start)+1

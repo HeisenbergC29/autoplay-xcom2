@@ -65,6 +65,8 @@ def compile_actual(name,args,body,env):
                           f"for {variable} in range({start},{array}.Length)")
     body=body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', FriendUnit)",
                       "for FriendUnit in Roster")
+    body=body.replace("local array<int> AbilityIDs, SourceIDs, Status;",
+                      "local array<int> AbilityIDs; local array<int> SourceIDs; local array<int> Status;")
     body=body.replace("local PoisonEnvelope Envelope;", "")
     body=body.replace("local OwnPosition Entry;", "")
     body=body.replace("Envelope.CasterMeters =","Envelope = MakeStruct(); Envelope.CasterMeters =")

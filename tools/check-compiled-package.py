@@ -55,6 +55,7 @@ OPTIONAL_CLASSES = {
     "APX_PatrolAmbushPlanner": "Object",
     "APX_PatrolKnowledge": "Object",
     "APX_PlantInteractionKnowledge": "Object",
+    "APX_PreContactPoison": "Object",
     "APX_RepositionPlanner": "Object",
     "APX_RevealedFocus": "Object",
     "APX_RouteTempo": "Object",
