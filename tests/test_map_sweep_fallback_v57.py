@@ -465,11 +465,14 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertTrue(found)
         self.assertEqual([0,-100],prefix)
         self.risk[0]=1
-        self.risk[-100]=5 if reason=="exposure" else 1
+        self.risk[-100]=15 if reason=="exposure" else 1
         local=[Tile(0),Tile(100)]
         gain=self.position(self.unit,local[-1],marker,False,self.enemies,[],[])-self.position(
             self.unit,local[0],marker,False,self.enemies,[],[])-self.cost(local[-1])*0.25
         self.assertLess(gain,4)
+        # Separate the fixture preparation of local sample gain from the
+        # actual early prefix gate and any subsequent Sweep risk reads.
+        self.exposure_read.reset_mock()
         diagnostic=[]
         evidence=[]
         deferred=[]
@@ -523,7 +526,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                     else:
                         self.assertIn("prefix_outcome=exposure_rejected",log)
                         self.assertIn("prefix_exposure=checked",log)
-                        self.assertIn("prefix_risk_before=1 prefix_risk_after=5",log)
+                        self.assertIn("prefix_risk_before=1 prefix_risk_after=15",log)
                         self.assertEqual([0,-100],[call.args[1] for call in self.exposure_read.call_args_list])
                     self.assertEqual([-1200,1100],[call.args[2] for call in self.solver.call_args_list])
                     self.native_build.assert_called_once()

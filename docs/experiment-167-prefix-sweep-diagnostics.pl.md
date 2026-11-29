@@ -93,12 +93,12 @@ natywnego A* (w tym pustą i jednoelementową ścieżkę), poprawny
 początek z późniejszą odmową i niewykonane zapytanie.
 Nowe E2E: natywny ChooseRoutePrefix zwraca legalny prefiks markera;
 normalne bramki ChooseMove odrzucają go za endpoint lub ekspozycję
-1 -> 5, lokalna próbka nie osiąga gain, istniejąca alternatywa
+1 -> 15 (ponad aktualny próg 12 wzrostu), lokalna próbka nie osiąga gain, istniejąca alternatywa
 Sweep kończy się failed / too_short / wrong_start. Rzeczywista
 konkurencja kontrolera, NoPlan, StopAutoplay i Marker/Emit zachowują
 w jednym no_plan_move_scan oba fakty; brak dodatkowych rekordów.
 Dwa zapytania A* (oryginalny marker + istniejąca alternatywa),
-jeden build cache dla jednopunktowego prefiksu; brak drugiego
+jeden build cache dla prefiksu jednego kroku; brak drugiego
 skanu. Kontrola identycznego poprawnego prefiksu: konstruktywny
 ruch wygrywa, jedno A*, brak Sweep i brak NoPlan. Na etapie bramki
 hard endpoint nie wywołano ExposureRisk prefiksu. Przy odrzuceniu
