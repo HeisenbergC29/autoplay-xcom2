@@ -160,11 +160,13 @@ static function int ReadRescuePressure(XComGameStateHistory History, int History
         }
         BattleData = CandidateBattle;
     }
-    if (History.GetCurrentHistoryIndex() != HistoryIndex)
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
     {
         Reason = "history_changed";
         return -1;
     }
+    if (BattleData == none)
+        return -1;
     ObjectivePhase = RescueObjectivePhase(BattleData);
     Reason = "objective_unknown";
     if (ObjectivePhase < 0)
@@ -183,6 +185,12 @@ static function int ReadRescuePressure(XComGameStateHistory History, int History
     Reason = "counter_unavailable";
     foreach History.IterateByClassType(class'XComGameState_ObjectivesList', CandidateList)
     {
+        if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
+        {
+            ObjectivePhase = -1;
+            Reason = "history_changed";
+            return -1;
+        }
         if (ObjectiveList != none)
         {
             Reason = "counter_list_ambiguous";

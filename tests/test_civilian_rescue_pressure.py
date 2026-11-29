@@ -264,7 +264,7 @@ class CivilianRescuePressureTests(unittest.TestCase):
         self.history.battles = [battle(), battle()]
         self.assertEqual((-1, -1, -1, -1, -1, -1, -1, "battle_ambiguous"), self.read())
         self.history.battles = []
-        self.assertEqual((-1, -1, -1, -1, -1, -1, -1, "objective_unknown"), self.read())
+        self.assertEqual((-1, -1, -1, -1, -1, -1, -1, "battle_unavailable"), self.read())
 
     def test_current_history_and_no_cache(self):
         """Reject foreign/stale reads, clear outputs on history changes and reread current state."""
