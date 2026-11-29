@@ -256,7 +256,7 @@ class PullControlFactsTests(unittest.TestCase):
         self.assertEqual(1, classify(bind_template("RenamedControl")))
 
     def test_e2e_ambiguous_control_preserves_independent_pull_facts(self):
-        """Read authorized installed rows; only bound/control certainty is lost."""
+        """Read installed rows; known independent facts survive control ambiguity."""
         opener=self.install(101,pull_template())
         control=self.install(102,bind_template())
         renamed_opener=self.install(103,pull_template("RenamedPull","RenamedControl"))
@@ -281,8 +281,17 @@ class PullControlFactsTests(unittest.TestCase):
                         index=self.uc["Pull"+affected]
                         self.assertEqual(original.values[:index]+original.values[index+1:],
                                          row.values[:index]+row.values[index+1:])
-                        self.assertEqual(original.status[:index]+original.status[index+1:],
-                                         row.status[:index]+row.status[index+1:])
+                        expected=list(original.status)
+                        expected[index]=0
+                        # An opaque new primary effect cannot establish the
+                        # absence of pull on the control row. This is the
+                        # existing FindPullDeclaration contract, not loss of
+                        # the opener\'s positive pull or installed link.
+                        if i%2==1 and label in ("derived_bound","derived_sustain",
+                                                "other_class_same_bound_identity"):
+                            expected[self.uc["PullEffect"]]=0
+                            expected[self.uc["PullChainedControl"]]=0
+                        self.assertEqual(expected,list(row.status))
         control.GetMyTemplate.return_value=bind_template()
         renamed_control.GetMyTemplate.return_value=bind_template("RenamedControl")
         self.assertEqual(baseline,self.read()[1])
@@ -313,10 +322,16 @@ class PullControlFactsTests(unittest.TestCase):
         opener=self.install(101,pull_template(conditions=conditions))
         row=self.read()[1][0]
         self.assertEqual((3,1),self.fact(row,"TargetUnmodeled"))
-        self.assertEqual((288,1),self.fact(row,"MinRange"))
-        self.assertEqual((1152,1),self.fact(row,"MaxRange"))
+        # A null may conceal a UnitProperty restriction; range is unknown.
+        self.assertEqual((0,0),self.fact(row,"MinRange"))
+        self.assertEqual((0,0),self.fact(row,"MaxRange"))
         self.assertEqual((3087,1),self.fact(row,"TargetFlags"))
         self.assertEqual((1,1),self.fact(row,"VisibilityFlags"))
+        opener.GetMyTemplate.return_value=pull_template(conditions=[c for c in conditions if c is not None])
+        row=self.read()[1][0]
+        self.assertEqual((2,1),self.fact(row,"TargetUnmodeled"))
+        self.assertEqual((288,1),self.fact(row,"MinRange"))
+        self.assertEqual((1152,1),self.fact(row,"MaxRange"))
         opener.GetMyTemplate.return_value=pull_template(conditions=[visibility()]*32)
         self.assertEqual((0,1),self.fact(self.read()[1][0],"TargetUnmodeled"))
         opener.GetMyTemplate.return_value=pull_template(conditions=[visibility()]*33)
