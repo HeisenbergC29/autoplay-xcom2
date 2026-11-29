@@ -550,7 +550,8 @@ private static function XComGameState_Effect ReadBindLink(XComGameStateHistory H
     if (History == none || EffectID <= 0)
         return none;
     EffectState = XComGameState_Effect(History.GetGameStateForObjectID(EffectID));
-    if (EffectState == none || EffectState.bRemoved || EffectState.GetX2Effect() == none)
+    if (EffectState == none || EffectState.ObjectID != EffectID || EffectState.bRemoved
+        || EffectState.GetX2Effect() == none)
         return none;
     return EffectState;
 }
@@ -595,11 +596,15 @@ private static function bool HasActiveBindChild(XComGameStateHistory History,
     local X2Effect_Persistent EffectTemplate;
     local StateObjectReference EffectRef;
     local int BoundCount, SustainCount, AbilityID;
+    local XComGameState_Ability ApplyingAbility;
 
     if (Victim.AffectedByEffects.Length > 64)
         return false;
     AbilityID = SustainState.ApplyEffectParameters.AbilityStateObjectRef.ObjectID;
     if (AbilityID <= 0)
+        return false;
+    ApplyingAbility = XComGameState_Ability(History.GetGameStateForObjectID(AbilityID));
+    if (ApplyingAbility == none || ApplyingAbility.OwnerStateObject.ObjectID != Enemy.ObjectID)
         return false;
     BoundCount = 0;
     SustainCount = 0;
@@ -609,7 +614,8 @@ private static function bool HasActiveBindChild(XComGameStateHistory History,
         if (EffectState == none)
             return false;
         EffectTemplate = EffectState.GetX2Effect();
-        if (EffectTemplate.IsA('X2Effect_ViperBindSustained'))
+        if (EffectTemplate.IsA('X2Effect_ViperBindSustained')
+            || EffectTemplate.EffectName == SustainState.GetX2Effect().EffectName)
         {
             if (EffectState.ObjectID != SustainState.ObjectID)
                 return false;
@@ -633,7 +639,7 @@ private static function bool HasActiveBindChild(XComGameStateHistory History,
  * zero on incomplete, contradictory or unsupported evidence; do not sum
  * prior damage, predict removal callbacks or grant any action points.
  */
-static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker, XComGameState_Unit Enemy)
+private static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker, XComGameState_Unit Enemy)
 {
     local XComGameStateHistory History;
     local XComGameState_Effect EffectState;
@@ -672,7 +678,7 @@ static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker, XComGa
         if (Threshold > 0 || EffectTemplate.Class != class'X2Effect_ViperBindSustained')
             return 0;
         Sustain = X2Effect_ViperBindSustained(EffectTemplate);
-        if (Sustain.FragileAmount <= 0 || Sustain.SustainedAbilityName == ''
+        if (Sustain.FragileAmount <= 0 || Sustain.EffectName == '' || Sustain.SustainedAbilityName == ''
             || Sustain.EffectsToRemoveFromTarget.Length > 32
             || Sustain.EffectsToRemoveFromTarget.Find(
                 class'X2AbilityTemplateManager'.default.BoundName) == INDEX_NONE)
@@ -711,14 +717,28 @@ private static function X2Effect_ApplyWeaponDamage BindSingleHitEffect(X2Ability
         || Template.DamagePreviewFn != none || Template.bUseThrownGrenadeEffects
         || Template.bUseLaunchedGrenadeEffects || Template.AbilityTargetEffects.Length > 32)
         return none;
+    Selected = none;
     foreach Template.AbilityTargetEffects(Effect)
     {
         if (Effect == none)
             return none;
-        if (!Effect.bApplyOnHit || !Effect.bAppliesDamage)
+        // These exact stock classes have no immediate HP damage preview.
+        if (Effect.Class == class'X2Effect_HoloTarget'
+            || Effect.Class == class'X2Effect_Knockback'
+            || Effect.Class == class'X2Effect_Persistent')
+        {
+            if (Effect.bAppliesDamage)
+                return none;
             continue;
-        if (Selected != none || (Effect.Class != class'X2Effect_ApplyWeaponDamage'
-            && Effect.Class != class'X2Effect_Shredder'))
+        }
+        if (Effect.Class != class'X2Effect_ApplyWeaponDamage'
+            && Effect.Class != class'X2Effect_Shredder')
+            return none;
+        if (!Effect.bApplyOnHit)
+            continue; // Stock miss-only effect contributes no hit preview.
+        if (Selected != none || !Effect.bAppliesDamage || Effect.ApplyChanceFn != none
+            || Effect.ApplyChance != 0 || Effect.MinStatContestResult != 0
+            || Effect.MaxStatContestResult != 0)
             return none;
         DamageEffect = X2Effect_ApplyWeaponDamage(Effect);
         if (DamageEffect == none || DamageEffect.IsExplosiveDamage())
@@ -747,11 +767,11 @@ static function float BindReleaseBonus(int Threshold, float MinDamage, float Arm
  */
 private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     XComGameState_Unit Enemy, XComGameState_Ability Ability, AvailableTarget Target,
-    ShotBreakdown Breakdown, int HitChance, WeaponDamageValue MinDamage)
+    ShotBreakdown Breakdown, int HitChance, WeaponDamageValue MinDamage, float Armor)
 {
     local X2Effect_ApplyWeaponDamage DamageEffect;
     local int Threshold, FullHitChance;
-    local float Armor, Shield;
+    local float Shield;
 
     if (Attacker == none || Enemy == none || Ability == none
         || Target.PrimaryTarget.ObjectID != Enemy.ObjectID || Target.AdditionalTargets.Length != 0
@@ -767,7 +787,6 @@ private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker
     Threshold = ReadBindReleaseThreshold(Attacker, Enemy);
     if (Threshold <= 0)
         return 0.0;
-    Armor = Enemy.GetArmorMitigationForUnitFlag();
     if (DamageEffect.bIgnoreArmor)
         Armor = 0.0;
     FullHitChance = Min(HitChance,
@@ -787,7 +806,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     local X2AbilityMultiTarget_BurstFire BurstFire;
     local XComGameState_Unit SourceUnit;
     local int HitChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies;
-    local float Armor, Health, MinHPDamage, MaxHPDamage, Threat, Result, KillChance;
+    local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result, KillChance;
 
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
         return -10000.0;
@@ -801,6 +820,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
 
     Ability.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);
     Armor = TargetUnit.GetArmorMitigationForUnitFlag();
+    RawArmor = Armor;
     if (AbilityIgnoresArmor(Ability.GetMyTemplate()))
         Armor = 0.0;
     Shots = 1;
@@ -834,7 +854,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     }
     if (bNativeBindRelease && Result > -1000.0)
         Result += ScoreBindReleaseAttack(SourceUnit, TargetUnit, Ability, Target,
-            Breakdown, HitChance, MinDamage);
+            Breakdown, HitChance, MinDamage, RawArmor);
     // Spend free attacks before turn-ending shots and conserve scarce attacks
     // when an ordinary shot gives essentially the same outcome.
     if (Ability.GetMyTemplateName() == 'LightningHands'
