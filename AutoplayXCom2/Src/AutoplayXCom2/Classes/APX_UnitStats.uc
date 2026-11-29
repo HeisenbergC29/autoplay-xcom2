@@ -93,7 +93,9 @@ const PullNeighborVisible = 11;
 const PullSingleTarget = 12;
 const PullWeaponRangeGate = 13;
 const PullTargetUnmodeled = 14;
-const PullFactCount = 15;
+const PullOnHit = 15;
+const PullImmediateOnHit = 16;
+const PullFactCount = 17;
 
 /** Selected native declarations; masks contain observed positive restrictions. */
 const PullTargetDead = 1;
@@ -1164,6 +1166,33 @@ private static function int FindPullDeclaration(const out array<X2Effect> Effect
     return Found;
 }
 
+/** Confirm the stock bound-status declaration and its mobility multiplier.
+ * A class/name alone is not sufficient when the loaded properties changed.
+ * The callback must be installed, but we do not execute or identify it.
+ */
+private static function bool HasDeclaredBoundStatus(X2Effect Effect)
+{
+    local X2Effect_PersistentStatChange BoundStatus;
+    local int Index;
+
+    if (Effect == none || Effect.Class != class'X2Effect_PersistentStatChange'
+        || !Effect.bApplyOnHit)
+        return false;
+    BoundStatus = X2Effect_PersistentStatChange(Effect);
+    if (BoundStatus.EffectName != class'X2AbilityTemplateManager'.default.BoundName
+        || BoundStatus.EffectAddedFn == none || BoundStatus.m_aStatChanges.Length > 32)
+        return false;
+    for (Index = 0; Index < BoundStatus.m_aStatChanges.Length; ++Index)
+    {
+        if (BoundStatus.m_aStatChanges[Index].StatType == eStat_Mobility
+            && BoundStatus.m_aStatChanges[Index].ModOp == MODOP_PostMultiplication
+            && BoundStatus.m_aStatChanges[Index].StatAmount >= 0.0
+            && BoundStatus.m_aStatChanges[Index].StatAmount < 1.0)
+            return true;
+    }
+    return false;
+}
+
 /** Recognize the declared stock bound status plus exact sustained mechanism
  * that owns/removes it. The native status name is an effect identity, not an
  * ability name. A custom effect or incomplete declaration remains unknown.
@@ -1192,11 +1221,16 @@ private static function int DeclaredBindControl(X2AbilityTemplate Template)
         if (Effect.Class == class'X2Effect_PersistentStatChange'
             && Persistent != none
             && Persistent.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
-            bBound = true;
+        {
+            if (HasDeclaredBoundStatus(Effect))
+                bBound = true;
+            else
+                bIncomplete = true;
+        }
         if (Effect.Class == class'X2Effect_ViperBindSustained')
         {
             Sustain = X2Effect_ViperBindSustained(Effect);
-            if (Sustain.SustainedAbilityName != ''
+            if (Sustain.bApplyOnHit && Sustain.SustainedAbilityName != ''
                 && Sustain.EffectsToRemoveFromTarget.Length <= 32
                 && Sustain.EffectsToRemoveFromTarget.Find(
                     class'X2AbilityTemplateManager'.default.BoundName) != INDEX_NONE)
@@ -1262,11 +1296,11 @@ private static function float DeclaredPullRange(
 {
     local X2Condition Condition;
     local X2Condition_UnitProperty PropertyCondition;
-    local float Range, Value;
+    local float DeclaredDistance, Value;
 
     if (Conditions.Length > 32)
         return -1.0;
-    Range = -2.0;
+    DeclaredDistance = -2.0;
     foreach Conditions(Condition)
     {
         if (Condition == none)
@@ -1286,14 +1320,14 @@ private static function float DeclaredPullRange(
             continue;
         if (Value != Value || Value < 0.0 || Value > 10000000.0)
             return -1.0;
-        if (Range < 0.0)
-            Range = Value;
+        if (DeclaredDistance < 0.0)
+            DeclaredDistance = Value;
         else if (bMinimum)
-            Range = FMax(Range, Value);
+            DeclaredDistance = FMax(DeclaredDistance, Value);
         else
-            Range = FMin(Range, Value);
+            DeclaredDistance = FMin(DeclaredDistance, Value);
     }
-    return Range;
+    return DeclaredDistance;
 }
 
 /** Selected positive target-property declarations, not an executable predicate. */
@@ -1517,6 +1551,9 @@ private static function ReadPullMechanism(int Row,
     StoreFact(Values, Status, Start + PullVisibleLanding, 0.0, true, false);
     if (Pull.RequireVisibleTile)
         Values[Start + PullVisibleLanding] = 1.0;
+    StoreFact(Values, Status, Start + PullOnHit, 0.0, true, false);
+    if (Pull.bApplyOnHit)
+        Values[Start + PullOnHit] = 1.0;
 
     Index = FindPullDeclaration(Template.AbilityTargetEffects, true);
     if (Index < 0)
@@ -1531,6 +1568,9 @@ private static function ReadPullMechanism(int Row,
     }
     Immediate = X2Effect_ImmediateAbilityActivation(Template.AbilityTargetEffects[Index]);
     FollowupNames[Row] = Immediate.AbilityName;
+    StoreFact(Values, Status, Start + PullImmediateOnHit, 0.0, true, false);
+    if (Immediate.bApplyOnHit)
+        Values[Start + PullImmediateOnHit] = 1.0;
     if (Immediate.AbilityName == '' || Immediate.ActivateAbilityOnTarget
         || !Immediate.EffectTargetOnly)
         return;
@@ -1549,6 +1589,9 @@ private static function ReadPullMechanism(int Row,
         return;
     FollowupIDs[Row] = AbilityIDs[Followup];
     StoreFact(Values, Status, Start + PullInstalledFollowup, 1.0, true, false);
+    if (!Pull.bApplyOnHit || !Immediate.bApplyOnHit
+        || Status[Start + PullSingleTarget] != FactKnown)
+        return;
     Status[Start + PullChainedControl] = DeclaredBindControl(Templates[Followup]);
     if (Status[Start + PullChainedControl] == EquipmentPresent)
         Values[Start + PullChainedControl] = 1.0;
@@ -1571,6 +1614,7 @@ private static function X2AbilityTemplate CurrentPullTemplate(XComGameStateHisto
         return none;
     Template = Ability.GetMyTemplate();
     if (Template == none || Template.DataName != ExpectedName
+        || Ability.GetMyTemplateName() != ExpectedName
         || !IsCurrentSnapshot(History, HistoryIndex))
         return none;
     return Template;
