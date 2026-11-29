@@ -163,15 +163,18 @@ class ReloadReserveTests(unittest.TestCase):
                           dict(MeetsPointRequirement=load_uc_function(ECONOMY,"MeetsPointRequirement")))
         self.env["Economy"]=NS(ProjectAfterAction=project)
         self.bind("ReloadCostHasNoUpgradeOverride","Weapon")
+        self.bind("IsOwnedReloadSource","UnitState,Ability,Weapon")
         body=function_body(self.source,"ReadReloadPointCost")
         for value in ("-1","Cost"):
             body=body.replace("return "+value+";","return ("+value+",RetainedTotal,RetainedStandard);")
         self.bind("ReadReloadPointCost","UnitState,Ability,Weapon,RetainedTotal,RetainedStandard",body)
+        self.bind("DescribeReloadReserve","UnitState,Ability")
         body=function_body(self.source,"ScoreReloadReserve")
         body=re.sub(r"return (.*?);",r"return (\1,iDeferReload);",body,flags=re.S)
         self.bind("ScoreReloadReserve",
             "Ammo,ClipSize,PointCost,RetainedTotal,RetainedStandard,StandardBefore,LegacyScore,iDeferReload",body)
         body=function_body(self.source,"ScoreSelfAction")
+        body="RetainedTotal = 0; RetainedStandard = 0; RangedThreats = 0; NearbyMelee = 0;"+body
         # ScoreReloadReserve returns the actual scalar/out pair at this boundary.
         body=re.sub(r"return (?!ScoreReloadReserve\()(.*?);",
                     r"return (\1,iDeferReload);",body,flags=re.S)
@@ -199,7 +202,7 @@ class ReloadReserveTests(unittest.TestCase):
         source=function_body(self.source,"ChooseAction")
         end=source.index("AbilityName = Ability.GetMyTemplateName();")+len("AbilityName = Ability.GetMyTemplateName();")
         prefix=source[:end]
-        prefix=prefix.replace("Action = EmptyAction;","EmptyAction = MakeAction(); bFound = false; Action = EmptyAction;")
+        prefix=prefix.replace("Action = EmptyAction;","EmptyAction = MakeAction(); bFound = false; iDeferReload = 0; Action = EmptyAction;")
         prefix=prefix.replace("if (!\x60TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))",
                               "UnitCache = ReadCache(UnitState); if (UnitCache == none)")
         prefix=prefix.replace("class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(\n        UnitState.ControllingPlayer.ObjectID, VisibleEnemies);","VisibleEnemies = ReadVisible();")
@@ -475,6 +478,28 @@ class ReloadReserveTests(unittest.TestCase):
         self.weapon().Ammo=0
         chosen=self.controller_selection([self.route_proposal(mode="none")])
         self.assertEqual((120,35,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+
+    def test_frozen_selected_reload_fields(self):
+        """Actual diagnostic reports the selected item's capacity and supported AP cost."""
+        describe=self.helpers["DescribeReloadReserve"]
+        expected="|reload_ammo=1|reload_clip=6|reload_ap_cost=1|reload_retained_total=1|reload_retained_standard=1"
+        self.assertEqual(expected,describe(self.objects[1],self.reload()))
+        self.assertEqual("",describe(self.objects[1],self.objects[121]))
+        self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost(free=True)]
+        self.assertIn("|reload_ap_cost=0|reload_retained_total=2|reload_retained_standard=2",
+                      describe(self.objects[1],self.reload()))
+        cb=Mock(side_effect=AssertionError("must not invoke callback"))
+        self.weapon().upgrade_names[:]=["Loader"]
+        self.weapon().upgrades[:]=[NS(DataName="Loader",FreeReloadCostFn=cb)]
+        self.assertEqual("|reload_ammo=1|reload_clip=6|reload_ap_cost=-1|reload_retained_total=-1|reload_retained_standard=-1",
+                         describe(self.objects[1],self.reload()))
+        cb.assert_not_called()
+        self.assertIn("|reload_ammo=-1|reload_clip=-1|reload_ap_cost=-1",
+                      describe(self.objects[2],self.reload()))
+        recorder=previous.CLASSES/"APX_MissionRecorder.uc"
+        prepare=function_body(recorder.read_text(encoding="utf-8-sig"),"PrepareChosenAction")
+        self.assertIn("DescribeReloadReserve(UnitState, Ability)",prepare)
+        self.assertNotIn("Emit(",prepare)
 
     def test_source_has_one_search_and_existing_reaction_formula(self):
         """No new scan/path or AP mutation; retained candidate uses actual gates."""

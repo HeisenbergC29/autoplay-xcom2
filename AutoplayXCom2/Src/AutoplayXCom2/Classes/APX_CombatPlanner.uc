@@ -1121,6 +1121,22 @@ private static function bool ReloadCostHasNoUpgradeOverride(XComGameState_Item W
     return true;
 }
 
+/** Confirm the actual owned source of the supported native reload.
+ * The legacy primary-slot fallback does not establish a verifiable AP cost.
+ */
+private static function bool IsOwnedReloadSource(XComGameState_Unit UnitState,
+    XComGameState_Ability Ability, XComGameState_Item Weapon)
+{
+    return UnitState != none && Ability != none && Weapon != none && `TACTICALRULES != none
+        && UnitState.GetAssociatedPlayerID() == `TACTICALRULES.GetLocalClientPlayerObjectID()
+        && UnitState.GetTeam() == eTeam_XCom
+        && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID
+        && Ability.GetMyTemplateName() == 'Reload'
+        && Ability.SourceWeapon.ObjectID == Weapon.ObjectID && Weapon.ObjectID > 0
+        && !Weapon.bRemoved && Weapon.OwnerStateObject.ObjectID == UnitState.ObjectID
+        && X2WeaponTemplate(Weapon.GetMyTemplate()) != none;
+}
+
 /**
  * Read the supported stock Reload's own typed AP cost, not the enemy's.
  * Only zero/one exact nonmovement AP cost and a verified source are modeled.
@@ -1139,15 +1155,7 @@ static function int ReadReloadPointCost(XComGameState_Unit UnitState,
 
     RetainedTotal = -1;
     RetainedStandard = -1;
-    if (UnitState == none || Ability == none || Weapon == none || `TACTICALRULES == none
-        || UnitState.GetAssociatedPlayerID() != `TACTICALRULES.GetLocalClientPlayerObjectID()
-        || UnitState.GetTeam() != eTeam_XCom
-        || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID
-        || Ability.GetMyTemplateName() != 'Reload'
-        || Ability.SourceWeapon.ObjectID != Weapon.ObjectID || Weapon.ObjectID <= 0
-        || Weapon.bRemoved || Weapon.OwnerStateObject.ObjectID != UnitState.ObjectID
-        || X2WeaponTemplate(Weapon.GetMyTemplate()) == none
-        || UnitState.ActionPoints.Length > 16)
+    if (!IsOwnedReloadSource(UnitState, Ability, Weapon) || UnitState.ActionPoints.Length > 16)
         return -1;
     Template = Ability.GetMyTemplate();
     if (Template == none || Template.AbilityCosts.Length > 1
@@ -1180,6 +1188,37 @@ static function int ReadReloadPointCost(XComGameState_Unit UnitState,
             ++RetainedStandard;
     }
     return Cost;
+}
+
+/** Freeze the actual selected reload's pre-submission reserve and supported
+ * AP projection in its existing action record. -1 is unavailable, not zero.
+ * No upgrade free-reload callback or native ability activation is performed.
+ */
+static function string DescribeReloadReserve(XComGameState_Unit UnitState,
+    XComGameState_Ability Ability)
+{
+    local XComGameState_Item Weapon;
+    local int Ammo, ClipSize, PointCost, RetainedTotal, RetainedStandard;
+
+    if (Ability == none || Ability.GetMyTemplateName() != 'Reload')
+        return "";
+    Ammo = -1;
+    ClipSize = -1;
+    PointCost = -1;
+    RetainedTotal = -1;
+    RetainedStandard = -1;
+    if (`XCOMHISTORY != none && Ability.SourceWeapon.ObjectID > 0)
+    {
+        Weapon = XComGameState_Item(`XCOMHISTORY.GetGameStateForObjectID(Ability.SourceWeapon.ObjectID));
+        if (IsOwnedReloadSource(UnitState, Ability, Weapon))
+        {
+            Ammo = Max(-1, Weapon.Ammo);
+            ClipSize = Max(-1, Weapon.GetClipSize());
+            PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);
+        }
+    }
+    return "|reload_ammo=" $ Ammo $ "|reload_clip=" $ ClipSize $ "|reload_ap_cost=" $ PointCost
+        $ "|reload_retained_total=" $ RetainedTotal $ "|reload_retained_standard=" $ RetainedStandard;
 }
 
 /**
