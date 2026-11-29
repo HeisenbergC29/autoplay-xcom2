@@ -1493,6 +1493,7 @@ function MakeDecision(XComTacticalController PC)
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
+    local APX_PreContactPoison.PreparationTrace UnitPreparationTrace, SquadPreparationTrace;
     local bool bReadyObjectiveCandidate, bAnyReadyObjective, bPreContactChoice;
     local int RemainingTempoCoverChecks, RemainingMedicalSamples;
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
@@ -2003,7 +2004,12 @@ function MakeDecision(XComTacticalController PC)
                 CandidateRouteGoal, iCandidateRoutine, iCandidateFirstBlue,
                 RemainingTempoCoverChecks, iCandidateEmergencyRoute, MissionMoveDiagnostic,
                 bPatrolActive, DeferredBudgetPrefix, DeferredBudgetScore,
-                CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints);
+                CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,
+                UnitPreparationTrace);
+            if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)
+                class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                    UnitPreparationTrace.Rank, UnitPreparationTrace.UnitID,
+                    UnitPreparationTrace.Stage, UnitPreparationTrace.Score);
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (bPatrolActive)
                 RemainingContactDetectors = RoutineContactAllowance;
@@ -2052,14 +2058,19 @@ function MakeDecision(XComTacticalController PC)
             && !bCombatThreats && !bPatrolActive && iCandidateRoutine > 0
             && Score > 2.0 && (PreContactUnit == none || Score > PreContactScore)
             && class'APX_PreContactPoison'.static.IsClearPreparationEvidence(
-                CandidateContactEvidence, iCandidateFirstBlue, iCandidateEmergencyRoute)
-            && CanUseMove(UnitState, CandidatePath))
+                CandidateContactEvidence, iCandidateFirstBlue, iCandidateEmergencyRoute))
         {
-            PreContactUnit = UnitState;
-            PreContactPath = CandidatePath;
-            PreContactScore = Score;
-            PreContactGoal = CandidateRouteGoal;
-            PreContactEvidence = CandidateContactEvidence;
+            if (CanUseMove(UnitState, CandidatePath))
+            {
+                PreContactUnit = UnitState;
+                PreContactPath = CandidatePath;
+                PreContactScore = Score;
+                PreContactGoal = CandidateRouteGoal;
+                PreContactEvidence = CandidateContactEvidence;
+            }
+            else
+                class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                    4, UnitState.ObjectID, "controller_endpoint_rejected", Score);
         }
         if (bCandidateMove
             && TraceCandidateMove(UnitState, CandidatePath, Score)
@@ -2422,10 +2433,24 @@ function MakeDecision(XComTacticalController PC)
             bContactSnapshotComplete, BestMovePlanner, BestMissionContactEvidence))
         {
             PreContactReason = "no_clear_blue_alternative";
-            if (PreContactUnit != none && CanUseMove(PreContactUnit, PreContactPath))
-                bPreContactChoice = class'APX_PreContactPoison'.static.ComparePreparation(
-                    BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
-                    ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason);
+            if (PreContactUnit != none)
+            {
+                if (CanUseMove(PreContactUnit, PreContactPath))
+                {
+                    bPreContactChoice = class'APX_PreContactPoison'.static.ComparePreparation(
+                        BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
+                        ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason);
+                    if (!bPreContactChoice)
+                        class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                            4, PreContactUnit.ObjectID, "comparison_rejected", PreContactScore);
+                }
+                else
+                    class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                        4, PreContactUnit.ObjectID, "controller_final_rejected", PreContactScore);
+            }
+            if (!bPreContactChoice)
+                BestMissionContactEvidence = BestMissionContactEvidence
+                    @ class'APX_PreContactPoison'.static.DescribePreparationTrace(SquadPreparationTrace);
             if (bPreContactChoice)
             {
                 PreContactEvidence = PreContactEvidence @ "aoe_preparation=" $ PreContactReason
