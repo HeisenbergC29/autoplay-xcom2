@@ -459,6 +459,13 @@ class ReloadReserveTests(unittest.TestCase):
         memory.routine=0
         chosen=self.controller_selection([other,memory])
         self.assertEqual((2,10,True),(chosen[0].ObjectID,chosen[3],chosen[4]))
+        # The deferred candidate must still pass the actual action retry gate.
+        used=[NS(UnitID=1,AbilityID=120,TargetID=1,Count=1)]
+        chosen=self.controller_selection([self.route_proposal(mode="none")],used=used)
+        self.assertEqual((121,2,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost(free=True)]
+        chosen=self.controller_selection([memory])
+        self.assertEqual((120,81,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
 
     def test_e2e_unknown_cost_and_reaction_context_preserved(self):
         """No inferred wasted AP; unchanged urgent/combat and actual reaction competition."""
@@ -509,6 +516,16 @@ class ReloadReserveTests(unittest.TestCase):
         prepare=function_body(recorder.read_text(encoding="utf-8-sig"),"PrepareChosenAction")
         self.assertIn("DescribeReloadReserve(UnitState, Ability)",prepare)
         self.assertNotIn("Emit(",prepare)
+        # Exercise the actual pre-dispatch recorder statement and then mutate the fixture.
+        self.weapon().upgrade_names.Length=0
+        self.weapon().upgrades.Length=0
+        self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost()]
+        body=prepare.replace("class'APX_CombatPlanner'.static.","").replace("PreparedChoiceFields $= ","PreparedChoiceFields += ")
+        freeze=self.bind("PrepareChosenAction","UnitState,Action,TargetIndex,Score",
+            body+"return PreparedChoiceFields;",dict(ActionFields=lambda *_:"|kind=action"))
+        frozen=freeze(self.objects[1],self.caches[1][0],0,81)
+        self.weapon().Ammo=6
+        self.assertEqual("|kind=action"+expected,frozen)
 
     def test_source_has_one_search_and_existing_reaction_formula(self):
         """No new scan/path or AP mutation; retained candidate uses actual gates."""

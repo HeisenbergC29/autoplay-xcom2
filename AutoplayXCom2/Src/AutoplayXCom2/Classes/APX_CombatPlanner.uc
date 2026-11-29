@@ -1128,6 +1128,7 @@ private static function bool IsOwnedReloadSource(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, XComGameState_Item Weapon)
 {
     return UnitState != none && Ability != none && Weapon != none && `TACTICALRULES != none
+        && UnitState.GetAssociatedPlayerID() > 0
         && UnitState.GetAssociatedPlayerID() == `TACTICALRULES.GetLocalClientPlayerObjectID()
         && UnitState.GetTeam() == eTeam_XCom
         && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID
