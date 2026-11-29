@@ -142,9 +142,10 @@ class BindReleaseTests(unittest.TestCase):
                       Economy=NS(ScoreWithRetainedAttack=lambda unit,ability,score,*_:(score,0,0,0)),
                       Medical=NS(HasRemovableEffect=lambda *_:False,ScoreUsefulHealing=lambda score,*_:score))
         for name in ("PreviewDamageAfterArmor","EstimatedKillChance","ScoreDamage",
-                     "BurstKillChance","ScoreSourceBenefits","BindReleaseBonus"):
+                     "BurstKillChance","ScoreSourceBenefits"):
             self.env[name]=load_uc_function(COMBAT,name)
         for name,args in (
+                ("BindReleaseBonus","Threshold,MinDamage,Armor,Pierce,Shield,FullHitChance"),
                 ("ReadBindLink","History,EffectID"),
                 ("IsActiveBindChild","EffectTemplate"),
                 ("HasActiveBindChild","History,Enemy,Victim,SustainState"),
