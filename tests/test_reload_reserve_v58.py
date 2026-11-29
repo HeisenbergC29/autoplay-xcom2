@@ -72,6 +72,7 @@ class ReloadReserveTests(unittest.TestCase):
         self.caches={}
         self.visible=UCArray()
         self.lane=False
+        self.poison_units=set()
         self.context=NS(combat=False,patrol=False,staging=False,urgent=False,
                         deadline=False,bleeding=False,evac=False,poison=False)
         self.defaults=NS(ReloadAbilities=UCArray(["Reload"]),
@@ -119,6 +120,12 @@ class ReloadReserveTests(unittest.TestCase):
         unit.GetAssociatedPlayerID=lambda:1
         unit.GetTeam=lambda:"XCom"
         unit.IsAbleToAct=lambda:True
+        unit.IsAlive=lambda:True
+        unit.GetMyTemplate=lambda:NS(bCanTakeCover=False,bIsCosmetic=False)
+        unit.native_move=True
+        unit.FindAbility=lambda name:NS(ObjectID=uid*100+30 if name=="StandardMove" else 0)
+        unit.NumActionPointsForMoving=lambda:unit.NumActionPoints("standard")
+        unit.GetVisualizer=lambda:NS(m_kReachableTilesCache=NS())
         unit.GetReference=lambda:NS(ObjectID=uid)
         unit.ControllingPlayer=NS(ObjectID=1)
         unit.NumActionPoints=lambda kind=None:len(unit.ActionPoints) if kind is None else unit.ActionPoints.count(kind)
@@ -136,7 +143,8 @@ class ReloadReserveTests(unittest.TestCase):
         self.objects[uid]=unit
         self.caches[uid]=UCArray()
         for offset,name in enumerate(("Reload","Overwatch")):
-            tpl=NS(AbilityCosts=UCArray([self.cost()]),AbilityMultiTargetStyle=None)
+            tpl=NS(AbilityCosts=UCArray([self.cost()]),AbilityMultiTargetStyle=None,
+                   BuildNewGameStateFn=Mock(side_effect=AssertionError("never execute the builder in planning")))
             aid=uid*100+offset+20
             ability=NS(ObjectID=aid,OwnerStateObject=NS(ObjectID=uid),
                        SourceWeapon=NS(ObjectID=weapon.ObjectID),GetMyTemplate=lambda t=tpl:t,
@@ -274,6 +282,12 @@ class ReloadReserveTests(unittest.TestCase):
         tpl.AbilityCosts[:]=[self.cost(),self.cost()]
         self.assertEqual((-1,-1,-1),self.points())
         tpl.AbilityCosts[:]=[self.cost()]
+        builder=tpl.BuildNewGameStateFn
+        tpl.BuildNewGameStateFn=None
+        self.assertEqual((-1,-1,-1),self.points())
+        tpl.BuildNewGameStateFn=builder
+        self.assertEqual((1,1,1),self.points())
+        builder.assert_not_called()
         ability.SourceWeapon.ObjectID=0
         self.assertEqual((-1,-1,-1),self.points())
         ability.SourceWeapon.ObjectID=item.ObjectID
@@ -343,31 +357,132 @@ class ReloadReserveTests(unittest.TestCase):
         result=self.choose()
         self.assertEqual((120,81,-10000),(result[1].AbilityObjectRef.ObjectID,result[3],result[6]))
 
-    def route_proposal(self,uid=1,mode="clear",gain_override=None):
-        """Actual route prefix/local scoring and contact gates on a native-cache fixture."""
+    def needs_poison_escape(self,unit):
+        """Public harmful-cloud fixture; only local units should reach this API."""
+        return self.context.poison or unit.ObjectID in self.poison_units
+
+    def squad_poison_need(self,units,player=1,history=True):
+        """Execute the actual bounded squad guard on native history doubles."""
+        body=function_body(self.controller,"HasSquadPoisonEscapeNeed")
+        body=body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)",
+                          "for Soldier in Units")
+        run=self.bind("HasSquadPoisonEscapeNeed","PlayerID",
+            "Checked = 0;"+body,dict(XCOMHISTORY=self.history if history else None,
+                                    Units=units,Hazard=NS(NeedsPoisonEscape=self.needs_poison_escape)))
+        return run(player)
+
+    def tempo_fixture(self,uid,first_blue=False,memory=False):
+        """Run actual RouteTempo methods with real accepted-visit state."""
+        source=previous.TEMPO.read_text(encoding="utf-8-sig")
+        visits=previous.RouteCandidateArray()
+        goals=previous.RouteCandidateArray()
+        env=dict(Visits=visits,Goals=goals,INDEX_NONE=-1,NS=NS,
+                 EnableSequentialBlue=True,MaxVisitEntries=128,
+                 EnableSoftRouteMemory=True,MaxMemoryTurns=3,
+                 ReturnTilePenalty=28,RevisitTilePenalty=12,
+                 Clamp=lambda x,a,b:max(a,min(x,b)),FMax=max,
+                 SoftVisitPenalty=load_uc_function(previous.TEMPO,"SoftVisitPenalty"))
+        body=function_body(source,"SetGoal").replace("local RouteGoal Entry;","Entry = NS();")
+        body=body.replace("for (Index = 0; Index < Goals.Length; ++Index)",
+                          "for Index in range(Goals.Length)")
+        env["SetGoal"]=previous.compile_fragment("SetGoal","UnitID,Tile",body,env)
+        body=function_body(source,"RecordAccepted").replace("local RouteVisit Visit;","Visit = NS();")
+        record=previous.compile_fragment("RecordAccepted","UnitID,Start,End,Goal,CurrentTurn,bFirstBlueClear",body,env)
+        ticket=previous.compile_fragment("HasFirstBlueTicket","UnitID,Goal,CurrentTile,CurrentTurn",
+                      function_body(source,"HasFirstBlueTicket"),env)
+        penalty=previous.compile_fragment("PenaltyFor","UnitID,Goal,Destination,CurrentTurn",
+                      function_body(source,"PenaltyFor"),env)
+        # Represents an accepted previous move, never a ticket granted by Reload.
+        if first_blue or memory:
+            record(uid,-600 if memory else 100,0,5000,1,first_blue)
+        return NS(SetGoal=env["SetGoal"],HasFirstBlueTicket=ticket,
+                  PenaltyFor=penalty,RecordAccepted=record,Visits=visits)
+
+    def legal_move(self,unit):
+        """Execute HasLegalMove with a native StandardMove availability-cache double."""
+        body=function_body(MISSION.read_text(encoding="utf-8-sig"),"HasLegalMove")
+        body=body.replace("if (MoveRef.ObjectID == 0\n        || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))",
+                          "UnitCache = ReadMoveCache(UnitState); if (MoveRef.ObjectID == 0 || UnitCache == none)")
+        body=body.replace("for (Index = 0; Index < UnitCache.AvailableActions.Length; ++Index)",
+                          "for Index in range(UnitCache.AvailableActions.Length)")
+        cache=NS(AvailableActions=UCArray([NS(
+            AbilityObjectRef=unit.FindAbility("StandardMove"),bInputTriggered=True,
+            AvailableCode="AA_Success" if unit.native_move and unit.NumActionPointsForMoving()>0
+            else "AA_CannotAfford_ActionPoints")]))
+        run=previous.compile_fragment("HasLegalMove","UnitState",body,
+                                      dict(ReadMoveCache=lambda _:cache))
+        return run(unit)
+
+    def route_entry(self,unit,tempo,full_intel=True,ready_objective=False):
+        """Execute full ChooseMove entry through native cache presence.
+
+        FindGoal and native world/cache availability are explicit fixture APIs;
+        the actual AP, context, ticket, objective and reserve gates run before
+        any path evaluation. No test may force bSecondBlue past these gates.
+        """
+        source=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
+        start=source.index("Path.Length = 0;")
+        end=source.index("UnitVisualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();")
+        body=source[start:end]
+        body=re.sub(r"if \(!FindGoal\((.*?)\)\)","if (!ReadGoal(UnitState))",body,flags=re.S)
+        for uc,fixture in (("class'APX_RouteTempo'.static.","TempoRules."),
+                           ("class'APX_RouteTempo'.default.","TempoDefaults."),
+                           ("class'APX_FullIntel'.default.","IntelDefaults."),
+                           ("class'XComGameState_EvacZone'.static.GetEvacZone","ReadEvac")):
+            body=body.replace(uc,fixture)
+        body=body.replace("return false;","return (false,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact);")
+        body=("Path = UCArray(); DeferredBudgetPrefix = UCArray();"
+              "bSecondBlue = false; bSingleBlue = false; bPrioritizeRoutineContact = false;"
+              +body+"return (true,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact);")
+        env=dict(ReadGoal=lambda _:True,Goal=NS(Tile=5000,bCombat=False,bImmediateThreats=False,
+                      bBerserkerSabotageGoal=False),VisibleEnemies=UCArray(),GoalSource="known_enemy_pursuit",
+                 ReadEvac=lambda _:None,eTeam_XCom="XCom",XGUnit=lambda x:x,
+                 ShouldEvacuate=lambda _:self.context.evac,
+                 HasBleedingSquadmate=lambda _:self.context.bleeding,
+                 HasActiveMissionDeadline=lambda:self.context.deadline,
+                 Hazard=NS(NeedsPoisonEscape=self.needs_poison_escape),
+                 Concealment=NS(ConcealmentIsUrgent=load_uc_function(
+                     previous.CLASSES/"APX_ConcealmentPlanner.uc","ConcealmentIsUrgent")),
+                 TempoRules=NS(IsRoutineTempoContext=load_uc_function(previous.TEMPO,"IsRoutineTempoContext"),
+                              CanUseSecondBlue=load_uc_function(previous.TEMPO,"CanUseSecondBlue")),
+                 TempoDefaults=NS(EnableSequentialBlue=True),IntelDefaults=NS(EnableFullIntel=full_intel),
+                 RouteTempo=tempo,CurrentTurn=1,bContactSnapshotComplete=True,
+                 bPreservePatrolContactBudget=self.context.patrol,bRecentContact=False,
+                 bActivePatrolPreparation=self.context.staging,
+                 ReadyObjectiveAction=None,ReadyObjectiveTarget=-1,ReadyObjectiveScore=0,
+                 ChooseInteraction=lambda *_:ready_objective,
+                 NearestSupportDistance=lambda *_:0,HasLegalMove=self.legal_move,
+                 **{name:load_uc_function(MISSION,name) for name in
+                    ("RequiresCombatMovement","EmergencyRouteRevisitAllowed","CanUseRoutineRoute")})
+        return previous.compile_fragment("ChooseMoveEntry","UnitState",body,env)(unit)
+
+    def route_proposal(self,uid=1,mode="clear",gain_override=None,first_blue=False,
+                       tempo=None,full_intel=True,ready_objective=False,visited=()):
+        """Real entry gate, then existing actual route/contact/fallback fragments."""
         unit=self.objects[uid]
         evidence,deferred,checks,records=[],[],[],[]
-        if mode=="none":
-            candidates=[]
-            gain=8
-            tempo=None
-        elif mode=="memory":
-            candidates=[[0,-100,-200,-300,-400,-500,-600]]
-            gain=8
-            tempo=self.route.tempo_memory(5000,-600,unit_id=uid)
-        else:
-            candidates=[[0,-100,-200,-300,-400,-500,-600]]
-            gain=60
-            tempo=None
+        if tempo is None:
+            tempo=self.tempo_fixture(uid,first_blue,mode=="memory")
+        eligible,second,single,reason,prioritize=self.route_entry(unit,tempo,full_intel,ready_objective)
+        if not eligible:
+            return NS(unit=unit,found=False,path=UCArray(),score=0,routine=0,ticket=0,
+                      deferred=UCArray(),deferred_score=0,evidence="",deferred_evidence="",
+                      checks=checks,entry_reason=reason,second=second,tempo=tempo,
+                      poison_path=UCArray(),poison_score=0)
+        candidates=[] if mode=="none" else [[0,-100,-200,-300,-400,-500,-600]]
+        gain=8 if mode=="memory" else 60
         if gain_override is not None:
             gain=gain_override
-        result=self.route.choose_route(unit,[],candidates,[1024,128,512],records,
+        budget=[1,128,512] if mode=="unknown" else [1024,128,512]
+        result=self.route.choose_route(unit,[],candidates,budget,records,
                                       local_gain=gain,tempo=tempo,evidence=evidence,
-                                      deferred=deferred,path_checks=checks)
+                                      deferred=deferred,path_checks=checks,second=second,
+                                      prioritize=prioritize,visited=visited)
         return NS(unit=unit,found=result[0],path=result[1],score=result[2],
                   routine=result[3],ticket=result[4],deferred=deferred[0],
                   deferred_score=deferred[1],evidence=evidence[0],deferred_evidence=evidence[1],
-                  checks=checks)
+                  checks=checks,entry_reason=reason,second=second,tempo=tempo,
+                  poison_path=UCArray(),poison_score=0)
 
     def controller_selection(self,proposals,visited=(),recent=False,used=()):
         """Real self candidates -> real ordinary squad competition -> deferred reinsertion."""
@@ -389,6 +504,13 @@ class ReloadReserveTests(unittest.TestCase):
         start=make.index("bRoutineReloadPolicy = ")
         end=make.index("bUsefulReloadMove = false;",start)
         scope=make[start:end]
+        start=make.index("if (!bCombatThreats)\n        bSquadPoisonEscapeNeeded")
+        squad_scope=make[start:make.index(";",start)+1]
+        start=make.index("if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(")
+        end=make.index("if (ChooseCompetitiveReposition(",start)
+        poison=make[start:end].replace(
+            "if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score)",
+            "CandidatePath = Proposal.poison_path; Score = Proposal.poison_score; if (CandidatePath.Length > 1")
         can_move=previous.compile_fragment("CanUseMove",
             "UnitState,Path,bEmergencyRevisit=False,bVerifiedReposition=False,ScanReason=''",
             function_body(self.controller,"CanUseMove"),
@@ -406,7 +528,8 @@ class ReloadReserveTests(unittest.TestCase):
                  Mission=NS(HasActiveMissionDeadline=lambda:self.context.deadline,
                             HasBleedingSquadmate=lambda _:self.context.bleeding,
                             ShouldEvacuate=lambda _:self.context.evac),
-                 Hazard=NS(NeedsPoisonEscape=lambda _:self.context.poison),
+                 HasSquadPoisonEscapeNeed=lambda pid:self.squad_poison_need([self.objects[1],self.objects[2]],pid),
+                 PlayerRef=NS(ObjectID=1),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:self.context.staging),
                  ChooseSelf=lambda unit,routine:self.choose(unit.ObjectID,routine,recent),
                  bCombatThreats=self.context.combat,bPatrolActive=self.context.patrol,
@@ -415,10 +538,11 @@ class ReloadReserveTests(unittest.TestCase):
               "BestPath = UCArray(); BestLocations = UCArray(); bHavePlan = false; bMove = false; bArea = false;"
               "bSelectedFirstBlue = false; bContactSearch = false; BestMissionContactEvidence = \"\";"
               "BestMovePlanner = \"\"; MissionMovePlanner = \"mission\"; CandidateRouteGoal = 0;"
+              "bSquadPoisonEscapeNeeded = false;"+squad_scope+
               "for Proposal in Proposals { UnitState = Proposal.unit;"+scope+
               "bUsefulReloadMove = false;"
               "Found,Candidate,TargetIndex,Score,DeferredReload,DeferredReloadTarget,DeferredReloadScore = ChooseSelf(UnitState,bRoutineReloadPolicy);"
-              "if (Found) {"+combat+"}"
+              "if (Found) {"+combat+"}"+poison+
               "bCandidateMove = Proposal.found; CandidatePath = Proposal.path; Score = Proposal.score;"
               "iCandidateRoutine = Proposal.routine; iCandidateFirstBlue = Proposal.ticket; iCandidateEmergencyRoute = 0;"
               "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
@@ -428,50 +552,123 @@ class ReloadReserveTests(unittest.TestCase):
         return run(proposals)
 
     def test_e2e_low_reserve_first_and_last_ap_useful_move(self):
-        """Native available reload and actual route compete at their real scores."""
+        """Compare qualified native routes and self actions, including post-Reload AP."""
         clear=self.route_proposal()
         self.assertEqual((True,80,1),(clear.found,clear.score,clear.routine))
         chosen=self.controller_selection([clear])
         self.assertEqual((1,120,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
         self.assertEqual(1,len(clear.checks))
+        # Fixture's accepted stock Reload outcome: typed point projection
+        # and ammo refill, without fabricating a blue ticket.
+        projected,remaining=self.helpers["ProjectAfterAction"](
+            self.reload(),self.objects[1],UCArray())
+        self.assertTrue(projected)
+        self.set_points(1,*remaining)
+        self.weapon().Ammo=self.weapon().GetClipSize()
+        self.assertEqual(["standard"],self.objects[1].ActionPoints)
+        self.assertEqual(0,len(clear.tempo.Visits))
+        after=self.route_proposal(tempo=clear.tempo)
+        self.assertFalse(after.found)
+        self.assertIn("reserve_ap_gate",after.entry_reason)
+        self.assertEqual([],after.checks)
+        chosen=self.controller_selection([after])
+        self.assertEqual((121,2,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        # A near-full last AP with a real, accepted first blue can move again.
         self.weapon().Ammo=5
-        self.set_points(1,"standard")
-        memory=self.route_proposal(mode="memory")
-        self.assertEqual((True,8,1),(memory.found,memory.score,memory.routine))
-        chosen=self.controller_selection([memory])
-        self.assertEqual((1,-600,8,True),(chosen[0].ObjectID,chosen[2][-1],chosen[3],chosen[4]))
-        self.assertEqual(1,len(memory.checks))
-        for mode,visited in (("memory",[(1,-600)]),("none",[])):
-            proposal=self.route_proposal(mode=mode)
-            chosen=self.controller_selection([proposal],visited=visited)
+        second=self.route_proposal(first_blue=True)
+        self.assertTrue(second.second)
+        self.assertEqual((True,80,1),(second.found,second.score,second.routine))
+        chosen=self.controller_selection([second])
+        self.assertEqual((1,-600,80,True),(chosen[0].ObjectID,chosen[2][-1],chosen[3],chosen[4]))
+        # No ticket, unknown contact, soft-memory fallback below threshold, no
+        # legal route, and a hard-visited destination cannot displace Reload.
+        for mode,first,visits in (("clear",False,[]),("unknown",True,[]),
+                                  ("memory",True,[]),("none",True,[]),
+                                  ("clear",True,[(1,-600)])):
+            proposal=self.route_proposal(mode=mode,first_blue=first)
+            chosen=self.controller_selection([proposal],visited=visits)
             self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,
-                                               chosen[3],chosen[4]))
-        # Another unit's route is not an alternative to spending this soldier's AP.
+                                               chosen[3],chosen[4]),(mode,first,visits))
+            if not first:
+                self.assertIn("reserve_ap_gate",proposal.entry_reason)
+                self.assertEqual([],proposal.checks)
+            elif not visits:
+                self.assertTrue(proposal.second)
+                self.assertFalse(proposal.found,mode)
+        # Other unit with two AP may legally have a soft return of 8. This
+        # does not suppress unit 1's fallback without a first-blue ticket.
         self.weapon(2).Ammo=6
-        self.set_points(2,"standard")
         other=self.route_proposal(uid=2,mode="memory")
-        chosen=self.controller_selection([self.route_proposal(mode="none"),other])
+        self.assertEqual((True,8),(other.found,other.score))
+        chosen=self.controller_selection([self.route_proposal(),other])
         self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
-        # A legal ordinary proposal need not have a full-intel route ticket.
-        # It is useful even when already outscored by another soldier.
-        other=self.route_proposal(uid=2,mode="memory",gain_override=18)
-        self.assertEqual(10,other.score)
-        memory.routine=0
-        chosen=self.controller_selection([other,memory])
-        self.assertEqual((2,10,True),(chosen[0].ObjectID,chosen[3],chosen[4]))
-        # The deferred candidate must still pass the actual action retry gate.
         used=[NS(UnitID=1,AbilityID=120,TargetID=1,Count=1)]
-        chosen=self.controller_selection([self.route_proposal(mode="none")],used=used)
+        chosen=self.controller_selection([self.route_proposal()],used=used)
         self.assertEqual((121,2,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
         self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost(free=True)]
-        chosen=self.controller_selection([memory])
+        chosen=self.controller_selection([second])
         self.assertEqual((120,81,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+
+    def test_full_entry_gate_rejects_bad_ticket_context_and_native_move(self):
+        """Full entry enforces objective, current unit/goal/turn and actual move cache."""
+        self.set_points(1,"standard")
+        ticket=self.tempo_fixture(1,True)
+        for kwargs in (dict(full_intel=False),dict(ready_objective=True)):
+            p=self.route_proposal(tempo=ticket,**kwargs)
+            self.assertFalse(p.found)
+            self.assertIn("reserve_ap_gate",p.entry_reason)
+        for field,value in (("UnitID",2),("Turn",0),("GoalTile",4999),("ToTile",100),
+                            ("bFirstBlueClear",False)):
+            ticket=self.tempo_fixture(1,True)
+            setattr(ticket.Visits[0],field,value)
+            p=self.route_proposal(tempo=ticket)
+            self.assertFalse(p.found,field)
+            self.assertIn("reserve_ap_gate",p.entry_reason)
+        self.objects[1].native_move=False
+        p=self.route_proposal(first_blue=True)
+        self.assertFalse(p.found)
+        self.assertEqual("reason=no_legal_move",p.entry_reason)
+
+    def test_squad_poison_guard_and_normal_two_soldier_competition(self):
+        """Preserve existing escape score regardless of squad iteration order."""
+        first,second=self.objects[1],self.objects[2]
+        self.assertFalse(self.squad_poison_need([first,second]))
+        self.poison_units.add(2)
+        self.assertTrue(self.squad_poison_need([first,second]))
+        self.assertTrue(self.squad_poison_need([second,first]))
+        second.IsAbleToAct=lambda:False
+        self.assertFalse(self.squad_poison_need([first,second]))
+        second.IsAbleToAct=lambda:True
+        second.GetAssociatedPlayerID=lambda:99
+        self.assertFalse(self.squad_poison_need([first,second]))
+        second.GetAssociatedPlayerID=lambda:1
+        self.assertTrue(self.squad_poison_need([first],player=0))
+        self.assertTrue(self.squad_poison_need([first],history=False))
+        self.assertTrue(self.squad_poison_need([first]*257))
+        self.weapon(2).Ammo=6
+        # Native planner boundary supplies a qualified escape; the real
+        # scoring function and controller competition run unmodified.
+        escape=load_uc_function(MISSION,"ScorePoisonEscape")(0,0,1,0,1)
+        self.assertEqual(77.5,escape)
+        reload=self.route_proposal(mode="none")
+        hazard=self.route_proposal(uid=2,mode="none")
+        hazard.poison_path=UCArray([0,-100])
+        hazard.poison_score=escape
+        for proposals in ([reload,hazard],[hazard,reload]):
+            chosen=self.controller_selection(proposals)
+            self.assertEqual((2,-100,77.5,True),(chosen[0].ObjectID,chosen[2][-1],chosen[3],chosen[4]))
+        hazard.poison_path=UCArray()
+        chosen=self.controller_selection([reload,hazard])
+        self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        self.poison_units.clear()
+        chosen=self.controller_selection([reload,hazard])
+        self.assertEqual((1,120,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
 
     def test_e2e_unknown_cost_and_reaction_context_preserved(self):
         """No inferred wasted AP; unchanged urgent/combat and actual reaction competition."""
         self.weapon().Ammo=5
         self.set_points(1,"standard")
-        memory=self.route_proposal(mode="memory")
+        memory=self.route_proposal(mode="none",first_blue=True)
         cb=Mock(side_effect=AssertionError("do not call native free-reload callback"))
         self.weapon().upgrade_names[:]=["Loader"]
         self.weapon().upgrades[:]=[NS(DataName="Loader",FreeReloadCostFn=cb)]
