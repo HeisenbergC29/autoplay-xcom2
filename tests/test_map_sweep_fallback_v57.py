@@ -332,6 +332,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
             ("budget","sweep_inspection_budget"),
             ("incomplete","sweep_context_unavailable"),
             ("native","sweep_native_path_unavailable"),
+            ("cost_changed","sweep_native_blue_cost_changed"),
             ("gain","sweep_gain_risk_rejected"),
             ("exposure","sweep_exposure_rejected"),
             ("contact","sweep_contact_rejected_1_revealed_native_geometry_los"),
@@ -352,6 +353,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 if case=="budget": remaining=(1024,0,512)
                 if case=="incomplete": complete=False
                 if case=="native": self.native_rejected=True
+                if case=="cost_changed":
+                    self.cost_read.side_effect=lambda tile:-1 if self.native_build.call_count else self.cost(tile)
                 if case=="gain": self.mobility=1
                 if case=="exposure": self.risk[200]=4
                 if case in ("contact","unknown"): self.mobility=8
@@ -475,6 +478,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(99,success.selected[0].ObjectID)
         self.assertEqual(-1200,success.diagnostic[1])
         self.assertEqual([984,123,512],success.remaining)
+        self.assertEqual(5,self.cover_read.call_count)
         self.assertEqual(2,self.solver.call_count) # original + one alternative A*
         self.native_build.assert_called_once()
         self.cache.GetAllPathableTiles.assert_not_called()
@@ -487,12 +491,38 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertFalse(denied.found)
         self.assertTrue(denied.stop)
         self.assertEqual([],denied.dispatch)
+        self.assertEqual([967,120,509],denied.remaining)
+        self.cover_read.assert_not_called()
         self.assertIn("goal=map_objective",denied.diagnostic[0])
         self.assertIn("sweep_fallback=sweep_contact_rejected_1",denied.diagnostic[0])
         self.assertIn("reason=no_qualified_route",denied.diagnostic[0])
         self.assertIn("gain_risk_rejected=1",denied.diagnostic[0])
         self.assertEqual(2,self.solver.call_count)
         self.native_build.assert_called_once()
+
+    def test_real_first_blue_gate_preserves_native_action_reserve(self):
+        """Use the actual ready-interaction and AP conditions before recovery eligibility."""
+        choose=function_body(self.source,"ChooseMove")
+        start=choose.index("if (bTempoCandidate && ChooseInteraction(")
+        ready=choose[start:choose.index("if (RouteTempo != none && bInspectContact)",start)]
+        start=choose.index("bSingleBlue = bTempoCandidate && !bSecondBlue")
+        gate=choose[start:choose.index(";",start)+1]
+        run=previous.compile_fragment("FirstBlue",
+            "bTempoCandidate,bSecondBlue,UnitState,Ready",
+            ready+gate+"return bSingleBlue;",
+            dict(ChooseInteraction=lambda *_:self.ready,
+                 ReadyObjectiveAction=NS(),ReadyObjectiveTarget=0,ReadyObjectiveScore=0))
+        for context,second,ready,total,standard,moving,expected in (
+                (True,False,False,2,2,2,True),(False,False,False,2,2,2,False),
+                (True,True,False,2,2,2,False),(True,False,True,2,2,2,False),
+                (True,False,False,1,2,2,False),(True,False,False,2,1,2,False),
+                (True,False,False,2,2,1,False)):
+            self.ready=ready
+            unit=NS(NumActionPoints=lambda kind=None:standard if kind else total,
+                    NumActionPointsForMoving=lambda:moving)
+            actual=run(context,second,unit,ready)
+            self.assertEqual(expected,actual)
+            self.assertEqual(expected,self.scope("map_objective",True,actual,0,0))
 
     def test_production_scope_and_one_scan_contract(self):
         """One fallback after original route fallbacks, using the existing first-blue gate."""

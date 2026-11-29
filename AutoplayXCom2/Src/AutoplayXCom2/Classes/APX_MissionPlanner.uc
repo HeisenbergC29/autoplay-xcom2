@@ -3235,7 +3235,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     local XComGameState_BattleData BattleData;
     local TTile AlternativeGoal, Destination;
     local array<TTile> CandidatePath;
-    local float StartSupport, StartRisk, Gain, MemoryPenalty;
+    local float StartSupport, StartRisk, Gain, MemoryPenalty, PathCost;
     local int ContactStatus;
     local string ContactReason, ConcealmentReason;
 
@@ -3262,13 +3262,17 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
         BlockedEndpoints, StartSupport, CandidatePath, Reason))
         return false;
     Destination = CandidatePath[CandidatePath.Length - 1];
+    Reason = "sweep_native_blue_cost_changed";
+    PathCost = UnitVisualizer.m_kReachableTilesCache.GetPathCostToTile(Destination);
+    if (PathCost < 0.0 || PathCost > UnitVisualizer.GetMobility())
+        return false;
     // Match the ordinary local position gain, travel cost and memory policy,
     // with an additional full-blue exposure requirement for this recovery.
     Gain = PositionScore(UnitState, Destination, AlternativeGoal, false,
         VisibleEnemies, MeleeThreatReaches, ThreatWeights)
         - PositionScore(UnitState, UnitState.TileLocation, AlternativeGoal, false,
             VisibleEnemies, MeleeThreatReaches, ThreatWeights)
-        - UnitVisualizer.m_kReachableTilesCache.GetPathCostToTile(Destination) * 0.25;
+        - PathCost * 0.25;
     MemoryPenalty = 0.0;
     if (RouteTempo != none)
         MemoryPenalty = RouteTempo.PenaltyFor(UnitState.ObjectID, SelectedRouteGoal, Destination, CurrentTurn);
