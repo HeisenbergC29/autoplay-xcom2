@@ -58,18 +58,63 @@ Zamiast logów oceny niewysłanych propozycji w ChooseMove,
 DescribeRouteContact zachowuje status, reason, tile_allowance_left,
 pairs_left i los_left w momencie oceny konkretnej ścieżki. Osobne
 kopie dla prefiksu, lokalnego, risky, memory i odłożonego fallbacku.
-Kontroler przenosi dowód wraz ze ścieżką i score. Marker
-`route_contact_assessment` oraz log `Dispatched mission contact`
-powstają tylko dla finalnego mission move tuż przed
-GameStateMoveUnitSingle (po bramce odwiedzin, porównaniu konkurujących
-rozkazów, kontroli wizualizera i wyczyszczeniu ludzkich waypointów).
-Marker zawiera unit, history, steps, end_x/y/z, powód i liczniki
+Kontroler przenosi dowód wraz ze ścieżką i score. Log
+`Dispatched mission contact` oraz zamrożenie dowodu powstają tylko
+dla finalnego mission move tuż przed GameStateMoveUnitSingle (po
+bramce odwiedzin, porównaniu konkurujących rozkazów, kontroli
+wizualizera i wyczyszczeniu ludzkich waypointów).
+Dowód zawiera unit, history, steps, end_x/y/z, powód i liczniki
 konkretnej oceny oraz osobno global_tiles_left, global_routine_pairs_left
 i global_los_left przed wysłaniem. W aktywnej zasadzce pairs_left
 oznacza starą wspólną pulę par, global_routine_pairs_left nadal
-oznacza niewykorzystaną odrębną pulę rutynową. Brak dowodu = brak markera.
-To próba wysłania, nie dowód przyjęcia: powiązać z istniejącym
-ChosenMove i jego wynikiem. Limit recordera obowiązuje nadal.
+oznacza niewykorzystaną odrębną pulę rutynową.
+Po wywołaniu native dowód trafia w pole route_contact_assessment
+tego samego istniejącego rekordu chosen razem z accepted, nie jako
+osobny marker. Nie dodaje wpisu przed wynikiem wysłania. Brak dowodu
+= brak pola. Weryfikacja IsRecordingMission chroni przed dołączeniem
+do innej epoki. Przy jednym wolnym wpisie zachowany jest wynik true
+lub false i przedwysłaniowy indeks historii; nie zwiększamy limitu.
+Sam log przed dispatch nie jest dowodem akceptacji.
+
+## Korekta po przeglądzie LEAD
+
+[Przegląd](https://github.com/HeisenbergC29/autoplay-xcom2/pull/148#issuecomment-7254082642)
+do `a1a426797fc6627923484974f75a5950e3ab0a44`.
+
+Kontroler kopiuje bieżące VisitedPositions danej jednostki do zwykłej
+array<TTile> (bez mod-to-mod struct). Rutynowa bramka #146 bez
+emergency pomija zablokowany koniec prefiksu przed oceną kontaktu,
+zablokowane lokalne próbki przed rankingiem i ponownie sprawdza
+rzeczywisty koniec natywnej ścieżki przed oceną. Nie blokuje przejścia
+przez pośrednie odwiedzone pole. To samo kryterium jednostka/pole
+co zwykły CanUseMove, nie miękka kara RouteTempo ani wizyty innych
+jednostek. Brak wyjątku verified reposition dla zwykłej misji;
+pilne ruchy i aktywna zasadzka zachowują poprzednie zachowanie.
+CanUseMove nadal rozstrzyga finalny wybór, także odłożony fallback.
+Nie dodano ponownego pathfindingu ani nowych limitów.
+
+Regresja 11 pól: prefiks Caution zużywa 4 pola/25 par/1 LOS;
+dwie lokalne drogi po 7 kroków. Świeża ma zysk 20, odwiedzona
+49 minus rzeczywista kara pamięci 28. Stara kolejność: świeża
+Clear (40), odwiedzona Unknown i przegrywa. Sortowanie bez filtra:
+odwiedzona Clear (41) zużywa ostatnie 7 pól, kontroler odrzuca ją
+i świeża przepada. Korekta: wyłącznie świeża otrzymuje 7 pól,
+Clear (40) i przechodzi końcowy CanUseMove. W każdej próbie
+zużyte 11 pól, 81 par, 1 LOS (z 1024/11/512 pozostaje
+943/0/511), w poprawionej 2 zamiast 3 prób oceny.
+Wizyta innej jednostki nie blokuje trasy. Osobne przypadki
+zablokowanego prefiksu, braku wizyt, wyjątku emergency i patrolu.
+Fixture wykonuje rzeczywiste fragmenty UC, w tym aktualną
+PenaltyFor, CollectRoutineBlockedEndpoints, RoutineEndpointBlocked,
+AssessRoute oraz CanUseMove, z kontrolowanymi ścieżkami i scoringiem.
+
+Druga regresja: faktyczny Emit (cap=100, Sequence=99), rzeczywisty
+ChosenMove, IsRecordingMission i builder dowodu. Test true/false:
+ostatni wpis chosen z accepted i history=10 mimo zmiany historii
+do 12 przy native submission. Następny zwykły Emit zgłasza limit;
+nie powstaje dodatkowy marker. Test zmiany obiektu historii,
+battle i rewind odrzuca dowód ze starej epoki. Native submission
+jest tu kontrolowanym wynikiem, nie uruchomieniem silnika.
 
 ## Odtworzenie syntetyczne
 
@@ -82,7 +127,7 @@ pozycyjne, cache native path, aktorzy, LOS, exposure/cover oraz
 recorder sink to kontrolowane doubles; wywołania AssessRoute,
 próbkowanie z podanymi ocenami, prioritization, native path gate,
 pełna kontrola hazardów, fallback, bramki budżetu, TraceCandidateMove,
-CanUseMove, porównanie kontrolera i budowa markera są rzeczywistymi
+CanUseMove, porównanie kontrolera i budowa dowodu są rzeczywistymi
 fragmentami UC. Nie jest to odtworzenie całego silnika ani pełnej
 mapy Gas Station. Starszy wariant nie jest uruchomieniem całego
 dawnego binarium.
@@ -107,7 +152,7 @@ Warianty: najwyższa trasa ma kontakt w środku, więc inna Clear może
 wygrać po kosztach; natywnie odrzucony najwyższy endpoint i hazard w
 środku nie dostają oceny kontaktu. Gdy nie mieści się żadna trasa,
 zachowany Unknown ma wynik 17 bez biletu i nie ratuje drugiego blue.
-Po odmowie odwiedzonego krótkiego Clear (32) marker dotyczy
+Po odmowie odwiedzonego krótkiego Clear (32) dowód dotyczy
 faktycznie wybranego długiego prefiksu Unknown (17), a nie Clear.
 Silniejszy rozkaz (18) i odwiedzenie obu końców blokują prefiks.
 Aktywna zasadzka zachowuje pierwotną kolejność lokalną, pełną pulę
@@ -132,7 +177,7 @@ wykonywane przez HELPER w tej rundzie.
 LEAD wyznacza paczkę z v56. WOTC make, wymagane zero błędów/ostrzeżeń.
 Rozegrać tę samą Gas Station: bez ręcznego ruchu w D1; zachować
 wyniki natywne i oficjalność punktacji zgodnie z kontraktem projektu.
-Przygotować obserwację wybranego ruchu: ten sam pre-dispatch history,
+Przygotować obserwację wybranego ruchu: pole route_contact_assessment rekordu chosen, pre-dispatch history,
 unit, pełny endpoint i kroki, status/reason, pozostałe pule i wynik
 ChosenMove; porównać liczbę wybranych Unknown, postępy, utrzymanie
 AP/tempa, czas decyzji i to, czy po ruchu faktycznie otwarto kontakt.
