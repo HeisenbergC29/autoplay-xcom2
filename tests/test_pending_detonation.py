@@ -10,12 +10,13 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 from test_live_unit_stats import UCArray, UnitFixture
-from test_no_plan_move_scan_v54 import RECORDER, NoPlanMoveScanTests
+import test_no_plan_move_scan_v54 as no_plan
 from test_recorder_terminal_limit_v52 import uc_concat
 from test_routine_contact_budget_v55 import CLASSES, compile_fragment
 from test_ui_gating import function_body
 
 SOURCE=CLASSES/"APX_HazardKnowledge.uc"
+RECORDER=no_plan.RECORDER
 
 
 @dataclass
@@ -411,7 +412,7 @@ class PendingDetonationTests(unittest.TestCase):
 
     def test_e2e_active_center_expiry_and_existing_recorder_cap(self):
         """Ordinary observed unit path exports active then Unknown, not a stale zone."""
-        _,logs,recorder=NoPlanMoveScanTests().recorder(2)
+        _,logs,recorder=no_plan.NoPlanMoveScanTests().recorder(2)
         units=UCArray([NS(Snapshot="")])
         observe=self.visible_observe(self.record_unit(recorder["Emit"],units),
                                       self.helpers["DescribePendingDetonation"])
@@ -453,7 +454,7 @@ class PendingDetonationTests(unittest.TestCase):
         """New data is diagnostic only; no future target query or action side effect."""
         reader=function_body(self.source_text,"ReadPendingDetonation")
         self.assertNotRegex(reader,r"ActivateAbility|GetAmmo|Cooldown|GetAllPathableTiles|BuildPath")
-        self.assertNotRegex(self.source_text,r"\\.GetValidTilesForLocation\\(|\\.GetMultiTargetsForLocation\\(")
+        self.assertNotRegex(self.source_text,r"\.GetValidTilesForLocation\(|\.GetMultiTargetsForLocation\(")
         self.assertIn("Field.GeometryStatus = -1;",reader)
         self.assertIn("DescribePendingDetonation",function_body(RECORDER.read_text(encoding="utf-8-sig"),"Observe"))
         for name in ("HasBlockingHazard","NeedsPoisonEscape","CanCrossStartingPoisonTile"):
