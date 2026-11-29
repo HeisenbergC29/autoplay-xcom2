@@ -80,7 +80,7 @@ private static function X2Effect_MarkValidActivationTiles ReadDelayMark(
         || Delay.EffectRemovedFn != class'X2Effect_DelayedAbilityActivation'.default.EffectRemovedFn
         || Delay.bInfiniteDuration || Delay.iNumTurns != 1
         || Delay.bRemoveWhenSourceDies || Delay.bRemoveWhenTargetDies
-        || Delay.bIgnorePlayerCheckOnTick || Delay.bConvertTurnsToActions
+        || Delay.bIgnorePlayerCheckOnTick
         || Delay.WatchRule != eGameRule_PlayerTurnBegin
         || Template.AbilityTargetStyle == none
         || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Cursor'
