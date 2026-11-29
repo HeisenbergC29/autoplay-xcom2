@@ -518,11 +518,26 @@ class RoutineContactBudgetTests(unittest.TestCase):
                 (dict(cover_risk=2),17)):
             with self.subTest(overrides=overrides):
                 unit.GetMyTemplate=lambda:NS(bCanTakeCover=True)
-                records=[]
+                records,trace=[],[]
                 found,path,score,routine,ticket=self.choose_route(
-                    unit,long,[short],[64,128,512],records,**overrides)
+                    unit,long,[short],[64,128,512],records,prep_trace=trace,**overrides)
                 self.assertEqual((True,-1200,expected_score,0),(found,path[-1],score,ticket))
                 self.assertEqual((0,48),records[1][1:3])
+                if overrides.get("local_gain")==5:
+                    self.assertEqual((3,unit.ObjectID,"deferred_prefix_outscored",25),
+                        (trace[0].Rank,trace[0].UnitID,trace[0].Stage,trace[0].Score))
+                else:
+                    self.assertEqual(2,trace[0].Rank)
+                    self.assertEqual("detector_pair_budget",trace[0].Stage)
+        # Clear contact without full first-blue exposure/explosion proof is
+        # not a checked alternative, even at the same ordinary score.
+        for checks in ((lambda *_:False,lambda *_:True),
+                       (lambda *_:True,lambda *_:False)):
+            trace=[]
+            result=self.choose_route(unit,long,[short],[64,128,512],[],
+                local_gain=5,cohesion_gain=8,prep_trace=trace,blue_checks=checks)
+            self.assertEqual((True,-1200,25,0),(result[0],result[1][-1],result[2],result[4]))
+            self.assertEqual(2,trace[0].Rank)
         # A shorter route with positively observed contact cannot displace it.
         unit.GetMyTemplate=lambda:NS(bCanTakeCover=False)
         found,path,score,routine,ticket=self.choose_route(
