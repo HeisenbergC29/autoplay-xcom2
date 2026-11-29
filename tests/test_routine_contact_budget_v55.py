@@ -314,7 +314,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
-            "Score = 0; SelectedRouteGoal = GoalTile; MoveDiagnostic = \"goal=\" $ GoalSource;"
+            "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
             "bPrefixFound = Path.Length > 1;"
             + "if (Path.Length > 1) {" + self.choose[score_start:score_end] + prefix + "}"
             + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = 0;"
