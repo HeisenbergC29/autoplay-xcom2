@@ -734,6 +734,52 @@ class ReloadReserveTests(unittest.TestCase):
         chosen=self.controller_selection([after,a])
         self.assertEqual((1,80,True),(chosen[0].ObjectID,chosen[3],chosen[4]))
 
+    def test_paid_empty_free_unknown_and_unavailable_at_two_ap(self):
+        """Actual native two-AP scan preserves all nonconditional reserve cases."""
+        self.weapon().clip=4
+        route=self.route_proposal()
+        absent=self.route_proposal(mode="none")
+        tpl=self.reload().GetMyTemplate()
+        for ammo,cost,raw,conditional,with_route,without_route in (
+                (0,self.cost(),81,0,(120,81,False),(120,81,False)),
+                (1,self.cost(free=True),81,0,(120,81,False),(120,81,False)),
+                (1,self.cost(Class="CustomAP"),12,0,(0,80,True),(120,12,False)),
+                (2,self.cost(),12,0,(0,80,True),(120,12,False)),
+                (1,self.cost(),81,1,(0,80,True),(120,81,False))):
+            self.weapon().Ammo=ammo
+            tpl.AbilityCosts[:]=[cost]
+            ranked=self.choose()
+            self.assertEqual((raw,conditional),(ranked[3],ranked[7]))
+            for proposal,expected in ((route,with_route),(absent,without_route)):
+                chosen=self.controller_selection([proposal])
+                action_id=0 if chosen[4] else chosen[1].AbilityObjectRef.ObjectID
+                self.assertEqual(expected,(action_id,chosen[3],chosen[4]))
+        # Native unavailable and retry-vetoed candidates must not be sent.
+        self.caches[1][0].AvailableCode="AA_CannotAfford_ActionPoints"
+        self.assertEqual((121,0),(self.choose()[1].AbilityObjectRef.ObjectID,self.choose()[7]))
+        self.assertTrue(self.controller_selection([route])[4])
+        self.caches[1][0].AvailableCode="AA_Success"
+        used=[NS(UnitID=1,AbilityID=120,TargetID=1,Count=1)]
+        self.assertFalse(self.controller_selection([absent],used=used)[5])
+        self.assertTrue(self.controller_selection([route],used=used)[4])
+        # Do not bypass the squad-wide #163 veto or a pre-existing hazard.
+        for flag in ("poison","evac","combat","staging"):
+            setattr(self.context,flag,True)
+            chosen=self.controller_selection([absent])
+            self.assertEqual((120,12,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+            setattr(self.context,flag,False)
+        self.assertEqual(["standard","standard"],self.objects[1].ActionPoints)
+
+    def test_ordinary_candidate_ties_keep_native_scan_order(self):
+        """Pure helper retains the first winner, including equal raw scores."""
+        keep=self.helpers["KeepOrdinaryAction"]
+        first=self.caches[1][0]
+        second=self.caches[1][1]
+        best=keep(first,0,12,None,-1,-10000)
+        self.assertEqual((first,0,12),best)
+        self.assertEqual(best,keep(second,0,12,*best))
+        self.assertEqual((second,0,13),keep(second,0,13,*best))
+
     def test_conditional_scope_and_own_route_independent_of_global_best(self):
         """Actual gate ignores squad winner, but respects all existing hard rejects."""
         conditional=self.helpers["IsConditionalPaidPartialReload"]
