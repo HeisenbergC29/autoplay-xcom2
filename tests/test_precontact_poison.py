@@ -658,6 +658,60 @@ class PreContactPoisonTests(unittest.TestCase):
                 self.assertEqual(*states)
                 self.assertEqual(["standard","standard"],unit.ActionPoints)
 
+    def test_e2e_deferred_prefix_tie_reports_checked_clear_without_new_work(self):
+        """Actual first-blue entry, equal ordinary score and competing Caution chosen record."""
+        from test_reload_reserve_v58 import ReloadReserveTests
+        observations=[]
+        for enabled in (False,True):
+            self.setUp()
+            entry=ReloadReserveTests()
+            entry.setUp()
+            unit,_,_=entry.install(self.preparer.ObjectID)
+            unit.TileLocation=Tile(0)
+            unit.GetMyTemplate=lambda:NS(bCanTakeCover=True)
+            tempo=entry.tempo_fixture(unit.ObjectID)
+            single,priority=self.normal_entry(unit,tempo,entry)
+            proposals,_,_=self.proposals()
+            opener=proposals[0]
+            prefix=UCArray([Tile(-100*i) for i in range(13)])
+            short=prefix[:7]
+            checks,risk,cover,cover_left=self.actual_blue_checks()
+            remaining=[64,128,512]
+            records,evidence,deferred,trace,paths=[],[],[],[],[]
+            found,path,score,routine,ticket=self.route.choose_route(
+                unit,prefix,[short],remaining,records,local_gain=5,cohesion_gain=8,
+                tempo=tempo,evidence=evidence,deferred=deferred,prep_trace=trace,
+                path_checks=paths,prioritize=priority,single=single,
+                trace_enabled=enabled,blue_checks=checks)
+            self.assertEqual((True,-1200,25,0),(found,path[-1],score,ticket))
+            self.assertEqual((-1,0,"detector_pair_budget"),records[0][1:4])
+            self.assertEqual((0,48),records[1][1:3])
+            self.assertEqual([short[-1]],paths)
+            self.assertGreater(risk.call_count,0)
+            self.assertGreater(cover.call_count,0)
+            proposal=NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=ticket,
+                evidence=evidence[0],deferred=deferred[0],deferred_score=deferred[1],
+                deferred_evidence=evidence[1],prep_trace=trace[0])
+            endpoints=[]
+            chosen,_=self.controller([opener,proposal],trace_enabled=enabled,endpoint_reads=endpoints)
+            self.assertEqual((11,480,41,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
+            self.assertFalse(chosen[-1])
+            logs=self.chosen_record(chosen,remaining)
+            self.assertEqual(1,len(logs))
+            self.assertIn("|event=chosen|",logs[0])
+            if enabled:
+                self.assertEqual((3,unit.ObjectID,25),(trace[0].Rank,trace[0].UnitID,trace[0].Score))
+                self.assertIn("aoe_alt_state=checked_clear aoe_alt_stage=deferred_prefix_outscored",logs[0])
+                self.assertIn("aoe_alt_score=25",logs[0])
+                self.assertIn("aoe_preparation=no_clear_blue_alternative",logs[0])
+            else:
+                self.assertNotIn("aoe_alt_state=",logs[0])
+            self.assertEqual(["standard","standard"],unit.ActionPoints)
+            observations.append((list(path),score,list(chosen[1]),chosen[2],list(unit.ActionPoints),
+                remaining[:],records,paths,endpoints,risk.call_count,cover.call_count,
+                cover_left[:],len(logs)))
+        self.assertEqual(*observations)
+
     def test_controller_rejected_clear_reports_existing_gate_only(self):
         """Returned qualified Clear rejected at retention or final existing endpoint gate."""
         proposals,remaining,records=self.proposals()
