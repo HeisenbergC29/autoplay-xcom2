@@ -60,7 +60,7 @@ static function int RoutineContactTileShare(int RemainingTiles, int UnitsRemaini
 {
     if (RemainingTiles <= 0)
         return 0;
-    return Min(RemainingTiles, Max(1, int(RemainingTiles / Max(1, UnitsRemaining))));
+    return Min(RemainingTiles, Max(1, RemainingTiles / Max(1, UnitsRemaining)));
 }
 
 /** Capture the assessment of this particular path, not a later candidate.
