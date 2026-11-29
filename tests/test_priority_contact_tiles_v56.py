@@ -95,7 +95,7 @@ class PriorityContactTileTests(unittest.TestCase):
                         controller.index("--RoutineUnitsRemaining;"))
         self.assertLess(controller.index("RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance"),
                         controller.index("if (bCandidateMove\n            && TraceCandidateMove"))
-        self.assertLess(controller.index("RecordDispatchedMissionContact(BestUnit, BestPath"),
+        self.assertLess(controller.index("DispatchedContactEvidence = BuildDispatchedMissionContact(BestUnit, BestPath"),
                         controller.index("bSuccess = PC.GameStateMoveUnitSingle"))
 
     def test_priority_shortlist_stable_keeps_every_sample(self):
@@ -214,6 +214,75 @@ class PriorityContactTileTests(unittest.TestCase):
         self.assertEqual([rejected[-1],risky[-1],clear[-1]],checks)
         self.assertEqual([1,0],[r[1] for r in records])
         self.assertEqual((True,clear[-1],40,1),(found,path[-1],score,ticket))
+
+    def test_visited_endpoint_cannot_starve_fresh_route(self):
+        """Actual hard visits, soft memory, assessor and final controller selection."""
+        unit=self.route.fixture.soldier()
+        fresh=self.clear_path(7,4)
+        visited=self.clear_path(7,5)
+        tempo=self.route.tempo_memory(5000,visited[-1])
+        self.assertEqual(28,tempo.PenaltyFor(1,5000,visited[-1],1))
+        self.assertEqual(0,tempo.PenaltyFor(1,5000,fresh[-1],1))
+        gains={fresh[-1]:20,visited[-1]:49}
+        visits=[(1,visited[-1]),(2,fresh[-1])]
+        for priority,hard_visits,expected,expected_score,ticket,contact_status in (
+                (False,visits,fresh,40,1,0),
+                (True,[],visited,41,1,0), # reproduce previous omission
+                (True,visits,fresh,40,1,0),
+                (True,[(2,visited[-1])],visited,41,1,0)):
+            with self.subTest(priority=priority,hard_visits=hard_visits):
+                records,evidence,deferred,checks=[],[],[],[]
+                remaining=[1024,11,512]
+                found,path,score,routine,first=self.route.choose_route(
+                    unit,self.caution_prefix(),[fresh,visited],remaining,records,
+                    gains=gains,tempo=tempo,prioritize=priority,visited=hard_visits,
+                    deferred=deferred,evidence=evidence,path_checks=checks)
+                self.assertEqual((True,expected[-1],expected_score,ticket),
+                                 (found,path[-1],score,first))
+                self.assertEqual((0,935,511),(remaining[1],remaining[0],remaining[2]))
+                self.assertIn("status="+str(contact_status),evidence[0])
+                proposal=NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=first,
+                    deferred=deferred[0],deferred_score=deferred[1],
+                    evidence=evidence[0],deferred_evidence=evidence[1])
+                dispatch=[]
+                chosen=self.route.controller_selection([proposal],
+                    visited=visits if not hard_visits else hard_visits,dispatch=dispatch,
+                    remaining=remaining)
+                if priority and not hard_visits:
+                    self.assertIsNone(chosen[0])
+                    self.assertEqual([],dispatch)
+                else:
+                    self.assertEqual((expected[-1],expected_score,True),
+                                     (chosen[1][-1],chosen[2],chosen[3]))
+                    self.assertIn("status=0 reason=clear_current_snapshot_only",dispatch[0][1])
+                if priority and hard_visits==visits:
+                    self.assertEqual([fresh[-1]],checks)
+                    self.assertEqual([1,0],[r[1] for r in records])
+                    self.assertEqual([4,7],[r[5] for r in records])
+
+    def test_blocked_prefix_skips_contact_but_exceptions_stay_available(self):
+        """Only this unit and ordinary #146 scope can suppress an endpoint."""
+        unit=self.route.fixture.soldier()
+        prefix=self.clear_path(7,1)
+        fresh=self.clear_path(7,2)
+        visits=[(1,prefix[-1]),(2,fresh[-1])]
+        self.assertEqual([prefix[-1]],self.route.blocked_endpoints(1,visits))
+        self.assertEqual([fresh[-1]],self.route.blocked_endpoints(2,visits))
+        self.assertEqual([],self.route.blocked_endpoints(3,visits))
+        blocked=self.route.blocked_endpoints(1,visits)
+        for args,expected in (((prefix[-1],blocked,True,0),True),
+                ((fresh[-1],blocked,True,0),False),
+                ((prefix[-1],blocked,False,0),False),
+                ((prefix[-1],blocked,True,1),False)):
+            self.assertEqual(expected,self.route.endpoint_blocked(*args))
+        for preserve,emergency,expected in ((False,0,fresh),(True,0,prefix),(False,1,prefix)):
+            records=[]
+            found,path,score,routine,ticket=self.route.choose_route(
+                unit,prefix,[fresh],[1024,11,512],records,visited=visits,
+                preserve=preserve,emergency=emergency)
+            self.assertTrue(found)
+            self.assertEqual(expected[-1],path[-1])
+            self.assertEqual([expected[-1]],[r[4] for r in records])
 
     def test_tile_skipped_prefix_veto_preserves_score_and_assessment(self):
         """Dispatch the actually selected fallback, not the rejected Clear endpoint."""
