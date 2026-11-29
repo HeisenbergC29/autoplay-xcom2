@@ -1,0 +1,485 @@
+"""#153: native mission qualification and one bounded alternative after marker failure.
+
+The test connects real FindGoal tail, original local selection, fallback helpers,
+contact assessor, blue exposure/cover gates and the controller's stop/endpoint
+gates. Native path geometry, positions, cache, visibility and risk are explicit
+fixtures. It is not a replay of the user's Trainyard or the WOTC engine.
+"""
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+import re
+import unittest
+
+import test_routine_contact_budget_v55 as previous
+import test_no_plan_move_scan_v54 as no_plan
+from test_live_unit_stats import UCArray
+from test_ui_gating import function_body
+from uc_math import load_uc_function
+
+
+class Tile(int):
+    """One-dimensional native tile fixture with the diagnostic coordinate fields."""
+
+    @property
+    def X(self):
+        """Return the synthetic X coordinate."""
+        return int(self)
+
+    @property
+    def Y(self):
+        """The fixture is on one row."""
+        return 0
+
+    @property
+    def Z(self):
+        """The fixture is on one elevation."""
+        return 0
+
+
+def objective(name="Sweep", tactical=True, strategy=True, completed=False):
+    """A native mission objective fixture; do not infer completion from enemies."""
+    return NS(ObjectiveName=name,bIsTacticalObjective=tactical,
+              bIsStrategyObjective=strategy,bCompleted=completed)
+
+
+def battle(*objectives, aborted=False):
+    """Mission state with a generic marker, separate from the actual objective list."""
+    return NS(bMissionAborted=aborted,
+              MapData=NS(ObjectiveLocation=Tile(-1200),
+                         ActiveMission=NS(MissionObjectives=UCArray(objectives))))
+
+
+def compile_actual(source, name, args, env, replacements=()):
+    """Translate only explicit source fragments and the UC out-parameter boundary."""
+    body=function_body(source,name)
+    for old,new in replacements:
+        if old not in body:
+            raise AssertionError(name+": missing fragment "+old)
+        body=body.replace(old,new)
+    # The existing adapter handles $/@ in common diagnostic fields. Extend
+    # only these two exact output variables for the recovery methods.
+    def concat(match):
+        """Preserve the actual diagnostic field order."""
+        parts=re.split(r"\s*([@$])\s*",match[2])
+        result="str("+parts[0]+")"
+        for op,part in zip(parts[1::2],parts[2::2]):
+            result+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
+        return match[1]+result+";"
+    body=re.sub(r"((?:Reason|Evidence)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
+    return previous.compile_fragment(name,args,body,env)
+
+
+class MapSweepRecoveryTests(unittest.TestCase):
+    """Exercise all new helpers and the existing actual decision gates."""
+
+    def setUp(self):
+        """Create a common controlled native snapshot and compile production bodies."""
+        self.route=previous.RoutineContactBudgetTests()
+        self.route.setUp()
+        self.source=previous.MISSION.read_text(encoding="utf-8-sig")
+        self.state=battle(objective())
+        self.unit=self.route.fixture.soldier(99)
+        self.unit.TileLocation=Tile(0)
+        self.unit.IsConcealed=lambda:False
+        self.history=self.route.fixture.history
+        self.history.GetSingleGameStateObjectForClass=lambda cls,*_:self.state if cls=="battle" else NS()
+        self.enemies=self.route.fixture.refs
+        for enemy in self.route.fixture.detectors.values():
+            enemy.TileLocation=Tile(enemy.TileLocation)
+            enemy.GetMyTemplateName=lambda:"Alien"
+            enemy.controlled=False
+        self.mobility=5
+        self.hazard_tiles=set()
+        self.unknown_tiles=set()
+        self.unsupported_tiles=set()
+        self.support={}
+        self.risk={}
+        self.cover={}
+        self.concealment_risk=False
+        self.native_rejected=False
+        self.forced_path=None
+        self.reachability=Mock(side_effect=lambda tile:0<self.cost(tile)<=self.mobility)
+        self.cost_read=Mock(side_effect=self.cost)
+        self.native_build=Mock(side_effect=self.build_blue)
+        self.solver=Mock(side_effect=self.build_long)
+        self.cache=NS(IsTileReachable=self.reachability,GetPathCostToTile=self.cost_read,
+                      BuildPathToTile=self.native_build,
+                      GetAllPathableTiles=Mock(side_effect=AssertionError("second full scan")))
+        self.visualizer=NS(m_kReachableTilesCache=self.cache,GetMobility=lambda:self.mobility)
+        self.cover_read=Mock(side_effect=lambda _,tile,*__:self.cover.get(tile,0))
+        self.exposure_read=Mock(side_effect=lambda _,tile,*__:self.risk.get(tile,0))
+        self.combat=NS(IsReclaimableControlledSquadmate=lambda _,enemy:enemy.controlled)
+        self.fullintel=NS(CanPlanAtTile=lambda _,tile:tile not in self.unknown_tiles)
+        self.env=dict(Min=min,Max=max,FMin=min,FMax=max,TileDistance=self.distance,
+                      XCOMHISTORY=self.history,XWORLD=self.route.fixture.world,
+                      XComGameState_Unit=lambda x:x,XComGameState_BattleData=lambda x:x,
+                      Combat=self.combat,FullIntel=self.fullintel,
+                      PathSolver=NS(BuildPath=self.solver),
+                      IsKnownCombatTile=lambda tile:tile not in self.unknown_tiles,
+                      IsSupportedCombatDestination=lambda _,tile:tile not in self.unsupported_tiles,
+                      IsSupportedAdvanceDestination=load_uc_function(previous.MISSION,"IsSupportedAdvanceDestination"),
+                      IsSupportedAdvanceStep=load_uc_function(previous.MISSION,"IsSupportedAdvanceStep"),
+                      NearestSupportDistance=lambda _,tile:self.support.get(tile,4),
+                      RoutineEndpointBlocked=self.route.endpoint_blocked,
+                      Hazard=NS(HasBlockingHazard=lambda _,tile:tile in self.hazard_tiles),
+                      ExposureRisk=self.exposure_read,
+                      SquadPositionScore=lambda *_:0,
+                      IsRoutineBlueExposureAllowed=load_uc_function(previous.MISSION,"IsRoutineBlueExposureAllowed"),
+                      Cover=NS(RiskAtTile=self.cover_read),
+                      default=NS(MinimumPositionGain=4),
+                      MakeGoal=lambda:NS(bFound=False,bCombat=False,Value=0,Tile=0))
+        self.compile_helpers()
+        self.no_plan=no_plan.NoPlanMoveScanTests()
+        self.no_plan.setUp()
+
+    @staticmethod
+    def distance(first,second):
+        """Synthetic tile distances, consistent with the assessor's world coordinates."""
+        return abs(first-second)/100.0
+
+    @staticmethod
+    def cost(tile):
+        """Native cache fixture: cost from the occupied start tile."""
+        return abs(tile)/100.0
+
+    def build_long(self,unit,start,goal,path,limit):
+        """Native A* double: blocked marker, a valid path to the selected enemy."""
+        if goal==self.state.MapData.ObjectiveLocation or self.native_rejected:
+            return False
+        sign=1 if goal>=start else -1
+        path[:]=[Tile(start+sign*100*i) for i in range(int(abs(goal-start)/100)+1)]
+        return True
+
+    def build_blue(self,destination,path):
+        """Native reachable-cache double, optionally returning a mismatched/unsafe path."""
+        if self.native_rejected:
+            return False
+        if self.forced_path is not None:
+            path[:]=self.forced_path
+        else:
+            sign=1 if destination>=0 else -1
+            path[:]=[Tile(sign*100*i) for i in range(int(abs(destination)/100)+1)]
+        return True
+
+    def compile_helpers(self):
+        """Bind actual native qualification, selection, path and safety helpers."""
+        source=self.source
+        self.qualify=compile_actual(source,"HasSolePendingSweep","BattleData",{})
+        self.scope=compile_actual(source,"CanTryMapSweepFallback",
+            "GoalSource,bPriority,bSingleBlue,PathLength,DeferredLength",{})
+        self.consider=compile_actual(source,"ConsiderGoal",
+            "UnitState,CandidateTile,Priority,bCombat,Goal",self.env)
+        self.select=compile_actual(source,"SelectMapSweepFallbackGoal",
+            "UnitState,Enemies,Destination",
+            dict(self.env,ConsiderGoal=self.consider),
+            (("class'APX_CombatPlanner'.static.","Combat."),
+             ("local MissionGoal AlternativeGoal;","AlternativeGoal = MakeGoal();"),
+             ("return false;","return (false,Destination);"),
+             ("return true;","return (true,Destination);")))
+        self.build=compile_actual(source,"BuildMapSweepFallbackPath",
+            "UnitState,UnitVisualizer,GoalTile,BlockedEndpoints,StartSupport,Path,Reason",self.env,
+            (("Path.Length = 0;\n    Reason =","Path.Length = 0; bFound = false;\n    Reason ="),
+             ("for (Index = 1; Index < Min(64, FullPath.Length); ++Index)",
+              "for Index in range(1,Min(64,FullPath.Length))"),
+             ("for (Index = 1; Index < Path.Length; ++Index)","for Index in range(1,Path.Length)"),
+             ("return false;","return (false,Reason);"),
+             ("return true;","return (true,Reason);")))
+        self.position=compile_actual(source,"PositionScore",
+            "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
+            self.env)
+        self.exposure=compile_actual(source,"BlueRouteExposureSafe",
+            "UnitState,Path,VisibleEnemies,MeleeThreatReaches,ThreatWeights,StartRisk",self.env,
+            (("for (Index = 1; Index < Path.Length; ++Index)","for Index in range(1,Path.Length)"),))
+        self.explosive=compile_actual(source,"BlueRouteExplosiveSafe",
+            "UnitState,Path,VisibleEnemies,RemainingTempoCoverChecks",self.env,
+            (("for (Index = 1; Index < Path.Length; ++Index)","for Index in range(1,Path.Length)"),
+             ("return false;","return (false,RemainingTempoCoverChecks);"),
+             ("return true;","return (true,RemainingTempoCoverChecks);")))
+        conceal_path=previous.MISSION.with_name("APX_ConcealmentPlanner.uc")
+        self.conceal=compile_actual(conceal_path.read_text(encoding="utf-8-sig"),
+            "InspectPathRisk","Soldier,Path,Reason,RemainingChecks",
+            dict(ShouldInspectConcealmentPath=load_uc_function(conceal_path,"ShouldInspectConcealmentPath"),
+                 RemainingConcealmentBudget=load_uc_function(conceal_path,"RemainingConcealmentBudget"),
+                 PathRisksRevealing=lambda *_:(self.concealment_risk,"fixture_risk"),
+                 Log=lambda:None),
+            (("bRisk = PathRisksRevealing(Soldier, Path, Reason);",
+              "bRisk, Reason = PathRisksRevealing(Soldier, Path, Reason);"),
+             ("return false;","return (false,Reason,RemainingChecks);"),
+             ("return true;","return (true,Reason,RemainingChecks);"),
+             ("return bRisk;","return (bRisk,Reason,RemainingChecks);")))
+        self.contact_records=[]
+        def assess(*args):
+            """Retain the actual contact assessment and consumed work."""
+            result=self.route.assess(*args)
+            self.contact_records.append(result)
+            return result
+        env=dict(self.env,HasSolePendingSweep=self.qualify,
+                 SelectMapSweepFallbackGoal=self.select,BuildMapSweepFallbackPath=self.build,
+                 PositionScore=self.position,BlueRouteExposureSafe=self.exposure,
+                 BlueRouteExplosiveSafe=self.explosive,
+                 Contact=NS(AssessRoute=assess,DescribeRouteContact=self.route.describe),
+                 Concealment=NS(InspectPathRisk=self.conceal),
+                 ScoreOrdinaryRouteCandidate=load_uc_function(previous.MISSION,"ScoreOrdinaryRouteCandidate"))
+        body=function_body(source,"TryMapSweepFallback")
+        for method,outputs,flag in (
+            ("SelectMapSweepFallbackGoal","AlternativeGoal","bSelected"),
+            ("BuildMapSweepFallbackPath","Reason","bBuilt"),
+            ("BlueRouteExplosiveSafe","RemainingTempoCoverChecks","bCoverSafe")):
+            body,count=re.subn(r"if \(!"+method+r"\((.*?)\)\)",
+                lambda m:flag+", "+outputs+" = "+method+"("+m[1]+"); if (!"+flag+")",
+                body,flags=re.S)
+            self.assertEqual(1,count)
+        body,count=re.subn(r"if \(class'APX_ConcealmentPlanner'\.static\.InspectPathRisk\((.*?)\)\)",
+            r"bRisk, ConcealmentReason, RemainingConcealmentChecks = Concealment.InspectPathRisk(\1); if (bRisk)",
+            body,flags=re.S)
+        self.assertEqual(1,count)
+        # Locals have UE zero/default initialization; arrays are adapted by
+        # translate_body. Keep the output tuple identical on all exits.
+        body=body.replace("Reason = \"sweep_context_unavailable\";",
+            'AlternativeGoal = 0; ContactReason = ""; ConcealmentReason = ""; Reason = "sweep_context_unavailable";')
+        outputs=",RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason"
+        body=body.replace("return false;","return (false"+outputs+");")
+        body=body.replace("return true;","return (true"+outputs+");")
+        # Translate the actual body using the helper's diagnostic adapter.
+        def concat(match):
+            """Translate only the real Reason and Evidence concatenations."""
+            parts=re.split(r"\s*([@$])\s*",match[2])
+            value="str("+parts[0]+")"
+            for op,part in zip(parts[1::2],parts[2::2]):
+                value+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
+            return match[1]+value+";"
+        body=re.sub(r"((?:Reason|Evidence)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
+        self.recover=previous.compile_fragment("TryMapSweepFallback",
+            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason",
+            body.replace("class'XComGameState_BattleData'","'battle'"),env)
+
+    def test_native_sweep_qualification_and_scope(self):
+        """Only the sole incomplete required Sweep and first-blue marker failure qualify."""
+        self.assertTrue(self.qualify(battle(objective())))
+        for state in (None,battle(),battle(objective(completed=True)),
+                      battle(objective(tactical=False)),battle(objective(strategy=False)),
+                      battle(objective("Rescue")),battle(objective(),objective("Rescue",completed=True)),
+                      battle(objective(),aborted=True)):
+            self.assertFalse(self.qualify(state))
+        self.assertTrue(self.scope("map_objective",True,True,0,0))
+        for args in (("mission_object",True,True,0,0),("native_objective",True,True,0,0),
+                     ("x4_map_marker_unverified",True,True,0,0),("map_objective",False,True,0,0),
+                     ("map_objective",True,False,0,0),("map_objective",True,True,2,0),
+                     ("map_objective",True,True,0,2)):
+            self.assertFalse(self.scope(*args))
+
+    def test_select_one_current_authorized_enemy(self):
+        """Nearest authorized target; no live enemy actions or new roster scan."""
+        self.assertEqual((True,1000),self.select(self.unit,self.enemies,0))
+        nearest=self.route.fixture.detectors[1]
+        nearest.controlled=True
+        self.assertEqual((True,12000),self.select(self.unit,self.enemies,0))
+        nearest.controlled=False
+        nearest.IsAlive=lambda:False
+        self.assertEqual((True,12000),self.select(self.unit,self.enemies,0))
+        self.assertEqual((False,0),self.select(self.unit,UCArray(),0))
+        self.assertEqual((False,0),self.select(self.unit,UCArray(self.enemies*9),0))
+
+    def test_native_blue_path_caps_and_actual_steps(self):
+        """One A* and one cache path, checked end-to-end including support and identity."""
+        path=UCArray()
+        self.assertEqual((True,"none"),self.build(self.unit,self.visualizer,Tile(1000),
+            UCArray(),4,path,""))
+        self.assertEqual([0,100,200,300,400,500],path)
+        self.solver.assert_called_once()
+        self.native_build.assert_called_once()
+        self.cache.GetAllPathableTiles.assert_not_called()
+        for kind,expected in (("blocked","none"),("hazard","sweep_unsafe_step"),
+                              ("support","sweep_unsafe_step"),("wrong_end","sweep_native_blue_path_rejected"),
+                              ("wrong_start","sweep_native_blue_path_rejected"),
+                              ("unknown","sweep_unsafe_step"),("no_reachable","sweep_no_progressing_blue_endpoint")):
+            with self.subTest(kind=kind):
+                self.setUp()
+                blocked=UCArray([Tile(500)]) if kind=="blocked" else UCArray()
+                if kind=="hazard": self.hazard_tiles.add(200)
+                if kind=="support": self.support[200]=11
+                if kind=="unknown": self.unknown_tiles.add(200)
+                if kind=="wrong_end": self.forced_path=UCArray([0,100,400])
+                if kind=="wrong_start": self.forced_path=UCArray([100,300,500])
+                if kind=="no_reachable": self.mobility=0
+                path=UCArray()
+                ok,reason=self.build(self.unit,self.visualizer,Tile(1000),blocked,4,path,"")
+                self.assertEqual((kind=="blocked",expected),(ok,reason))
+                self.assertEqual([0,100,200,300,400] if kind=="blocked" else [],path)
+                self.solver.assert_called_once()
+                self.assertLessEqual(self.native_build.call_count,1)
+        self.setUp()
+        self.mobility=100
+        self.assertEqual((True,"none"),self.build(self.unit,self.visualizer,Tile(10000),
+            UCArray(),4,path,""))
+        self.assertEqual(6300,path[-1])
+        self.assertEqual(64,len(path))
+        self.assertEqual(63,self.reachability.call_count)
+
+    def recovery(self,remaining=(1024,128,512),cover=64,conceal=6,complete=True,visited=()):
+        """Execute the actual recovery function and return all of its out parameters."""
+        return self.recover(self.unit,self.visualizer,self.enemies,UCArray(),UCArray(),
+            self.enemies,UCArray(),UCArray(visited),complete,"snapshot",None,1,
+            *remaining,cover,conceal,UCArray(),0,Tile(-1200),"","")
+
+    def test_recovery_rejects_missing_budget_and_unsafe_alternatives(self):
+        """No Unknown/Caution/unsafe path or missing objective can become progress."""
+        for case,reason in (
+            ("mixed","sweep_not_sole_pending_objective"),
+            ("no_enemy","sweep_no_authorized_enemy"),
+            ("budget","sweep_inspection_budget"),
+            ("incomplete","sweep_context_unavailable"),
+            ("native","sweep_native_path_unavailable"),
+            ("gain","sweep_gain_risk_rejected"),
+            ("exposure","sweep_exposure_rejected"),
+            ("contact","sweep_contact_rejected_1_revealed_native_geometry_los"),
+            ("unknown","sweep_contact_rejected_-1_native_peek_unverified"),
+            ("pair_budget","sweep_contact_rejected_-1_detector_pair_budget"),
+            ("tile_budget","sweep_contact_rejected_-1_decision_budget"),
+            ("cover","sweep_explosive_or_cover_budget"),
+            ("cover_budget","sweep_explosive_or_cover_budget"),
+            ("concealment","sweep_concealment_rejected_fixture_risk")):
+            with self.subTest(case=case):
+                self.setUp()
+                remaining=(1024,128,512)
+                cover=64
+                complete=True
+                if case=="mixed": self.state.MapData.ActiveMission.MissionObjectives.AddItem(objective("Rescue"))
+                if case=="no_enemy":
+                    for enemy in self.route.fixture.detectors.values(): enemy.controlled=True
+                if case=="budget": remaining=(1024,0,512)
+                if case=="incomplete": complete=False
+                if case=="native": self.native_rejected=True
+                if case=="gain": self.mobility=1
+                if case=="exposure": self.risk[200]=4
+                if case in ("contact","unknown"): self.mobility=7
+                if case=="unknown": self.route.fixture.unknown_los=True
+                if case=="pair_budget": remaining=(39,128,512)
+                if case=="tile_budget": remaining=(1024,4,512)
+                if case=="cover": self.cover[200]=1
+                if case=="cover_budget": cover=4
+                if case=="concealment":
+                    self.unit.IsConcealed=lambda:True
+                    self.concealment_risk=True
+                result=self.recovery(remaining,cover,complete=complete)
+                self.assertFalse(result[0])
+                self.assertEqual(reason,result[-1])
+                self.assertEqual(([],0,-1200,""),tuple(result[6:10]))
+                self.assertLessEqual(self.solver.call_count,1)
+                self.assertLessEqual(self.native_build.call_count,1)
+                self.assertLessEqual(result[1],remaining[0])
+                self.assertLessEqual(result[2],remaining[1])
+                self.assertLessEqual(result[3],remaining[2])
+                self.cache.GetAllPathableTiles.assert_not_called()
+
+    def marker_goal(self):
+        """Run the actual FindGoal tail on the same mission/hostile snapshot."""
+        body=function_body(self.source,"FindGoal")
+        body=body[body.index('if (Goal.bFound)\n        GoalSource = "mission_object";'):]
+        body=body.replace("return Goal.bFound;","return (Goal.bFound,GoalSource);")
+        env=dict(self.env,VSizeSq=lambda v:v*v,FullIntel=True,
+                 XWORLD=NS(GetTileCoordinatesFromPosition=lambda v:v),
+                 ShouldPursueKnownEnemies=load_uc_function(previous.MISSION,"ShouldPursueKnownEnemies"),
+                 ConsiderGoal=self.consider)
+        goal=NS(bFound=False,bCombat=False,Value=0,Tile=0)
+        run=no_plan.compile_fragment("MarkerGoal",
+            "UnitState,VisibleEnemies,Goal,bSkipUnverifiedPlantMarker,GoalSource",body,env)
+        found,source=run(self.unit,self.enemies,goal,False,"none")
+        self.assertTrue(found)
+        self.assertEqual(("map_objective",-1200,False),(source,goal.Tile,goal.bCombat))
+        return source,goal.Tile
+
+    def e2e(self, rejected=False, enabled=True):
+        """Blocked native marker -> actual local score gate -> recovery -> actual stop gate."""
+        source,marker=self.marker_goal()
+        # The real early A* failure condition precedes the local scan.
+        prefix=function_body(self.source,"ChooseRoutePrefix")
+        prefix=prefix[:prefix.index("for (Index = FullPath.Length")]
+        check=previous.compile_fragment("MarkerPrefix",
+            "UnitState,UnitVisualizer,GoalTile,Path",prefix+"return true;",
+            dict(self.env,ShouldEvacuate=lambda _:False))
+        original=UCArray()
+        self.assertFalse(check(self.unit,self.visualizer,marker,original))
+        self.assertEqual([],original)
+        if rejected:
+            self.mobility=7 # true native detector Caution on the proposed endpoint
+        local=[Tile(0),Tile(100),Tile(200)]
+        gain=self.position(self.unit,local[-1],marker,False,self.enemies,[],[])-self.position(
+            self.unit,local[0],marker,False,self.enemies,[],[])-self.cost(local[-1])*0.25
+        self.assertLess(gain,4)
+        evidence,deferred,diagnostic=[],[],[]
+        remaining=[1024,128,512]
+        # Wrap UC out args; propagate actual remaining counters to the same decision pool.
+        def recover(*args):
+            """Forward the real recovery results to the actual ChooseMove continuation."""
+            result=self.recover(*args)
+            remaining[:]=result[1:4]
+            return result
+        result=self.route.choose_route(self.unit,original,[local],remaining,[],
+            goal=marker,goal_source=source,prioritize=enabled,visualizer=self.visualizer,
+            gains={local[-1]:gain},sweep_recovery=recover,diagnostic=diagnostic,
+            evidence=evidence,deferred=deferred)
+        found,path,score,routine,ticket=result
+        proposal=NS(unit=self.unit,found=found,path=path,score=score,routine=routine,ticket=ticket,
+                    deferred=deferred[0],deferred_score=deferred[1],
+                    evidence=evidence[0],deferred_evidence=evidence[1])
+        dispatch=[]
+        selected=self.route.controller_selection([proposal],dispatch=dispatch,remaining=remaining)
+        stop=self.no_plan.stop_gate(best=selected[2],have=True)
+        return NS(found=found,path=path,score=score,routine=routine,ticket=ticket,
+                  evidence=evidence,diagnostic=diagnostic,selected=selected,
+                  dispatch=dispatch,stop=stop,remaining=remaining)
+
+    def test_blocked_marker_recovers_clear_blue_or_preserves_no_plan(self):
+        """Same marker and sample with/without an eligible clear alternative."""
+        old=self.e2e(enabled=False)
+        self.assertFalse(old.found)
+        self.assertTrue(old.stop)
+        self.assertEqual(1,self.solver.call_count)
+        self.assertEqual(0,self.native_build.call_count)
+        self.setUp()
+        success=self.e2e()
+        self.assertEqual((True,500,33.75,1,0),
+                         (success.found,success.path[-1],success.score,success.routine,success.ticket))
+        self.assertFalse(success.stop)
+        self.assertEqual(99,success.selected[0].ObjectID)
+        self.assertEqual(1000,success.diagnostic[1])
+        self.assertEqual([984,123,512],success.remaining)
+        self.assertEqual(2,self.solver.call_count) # original + one alternative A*
+        self.native_build.assert_called_once()
+        self.cache.GetAllPathableTiles.assert_not_called()
+        self.assertIn("goal_source=map_objective_sweep_fallback",success.dispatch[0][1])
+        self.assertIn("status=0 reason=clear_current_snapshot_only",success.dispatch[0][1])
+        self.setUp()
+        denied=self.e2e(rejected=True)
+        self.assertFalse(denied.found)
+        self.assertTrue(denied.stop)
+        self.assertEqual([],denied.dispatch)
+        self.assertIn("goal=map_objective",denied.diagnostic[0])
+        self.assertIn("sweep_fallback=sweep_contact_rejected_1",denied.diagnostic[0])
+        self.assertIn("reason=no_qualified_route",denied.diagnostic[0])
+        self.assertIn("gain_risk_rejected=1",denied.diagnostic[0])
+        self.assertEqual(2,self.solver.call_count)
+        self.native_build.assert_called_once()
+
+    def test_production_scope_and_one_scan_contract(self):
+        """One fallback after original route fallbacks, using the existing first-blue gate."""
+        choose=function_body(self.source,"ChooseMove")
+        call=choose.index("if (CanTryMapSweepFallback(")
+        self.assertLess(choose.index("if (Path.Length < 2 && MemoryFallbackPath.Length > 1)"),call)
+        self.assertLess(call,choose.index('MoveDiagnostic = MoveDiagnostic @ "reason=no_qualified_route"'))
+        self.assertEqual(1,choose.count("GetAllPathableTiles("))
+        self.assertEqual(1,choose.count("TryMapSweepFallback(UnitState,"))
+        self.assertIn("bSingleBlue = bTempoCandidate && !bSecondBlue",choose)
+        self.assertIn("UnitState.NumActionPoints('standard') >= 2",choose)
+        self.assertIn("UnitState.NumActionPointsForMoving() >= 2",choose)
+        self.assertIn("bTempoCandidate && ChooseInteraction(",choose)
+        fallback=function_body(self.source,"TryMapSweepFallback")
+        build=function_body(self.source,"BuildMapSweepFallbackPath")
+        self.assertNotIn("GetAllPathableTiles(",fallback+build)
+        self.assertEqual(1,build.count("BuildPathToTile("))
+        self.assertEqual(1,build.count("static.BuildPath("))
+
+
+if __name__=="__main__":
+    unittest.main()
