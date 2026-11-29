@@ -180,7 +180,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
              ("return true;","return (true,Destination);")))
         self.build=compile_actual(source,"BuildMapSweepFallbackPath",
             "UnitState,UnitVisualizer,GoalTile,BlockedEndpoints,StartSupport,Path,Reason,QueryDiagnostic=\"\"",self.env,
-            (("Path.Length = 0;\n    Reason =","Path.Length = 0; bFound = false;\n    Reason ="),
+            (("Path.Length = 0;\n    QueryDiagnostic =","Path.Length = 0; bFound = false;\n    QueryDiagnostic ="),
              ("for (Index = 1; Index < Min(64, FullPath.Length); ++Index)",
               "for Index in range(1,Min(64,FullPath.Length))"),
              ("for (Index = 1; Index < Path.Length; ++Index)","for Index in range(1,Path.Length)"),

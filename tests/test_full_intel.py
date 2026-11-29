@@ -142,7 +142,8 @@ class FullIntelPolicyScenarios(unittest.TestCase):
         self.assertIn('GetAllVisibleEnemiesForPlayer(', immediate)
         self.assertNotIn('GetKnownEnemies(', immediate)
         move = function_body(self.source, 'ChooseMove')
-        self.assertIn('if (bRoutineRoute &&', move)
+        self.assertIn("bPrefixAttempted = bRoutineRoute && (!bCombatGoal || class'APX_FullIntel'.default.EnableFullIntel)", move)
+        self.assertIn('if (bPrefixAttempted && ChooseRoutePrefix', move)
         for guard in ('IsUsefulReposition(', 'ScoreCombatReposition(',
                       'MoveOpportunityPenalty(', 'IsSupportedCombatDestination('):
             self.assertIn(guard, move)

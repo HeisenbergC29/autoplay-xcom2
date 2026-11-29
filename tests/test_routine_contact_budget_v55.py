@@ -280,7 +280,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    BlueRouteExposureSafe=lambda *_:True,BlueRouteExplosiveSafe=lambda *_:True,
                    Concealment=NS(RouteConcealmentPenalty=lambda *_:0,
                                   InspectPathRisk=lambda _,route,*__:stealth_risk and len(route)<len(path)),
-                   Cover=NS(InspectRiskAtTile=lambda *_:cover_risk),
+                   # Existing cover_risk describes a local alternative, not the
+                   # earlier prefix. Keep independent native endpoint inputs.
+                   Cover=NS(InspectRiskAtTile=lambda _,tile,*__:0 if path and tile==path[-1] else cover_risk),
                    RouteTempo=tempo, GoalTile=goal, CurrentTurn=turn,
                    ConcealmentDefaults=NS(ConcealmentRiskPenalty=18))
         # Run the entire existing prefix qualification after its native
