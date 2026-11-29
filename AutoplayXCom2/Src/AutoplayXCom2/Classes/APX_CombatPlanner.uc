@@ -388,10 +388,15 @@ static function bool IsSupportedStasis(X2AbilityTemplate Template)
  */
 static function float ScoreStasisUtility(float Risk, float HealthFraction, int PointCost)
 {
+    local float Utility;
+
     if (Risk < 6.0 || HealthFraction <= 0.0 || PointCost != 1)
         return -10000.0;
-    return FMin(30.0, Risk * 3.0 - 8.0 - 6.0 * float(PointCost)
-        - 8.0 * (1.0 - FClamp(HealthFraction, 0.0, 1.0)));
+    Utility = Risk * 3.0 - 8.0 - 6.0 * float(PointCost)
+        - 8.0 * (1.0 - FClamp(HealthFraction, 0.0, 1.0));
+    if (Utility <= 0.0)
+        return -10000.0;
+    return FMin(30.0, Utility);
 }
 
 /** Score only a current native primary target of a confirmed Stasis template.
