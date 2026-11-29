@@ -448,7 +448,8 @@ class ReloadReserveTests(unittest.TestCase):
         return previous.compile_fragment("ChooseMoveEntry","UnitState",body,env)(unit)
 
     def route_proposal(self,uid=1,mode="clear",gain_override=None,first_blue=False,
-                       tempo=None,full_intel=True,ready_objective=False,visited=()):
+                       tempo=None,full_intel=True,ready_objective=False,visited=(),
+                       prefix=False,cohesion_gain=0):
         """Real entry gate, then existing actual route/contact/fallback fragments."""
         unit=self.objects[uid]
         evidence,deferred,checks,records=[],[],[],[]
@@ -465,8 +466,10 @@ class ReloadReserveTests(unittest.TestCase):
         if gain_override is not None:
             gain=gain_override
         budget=[1,128,512] if mode=="unknown" else [1024,128,512]
-        result=self.route.choose_route(unit,[],candidates,budget,records,
+        prefix_path=candidates[0] if prefix and candidates else []
+        result=self.route.choose_route(unit,prefix_path,[] if prefix else candidates,budget,records,
                                       local_gain=gain,tempo=tempo,evidence=evidence,
+                                      cohesion_gain=cohesion_gain,
                                       deferred=deferred,path_checks=checks,second=second,
                                       prioritize=prioritize,visited=visited)
         return NS(unit=unit,found=result[0],path=result[1],score=result[2],
@@ -475,7 +478,7 @@ class ReloadReserveTests(unittest.TestCase):
                   checks=checks,entry_reason=reason,second=second,tempo=tempo,
                   poison_path=UCArray(),poison_score=0)
 
-    def controller_selection(self,proposals,visited=(),recent=False,used=()):
+    def controller_selection(self,proposals,visited=(),recent=False,used=(),legacy_reload=False):
         """Real self candidates, poison and mission route in ordinary squad competition."""
         make=function_body(self.controller,"MakeDecision")
         start=make.index("if (TraceCandidateAction(UnitState, \"combat\", Candidate,")
@@ -513,7 +516,7 @@ class ReloadReserveTests(unittest.TestCase):
                  HasSquadPoisonEscapeNeed=lambda pid:self.squad_poison_need([self.objects[1],self.objects[2]],pid),
                  PlayerRef=NS(ObjectID=1),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:self.context.staging),
-                 ChooseSelf=lambda unit,routine:self.choose(unit.ObjectID,routine,recent),
+                 ChooseSelf=lambda unit,routine:self.choose(unit.ObjectID,routine and not legacy_reload,recent),
                  bCombatThreats=self.context.combat,bPatrolActive=self.context.patrol,
                  bSquadUrgentHealAvailable=self.context.urgent)
         body=("BestScore = -10000; BestUnit = none; BestAction = MakeAction();"
@@ -532,6 +535,82 @@ class ReloadReserveTests(unittest.TestCase):
         run=self.bind("Select","Proposals",body,env)
         return run(proposals)
 
+    def apply_reload_snapshot(self,chosen):
+        """Apply fixture's accepted stock refill using actual typed AP projection.
+
+        This is not a game submission. It changes only the test snapshot,
+        never RouteTempo; the next controller decision reads the new state.
+        """
+        uid=chosen[0].ObjectID
+        self.assertFalse(chosen[4])
+        self.assertEqual(self.reload(uid).ObjectID,chosen[1].AbilityObjectRef.ObjectID)
+        projected,remaining=self.helpers["ProjectAfterAction"](
+            self.reload(uid),self.objects[uid],UCArray())
+        self.assertTrue(projected)
+        self.set_points(uid,*remaining)
+        self.weapon(uid).Ammo=self.weapon(uid).GetClipSize()
+
+    def test_e2e_two_low_reserve_soldiers_lose_routine_travel(self):
+        """Two consecutive controller decisions expose the squad tempo cost."""
+        tempos={uid:self.tempo_fixture(uid) for uid in (1,2)}
+        # Same native fixtures and real route entry in both policies.
+        first=[self.route_proposal(uid=uid,tempo=tempos[uid]) for uid in (1,2)]
+        self.assertEqual([80,80],[p.score for p in first])
+        baseline=self.controller_selection(first,legacy_reload=True)
+        self.assertEqual((1,80,True),(baseline[0].ObjectID,baseline[3],baseline[4]))
+        chosen=self.controller_selection(first)
+        self.assertEqual((1,120,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,
+                                            chosen[3],chosen[4]))
+        self.apply_reload_snapshot(chosen)
+        second=[self.route_proposal(uid=uid,tempo=tempos[uid]) for uid in (1,2)]
+        self.assertFalse(second[0].found)
+        self.assertIn("reserve_ap_gate",second[0].entry_reason)
+        self.assertEqual((True,80),(second[1].found,second[1].score))
+        chosen=self.controller_selection(second)
+        self.assertEqual((2,220,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,
+                                            chosen[3],chosen[4]))
+        self.apply_reload_snapshot(chosen)
+        third=[self.route_proposal(uid=uid,tempo=tempos[uid]) for uid in (1,2)]
+        for p in third:
+            self.assertFalse(p.found)
+            self.assertIn("reserve_ap_gate",p.entry_reason)
+            self.assertEqual([],p.checks)
+            self.assertEqual(0,len(p.tempo.Visits))
+            self.assertEqual(["standard"],p.unit.ActionPoints)
+            self.assertEqual(6,self.weapon(p.unit.ObjectID).Ammo)
+        chosen=self.controller_selection(third)
+        self.assertEqual((1,121,2,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,
+                                           chosen[3],chosen[4]))
+
+    def test_qualified_second_blue_needs_no_reload_deferral(self):
+        """A low-scoring legal Clear prefix already beats unchanged partial Reload12."""
+        self.weapon().Ammo=5
+        self.set_points(1,"standard")
+        prefix=self.route_proposal(first_blue=True,prefix=True,cohesion_gain=-6)
+        self.assertTrue(prefix.second)
+        self.assertEqual((True,19,1),(prefix.found,prefix.score,prefix.routine))
+        # Actual scoring functions give the conservative exposure-adjusted
+        # lower bound for an accepted routine second-blue prefix: 19-1.8.
+        exposure=load_uc_function(MISSION,"IsRoutineBlueExposureAllowed")
+        soft=load_uc_function(MISSION,"ApplyConstructiveSoftPenalty")
+        self.assertTrue(exposure(0,3))
+        self.assertFalse(exposure(0,3.01))
+        self.assertAlmostEqual(17.2,soft(prefix.score,3*0.6))
+        local=self.route_proposal(first_blue=True,gain_override=5)
+        self.assertTrue(local.second)
+        self.assertEqual((True,25,1),(local.found,local.score,local.routine))
+        self.assertEqual(12,self.choose()[3])
+        self.assertEqual(12,self.choose(routine=False)[3])
+        for route in (prefix,local):
+            for legacy in (False,True):
+                chosen=self.controller_selection([route],legacy_reload=legacy)
+                self.assertEqual((1,-600,route.score,True),
+                                 (chosen[0].ObjectID,chosen[2][-1],chosen[3],chosen[4]))
+            rejected=self.controller_selection([route],visited=[(1,-600)])
+            self.assertEqual((1,120,12,False),
+                             (rejected[0].ObjectID,rejected[1].AbilityObjectRef.ObjectID,
+                              rejected[3],rejected[4]))
+
     def test_e2e_low_reserve_first_and_last_ap_useful_move(self):
         """Compare qualified native routes and self actions, including post-Reload AP."""
         clear=self.route_proposal()
@@ -541,11 +620,7 @@ class ReloadReserveTests(unittest.TestCase):
         self.assertEqual(1,len(clear.checks))
         # Fixture's accepted stock Reload outcome: typed point projection
         # and ammo refill, without fabricating a blue ticket.
-        projected,remaining=self.helpers["ProjectAfterAction"](
-            self.reload(),self.objects[1],UCArray())
-        self.assertTrue(projected)
-        self.set_points(1,*remaining)
-        self.weapon().Ammo=self.weapon().GetClipSize()
+        self.apply_reload_snapshot(chosen)
         self.assertEqual(["standard"],self.objects[1].ActionPoints)
         self.assertEqual(0,len(clear.tempo.Visits))
         after=self.route_proposal(tempo=clear.tempo)
@@ -583,6 +658,8 @@ class ReloadReserveTests(unittest.TestCase):
         self.assertEqual((True,8),(other.found,other.score))
         chosen=self.controller_selection([self.route_proposal(),other])
         self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        # A retry-vetoed Reload cannot be submitted. With no other proposal,
+        # the ordinary comparison has no plan; do not invent a fallback.
         used=[NS(UnitID=1,AbilityID=120,TargetID=1,Count=1)]
         chosen=self.controller_selection([self.route_proposal()],used=used)
         self.assertIsNone(chosen[0])
