@@ -261,6 +261,7 @@ class FlashbangTests(unittest.TestCase):
             ("class'X2AbilityTemplateManager'.default.DisorientedName","DisorientName"),
             ("class'X2StatusEffects'.static.DisorientedAdded","StockAddedDelegate"),
             ("class'X2Ability'.static.TypicalAbility_BuildGameState","StockBuilderDelegate"),
+            ("class'X2Ability_Grenades'.static.TypicalAbility_BuildGameState","StockBuilderDelegate"),
             ("class'X2StatusEffects'.default.DISORIENTED_TURNS","DisorientTurns"),
             ("class'X2StatusEffects'.default.DISORIENTED_MOBILITY_ADJUST","DisorientMobility"),
             ("class'X2StatusEffects'.default.DISORIENTED_AIM_ADJUST","DisorientAim")):
