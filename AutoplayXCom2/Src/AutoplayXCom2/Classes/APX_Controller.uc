@@ -1353,10 +1353,12 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
-    local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
+    local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction, DeferredReload;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
-    local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
+    local float DeferredBudgetScore, PreContactScore, PreContactComparedScore, DeferredReloadScore;
+    local int DeferredReloadTarget;
+    local bool bRoutineReloadPolicy, bUsefulReloadMove;
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
     local vector CandidateAim, BestAim;
@@ -1676,12 +1678,22 @@ function MakeDecision(XComTacticalController PC)
                     @ "completed_waits=" $ PatrolAmbushPlanner.ConfirmedWaitCount()
                     @ "horizon=variants_unknown");
         }
+        // Do not change reload timing in actual/recent combat, an active
+        // preparation, or an emergency. All action candidates remain native.
+        bRoutineReloadPolicy = !bCombatThreats && !bPatrolActive
+            && !PatrolAmbushPlanner.HasActiveStaging() && !bSquadUrgentHealAvailable
+            && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+            && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
+            && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
+            && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState);
+        bUsefulReloadMove = false;
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,
             ((bFocusedGoal || (bNativeStrikeOnly
                 && UnitState.ObjectID == NativeStrikeAttackerID)) ? FocusTargetID : 0),
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
-            bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID))
+            bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
+            bRoutineReloadPolicy, DeferredReload, DeferredReloadTarget, DeferredReloadScore))
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -1861,6 +1873,13 @@ function MakeDecision(XComTacticalController PC)
             else
                 RemainingRoutineContactChecks = RoutineContactAllowance;
         }
+        // Only a real proposal that passed the ordinary path planner and
+        // hard endpoint veto can displace a paid last-point partial reload.
+        // Do not depend on which soldier currently leads the global ranking.
+        if (DeferredReloadScore > -1000.0 && bCandidateMove && MissionMovePlanner == "mission")
+            bUsefulReloadMove = (iCandidateRoutine > 0 && iCandidateEmergencyRoute == 0
+                && IsUsefulReloadMove(UnitState, CandidatePath, Score))
+                || IsUsefulReloadMove(UnitState, DeferredBudgetPrefix, DeferredBudgetScore);
         // Retain one already qualified alternative, even when it loses the
         // ordinary squad comparison. Never run another movement search here.
         if (bCandidateMove && MissionMovePlanner == "mission" && !bPreContactPoisonPrepared
@@ -2086,6 +2105,26 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             if (MissionRecorder != none)
                 MissionRecorder.Marker("loot_candidate", "unit=" $ UnitState.ObjectID @ "score=" $ Score);
+        }
+        // A missing/rejected movement proposal is not evidence that a
+        // paid reload is wasteful. Reinsert its unchanged score into the same
+        // global action competition, after all ordinary proposals for this unit.
+        // The actual patrol/ambush reaction comparisons below are unchanged.
+        if (DeferredReloadScore > -1000.0 && !bUsefulReloadMove
+            && !(bHavePlan && bMove && BestUnit == UnitState && BestScore > 2.0)
+            && TraceCandidateAction(UnitState, "combat", DeferredReload, DeferredReloadTarget, DeferredReloadScore)
+            && DeferredReloadScore > BestScore
+            && CanUseAction(UnitState, DeferredReload, DeferredReloadTarget))
+        {
+            BestAction = DeferredReload;
+            BestTargetIndex = DeferredReloadTarget;
+            BestScore = DeferredReloadScore;
+            BestUnit = UnitState;
+            BestLocations.Length = 0;
+            bMove = false;
+            bArea = false;
+            bHavePlan = true;
+            bSelectedRoute = false;
         }
     }
 
@@ -2494,6 +2533,15 @@ function bool TraceCandidateMove(XComGameState_Unit UnitState,
     if (MissionRecorder != none && RecordCandidateScores)
         MissionRecorder.CandidateMove(UnitState, Path, Score);
     return true;
+}
+
+/** The existing controller gate is authoritative; a low/idle move or a
+ * repeated endpoint cannot justify withholding a reload. No path is rebuilt.
+ */
+function bool IsUsefulReloadMove(XComGameState_Unit UnitState,
+    const out array<TTile> Path, float Score)
+{
+    return Score > 2.0 && CanUseMove(UnitState, Path);
 }
 
 /** Check whether a previously visited tile has a newly available offensive use since concealment broke. */
