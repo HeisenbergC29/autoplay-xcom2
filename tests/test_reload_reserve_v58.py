@@ -838,7 +838,7 @@ class ReloadReserveTests(unittest.TestCase):
                  **{name:load_uc_function(MISSION,name) for name in
                     ("ScoreRouteAdvance","RoutineRouteExposureAllowed","ApplyConstructiveSoftPenalty")})
         run=previous.compile_fragment("EvacPrefix","UnitState,Path",
-            body+"return (false,Path,0,0,0);",env)
+            'CurrentContactEvidence = ""; '+body+"return (false,Path,0,0,0);",env)
         proposal.found,proposal.path,proposal.score,proposal.routine,proposal.ticket=run(unit,path)
         return proposal
 
