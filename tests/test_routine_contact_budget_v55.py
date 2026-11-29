@@ -19,6 +19,23 @@ MISSION = CLASSES / "APX_MissionPlanner.uc"
 CONTROLLER = CLASSES / "APX_Controller.uc"
 PATROL = CLASSES / "APX_PatrolAmbushPlanner.uc"
 TEMPO = CLASSES / "APX_RouteTempo.uc"
+PREPARATION = CLASSES / "APX_PreContactPoison.uc"
+
+
+def preparation_trace():
+    """Zero-initialized diagnostic struct, just like a fresh UC local."""
+    return NS(Rank=0,UnitID=0,Stage="",Score=0)
+
+
+def preparation_helpers():
+    """Bind the actual non-native diagnostic helpers for route/controller fixtures."""
+    source=PREPARATION.read_text(encoding="utf-8-sig")
+    env={}
+    for name,args in (("NotePreparationTrace","Trace,Rank,UnitID,Stage,Score=0"),
+                      ("NotePreparationBudget","Trace,UnitID,ContactStatus,ContactReason"),
+                      ("DescribePreparationTrace","Trace")):
+        env[name]=compile_fragment(name,args,function_body(source,name),env)
+    return NS(**env)
 
 
 def compile_fragment(name, params, body, env):
@@ -27,9 +44,12 @@ def compile_fragment(name, params, body, env):
                        ("APX_ConcealmentPlanner", "Concealment"),
                        ("APX_ExplosiveCoverKnowledge", "Cover"),
                        ("X2PathSolver", "PathSolver"),
-                       ("APX_HazardKnowledge", "Hazard")):
+                       ("APX_HazardKnowledge", "Hazard"),
+                       ("APX_PreContactPoison", "Poison")):
         body = body.replace("class'" + cls + "'.static.", alias + ".")
         body = body.replace("class'" + cls + "'.default.", alias + "Defaults.")
+    if "Poison.NotePreparation" in body and "Poison" not in env:
+        env=dict(env,Poison=preparation_helpers())
     body = body.replace("class'XComGameState_ChallengeData'", "'challenge'")
     body = re.sub(r"\x60log\(.*?\);", "Log();", body, flags=re.S)
     body = re.sub(r"--(Remaining\w+);", r"\1 -= 1;", body)
@@ -233,7 +253,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      gains=None, prioritize=None, rejected=(), hazards=(), path_checks=None,
                      visited=(), emergency=0, deduplicate=True, goal_source="known_enemy_pursuit",
                      sweep_recovery=None, diagnostic=None, visualizer=None,
-                     prefix_risk_reader=None,prefix_attempted=True):
+                     prefix_risk_reader=None,prefix_attempted=True,prep_trace=None,
+                     trace_enabled=True):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -253,7 +274,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
             output[:] = by_destination[tile]
             return True
 
-        env = dict(Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
+        trace=preparation_trace()
+        observer=preparation_helpers() if trace_enabled else NS(
+            NotePreparationTrace=lambda *_:None,NotePreparationBudget=lambda *_:None)
+        env = dict(PreparationTrace=trace,Poison=observer,
+                   Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
                               DescribeRouteContact=self.describe),
                    PrioritizeRoutineLocalCandidates=self.prioritize,
                    RoutineEndpointBlocked=self.endpoint_blocked,
@@ -345,6 +370,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             evidence[:] = result[7:9]
         if diagnostic is not None:
             diagnostic[:] = result[9:]
+        if prep_trace is not None:
+            prep_trace[:] = [trace]
         return result[:5]
 
     def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None,

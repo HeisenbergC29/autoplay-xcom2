@@ -144,6 +144,9 @@ class PreContactPoisonTests(unittest.TestCase):
                       Min=min,FMin=min,Square=lambda x:x*x,VSizeSq=lambda v:v.squared(),
                       MakeStruct=NS)
         self.helpers={}
+        self.bind("NotePreparationTrace","Trace,Rank,UnitID,Stage,Score=0")
+        self.bind("NotePreparationBudget","Trace,UnitID,ContactStatus,ContactReason")
+        self.bind("DescribePreparationTrace","Trace")
         self.bind("IsContactOpeningEvidence","Evidence")
         self.bind("IsClearPreparationEvidence","Evidence,FirstBlue,EmergencyRoute")
         self.bind("MayPrepare","bAlreadyPrepared,bCombatThreats,bPatrolActive,bUrgent,bSnapshotComplete,MovePlanner,Evidence")
@@ -352,13 +355,16 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertTrue(self.helpers["IsClearPreparationEvidence"](proposals[1].evidence,1,0))
         return proposals,remaining,records
 
-    def controller(self,proposals,visited=(),already=False,ready=False,patrol=False,threats=False):
+    def controller(self,proposals,visited=(),already=False,ready=False,patrol=False,threats=False,
+                   trace_enabled=True,endpoint_reads=None,reject_final=False):
         """Execute the actual retention, ordinary comparison, final prep and accept guard."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
         make=function_body(source,"MakeDecision")
         start=make.index('if (bCandidateMove && MissionMovePlanner == "mission"')
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         ordinary=make[start:end]
+        merge_start=make.index("if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)")
+        merge=make[merge_start:make.index("RemainingContactTiles -=",merge_start)]
         start=make.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"')
         end=make.index('bRoutineOverwatchContext = IsRoutineOverwatchContext(',start)
         compare=make[start:end]
@@ -370,6 +376,17 @@ class PreContactPoisonTests(unittest.TestCase):
             dict(VisitedPositions=UCArray([NS(UnitID=i,Tile=t,bLeftWhileConcealed=False)
                                            for i,t in visited]),
                  IsPostRevealShotReturn=load_uc_function(previous.CONTROLLER,"IsPostRevealShotReturn")))
+        endpoint_counts={}
+        def endpoint_gate(unit,path,*args):
+            """Record calls to the existing native/controller endpoint gate."""
+            key=unit.ObjectID
+            endpoint_counts[key]=endpoint_counts.get(key,0)+1
+            if endpoint_reads is not None:
+                endpoint_reads.append((key,path[-1]))
+            # Preparation candidate may pass retention, yet fail the final recheck.
+            if reject_final and key==self.preparer.ObjectID and endpoint_counts[key]==2:
+                return False
+            return can_use(unit,path,*args)
         trace=previous.compile_fragment("TraceCandidateMove","UnitState,Path,Score",
             function_body(source,"TraceCandidateMove"),dict(MissionRecorder=None,RecordCandidateScores=False))
         body=(
@@ -383,13 +400,23 @@ class PreContactPoisonTests(unittest.TestCase):
             "CandidatePath = Proposal.path; Score = Proposal.score; iCandidateRoutine = Proposal.routine;"
             "iCandidateFirstBlue = Proposal.ticket; CandidateContactEvidence = Proposal.evidence;"
             "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
-            "DeferredContactEvidence = Proposal.deferred_evidence;"+ordinary+"}"+compare
+            "DeferredContactEvidence = Proposal.deferred_evidence;"
+            "UnitPreparationTrace = ReadTrace(Proposal);"+merge+ordinary+"}"+compare
             +"if (Accepted) {"+accept+"} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue,BestMissionContactEvidence,bPreContactPoisonPrepared);")
-        env=dict(self.env,Poison=NS(**self.helpers),TraceCandidateMove=trace,CanUseMove=can_use,
+        helper=dict(self.helpers)
+        if not trace_enabled:
+            helper.update(NotePreparationTrace=lambda *_:None,DescribePreparationTrace=lambda *_:"")
+        env=dict(self.env,Poison=NS(**helper),TraceCandidateMove=trace,CanUseMove=endpoint_gate,
+                 SquadPreparationTrace=previous.preparation_trace(),
+                 ReadTrace=lambda proposal:getattr(proposal,"prep_trace",previous.preparation_trace()),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:patrol),bSquadUrgentHealAvailable=False,
                  bContactSnapshotComplete=True,ContactSnapshotUnits=self.refs,FocusHistoryIndex=self.history.index)
         run=compile_actual("Controller","Proposals,bPreContactPoisonPrepared,bAnyReadyObjective,bPatrolActive,bCombatThreats,Accepted",body,env)
-        return run(proposals,already,ready,patrol,threats,True),run(proposals,already,ready,patrol,threats,False)
+        accepted=run(proposals,already,ready,patrol,threats,True)
+        endpoint_counts.clear()
+        env["SquadPreparationTrace"].__dict__.update(previous.preparation_trace().__dict__)
+        rejected=run(proposals,already,ready,patrol,threats,False)
+        return accepted,rejected
 
     def test_e2e_actual_contact_routes_and_native_endpoint_gate(self):
         """Before contact: ordinary opener wins without the pair benefit; clear preparation wins with it."""
