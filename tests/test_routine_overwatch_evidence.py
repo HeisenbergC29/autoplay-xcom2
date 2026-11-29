@@ -344,5 +344,276 @@ class EvidenceTests(unittest.TestCase):
         self.assertGreater(move(-100.0, True), idle)
 
 
+def adapt_markers(body):
+    """Translate the existing diagnostic concatenations, not their meaning."""
+    def marker(match):
+        """Keep every real marker field and UC concatenation operand."""
+        parts=re.split(r"\s*([@$])\s*",match[2])
+        result="str("+parts[0]+")"
+        for op,part in zip(parts[1::2],parts[2::2]):
+            result+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
+        return 'MissionRecorder.Marker("'+match[1]+'", '+result+');'
+    return re.sub(r'MissionRecorder.Marker\("([^"]+)",\s*(.*?)\);',marker,body,flags=re.S)
+
+
+class ControllerWindowTests(unittest.TestCase):
+    """Exercise real self scan, route gates, final choice and submission boundary."""
+
+    def setUp(self):
+        """Use one append-only native history and actual existing selection fixtures."""
+        self.h=History()
+        self.f=compile_reader(self.h)
+        self.tracker=NS(**{name:self.f[name] for name in
+            ("AdvanceWindow","NoteAccepted","InvalidateTurn","ResetTracking","Streak",
+             "Evidence","EvidenceTurn","EvidenceOrders","IsTracking")})
+        self.selection=reload_fixture.ReloadReserveTests()
+        self.selection.setUp()
+        self.selection.weapon(1).Ammo=6
+        self.selection.weapon(2).Ammo=6
+        self.source=(CLASSES/"APX_Controller.uc").read_text(encoding="utf-8-sig")
+        self.decision=function_body(self.source,"MakeDecision")
+        self.markers=[]
+        self.recorder=NS(Marker=lambda kind,detail:self.markers.append((kind,detail)))
+        self.events=[]
+        self.patrol=NS(HasActiveStaging=lambda:False,CanWaitForContact=lambda:False)
+        self.turn=1
+        self.h.add(None,{2:unit()})
+        self.scope=load_uc_function(CLASSES/"APX_Controller.uc","IsRoutineOverwatchContext")
+
+    def refresh(self):
+        """Run the actual controller refresh hook with its persistent observer."""
+        body=function_body(self.source,"RefreshRoutineOverwatch")
+        body=body.replace("RoutineOverwatch = new(self) class'APX_RoutineOverwatchEvidence';",
+                          "RoutineOverwatch = CreateTracker();")
+        env=dict(RoutineOverwatch=self.tracker,CreateTracker=lambda:self.tracker,
+                 XCOMHISTORY=self.h,MissionRecorder=self.recorder)
+        routes.compile_fragment("RefreshRoutineOverwatch","PlayerID,Turn",
+            "global RoutineOverwatch;"+adapt_markers(body),env)(1,self.turn)
+
+    def advance(self,shot=False):
+        """Commit native End/Begin; a reaction may be a miss and still spends reserve."""
+        self.h.add(rule("end"))
+        if shot:
+            self.h.add(ability(2,700,"OverwatchShot"),{2:unit(rifle=0)})
+        self.turn+=1
+        self.h.add(rule("begin"),{1:NS(kind="player",PlayerTurnCount=self.turn),2:unit()})
+        self.refresh()
+
+    def choose(self,move=True,uid=2,visited=()):
+        """Use actual native self scan, actual full route entry and controller comparison."""
+        p=self.selection.route_proposal(uid=uid,mode="clear" if move else "none")
+        return self.selection.controller_selection([p],visited=visited)
+
+    def reason(self):
+        """Compile real pure decision-description function, including string returns."""
+        return routes.compile_fragment("RoutineOverwatchDecisionReason",
+            "bHavePlan,BestScore,MeaningfulActions,bAutoEnd",
+            function_body(self.source,"RoutineOverwatchDecisionReason"),{})
+
+    def stop(self,reason,status):
+        """Record the existing stop boundary; OFF invalidates the observer."""
+        self.events.append(("stop",reason,status))
+        self.tracker.ResetTracking()
+
+    def final_gate(self,chosen,meaningful,combat=False,patrol=False,preparations=0,auto=True):
+        """Execute actual final context, diagnostics and no-plan/wait/skip gates."""
+        unit_state,action,path,score,move,have=chosen
+        start=self.decision.index("bRoutineOverwatchContext = IsRoutineOverwatchContext(")
+        end=self.decision.index("if (!bMove)\n    {",start)
+        body=self.decision[start:end]
+        body=body.replace("for (MoveStopIndex = 0; MoveStopIndex < MoveStopDiagnostics.Length; ++MoveStopIndex)",
+                          "for MoveStopIndex in range(MoveStopDiagnostics.Length)")
+        body=body.replace("class'APX_MissionPlanner'.static.","Mission.")
+        body=body.replace("return;","return (false,bRoutineOverwatchContext);")
+        diagnostic_body=adapt_markers(function_body(self.source,"RecordRoutineOverwatchDecision"))
+        record=routes.compile_fragment("RecordRoutineOverwatchDecision",
+            "Turn,bHavePlan,BestScore,MoveDiagnostics,Omitted",diagnostic_body,
+            dict(RoutineOverwatch=self.tracker,MissionRecorder=self.recorder,
+                 MeaningfulActionsThisTurn=meaningful,AutoEndTurn=auto,
+                 RoutineOverwatchDecisionReason=self.reason()))
+        env=dict(RoutineOverwatch=self.tracker,IsRoutineOverwatchContext=self.scope,
+                 RecordRoutineOverwatchDecision=record,bCombatThreats=combat,bPatrolActive=patrol,
+                 PatrolAmbushPlanner=self.patrol,AmbushPreparationActions=preparations,
+                 bSquadOverwatchSafe=True,PlayerState=NS(PlayerTurnCount=self.turn),
+                 bHavePlan=have,BestScore=score,MeaningfulActionsThisTurn=meaningful,
+                 MoveStopDiagnostics=UCArray(["unit=2 branch=mission outcome=no_candidate reason=fixture"]),
+                 MoveStopOmitted=0,AutoEndTurn=auto,FocusBattle=None,PatrolScout=unit_state,
+                 Mission=NS(HasActiveMissionDeadline=lambda:False,
+                            HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False),
+                 MissionRecorder=self.recorder,PC=object(),
+                 RequestEndTurn=lambda _:self.events.append(("end",self.turn)),
+                 StopWithStatus=self.stop,StatusNoPlan="NoPlan",bVisibleThreats=combat,
+                 RecentContacts=UCArray())
+        return routes.compile_fragment("FinalGate","",adapt_markers(body)+
+            "return (true,bRoutineOverwatchContext);",env)()
+
+    def dispatch(self,chosen,routine,accepted=True,committed=True):
+        """Execute the actual predispatch capture and accepted-result branch."""
+        unit_state,action,path,score,move,have=chosen
+        self.assertTrue(have)
+        self.assertFalse(move)
+        aid=action.AbilityObjectRef.ObjectID
+        loaded=self.selection.objects[aid]
+        start=self.decision.index("bCaptureRoutineArm = bRoutineOverwatchContext")
+        end=self.decision.index("RecordAction(BestUnit, BestAction, BestTargetIndex);",start)
+        body=self.decision[start:end]
+        body=body.replace("class'APX_CombatPlanner'.default.","CombatDefaults.")
+        body=body.replace("class'XComGameStateContext_Ability'.static.ActivateAbility_ReturnContext","Submit")
+
+        def submit(candidate,target,locations):
+            """Controlled native activation; success may precede committed history."""
+            self.assertEqual(aid,candidate.AbilityObjectRef.ObjectID)
+            if not accepted:
+                return None
+            if committed:
+                self.h.add(ability(unit_state.ObjectID,aid,loaded.GetMyTemplateName()),
+                           {unit_state.ObjectID:unit(rifle=1)})
+            return object()
+
+        env=dict(bRoutineOverwatchContext=routine,RoutineOverwatch=self.tracker,bArea=False,
+                 BestScore=score,Ability=loaded,CombatDefaults=self.selection.defaults,
+                 OwnedSourceID=unit_state.ObjectID,OwnedAbilityID=aid,
+                 PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=self.turn),
+                 XCOMHISTORY=self.h,BestAction=action,BestTargetIndex=0,BestLocations=UCArray(),
+                 Submit=submit)
+        return routes.compile_fragment("SubmitChosen","",body+"return bSuccess;",env)()
+
+    def count_progress(self,chosen):
+        """Execute the actual post-acceptance counter update for a chosen move."""
+        body=self.decision[self.decision.rindex("++ActionsThisTurn;"):]
+        return routes.compile_fragment("CountAccepted","BestScore",
+            "ActionsThisTurn = 0; MeaningfulActionsThisTurn = 0;"+body+
+            "return MeaningfulActionsThisTurn;",{})(chosen[3])
+
+    def test_four_turn_normal_competition_and_actual_submission(self):
+        """Legal move wins each turn; after progress the existing idle fallback can arm."""
+        self.refresh()
+        for turn in range(1,5):
+            self.assertEqual(turn,self.turn)
+            self.refresh()
+            self.assertEqual(min(turn-1,3),self.tracker.Streak())
+            chosen=self.choose(uid=1)
+            self.assertEqual((80,True,True),(chosen[3],chosen[4],chosen[5]))
+            self.assertEqual((True,True),self.final_gate(chosen,0))
+            # The accepted ordinary move contributes meaningful progress and
+            # does not change observation scope. Native geometry is a fixture.
+            self.h.add(None)
+            meaningful=self.count_progress(chosen)
+            self.assertEqual(1,meaningful)
+            self.refresh()
+            self.assertEqual(min(turn-1,3),self.tracker.Streak())
+            idle=self.choose(move=False)
+            self.assertEqual((2,False,True),(idle[3],idle[4],idle[5]))
+            self.assertEqual((True,True),self.final_gate(idle,meaningful))
+            before=self.h.GetCurrentHistoryIndex()
+            self.assertTrue(self.dispatch(idle,True))
+            self.assertEqual([before],self.f["PendingHistories"])
+            self.assertEqual([221],self.f["PendingAbilities"])
+            self.refresh()
+            self.advance(shot=turn==4)
+        self.assertEqual((1,0),(self.tracker.Evidence(),self.tracker.Streak()))
+        windows=[detail for kind,detail in self.markers if kind=="routine_overwatch_window"]
+        self.assertEqual(4,len(windows))
+        self.assertIn("evidence=1",windows[-1])
+        choices=[detail for kind,detail in self.markers if kind=="routine_overwatch_decision"]
+        self.assertTrue(any("reason=constructive_selected" in x for x in choices))
+        self.assertTrue(any("reason=existing_low_score_fallback" in x for x in choices))
+        self.assertTrue(any(kind=="routine_overwatch_move_scan" for kind,_ in self.markers))
+        idle=self.choose(move=False)
+        self.assertEqual((True,True),self.final_gate(idle,1))
+        self.assertFalse(self.dispatch(idle,True,accepted=False))
+        self.assertEqual([],self.f["PendingSources"])
+        self.assertEqual(0,self.tracker.Streak())
+        self.assertFalse(self.tracker.IsTracking())
+
+    def test_no_plan_contact_off_and_no_committed_arm(self):
+        """Without progress preserve NoPlan; acceptance without commit is Unknown."""
+        self.refresh()
+        idle=self.choose(move=False)
+        self.assertEqual((False,True),self.final_gate(idle,0))
+        self.assertEqual("NoPlan",self.events[-1][-1])
+        self.assertFalse(self.tracker.IsTracking())
+        self.refresh()
+        self.assertTrue(self.dispatch(idle,True,committed=False))
+        self.advance()
+        self.assertEqual((-1,0),(self.tracker.Evidence(),self.tracker.Streak()))
+        self.assertEqual((True,True),self.final_gate(idle,1))
+        self.assertTrue(self.dispatch(idle,True))
+        self.advance()
+        self.assertEqual(1,self.tracker.Streak())
+        self.assertEqual((True,False),self.final_gate(idle,1,combat=True))
+        self.assertFalse(self.tracker.IsTracking())
+        self.assertEqual(0,self.tracker.Streak())
+        self.assertEqual((True,True),self.final_gate(idle,1))
+        self.assertTrue(self.dispatch(idle,True))
+        self.assertEqual([],self.f["PendingSources"])
+        self.tracker.ResetTracking()
+        self.assertFalse(self.tracker.IsTracking())
+
+    def test_real_patrol_wait_budget_remains_separate(self):
+        """Run actual accepted setup, request and confirm helpers through three waits."""
+        patrol_source=(CLASSES/"APX_PatrolAmbushPlanner.uc").read_text(encoding="utf-8-sig")
+        names=("EnablePatrolAmbush","bExpired","GroupID","Phase","PreparedMoves",
+               "OrderedReactions","ConfirmedWaits","MaxSetupTurns","PendingWaitTurn",
+               "StartTurn","LastCountedWaitTurn","LastTurn","WaitHistory")
+        env=dict(EnablePatrolAmbush=True,bExpired=False,GroupID=42,Phase="setup",
+                 PreparedMoves=0,OrderedReactions=0,ConfirmedWaits=0,MaxSetupTurns=3,
+                 PendingWaitTurn=-1,StartTurn=1,LastCountedWaitTurn=-1,LastTurn=1,
+                 WaitHistory=UCArray(),INDEX_NONE=-1,UCArray=UCArray,NS=NS,
+                 Clamp=lambda x,a,b:max(a,min(x,b)),
+                 CountConfirmedWait=load_uc_function(CLASSES/"APX_PatrolAmbushPlanner.uc","CountConfirmedWait"),
+                 CanWaitWindow=load_uc_function(CLASSES/"APX_PatrolAmbushPlanner.uc","CanWaitWindow"))
+        for name,args in (("HasActiveStaging",""),("CanWaitForContact",""),
+                          ("NoteWaitRequested","Turn"),
+                          ("NoteWaitConfirmed","RequestedTurn,Recorder,RosterHistory,Evidence"),
+                          ("NoteSubmitted","bMove,bReaction,bOpener,bArmedOverwatch"),
+                          ("ConfirmedWaitCount",""),("CurrentGroupID",""),("CurrentPhase","")):
+            body=function_body(patrol_source,name)
+            body=body.replace("local PatrolWaitHistory Budget;","Budget = NS();")
+            # No recorder is installed in this low-level confirmation fixture;
+            # keep the native branch but adapt its diagnostic concatenation.
+            body=adapt_markers(body.replace("Recorder.Marker(","MissionRecorder.Marker("))
+            body=body.replace("MissionRecorder.Marker(","Recorder.Marker(")
+            code="def "+name+"("+args+"):\n    global "+", ".join(names)+"\n"+translate_body(body)
+            exec(compile(code,name,"exec"),env)
+        self.patrol=NS(**{name:env[name] for name in ("HasActiveStaging","CanWaitForContact",
+                  "NoteWaitRequested","ConfirmedWaitCount","CurrentGroupID","CurrentPhase")})
+        env["NoteSubmitted"](True,False,False,False)
+        self.assertTrue(self.patrol.HasActiveStaging())
+        self.refresh()
+        idle=self.choose(move=False)
+        for turn in range(1,4):
+            env["LastTurn"]=turn
+            self.assertEqual((False,False),self.final_gate(idle,0,patrol=True))
+            self.assertEqual(("end",turn),self.events[-1])
+            self.assertEqual(turn,env["PendingWaitTurn"])
+            # The actual count consumes the native handoff only once.
+            self.h.add(rule("end"))
+            self.assertTrue(env["NoteWaitConfirmed"](turn,None,self.h.GetCurrentHistoryIndex(),"native"))
+            self.assertFalse(env["NoteWaitConfirmed"](turn,None,self.h.GetCurrentHistoryIndex(),"native"))
+            self.turn+=1
+            self.h.add(rule("begin"),{1:NS(kind="player",PlayerTurnCount=self.turn)})
+            self.refresh()
+            self.assertEqual(turn,self.patrol.ConfirmedWaitCount())
+            self.assertEqual(0,self.tracker.Streak())
+        self.assertFalse(self.patrol.CanWaitForContact())
+        self.assertEqual((False,False),self.final_gate(idle,0,patrol=True))
+        self.assertEqual("stop",self.events[-1][0])
+
+    def test_source_hooks_are_ordered_and_no_extra_route_scan(self):
+        """The runtime hook is local-owned, predispatch, accepted-only and OFF-safe."""
+        d=self.decision
+        self.assertLess(d.index("PC.m_XGPlayer.ObjectID != PlayerRef.ObjectID"),
+                        d.index("RefreshRoutineOverwatch("))
+        self.assertEqual(1,d.count("RefreshRoutineOverwatch("))
+        self.assertLess(d.index("RoutineArmHistory ="),d.index("ActivateAbility_ReturnContext("))
+        self.assertLess(d.index("bSuccess = SubmittedContext != none"),d.index("RoutineOverwatch.NoteAccepted("))
+        self.assertIn("RoutineOverwatch.ResetTracking()",function_body(self.source,"StopAutoplay"))
+        self.assertEqual(1,d.count("class'APX_MissionPlanner'.static.ChooseMove("))
+        self.assertIn("HasSquadReloadPriorityVeto(",d)
+        self.assertIn("PatrolAmbushPlanner.CanWaitForContact()",d)
+        self.assertIn("RoutineOverwatch.InvalidateTurn()",d)
+
+
 if __name__ == "__main__":
     unittest.main()
