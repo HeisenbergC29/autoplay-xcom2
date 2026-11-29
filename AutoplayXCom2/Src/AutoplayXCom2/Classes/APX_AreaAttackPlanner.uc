@@ -320,18 +320,25 @@ private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
     local X2Effect Mine;
     local XComGameState_Item ActiveGrenade;
     local array<name> UpgradeNames;
+    local delegate<X2AbilityTemplate.BuildNewGameStateDelegate> StockBuilder;
 
+    StockBuilder = class'X2Ability'.static.TypicalAbility_BuildGameState;
     Template = Ability.GetMyTemplate();
     if (ReadFlashbangEffect(Template, Grenade) == none || Radius == none
         || !Radius.bUseWeaponRadius || !Radius.bUseWeaponBlockingCoverFlag
         || SourceWeapon == none || SourceWeapon.bRemoved
+        // The native world-damage effect also adds the launcher's own damage.
+        || SourceWeapon.GetItemEnvironmentDamage() != 0
         || SourceWeapon.OwnerStateObject.ObjectID != UnitState.ObjectID
         || Template.AbilityCosts.Length != 2 || Template.AbilityTargetEffects.Length != 0
         || Template.AbilityMultiTargetEffects.Length != 0 || Template.AbilityShooterEffects.Length != 1
         || Template.AbilityMultiTargetConditions.Length != 2 || Template.AbilityTargetConditions.Length != 0
         || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
         || Template.AbilityEventListeners.Length != 0 || Template.PostActivationEvents.Length != 0
-        || Template.BuildNewGameStateFn == none)
+        || Template.bIsPassive || Template.AbilityTriggers.Length != 1
+        || Template.AbilityTriggers[0] == none
+        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
+        || Template.BuildNewGameStateFn != StockBuilder)
         return false;
     Cursor = X2AbilityTarget_Cursor(Template.AbilityTargetStyle);
     Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
@@ -531,10 +538,17 @@ function bool GetSupportedGrenade(XComGameState_Unit UnitState,
         Grenade = X2GrenadeTemplate(SourceWeapon.GetLoadedAmmoTemplate(Ability));
     else if (Template.bUseThrownGrenadeEffects)
         Grenade = X2GrenadeTemplate(SourceWeapon.GetMyTemplate());
-    // Preserve the two established direct-damage templates. All other items
-    // need the exact supported physical-disorientation delivery contract.
-    if (Grenade == none || ((Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade')
-        && !IsSupportedFlashbang(UnitState, Ability, Grenade, Radius, SourceWeapon, Ammo)))
+    // Recognize control by mechanism, even if an item was given a legacy
+    // damage-template name. The established damage allowlist is unchanged.
+    if (Grenade != none && ReadFlashbangEffect(Template, Grenade) != none)
+    {
+        if (!IsSupportedFlashbang(UnitState, Ability, Grenade, Radius, SourceWeapon, Ammo))
+        {
+            RejectScan('unsupported', "disorientation_delivery_contract");
+            return false;
+        }
+    }
+    else if (Grenade == none || (Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade'))
     {
         RejectScan('unsupported', "grenade_template");
         return false;
@@ -1085,9 +1099,10 @@ function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ab
     local XComGameState_Unit SingleEnemy;
     local bool bSingleFollowup, bSingleOpportunity;
 
-    // Preserve the original direct-damage allowlist and ranking. Other items
-    // are admitted only through the supported disorientation mechanism.
-    if (Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade')
+    // Utility is a separate rank, even if a supported item has a legacy name.
+    // Both native entries checked the delivery contract before this evaluation.
+    if ((Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade')
+        || ReadFlashbangEffect(Ability.GetMyTemplate(), Grenade) != none)
         return ScoreFlashbang(UnitState, Ability, Grenade, Target, VisibleEnemies);
     if (Ability.GetMyTemplate().bUseLaunchedGrenadeEffects)
         Effects = Grenade.LaunchedGrenadeEffects;
