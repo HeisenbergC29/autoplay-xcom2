@@ -35,7 +35,7 @@ def ref(oid):
 def field():
     """Fresh zeroed output, with explicit Unknown supplied by the actual reader."""
     return NS(SourceID=0,EffectID=0,Stage2ID=0,Center=Tile(),
-              RadiusMeters=0,CoveragePercentage=0,GeometryStatus=0)
+              NominalRadiusMeters=0,CoveragePercentage=0,GeometryStatus=0)
 
 
 def reset_field(out):
@@ -133,7 +133,11 @@ class PendingDetonationTests(unittest.TestCase):
         self.visibility=NS(CanSquadSeeTarget=Mock(return_value=True),
                            CanSquadSeeLocation=Mock(return_value=True))
         self.rules=NS(GetLocalClientPlayerObjectID=Mock(return_value=1))
-        self.env=dict(XCOMHISTORY=self.history,XWORLD=self.world,TACTICALRULES=self.rules,
+        self.events=NS(IsRegistered=Mock(side_effect=lambda ability,event,deferral,callback:
+            ability is self.stage2 and event==self.listener.ListenerData.EventID
+            and deferral==self.listener.ListenerData.Deferral
+            and callback is self.listener.ListenerData.EventFn))
+        self.env=dict(XCOMHISTORY=self.history,XWORLD=self.world,TACTICALRULES=self.rules,XEVENTMGR=self.events,
             XComGameState_Effect=lambda obj:obj if obj is not None and hasattr(obj,"GetX2Effect") else None,
             XComGameState_Ability=lambda obj:obj if obj is not None and hasattr(obj,"OwnerStateObject") else None,
             XComGameState_Unit=lambda obj:obj if isinstance(obj,UnitFixture) else None,
@@ -150,6 +154,7 @@ class PendingDetonationTests(unittest.TestCase):
                 ("ReadActiveDelay","History,Source"),
                 ("ReadDelayMark","Template,Delay,EffectIndex"),
                 ("ReadDetonationRadius","Template,TriggerEvent"),
+                ("HasNativeDetonationListener","Stage2,TriggerEvent"),
                 ("ReadObservedDetonationCenter","World,PlayerID,State,Stage2,Center"),
                 ("ReadPendingDetonation","PlayerID,Source,Field"),
                 ("DescribePendingDetonation","PlayerID,Source")):
@@ -158,7 +163,6 @@ class PendingDetonationTests(unittest.TestCase):
     def bind(self,name,args):
         """Translate only known UC class/enum, struct-copy and default boundaries."""
         body=function_body(self.source_text,name)
-        body=body.replace("class'X2Effect_DelayedAbilityActivation'.default.EffectRemovedFn","NativeDelayRemoved")
         body=body.replace("class'XComGameState_Ability'.static.AbilityTriggerEventListener_ValidAbilityLocation",
                           "NativeLocationListener")
         body=body.replace("class'X2TacticalVisibilityHelpers'.static.","Visibility.")
@@ -183,7 +187,7 @@ class PendingDetonationTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual((0,0,0,Tile(),0,0,-1),
             (result.SourceID,result.EffectID,result.Stage2ID,result.Center,
-             result.RadiusMeters,result.CoveragePercentage,result.GeometryStatus))
+             result.NominalRadiusMeters,result.CoveragePercentage,result.GeometryStatus))
         return result
 
     def test_exact_native_mechanism_and_dynamic_radius(self):
@@ -191,24 +195,26 @@ class PendingDetonationTests(unittest.TestCase):
         self.assertIs(self.effect,self.helpers["ReadActiveDelay"](self.history,self.source))
         self.assertIs(self.mark,self.helpers["ReadDelayMark"](self.first,self.delay,1))
         self.assertIs(self.radius,self.helpers["ReadDetonationRadius"](self.second,"RenamedEvent"))
+        self.assertTrue(self.helpers["HasNativeDetonationListener"](self.stage2,"RenamedEvent"))
         out_tile=Tile()
         self.assertTrue(self.helpers["ReadObservedDetonationCenter"](self.world,1,self.effect,self.stage2,out_tile))
         self.assertEqual(Tile(10,20,3),out_tile)
         ok,out=self.read()
         self.assertTrue(ok)
         self.assertEqual((21,101,202,Tile(10,20,3),6.0,-1),
-            (out.SourceID,out.EffectID,out.Stage2ID,out.Center,out.RadiusMeters,out.GeometryStatus))
+            (out.SourceID,out.EffectID,out.Stage2ID,out.Center,out.NominalRadiusMeters,out.GeometryStatus))
         self.radius.fTargetRadius=9.25
         self.radius.fTargetCoveragePercentage=0.5
         ok,out=self.read(out)
         self.assertTrue(ok)
-        self.assertEqual((9.25,0.5,-1),(out.RadiusMeters,out.CoveragePercentage,out.GeometryStatus))
+        self.assertEqual((9.25,0.5,-1),(out.NominalRadiusMeters,out.CoveragePercentage,out.GeometryStatus))
         # Stage-one radius 99 is never used. Stage-two name was arbitrary.
         self.assertEqual(99.0,self.first.AbilityMultiTargetStyle.fTargetRadius)
         self.world.GetTileCoordinatesFromPosition.assert_called_with(self.location)
         self.visibility.CanSquadSeeLocation.assert_called_with(1,self.center)
         self.source.FindAbility.assert_called_with("RenamedSecondStage")
-        self.assertIn("|detonation_z=3|detonation_radius_m=9.25",
+        self.events.IsRegistered.assert_called_with(self.stage2,"RenamedEvent","OnStateSubmitted",self.valid_listener)
+        self.assertIn("|detonation_z=3|detonation_nominal_radius_m=9.25",
                       self.helpers["DescribePendingDetonation"](1,self.source))
         self.assert_no_future_reads()
 
@@ -290,7 +296,7 @@ class PendingDetonationTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.setUp()
                 if case=="no_trigger": self.delay.TriggerEventName=""
-                elif case=="callback": self.delay.EffectRemovedFn=object()
+                elif case=="callback": self.delay.EffectRemovedFn=None
                 elif case=="duration": self.delay.iNumTurns=2
                 elif case=="infinite": self.delay.bInfiniteDuration=True
                 elif case=="watch_rule": self.delay.WatchRule="Action"
@@ -315,7 +321,7 @@ class PendingDetonationTests(unittest.TestCase):
     def test_second_stage_listener_and_radius_contract(self):
         """No unsupported geometry, custom target resolver or event callback is accepted."""
         for case in ("cursor","aim","radius_class","extra_trigger","wrong_trigger","event",
-                     "deferral","filter","source_override","callback","zero_radius","nan_radius",
+                     "deferral","filter","source_override","callback","zero_radius","nan_radius","bad_coverage",
                      "huge_radius","weapon_radius","weapon_cover","blocking_cover","weapon_origin",
                      "bonus_radius","primary_multi","exclude_self","allow_dead",
                      "extra_damage","custom_damage","no_damage","not_hit","armor",
@@ -331,9 +337,10 @@ class PendingDetonationTests(unittest.TestCase):
                 elif case=="deferral": self.listener.ListenerData.Deferral="Immediate"
                 elif case=="filter": self.listener.ListenerData.Filter="None"
                 elif case=="source_override": self.listener.ListenerData.OverrideListenerSource=object()
-                elif case=="callback": self.listener.ListenerData.EventFn=object()
+                elif case=="callback": self.listener.ListenerData.EventFn=None
                 elif case=="zero_radius": self.radius.fTargetRadius=0
                 elif case=="nan_radius": self.radius.fTargetRadius=float("nan")
+                elif case=="bad_coverage": self.radius.fTargetCoveragePercentage=float("nan")
                 elif case=="huge_radius": self.radius.fTargetRadius=1001
                 elif case=="weapon_radius": self.radius.bUseWeaponRadius=True
                 elif case=="weapon_cover": self.radius.bUseWeaponBlockingCoverFlag=True
@@ -358,6 +365,22 @@ class PendingDetonationTests(unittest.TestCase):
                 self.assertIsNone(self.helpers["ReadDetonationRadius"](self.second,self.delay.TriggerEventName))
                 self.assert_unknown()
                 self.assert_no_future_reads()
+
+    def test_actual_registered_listener_not_declaration_alone(self):
+        """Actual native registration of the stock location listener is required."""
+        check=self.helpers["HasNativeDetonationListener"]
+        self.assertFalse(check(None,"RenamedEvent"))
+        self.assertFalse(check(self.stage2,""))
+        self.events.IsRegistered.assert_not_called()
+        self.assertTrue(check(self.stage2,"RenamedEvent"))
+        self.listener.ListenerData.EventFn=object()
+        self.assertFalse(check(self.stage2,"RenamedEvent"))
+        self.assert_unknown()
+        self.listener.ListenerData.EventFn=self.valid_listener
+        self.events.IsRegistered.return_value=False
+        self.events.IsRegistered.side_effect=None
+        self.assert_unknown()
+        self.assert_no_future_reads()
 
     def test_center_height_visibility_and_epoch(self):
         """Same XY/different Z must fail; no radius-based guess of floor membership."""
@@ -428,7 +451,7 @@ class PendingDetonationTests(unittest.TestCase):
         observe(UCArray([ref(21)]))
         self.assertEqual(2,len(logs))
         self.assertIn("|pending_detonation=unknown",logs[1])
-        self.assertNotIn("detonation_radius_m",logs[1])
+        self.assertNotIn("detonation_nominal_radius_m",logs[1])
         self.assertEqual([self.center],self.stage2.ValidActivationTiles)
         self.source.AffectedByEffects.append(ref(101))
         self.source.AppliedEffects.append(ref(101))

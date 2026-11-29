@@ -13,7 +13,7 @@ struct PendingDetonationField
     var int EffectID;
     var int Stage2ID;
     var TTile Center;
-    var float RadiusMeters;
+    var float NominalRadiusMeters;
     var float CoveragePercentage;
     var int GeometryStatus;
 };
@@ -77,7 +77,6 @@ private static function X2Effect_MarkValidActivationTiles ReadDelayMark(
 
     if (Template == none || Delay == none || Delay.TriggerEventName == ''
         || Delay.EffectRemovedFn == none
-        || Delay.EffectRemovedFn != class'X2Effect_DelayedAbilityActivation'.default.EffectRemovedFn
         || Delay.bInfiniteDuration || Delay.iNumTurns != 1
         || Delay.bRemoveWhenSourceDies || Delay.bRemoveWhenTargetDies
         || Delay.bIgnorePlayerCheckOnTick
@@ -86,7 +85,7 @@ private static function X2Effect_MarkValidActivationTiles ReadDelayMark(
         || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Cursor'
         || Template.AbilityMultiTargetStyle == none
         || Template.AbilityMultiTargetStyle.Class != class'X2AbilityMultiTarget_Radius'
-        || Template.AbilityShooterEffects.Length > 32
+        || Template.AbilityShooterEffects.Length != 2
         || Template.AbilityMultiTargetEffects.Length > 32
         || Template.AdditionalAbilities.Length > 32
         || EffectIndex < 0 || EffectIndex >= Template.AbilityShooterEffects.Length
@@ -161,10 +160,11 @@ private static function X2AbilityMultiTarget_Radius ReadDetonationRadius(
         || Listener.ListenerData.Deferral != ELD_OnStateSubmitted
         || Listener.ListenerData.Filter != eFilter_Unit
         || Listener.ListenerData.OverrideListenerSource != none
-        || Listener.ListenerData.EventFn != class'XComGameState_Ability'.static.AbilityTriggerEventListener_ValidAbilityLocation)
+        || Listener.ListenerData.EventFn == none)
         return none;
     Radius = X2AbilityMultiTarget_Radius(Template.AbilityMultiTargetStyle);
     if (!(Radius.fTargetRadius > 0.0 && Radius.fTargetRadius <= 1000.0)
+        || !(Radius.fTargetCoveragePercentage >= 0.0 && Radius.fTargetCoveragePercentage <= 100.0)
         || Radius.bUseWeaponRadius || Radius.bUseWeaponBlockingCoverFlag
         || !Radius.bIgnoreBlockingCover || Radius.bUseSourceWeaponLocation
         || Radius.AbilityBonusRadii.Length != 0
@@ -178,6 +178,20 @@ private static function X2AbilityMultiTarget_Radius ReadDetonationRadius(
         || Living.ExcludeAlive || !Living.ExcludeDead || !Living.FailOnNonUnits)
         return none;
     return Radius;
+}
+
+/** Verify the actual installed event binding without invoking the listener.
+ * Stock FixupRegisterListener uses this same native registration check.
+ * Comparing a delegate against a class default could instead depend on its
+ * bound object; the private stage-one callback is not invoked or inferred.
+ */
+private static function bool HasNativeDetonationListener(XComGameState_Ability Stage2,
+    name TriggerEvent)
+{
+    if (Stage2 == none || TriggerEvent == '' || `XEVENTMGR == none)
+        return false;
+    return `XEVENTMGR.IsRegistered(Stage2, TriggerEvent, ELD_OnStateSubmitted,
+        class'XComGameState_Ability'.static.AbilityTriggerEventListener_ValidAbilityLocation);
 }
 
 /** Match the exact applied context center to the current single marked tile
@@ -206,7 +220,8 @@ private static function bool ReadObservedDetonationCenter(XComWorldData World,
  * Source must be current and visible to the native local XCOM player.
  * Bound: 64 affected + 64 applied refs, 128 ability refs (two lookups
  * and native FindAbility), 32 entries per inspected stage-one list,
- * fixed-size stage-two declarations, one source/one center visibility test.
+ * fixed-size stage-two declarations, one source/one center visibility test
+ * and one read-only native event registration check.
  * Returns false/empty on unsupported, stale, unobserved, expired or
  * conflicting evidence. True is active center only; geometry stays Unknown.
  * No enemy AP/ammo/cooldown, ability activation or hypothetical query.
@@ -280,6 +295,7 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
         return false;
     Radius = ReadDetonationRadius(SecondTemplate, Delay.TriggerEventName);
     if (Radius == none || !ReadObservedDetonationCenter(World, PlayerID, State, Stage2, Center)
+        || !HasNativeDetonationListener(Stage2, Delay.TriggerEventName)
         || History != `XCOMHISTORY || World != `XWORLD
         || History.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
@@ -288,7 +304,7 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
     Field.EffectID = State.ObjectID;
     Field.Stage2ID = Stage2.ObjectID;
     Field.Center = Center;
-    Field.RadiusMeters = Radius.fTargetRadius;
+    Field.NominalRadiusMeters = Radius.fTargetRadius;
     Field.CoveragePercentage = Radius.fTargetCoveragePercentage;
     return true;
 }
@@ -307,7 +323,7 @@ static function string DescribePendingDetonation(int PlayerID, XComGameState_Uni
         $ "|detonation_effect=" $ Field.EffectID
         $ "|detonation_stage2=" $ Field.Stage2ID
         $ "|detonation_x=" $ Field.Center.X $ "|detonation_y=" $ Field.Center.Y
-        $ "|detonation_z=" $ Field.Center.Z $ "|detonation_radius_m=" $ Field.RadiusMeters
+        $ "|detonation_z=" $ Field.Center.Z $ "|detonation_nominal_radius_m=" $ Field.NominalRadiusMeters
         $ "|detonation_coverage=" $ Field.CoveragePercentage;
 }
 
