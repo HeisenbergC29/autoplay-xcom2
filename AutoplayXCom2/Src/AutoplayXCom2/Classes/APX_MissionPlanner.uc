@@ -3143,10 +3143,12 @@ private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitS
  * reachable-cache path build. Choose the closest strictly progressing blue
  * endpoint on that prefix; never scan all reachable tiles again. This is a
  * bounded proposal, not proof that no other route to Sweep exists.
+ * QueryDiagnostic preserves the original A* result independently of later
+ * endpoint/cache/safety failures. No retry or neighboring-goal search.
  */
 private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitState,
     XGUnit UnitVisualizer, TTile GoalTile, const out array<TTile> BlockedEndpoints,
-    float StartSupport, out array<TTile> Path, out string Reason)
+    float StartSupport, out array<TTile> Path, out string Reason, out string QueryDiagnostic)
 {
     local array<TTile> FullPath;
     local TTile Destination, CandidateTile;
@@ -3155,11 +3157,26 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
     local bool bFound;
 
     Path.Length = 0;
+    QueryDiagnostic = "sweep_goal_x=" $ GoalTile.X @ "sweep_goal_y=" $ GoalTile.Y
+        @ "sweep_goal_z=" $ GoalTile.Z;
     Reason = "sweep_native_path_unavailable";
     if (!class'X2PathSolver'.static.BuildPath(UnitState,
-        UnitState.TileLocation, GoalTile, FullPath, false)
-        || FullPath.Length < 2 || FullPath[0] != UnitState.TileLocation)
+        UnitState.TileLocation, GoalTile, FullPath, false))
+    {
+        QueryDiagnostic = QueryDiagnostic @ "sweep_query=failed";
         return false;
+    }
+    if (FullPath.Length < 2)
+    {
+        QueryDiagnostic = QueryDiagnostic @ "sweep_query=too_short" @ "sweep_path_length=" $ FullPath.Length;
+        return false;
+    }
+    if (FullPath[0] != UnitState.TileLocation)
+    {
+        QueryDiagnostic = QueryDiagnostic @ "sweep_query=wrong_start" @ "sweep_path_length=" $ FullPath.Length;
+        return false;
+    }
+    QueryDiagnostic = QueryDiagnostic @ "sweep_query=valid_start" @ "sweep_path_length=" $ FullPath.Length;
 
     Reason = "sweep_no_progressing_blue_endpoint";
     StartDistance = TileDistance(UnitState.TileLocation, GoalTile);
@@ -3219,6 +3236,8 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
  * Outputs are published only on success; no second-blue ticket is awarded.
  * The original marker remains the route-memory key. The actual pursuit goal
  * is recorded independently so a temporary recovery cannot reset that memory.
+ * QueryDiagnostic is not_checked until the one existing A* is reached, and
+ * keeps its result even when a subsequent qualification fails.
  */
 private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     XGUnit UnitVisualizer, const out array<StateObjectReference> VisibleEnemies,
@@ -3230,7 +3249,8 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     out int RemainingContactDetectors, out int RemainingContactTiles,
     out int RemainingContactLOS, out int RemainingTempoCoverChecks,
     out int RemainingConcealmentChecks, out array<TTile> Path,
-    out float Score, TTile SelectedRouteGoal, out string Evidence, out string Reason)
+    out float Score, TTile SelectedRouteGoal, out string Evidence, out string Reason,
+    out string QueryDiagnostic)
 {
     local XComGameState_BattleData BattleData;
     local TTile AlternativeGoal, Destination;
@@ -3239,6 +3259,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     local int ContactStatus;
     local string ContactReason, ConcealmentReason;
 
+    QueryDiagnostic = "sweep_query=not_checked";
     Reason = "sweep_context_unavailable";
     if (UnitState == none || UnitVisualizer == none || UnitVisualizer.m_kReachableTilesCache == none
         || `XCOMHISTORY == none || `XWORLD == none || !bContactSnapshotComplete)
@@ -3259,7 +3280,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
         return false;
     StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
     if (!BuildMapSweepFallbackPath(UnitState, UnitVisualizer, AlternativeGoal,
-        BlockedEndpoints, StartSupport, CandidatePath, Reason))
+        BlockedEndpoints, StartSupport, CandidatePath, Reason, QueryDiagnostic))
         return false;
     Destination = CandidatePath[CandidatePath.Length - 1];
     Reason = "sweep_native_blue_cost_changed";
@@ -3322,7 +3343,9 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
  * the prefix itself is returned. Evidence follows the exact path through each
  * fallback, not the most recently evaluated path. The optional blocked endpoints
  * are the current unit's ordinary turn visits, not soft route memory. No new
- * searches on controller rejection. */
+ * searches on controller rejection. MoveDiagnostic records only checks that
+ * actually ran, and distinguishes discarded prefixes from retained fallbacks.
+ * The controller retains its existing bounded NoPlan marker policy. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
@@ -3374,9 +3397,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local float BestAttackNow, BestAttackAfterMove, HealthFraction;
     local float LocalFallbackScore, LocalFallbackRisk;
     local float MemoryPenalty, MemoryFallbackScore, MemoryFallbackRank, MemoryCandidateScore;
-    local string GoalSource, SweepFallbackReason;
+    local string GoalSource, SweepFallbackReason, SweepQueryDiagnostic;
     local int EndpointRejected, GainRejected, NativePathRejected, UnsafePathRejected, LaterRejected;
-    local bool bPrefixFound;
+    local bool bPrefixFound, bPrefixAttempted;
 
     Path.Length = 0;
     Score = 0;
@@ -3486,8 +3509,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     // Prefer the same native route on successive objective moves. A fallback
     // only after greedy failure would oscillate back toward a wall on the next
     // action whenever the necessary detour initially increases direct distance.
-    if (bRoutineRoute && (!bCombatGoal || class'APX_FullIntel'.default.EnableFullIntel)
-        && ChooseRoutePrefix(UnitState, UnitVisualizer, GoalTile, Path, bCombatGoal,
+    bPrefixAttempted = bRoutineRoute && (!bCombatGoal || class'APX_FullIntel'.default.EnableFullIntel);
+    if (bPrefixAttempted && ChooseRoutePrefix(UnitState, UnitVisualizer, GoalTile, Path, bCombatGoal,
             (bInspectContact ? RouteTempo : none), CurrentTurn))
     {
         bPrefixFound = true;
@@ -3498,6 +3521,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         {
             // This ordinary prefix cannot pass the current-turn endpoint gate.
             // Do not spend contact work or preserve it as a fallback.
+            MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=hard_endpoint_rejected prefix_exposure=not_checked";
             Path.Length = 0;
         }
         else if (bSabotageRush)
@@ -3505,9 +3529,15 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             Score = ScoreBerserkerObjectivePath(UnitState, Path, VisibleEnemies,
                 GoalTile, Goal.BerserkerSabotageGoalSource);
             if (Score <= -9999.0)
+            {
+                MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=sabotage_score_rejected prefix_exposure=not_checked";
                 Path.Length = 0; // Try the existing tactical route fallback.
+            }
             else
+            {
+                MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=accepted prefix_exposure=not_checked";
                 return true;
+            }
         }
         else
         {
@@ -3517,11 +3547,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 VisibleEnemies, MeleeThreatReaches, ThreatWeights);
             CandidateRisk = ExposureRisk(UnitState, Path[Path.Length - 1],
                 VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+            MoveDiagnostic = MoveDiagnostic @ "prefix_exposure=checked"
+                @ "prefix_risk_before=" $ CurrentRisk @ "prefix_risk_after=" $ CandidateRisk;
             if (!RoutineRouteExposureAllowed(CurrentRisk, CandidateRisk,
                 ShouldEvacuate(UnitState) || HasBleedingSquadmate(UnitState)
                 || HasActiveMissionDeadline()))
             {
                 // Never retain a dangerous early route as a fallback.
+                MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=exposure_rejected";
                 Path.Length = 0;
             }
             else
@@ -3556,6 +3589,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 {
                     // Do not rescue a last-AP fast continuation from Unknown
                     // or Caution via a historical soft-penalty fallback.
+                    MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=second_blue_gate_rejected"
+                        @ "prefix_contact_status=" $ ContactStatus @ "prefix_cover_risk=" $ CoverRisk;
+                    if (ContactStatus == 0)
+                        MoveDiagnostic = MoveDiagnostic @ "prefix_full_blue_safe=" $ string(bTempoCurrentPathSafe);
+                    else
+                        MoveDiagnostic = MoveDiagnostic @ "prefix_full_blue_safe=not_checked";
                     Path.Length = 0;
                 }
                 else if (bInspectContact && ContactStatus == 1)
@@ -3568,6 +3607,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     // Contact caution does not erase independently observed
                     // explosive cover risk when this route is unavoidable.
                     RiskyRouteCoverRisk = CoverRisk;
+                    MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=retained_contact_fallback";
                     Path.Length = 0;
                 }
                 else if (CoverRisk > 0.0)
@@ -3578,6 +3618,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
                     RiskyRouteCoverRisk = CoverRisk;
+                    MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=retained_cover_fallback";
                     Path.Length = 0;
                 }
                 else if (!bConcealmentUrgent
@@ -3587,6 +3628,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     RiskyRoute = Path;
                     RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
+                    MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=retained_concealment_fallback";
                     Path.Length = 0;
                 }
                 else
@@ -3609,6 +3651,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         DeferredContactEvidence = CurrentContactEvidence;
                         if (MemoryPenalty > 0.0)
                             DeferredBudgetScore = FMax(8.0, Score - MemoryPenalty);
+                        MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=retained_budget_prefix";
                         Path.Length = 0;
                     }
                     else if (MemoryPenalty > 0.0 && !bSecondBlue)
@@ -3621,6 +3664,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         MemoryFallbackScore = FMax(8.0, Score - MemoryPenalty);
                         bMemoryFallbackFirstClear = bSingleBlue
                             && ContactStatus == 0 && bTempoCurrentPathSafe;
+                        MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=retained_memory_fallback";
                         Path.Length = 0;
                     }
                     else
@@ -3634,6 +3678,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                                 $ "|goal_y=" $ GoalTile.Y
                                 $ "|source=native_blue_clear", true, 'AutoplayXCom2');
                         SelectedContactEvidence = CurrentContactEvidence;
+                        MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=accepted";
                         return true;
                     }
                 }
@@ -3947,20 +3992,27 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             RoutineBlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason,
             RouteTempo, CurrentTurn, RemainingContactDetectors, RemainingContactTiles,
             RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
-            Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason))
+            Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic))
         {
             iAcceptedRoutine = 1;
             iFirstBlueClear = 0; // Do not spend the reserved AP on a new goal.
             return true;
         }
-        MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=" $ SweepFallbackReason;
+        MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=" $ SweepFallbackReason @ SweepQueryDiagnostic;
     }
     else if (GoalSource == "map_objective" && Path.Length < 2)
-        MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=not_qualified_first_blue";
+        MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=not_qualified_first_blue sweep_query=not_checked";
     if (Path.Length < 2)
     {
         LaterRejected = SampleCount - EndpointRejected - GainRejected
             - NativePathRejected - UnsafePathRejected;
+        if (!bPrefixFound)
+        {
+            if (bPrefixAttempted)
+                MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=no_prefix_returned prefix_exposure=not_checked";
+            else
+                MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=not_checked prefix_exposure=not_checked";
+        }
         MoveDiagnostic = MoveDiagnostic @ "reason=no_qualified_route"
             @ "prefix_found=" $ string(bPrefixFound) @ "samples=" $ SampleCount
             @ "endpoint_rejected=" $ EndpointRejected @ "gain_risk_rejected=" $ GainRejected
