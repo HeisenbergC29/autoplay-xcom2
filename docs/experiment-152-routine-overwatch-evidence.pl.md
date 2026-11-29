@@ -1,11 +1,12 @@
-# #152 — dowód seryjnego zwykłego Overwatch (etap izolowany)
+# #152 — dowód seryjnego zwykłego Overwatch i integracja kontrolera
 
-Status: **DRAFT, nie do scalenia**. Baza v57 `3f581e235664857b9a62e0ab1275e76aa1bdd819`.
-Zadanie [#152](https://github.com/HeisenbergC29/autoplay-xcom2/issues/152);
-niescalone [#160](https://github.com/HeisenbergC29/autoplay-xcom2/pull/160)
-modyfikuje dokładnie wspólny wybór natywnych akcji i ruchu. Ten etap nie edytuje
-kontrolera, CombatPlanner, PatrolAmbushPlanner, MissionRecorder ani rewizji.
-Nie zmienia zachowania autoplaya.
+Baza aktualna v58 `f50e9d321d5add034fe89b070ab9d22a6467946b`,
+po #164 i #165. Pierwotny szkic v57 `96f0d4d2816da1be879b1227b1ac381cae04433d`,
+zsynchronizowany na tej samej gałęzi (merge `c8e4ef8f2c17952697dbadfbdb22a74c9b52ff48`).
+Zadanie [#152](https://github.com/HeisenbergC29/autoplay-xcom2/issues/152),
+[PR #161](https://github.com/HeisenbergC29/autoplay-xcom2/pull/161).
+Wdrożenie to obserwacja wyniku i istniejącej konkurencji,
+nie zmiana rankingu, AP ani natywnych bramek. Rewizja v58 bez zmiany.
 
 ## Ustalenie o istniejącej konkurencji
 
@@ -71,23 +72,98 @@ się do serii bez reakcji. Czytamy tylko historyczne rezerwy własnych
 jednostek; własność weryfikowana przed odczytem rezerw.
 
 NextStreak: saturacja 3; 0 po reakcji, Unknown, przerwie, kontakcie lub
-prawdziwym stagingu (przekazanym przez przyszłego konsumenta). Brak
-przyjętego zwykłego rozkazu nie jest serią. Konsument musi zerować stan
-po OFF, zmianie misji/historii i kontakcie, zapamiętać rozkazy dopiero po
-natywnej akceptacji, ignorować właściwy patrol #88/#131 i nie przenosić
-serii do następnej bitwy. Ten etap nie implementuje tych wywołań.
+prawdziwym stagingu. Brak przyjętego zwykłego rozkazu nie jest serią.
 
-## Następny etap / warunki odbioru
+## Integracja kontrolera
 
-LEAD: uzgodnić integrację z #160 po przeglądzie wspólnych miejsc
-Controller.MakeDecision oraz CombatPlanner. Ustalić rzeczywisty przypadek
-konstruktywnej kandydatury odrzuconej na rzecz idle OW, uwzględniając
-późniejszy fallback #153 i deferred Reload #151. Jeżeli nie ma takiej
-kandydatury, zachować legalny koniec tury/NoPlan, zamiast sztucznie
-wytwarzać ruch. Nie zmieniać patrolowej trzyturowej bramki ani reakcji
-w walce. Osobne testy przyszłego konsumenta muszą wykonać faktyczny
-wybór kontrolera w czterech turach, przy zwykłym legalnym ruchu,
-bez legalnej alternatywy, przy kontakcie i przy potwierdzonym patrolu.
+Obiekt runtime-only APX_RoutineOverwatchEvidence jest własnością istniejącego
+APX_Controller. RefreshRoutineOverwatch po weryfikacji własnego aktualnego
+gracza, przed resetem LastTurn, wywołuje AdvanceWindow raz na decyzję.
+Weryfikuje tożsamość historii, start-state, battle ID, player ID, numer
+tury i cofnięcie indeksu. Jeżeli licznik nie zmienił się, nie skanuje okna.
+Przy kolejnym numerze tury rozlicza poprzednie okno raz, a native reader
+wymaga własnych End i Begin. Brak potwierdzenia => Unknown; nie ponawia
+odczytu w tej samej turze. Skok liczników, brak danych lub brak przyjętego
+rozkazu nie zwiększają serii. Rozliczenie przy pierwszej obserwacji nowej
+własnej tury, nie przy żądaniu SkipTurn ani przy zegarze UI. Wynik może
+być Unknown, jeśli natywny begin nie jest dostępny w historii.
+
+IsRoutineOverwatchContext wyłącza obserwację przy aktualnym lub pamiętanym
+kontakcie, aktywnym zweryfikowanym patrolu, stagingu, rzeczywistym
+ambush preparation lub braku squad OW safety. Kontakt rozpoznany już
+podczas skanu drużyny i zaakceptowane przygotowanie unieważniają turę.
+InvalidateTurn usuwa pending i streak; późniejszy spokojny wybór w tej
+samej turze nie może przywrócić ciągłości. OFF/StopAutoplay oraz zmiana
+epoki/cofnięcie historii zerują obserwatora. Zwykły ruch, Reload i inne
+spokojne akcje nie resetują serii. Nie deklarujemy obserwacji kontaktu,
+który pojawił się i zniknął pomiędzy dostępnymi snapshotami.
+
+W rzeczywistej gałęzi ActivateAbility_ReturnContext zamrażamy źródło,
+ID zdolności, nazwę, numer własnej tury i historię bezpośrednio przed
+wysłaniem (tylko spokojny, ostatecznie wybrany Overwatch <=2 z istniejącej
+listy OW, nie akcja obszarowa). NoteAccepted następuje dopiero po
+SubmittedContext != none; odmowa unieważnia turę i pozostaje istniejący
+StopWithStatus. Akceptacja nie jest commit. Własny stan historyczny
+i przyrost punktów rezerwy potwierdzają uzbrojenie. Późniejsze wydanie
+punktu przez obsługiwany strzał jest reakcją również przy pudle. Duplikat
+źródła/nieobsługiwany typ/limit32 nie dają obciętej pewnej serii.
+Brak nowego dispatcher, odczytów wroga ani natywnej aktywacji w readerze.
+
+## Raport
+
+- routine_overwatch_window: turn poprzedniego okna, orders liczba wejść
+  dostarczonych do odczytu, evidence=-2 brak kwalifikowanych rozkazów,
+  -1 unknown/unieważnione, 0 zweryfikowane bez reakcji, 1 reakcja;
+  streak 0..3 po rozliczeniu. Zmiana kontekstu kolejnej decyzji może
+  później zerować serię. Marker emitowany raz na obserwowaną nową turę.
+- routine_overwatch_decision: bieżąca tura, streak, evidence poprzedniego
+  okna, best_score, meaningful, reason=constructive_selected,
+  existing_low_score_fallback, no_plan, existing_end_turn lub
+  auto_end_disabled. To stan **wyboru**, nie potwierdzenie wysłania.
+  Rejestrujemy spokojny low score lub wybór po co najmniej jednym
+  zweryfikowanym oknie; istniejący chosen_result potwierdza akceptację.
+- routine_overwatch_move_scan: istniejące ograniczone MoveStopDiagnostics
+  (do 16 na decyzję, omitted), emitowane przy spokojnym braku alternatywy
+  >2. outcome=not_proposed/selected/outscored/controller_rejected oraz
+  przyczyna z faktycznie wywołanego planera. Outscored nie dowodzi
+  wykonania CanUseMove, controller_rejected wskazuje rzeczywisty wynik
+  tej bramki po wyższej ocenie. Inni planiści mogą nie mieć kandydatury;
+  nie jest to dowód niemożliwości całej misji. Odczyt i ranking są
+  niezależne od MissionRecorder; marker podlega jego limitowi rekordów.
+
+Nie odtworzono zwykłego legalnego konstruktywnego ruchu >2, który
+przegrywałby z idle OW2 w istniejącym porównaniu. Nie zmieniono
+ScoreOverwatchDefense, strict >, route gates, Reload veto ani granicy
+NoPlan. Gdy w spokojnej turze było już znaczące działanie, stare
+low-score fallback może nadal zostać wysłane. Bez konstruktywnego
+działania nadal NoPlan (lub prawdziwe patrolowe oczekiwanie); przy
+braku planu po postępie pozostaje istniejący AutoEndTurn. Nie ma
+drugiego skanu ruchu ani sztucznego biletu. PatrolAmbushPlanner nie
+zmieniony; trzy natywnie potwierdzane waits są osobnym budżetem.
+
+## Testy
+
+Wykorzystano rzeczywiste funkcje readera, lifecycle, rzeczywiste
+ChooseAction z istniejącym self cache fixture, pełną bramkę wejścia
+ChooseMove i istniejące fragmenty oceny trasy/CanUseMove/CanUseAction
+z test_reload_reserve_v58. Test kontrolera wykonuje rzeczywisty
+fragment końcowej bramki (NoPlan/wait/skip), markerów, zamrożenia
+i przyjęcia oraz aktualizację licznika postępu po przyjęciu. Jedna
+ciągła historia czterech tur: ruch80 > OW2, po zaakceptowanym
+ruchu zwykły fallback OW2 przy braku innego planu; trzy kompletne
+okna bez reakcji, czwarty wybór legalnego ruchu nadal wygrywa,
+reakcja w czwartym oknie resetuje serię. Oddzielny przypadek
+odmowy, akceptacja bez commitu, kontakt, OFF, rewind, battle/start,
+brak begin i duplikat. Rzeczywista bramka odwiedzonego endpointu
+odrzuca trasę i zapisuje controller_rejected. Trzy waits prawdziwego
+patrolu: realne NoteSubmitted, CanWaitForContact, NoteWaitRequested
+i NoteWaitConfirmed na kontrolowanym natywnym handoff, bez czwartego
+oczekiwania. Test nie jest pełnym uruchomieniem MakeDecision ani
+bytecode WOTC: native history, AP, geometry/cache, wybór kontekstu,
+submission/stop i native end-turn są jawne fixtures. Nie wymusza
+ruchu w grze, nie odtwarza ukrytej AI. Zaktualizowano granicę
+ekstrakcji poprzedniego testu przygotowania AoE, bez zmiany jego
+porównania.
 
 Po integracji i Windows make: odtworzyć Trainyard i porównać liczbę
 przyjętych zwykłych OW, ukończone okna i rzeczywiste reakcje, wybraną
@@ -95,3 +171,8 @@ alternatywę oraz NoPlan. Prawdziwy patrol może nadal legalnie oczekiwać
 trzy tury. Brak trafień nie jest sam w sobie nieproduktywnym OW.
 Wynik natywny i punkty >0 oraz ręczne interwencje pozostają osobnym
 warunkiem odbioru gry.
+
+W bieżącym etapie CRC ZIP 4171/4171 bez błędu; sprawdzone stockowe
+API historii, turn rules, rezerwy i ActivateAbility_ReturnContext.
+Pełny prywatny zestaw, SDK reference audit, Windows make i gra NOT RUN
+przez HELPER. Wyniki CI i dokładny SHA w PR #161.

@@ -236,7 +236,7 @@ static function int ObserveOrderFrame(XComGameStateHistory History,
 {
     local XComGameState_Unit BeforeUnit, AfterUnit;
     local name ReserveType, ReturnType;
-    local int Family, BeforeReserve, AfterReserve, BeforeReturn, AfterReturn, Evidence;
+    local int Family, BeforeReserve, AfterReserve, BeforeReturn, AfterReturn, ShotEvidence;
     local bool bArm, bReaction;
 
     if (HistoryIndex <= OrderHistory || State == 2)
@@ -274,10 +274,10 @@ static function int ObserveOrderFrame(XComGameStateHistory History,
         BeforeReturn = BeforeUnit.NumReserveActionPoints(ReturnType);
         AfterReturn = AfterUnit.NumReserveActionPoints(ReturnType);
     }
-    Evidence = ClassifyShot(BeforeReserve, AfterReserve, BeforeReturn, AfterReturn);
-    if (Evidence == 1)
+    ShotEvidence = ClassifyShot(BeforeReserve, AfterReserve, BeforeReturn, AfterReturn);
+    if (ShotEvidence == 1)
         return 2;
-    if (Evidence == 0)
+    if (ShotEvidence == 0)
         return 1;
     return -1;
 }

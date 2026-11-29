@@ -52,7 +52,7 @@ def compile_reader(history):
             ("for (Index = 0; Index < States.Length; ++Index)", "for Index in range(States.Length)"),
             ("local bool bCompleted;", "bCompleted = false;"),
             ("local bool bOwnTurnEnded, bOwnNextTurn, bReaction;", "bOwnTurnEnded = false; bOwnNextTurn = false; bReaction = false;"),
-            ("local int Family, BeforeReserve, AfterReserve, BeforeReturn, AfterReturn, Evidence;",
+            ("local int Family, BeforeReserve, AfterReserve, BeforeReturn, AfterReturn, ShotEvidence;",
              "BeforeReturn = 0; AfterReturn = 0;")):
             body = body.replace(native, test)
         args = ", ".join(part.strip().split()[-1] for part in params.split(",") if part.strip())
@@ -375,6 +375,7 @@ class ControllerWindowTests(unittest.TestCase):
         self.markers=[]
         self.recorder=NS(Marker=lambda kind,detail:self.markers.append((kind,detail)))
         self.events=[]
+        self.diagnostics=UCArray()
         self.patrol=NS(HasActiveStaging=lambda:False,CanWaitForContact=lambda:False)
         self.turn=1
         self.h.add(None,{2:unit()})
@@ -402,7 +403,16 @@ class ControllerWindowTests(unittest.TestCase):
     def choose(self,move=True,uid=2,visited=()):
         """Use actual native self scan, actual full route entry and controller comparison."""
         p=self.selection.route_proposal(uid=uid,mode="clear" if move else "none")
-        return self.selection.controller_selection([p],visited=visited)
+        chosen=self.selection.controller_selection([p],visited=visited)
+        start=self.decision.index('if (MissionMoveOutcome != "selected"')
+        end=self.decision.index("if (MissionRecorder != none)",start)
+        body=self.decision[start:end]
+        outcome=routes.compile_fragment("RouteOutcome",
+            "MissionMoveOutcome,bCandidateMove,Score,BestScore",
+            body+"return MissionMoveOutcome;",{})(
+                "selected" if chosen[4] else "not_proposed",p.found,p.score,chosen[3])
+        self.diagnostics=UCArray([f"unit={uid} branch=mission outcome={outcome} {p.entry_reason}"])
+        return chosen
 
     def reason(self):
         """Compile real pure decision-description function, including string returns."""
@@ -439,7 +449,7 @@ class ControllerWindowTests(unittest.TestCase):
                  PatrolAmbushPlanner=self.patrol,AmbushPreparationActions=preparations,
                  bSquadOverwatchSafe=True,PlayerState=NS(PlayerTurnCount=self.turn),
                  bHavePlan=have,BestScore=score,MeaningfulActionsThisTurn=meaningful,
-                 MoveStopDiagnostics=UCArray(["unit=2 branch=mission outcome=no_candidate reason=fixture"]),
+                 MoveStopDiagnostics=self.diagnostics,
                  MoveStopOmitted=0,AutoEndTurn=auto,FocusBattle=None,PatrolScout=unit_state,
                  Mission=NS(HasActiveMissionDeadline=lambda:False,
                             HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False),
@@ -552,6 +562,19 @@ class ControllerWindowTests(unittest.TestCase):
         self.assertEqual([],self.f["PendingSources"])
         self.tracker.ResetTracking()
         self.assertFalse(self.tracker.IsTracking())
+
+    def test_existing_endpoint_rejection_is_reported_without_second_search(self):
+        """Actual route and visited endpoint gate yield the existing rejection reason."""
+        self.refresh()
+        chosen=self.choose(move=True,visited=[(2,-600)])
+        self.assertEqual((2,False,True),(chosen[3],chosen[4],chosen[5]))
+        self.assertIn("outcome=controller_rejected",self.diagnostics[0])
+        self.assertEqual((True,True),self.final_gate(chosen,1))
+        self.assertTrue(any(kind=="routine_overwatch_move_scan" and
+                            "outcome=controller_rejected" in detail
+                            for kind,detail in self.markers))
+        self.assertEqual((False,True),self.final_gate(chosen,0))
+        self.assertEqual("NoPlan",self.events[-1][-1])
 
     def test_real_patrol_wait_budget_remains_separate(self):
         """Run actual accepted setup, request and confirm helpers through three waits."""
