@@ -28,6 +28,8 @@ def compile_actual(name,args,body,env):
     body=body.replace("ClipSize / 3","ClipSize // 3")
     body=body.replace("local array<name> SeenTypes, RemainingPoints;",
                       "local array<name> SeenTypes; local array<name> RemainingPoints;")
+    body=body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
+                      "for Cost in Ability.GetMyTemplate().AbilityCosts")
     body=body.replace("RemainingPoints = UnitState.ActionPoints;",
                       "RemainingPoints = MakePoints(UnitState.ActionPoints);")
     for variable,array in (("Index","Upgrades"),("Index","Action.AvailableTargets"),
@@ -52,7 +54,7 @@ def compile_actual(name,args,body,env):
                 r"RangedRisk, RangedThreats, NearbyMelee = DefensiveRisk(\1);",
                 body,flags=re.S)
     body=re.sub(r"CandidateScore = ScoreSelfAction\((.*?)\);",
-                r"CandidateScore, bDeferReload = ScoreSelfAction(\1);",
+                r"CandidateScore, iDeferReload = ScoreSelfAction(\1);",
                 body,flags=re.S)
     return previous.compile_fragment(name,args,body,env)
 
@@ -149,7 +151,7 @@ class ReloadReserveTests(unittest.TestCase):
         """Compile actual method or explicitly delimited production fragment."""
         if body is None:
             body=function_body(self.source,name)
-        self.helpers[name]=compile_actual(name,args,body,dict(self.env,**self.helpers,**(env or {})))
+        self.helpers[name]=compile_actual(name,args,body,{**self.env,**self.helpers,**(env or {})})
         return self.helpers[name]
 
     def bind_helpers(self):
@@ -166,14 +168,14 @@ class ReloadReserveTests(unittest.TestCase):
             body=body.replace("return "+value+";","return ("+value+",RetainedTotal,RetainedStandard);")
         self.bind("ReadReloadPointCost","UnitState,Ability,Weapon,RetainedTotal,RetainedStandard",body)
         body=function_body(self.source,"ScoreReloadReserve")
-        body=re.sub(r"return (.*?);",r"return (\1,bDeferReload);",body,flags=re.S)
+        body=re.sub(r"return (.*?);",r"return (\1,iDeferReload);",body,flags=re.S)
         self.bind("ScoreReloadReserve",
-            "Ammo,ClipSize,PointCost,RetainedTotal,RetainedStandard,StandardBefore,LegacyScore,bDeferReload",body)
+            "Ammo,ClipSize,PointCost,RetainedTotal,RetainedStandard,StandardBefore,LegacyScore,iDeferReload",body)
         body=function_body(self.source,"ScoreSelfAction")
-        body=body.replace("return ScoreReloadReserve(","return ScoreReloadReserve(") # actual out tuple
+        # ScoreReloadReserve returns the actual scalar/out pair at this boundary.
         body=re.sub(r"return (?!ScoreReloadReserve\()(.*?);",
-                    r"return (\1,bDeferReload);",body,flags=re.S)
-        self.bind("ScoreSelfAction","UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,bDeferReload",body)
+                    r"return (\1,iDeferReload);",body,flags=re.S)
+        self.bind("ScoreSelfAction","UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,iDeferReload",body)
         self.bind("FindSelfTarget","Action,UnitID")
 
     def weapon(self,uid=1):

@@ -34,7 +34,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int Index, SelfIndex;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
-    local bool bFound, bDeferReload;
+    local bool bFound;
+    local int iDeferReload;
 
     Action = EmptyAction;
     DeferredReload = EmptyAction;
@@ -219,10 +220,10 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
                 continue;
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
-                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, bDeferReload);
+                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iDeferReload);
             // Preserve a paid last-point reload as a fallback, not as the
             // unit's only combat proposal before movement has been evaluated.
-            if (bDeferReload)
+            if (iDeferReload > 0)
             {
                 if (CandidateScore > DeferredReloadScore)
                 {
@@ -1045,13 +1046,13 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
     array<StateObjectReference> VisibleEnemies, bool bSquadOverwatchSafe,
     optional bool bRecentContact, optional bool bRoutineReloadPolicy,
-    optional out bool bDeferReload)
+    optional out int iDeferReload)
 {
     local XComGameState_Item Weapon;
     local int RangedThreats, NearbyMelee, ClipSize, PointCost, RetainedTotal, RetainedStandard;
     local float RangedRisk, HealthFraction, ReloadScore;
 
-    bDeferReload = false;
+    iDeferReload = 0;
 
     if (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE)
     {
@@ -1071,7 +1072,7 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
             return ReloadScore;
         PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);
         return ScoreReloadReserve(Weapon.Ammo, ClipSize, PointCost, RetainedTotal,
-            RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore, bDeferReload);
+            RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore, iDeferReload);
     }
     if (default.OverwatchAbilities.Find(AbilityName) == INDEX_NONE
         && default.HunkerAbilities.Find(AbilityName) == INDEX_NONE)
@@ -1190,9 +1191,9 @@ static function int ReadReloadPointCost(XComGameState_Unit UnitState,
  */
 static function float ScoreReloadReserve(int Ammo, int ClipSize, int PointCost,
     int RetainedTotal, int RetainedStandard, int StandardBefore, float LegacyScore,
-    out bool bDeferReload)
+    out int iDeferReload)
 {
-    bDeferReload = false;
+    iDeferReload = 0;
     if (ClipSize <= 0 || Ammo < 0 || Ammo >= ClipSize)
         return -10000.0;
     if (PointCost < 0 || RetainedTotal < 0 || RetainedStandard < 0)
@@ -1201,7 +1202,7 @@ static function float ScoreReloadReserve(int Ammo, int ClipSize, int PointCost,
         return FMax(LegacyScore, 81.0);
     if (Ammo > 0 && RetainedTotal == 0)
     {
-        bDeferReload = true;
+        iDeferReload = 1;
         return LegacyScore;
     }
     if (Ammo <= Max(1, ClipSize / 3) && PointCost == 1
