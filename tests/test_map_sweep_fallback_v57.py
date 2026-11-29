@@ -65,7 +65,7 @@ def compile_actual(source, name, args, env, replacements=()):
         for op,part in zip(parts[1::2],parts[2::2]):
             result+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
         return match[1]+result+";"
-    body=re.sub(r"((?:Reason|Evidence)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
+    body=re.sub(r"((?:Reason|Evidence|QueryDiagnostic)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
     return previous.compile_fragment(name,args,body,env)
 
 
@@ -179,13 +179,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
              ("return false;","return (false,Destination);"),
              ("return true;","return (true,Destination);")))
         self.build=compile_actual(source,"BuildMapSweepFallbackPath",
-            "UnitState,UnitVisualizer,GoalTile,BlockedEndpoints,StartSupport,Path,Reason",self.env,
+            "UnitState,UnitVisualizer,GoalTile,BlockedEndpoints,StartSupport,Path,Reason,QueryDiagnostic=\"\"",self.env,
             (("Path.Length = 0;\n    Reason =","Path.Length = 0; bFound = false;\n    Reason ="),
              ("for (Index = 1; Index < Min(64, FullPath.Length); ++Index)",
               "for Index in range(1,Min(64,FullPath.Length))"),
              ("for (Index = 1; Index < Path.Length; ++Index)","for Index in range(1,Path.Length)"),
-             ("return false;","return (false,Reason);"),
-             ("return true;","return (true,Reason);")))
+             ("return false;","return (false,Reason,QueryDiagnostic);"),
+             ("return true;","return (true,Reason,QueryDiagnostic);")))
         self.position=compile_actual(source,"PositionScore",
             "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
             self.env)
@@ -225,7 +225,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=function_body(source,"TryMapSweepFallback")
         for method,outputs,flag in (
             ("SelectMapSweepFallbackGoal","AlternativeGoal","bSelected"),
-            ("BuildMapSweepFallbackPath","Reason","bBuilt"),
+            ("BuildMapSweepFallbackPath","Reason, QueryDiagnostic","bBuilt"),
             ("BlueRouteExplosiveSafe","RemainingTempoCoverChecks","bCoverSafe")):
             body,count=re.subn(r"if \(!"+method+r"\((.*?)\)\)",
                 lambda m:flag+", "+outputs+" = "+method+"("+m[1]+"); if (!"+flag+")",
@@ -239,7 +239,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         # translate_body. Keep the output tuple identical on all exits.
         body=body.replace("Reason = \"sweep_context_unavailable\";",
             'AlternativeGoal = 0; ContactReason = ""; ConcealmentReason = ""; Reason = "sweep_context_unavailable";')
-        outputs=",RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason"
+        outputs=",RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason,QueryDiagnostic"
         body=body.replace("return false;","return (false"+outputs+");")
         body=body.replace("return true;","return (true"+outputs+");")
         # Translate the actual body using the helper's diagnostic adapter.
@@ -250,9 +250,9 @@ class MapSweepRecoveryTests(unittest.TestCase):
             for op,part in zip(parts[1::2],parts[2::2]):
                 value+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
             return match[1]+value+";"
-        body=re.sub(r"((?:Reason|Evidence)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
+        body=re.sub(r"((?:Reason|Evidence|QueryDiagnostic)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
         self.recover=previous.compile_fragment("TryMapSweepFallback",
-            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason",
+            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason,QueryDiagnostic=\"\"",
             body.replace("class'XComGameState_BattleData'","'battle'"),env)
 
     def test_native_sweep_qualification_and_scope(self):
@@ -285,7 +285,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
     def test_native_blue_path_caps_and_actual_steps(self):
         """One A* and one cache path, checked end-to-end including support and identity."""
         path=UCArray()
-        self.assertEqual((True,"sweep_blue_path_ready"),self.build(self.unit,self.visualizer,Tile(1000),
+        self.assertEqual((True,"sweep_blue_path_ready","sweep_goal_x=1000 sweep_goal_y=0 sweep_goal_z=0 sweep_query=valid_start sweep_path_length=11"),self.build(self.unit,self.visualizer,Tile(1000),
             UCArray(),4,path,""))
         self.assertEqual([0,100,200,300,400,500],path)
         self.solver.assert_called_once()
@@ -305,14 +305,15 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 if kind=="wrong_start": self.forced_path=UCArray([100,300,500])
                 if kind=="no_reachable": self.mobility=0
                 path=UCArray()
-                ok,reason=self.build(self.unit,self.visualizer,Tile(1000),blocked,4,path,"")
+                ok,reason,query=self.build(self.unit,self.visualizer,Tile(1000),blocked,4,path,"")
+                self.assertIn("sweep_query=valid_start",query)
                 self.assertEqual((kind=="blocked",expected),(ok,reason))
                 self.assertEqual([0,100,200,300,400] if kind=="blocked" else [],path)
                 self.solver.assert_called_once()
                 self.assertLessEqual(self.native_build.call_count,1)
         self.setUp()
         self.mobility=100
-        self.assertEqual((True,"sweep_blue_path_ready"),self.build(self.unit,self.visualizer,Tile(10000),
+        self.assertEqual((True,"sweep_blue_path_ready","sweep_goal_x=10000 sweep_goal_y=0 sweep_goal_z=0 sweep_query=valid_start sweep_path_length=101"),self.build(self.unit,self.visualizer,Tile(10000),
             UCArray(),4,path,""))
         self.assertEqual(6300,path[-1])
         self.assertEqual(64,len(path))
@@ -368,7 +369,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
                     self.concealment_risk=True
                 result=self.recovery(remaining,cover,complete=complete)
                 self.assertFalse(result[0])
-                self.assertEqual(reason,result[-1])
+                self.assertEqual(reason,result[-2])
+                if case in ("mixed","no_enemy","budget","incomplete"):
+                    self.assertEqual("sweep_query=not_checked",result[-1])
+                elif case=="native":
+                    self.assertIn("sweep_query=failed",result[-1])
+                else:
+                    self.assertIn("sweep_query=valid_start",result[-1])
                 self.assertEqual(([],0,-1200,""),tuple(result[6:10]))
                 self.assertLessEqual(self.solver.call_count,1)
                 self.assertLessEqual(self.native_build.call_count,1)
@@ -384,7 +391,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(0,tempo.PenaltyFor(99,1100,500,1))
         result=self.recovery(tempo=tempo)
         self.assertFalse(result[0])
-        self.assertEqual("sweep_gain_risk_rejected",result[-1])
+        self.assertEqual("sweep_gain_risk_rejected",result[-2])
         self.assertEqual((1024,128,512),tuple(result[1:4]))
         self.assertEqual(-1200,result[8])
         self.assertEqual([],self.contact_records)

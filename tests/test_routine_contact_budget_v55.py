@@ -232,7 +232,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      tempo=None, goal=5000, turn=1, deferred=None, evidence=None,
                      gains=None, prioritize=None, rejected=(), hazards=(), path_checks=None,
                      visited=(), emergency=0, deduplicate=True, goal_source="known_enemy_pursuit",
-                     sweep_recovery=None, diagnostic=None, visualizer=None):
+                     sweep_recovery=None, diagnostic=None, visualizer=None,
+                     prefix_risk_reader=None,prefix_attempted=True):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -269,6 +270,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    ApplyConstructiveSoftPenalty=load_uc_function(MISSION,"ApplyConstructiveSoftPenalty"),
                    ScoreOrdinaryRouteCandidate=load_uc_function(MISSION,"ScoreOrdinaryRouteCandidate"),
                    ScoreRouteAdvance=load_uc_function(MISSION,"ScoreRouteAdvance"),
+                   RoutineRouteExposureAllowed=load_uc_function(MISSION,"RoutineRouteExposureAllowed"),
+                   ExposureRisk=prefix_risk_reader or (lambda *_:0),
+                   ShouldEvacuate=lambda _:False,HasBleedingSquadmate=lambda _:False,
+                   HasActiveMissionDeadline=lambda:False,bSabotageRush=False,
+                   bPrefixAttempted=prefix_attempted,
                    SquadPositionScore=lambda _,tile:cohesion_gain if tile!=unit.TileLocation else 0,
                    FMin=min,FMax=max,Log=lambda:None,
                    BlueRouteExposureSafe=lambda *_:True,BlueRouteExplosiveSafe=lambda *_:True,
@@ -277,18 +283,13 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    Cover=NS(InspectRiskAtTile=lambda *_:cover_risk),
                    RouteTempo=tempo, GoalTile=goal, CurrentTurn=turn,
                    ConcealmentDefaults=NS(ConcealmentRiskPenalty=18))
-        # Actual prefix scoring, with equal native cohesion and no extra risk.
-        score_start = self.choose.index("Score = ScoreRouteAdvance(")
-        score_end = self.choose.index(";",score_start)+1
-        start = self.choose.index("if (bInspectContact)\n                {\n                    ContactStatus")
+        # Run the entire existing prefix qualification after its native
+        # proposal, including endpoint veto and exposure. Do not reconstruct
+        # a reason from the final chosen path.
+        start = self.choose.index("Score = ScoreRouteAdvance(")
         end = self.choose.index("UnitVisualizer.m_kReachableTilesCache.GetAllPathableTiles",start)
         prefix = self.choose[start:end].rstrip()
-        # The enclosing exposure/route blocks were opened before this fragment.
-        for _ in range(3):
-            prefix = prefix[:prefix.rfind("}")].rstrip()
-        guard_start=self.choose.index("if (RoutineEndpointBlocked(Path[Path.Length - 1]")
-        guard_end=self.choose.index("else if (bSabotageRush)",guard_start)
-        prefix=self.choose[guard_start:guard_end]+"else {"+prefix+"}"
+        prefix = prefix[:prefix.rfind("}")].rstrip()
         # Reuse actual sampled-endpoint storage/order and the native path/hazard
         # gates; pre-contact position values are fixture inputs, not recalculated.
         sample_start=self.choose.index("if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,")
@@ -301,7 +302,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         fallback=self.choose[end+len("\n    }\n"):]
         # UC out parameters become an explicit tuple only at this actual call.
         fallback=re.sub(r"if \(TryMapSweepFallback\((.*?)\)\)",
-            r"bSweepRecovered, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason = TryMapSweepFallback(\1); if (bSweepRecovered)",
+            r"bSweepRecovered, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic = TryMapSweepFallback(\1); if (bSweepRecovered)",
             fallback,flags=re.S)
         body = (
             "RiskyRoute = UCArray(); RiskyRouteScore = 0; RiskyRouteCoverRisk = 0;"
@@ -314,9 +315,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
-            "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
+            "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; SweepQueryDiagnostic = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
             "bPrefixFound = Path.Length > 1;"
-            + "if (Path.Length > 1) {" + self.choose[score_start:score_end] + prefix + "}"
+            + "if (Path.Length > 1) {" + prefix + "}"
             + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = 0;"
             "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
             "bBestBlueFullyClear = false; bUsedLocalFallback = false;"
