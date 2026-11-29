@@ -375,7 +375,8 @@ class NoPlanMoveScanTests(unittest.TestCase):
         selection = decision[start:end]
         self.assertEqual(1, selection.count("ChooseContactSearchMove("))
         self.assertEqual(1, selection.count(".static.ChooseMove("))
-        self.assertEqual(2, selection.count("CanUseMove("))
+        self.assertEqual(3, selection.count("CanUseMove("))
+        self.assertIn("IsClearPreparationEvidence(", selection)
         self.assertIn("DeferredBudgetPrefix.Length > 1", selection)
         self.assertIn("DeferredBudgetScore > BestScore", selection)
         self.assertIn("CanUseMove(UnitState, DeferredBudgetPrefix)", selection)
