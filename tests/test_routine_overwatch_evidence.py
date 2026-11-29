@@ -1,7 +1,7 @@
 """#152: execute the real read-only UC evidence reader on explicit native fixtures.
 
-This tests history correlation and the current score boundary, not WOTC
-execution or a controller consumer. No raw gameplay logs are included.
+This tests native history correlation and production controller fragments,
+not WOTC execution. No raw gameplay logs are included.
 """
 from pathlib import Path
 import re
@@ -11,6 +11,8 @@ import unittest
 from test_live_unit_stats import UCArray, translate_body
 from test_ui_gating import function_body
 from uc_math import load_uc_function
+import test_reload_reserve_v58 as reload_fixture
+import test_routine_contact_budget_v55 as routes
 
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes"
@@ -31,6 +33,11 @@ def compile_reader(history):
                       ("XComGameStateContext_Ability", "ability"),
                       ("XComGameStateContext_TacticalGameRule", "rule")):
         env[cls] = lambda obj, kind=kind: obj if getattr(obj, "kind", None) == kind else None
+    fields = ("WindowHistory WindowStart WindowBattle WindowPlayer WindowTurn LastHistory "
+              "QuietStreak CompletedEvidence CompletedTurn CompletedOrders bWindowInvalid "
+              "PendingSources PendingAbilities PendingHistories PendingNames").split()
+    env.update({field: UCArray() if field.startswith("Pending") else 0 for field in fields})
+    env["WindowHistory"] = None
     for name, params in re.findall(r"\bfunction\s+\w+\s+(\w+)\s*\(([^)]*)\)\s*\{",
                                    source, flags=re.S):
         body = function_body(source, name)
@@ -43,13 +50,15 @@ def compile_reader(history):
             ("for (Earlier = 0; Earlier < Index; ++Earlier)", "for Earlier in range(Index)"),
             ("for (Cursor = FirstHistory + 1; Cursor <= EndHistory; ++Cursor)", "for Cursor in range(FirstHistory + 1, EndHistory + 1)"),
             ("for (Index = 0; Index < States.Length; ++Index)", "for Index in range(States.Length)"),
+            ("local bool bCompleted;", "bCompleted = false;"),
             ("local bool bOwnTurnEnded, bOwnNextTurn, bReaction;", "bOwnTurnEnded = false; bOwnNextTurn = false; bReaction = false;"),
             ("local int Family, BeforeReserve, AfterReserve, BeforeReturn, AfterReturn, Evidence;",
              "BeforeReturn = 0; AfterReturn = 0;")):
             body = body.replace(native, test)
-        args = ", ".join(part.strip().split()[-1] for part in params.split(","))
-        code = f"def {name}({args}):\n" + translate_body(body)
+        args = ", ".join(part.strip().split()[-1] for part in params.split(",") if part.strip())
+        code = f"def {name}({args}):\n    global " + ", ".join(fields) + "\n" + translate_body(body)
         exec(compile(code, f"{SOURCE.name}:{name}", "exec"), env)
+    env["ResetTracking"]()
     return env
 
 
@@ -250,6 +259,77 @@ class EvidenceTests(unittest.TestCase):
         for evidence, routine, consecutive in ((1, True, True), (-1, True, True),
                                                 (0, False, True), (0, True, False)):
             self.assertEqual(self.f["NextStreak"](streak, evidence, routine, consecutive), 0)
+
+    def test_lifecycle_once_per_new_turn_and_reset(self):
+        """One persistent history; only complete accepted windows advance the streak."""
+        self.setup_window(arm_committed=False)
+        h,f=self.h,self.f
+        self.assertFalse(f["AdvanceWindow"](h,1,1))
+        self.assertTrue(f["IsTracking"]())
+        for turn in range(1,5):
+            before=h.GetCurrentHistoryIndex()
+            h.add(ability(10,100,"Overwatch"),{10:unit(rifle=1)})
+            f["NoteAccepted"](1,turn,10,100,"Overwatch",before)
+            self.assertEqual([before],f["PendingHistories"])
+            self.assertFalse(f["AdvanceWindow"](h,1,turn))
+            h.add(rule("end"))
+            h.add(rule("begin"),{1:NS(kind="player",PlayerTurnCount=turn+1),10:unit()})
+            self.assertTrue(f["AdvanceWindow"](h,1,turn+1))
+            self.assertEqual((0,turn,1,min(turn,3)),(f["Evidence"](),f["EvidenceTurn"](),
+                                                   f["EvidenceOrders"](),f["Streak"]()))
+            self.assertFalse(f["AdvanceWindow"](h,1,turn+1))
+            self.assertEqual(min(turn,3),f["Streak"]())
+        f["InvalidateTurn"]()
+        self.assertEqual(0,f["Streak"]())
+        self.assertFalse(f["IsTracking"]())
+        f["NoteAccepted"](1,5,10,100,"Overwatch",h.GetCurrentHistoryIndex())
+        self.assertEqual([],f["PendingSources"])
+        h.add(rule("end"))
+        h.add(rule("begin"),{1:NS(kind="player",PlayerTurnCount=6)})
+        self.assertTrue(f["AdvanceWindow"](h,1,6))
+        self.assertEqual(-1,f["Evidence"]())
+        self.assertTrue(f["IsTracking"]())
+        f["NoteAccepted"](1,6,10,100,"Overwatch",h.GetCurrentHistoryIndex())
+        f["ResetTracking"]()
+        self.assertFalse(f["IsTracking"]())
+        self.assertEqual([],f["PendingSources"])
+        self.assertEqual((-2,-1,0,0),(f["Evidence"](),f["EvidenceTurn"](),
+                                       f["EvidenceOrders"](),f["Streak"]()))
+
+    def test_lifecycle_unknown_duplicate_rewind_battle_and_gap(self):
+        """Unsupported submissions and changed epochs cannot supply quiet evidence."""
+        for case in ("duplicate","unsupported","rewind","battle","start","skipped","missing_begin"):
+            with self.subTest(case=case):
+                self.setup_window(arm_committed=False)
+                h,f=self.h,self.f
+                f["AdvanceWindow"](h,1,1)
+                before=h.GetCurrentHistoryIndex()
+                h.add(ability(10,100,"Overwatch"),{10:unit(rifle=1)})
+                f["NoteAccepted"](1,1,10,100,"Overwatch",before)
+                if case=="duplicate":
+                    f["NoteAccepted"](1,1,10,100,"Overwatch",h.GetCurrentHistoryIndex())
+                elif case=="unsupported":
+                    f["NoteAccepted"](1,1,11,101,"Custom",h.GetCurrentHistoryIndex())
+                elif case=="rewind":
+                    h.frames.pop()
+                    h.objects.pop()
+                    self.assertFalse(f["AdvanceWindow"](h,1,1))
+                    self.assertEqual([],f["PendingSources"])
+                elif case=="battle":
+                    h.battle+=1
+                elif case=="start":
+                    h.start=1
+                if case in ("duplicate","unsupported"):
+                    self.assertFalse(f["IsTracking"]())
+                    self.assertEqual([],f["PendingSources"])
+                h.add(rule("end"))
+                next_turn=3 if case=="skipped" else 2
+                h.add(None if case=="missing_begin" else rule("begin"),
+                      {1:NS(kind="player",PlayerTurnCount=next_turn)})
+                f["AdvanceWindow"](h,1,next_turn)
+                self.assertEqual(0,f["Streak"]())
+                self.assertNotEqual(0,f["Evidence"]())
+                self.assertEqual([],f["PendingSources"])
 
     def test_verified_constructive_score_already_beats_idle_overwatch(self):
         """Establish the current ranking boundary before changing the controller."""
