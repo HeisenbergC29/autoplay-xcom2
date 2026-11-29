@@ -3237,6 +3237,10 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     local int ContactStatus;
     local string ContactReason, ConcealmentReason;
 
+    Reason = "sweep_context_unavailable";
+    if (UnitState == none || UnitVisualizer == none || UnitVisualizer.m_kReachableTilesCache == none
+        || `XCOMHISTORY == none || `XWORLD == none || !bContactSnapshotComplete)
+        return false;
     Reason = "sweep_not_sole_pending_objective";
     BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
@@ -3944,6 +3948,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         }
         MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=" $ SweepFallbackReason;
     }
+    else if (GoalSource == "map_objective" && Path.Length < 2)
+        MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=not_qualified_first_blue";
     if (Path.Length < 2)
     {
         LaterRejected = SampleCount - EndpointRejected - GainRejected
