@@ -320,9 +320,12 @@ private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
     local X2Effect Mine;
     local XComGameState_Item ActiveGrenade;
     local array<name> UpgradeNames;
-    local delegate<X2AbilityTemplate.BuildNewGameStateDelegate> StockBuilder;
+    local delegate<X2AbilityTemplate.BuildNewGameStateDelegate> StockBuilder, BaseBuilder;
 
-    StockBuilder = class'X2Ability'.static.TypicalAbility_BuildGameState;
+    // The stock grenade factory binds its inherited static builder. Allow the
+    // same function through the declaring class or the stock factory class.
+    StockBuilder = class'X2Ability_Grenades'.static.TypicalAbility_BuildGameState;
+    BaseBuilder = class'X2Ability'.static.TypicalAbility_BuildGameState;
     Template = Ability.GetMyTemplate();
     if (ReadFlashbangEffect(Template, Grenade) == none || Radius == none
         || !Radius.bUseWeaponRadius || !Radius.bUseWeaponBlockingCoverFlag
@@ -338,7 +341,7 @@ private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
         || Template.bIsPassive || Template.AbilityTriggers.Length != 1
         || Template.AbilityTriggers[0] == none
         || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
-        || Template.BuildNewGameStateFn != StockBuilder)
+        || (Template.BuildNewGameStateFn != StockBuilder && Template.BuildNewGameStateFn != BaseBuilder))
         return false;
     Cursor = X2AbilityTarget_Cursor(Template.AbilityTargetStyle);
     Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
