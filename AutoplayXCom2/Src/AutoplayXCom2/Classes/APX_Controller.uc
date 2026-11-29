@@ -1299,18 +1299,21 @@ function int CountRoutineContactUnits(int PlayerID)
     return Count;
 }
 
-/** Detect a current harmful cloud on any acting local soldier before comparing
- * squad actions. This is a conservative veto of the new routine reload policy,
- * NOT a claim that a safe escape exists. Unknown roster coverage also preserves
- * legacy scoring. No path search, reserve read or action submission here.
+/** Preserve legacy reload competition when an acting local unit needs to
+ * leave a harmful cloud or has the existing rescue exception with a native
+ * XCOM evac zone. Query the zone once; unknown roster coverage also vetoes
+ * the premium. This is context, NOT proof of a safe route or legal Evac.
+ * No path search, AP changes, reserve read or action submission here.
  */
-function bool HasSquadPoisonEscapeNeed(int PlayerID)
+function bool HasSquadReloadPriorityVeto(int PlayerID)
 {
     local XComGameState_Unit Soldier;
     local int Checked;
+    local bool bHasEvacZone;
 
     if (`XCOMHISTORY == none || PlayerID <= 0)
         return true;
+    bHasEvacZone = class'XComGameState_EvacZone'.static.GetEvacZone(eTeam_XCom) != none;
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)
     {
         ++Checked;
@@ -1321,7 +1324,8 @@ function bool HasSquadPoisonEscapeNeed(int PlayerID)
             || Soldier.GetMyTemplate() == none || Soldier.GetMyTemplate().bIsCosmetic
             || !Soldier.IsAbleToAct())
             continue;
-        if (class'APX_HazardKnowledge'.static.NeedsPoisonEscape(Soldier))
+        if (class'APX_HazardKnowledge'.static.NeedsPoisonEscape(Soldier)
+            || (bHasEvacZone && class'APX_MissionPlanner'.static.IsRescueEvacuation(Soldier)))
             return true;
     }
     return false;
@@ -1385,7 +1389,7 @@ function MakeDecision(XComTacticalController PC)
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
-    local bool bRoutineReloadPolicy, bSquadPoisonEscapeNeeded;
+    local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
     local vector CandidateAim, BestAim;
@@ -1641,7 +1645,7 @@ function MakeDecision(XComTacticalController PC)
     bContactSearch = !bVisibleThreats && RecentContacts.Length > 0;
     bCombatThreats = bVisibleThreats || bContactSearch;
     if (!bCombatThreats)
-        bSquadPoisonEscapeNeeded = HasSquadPoisonEscapeNeed(PlayerRef.ObjectID);
+        bSquadReloadPriorityVeto = HasSquadReloadPriorityVeto(PlayerRef.ObjectID);
     // Read the current installed timer once per squad decision, not a
     // speculative future clock. The selection only concerns BerserkerMP X4.
     TimedNativeTimer = -1;
@@ -1714,7 +1718,7 @@ function MakeDecision(XComTacticalController PC)
             && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
             && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
             && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
-            && !bSquadPoisonEscapeNeeded;
+            && !bSquadReloadPriorityVeto;
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,
             ((bFocusedGoal || (bNativeStrikeOnly
