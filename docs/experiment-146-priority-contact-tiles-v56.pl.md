@@ -116,6 +116,60 @@ nie powstaje dodatkowy marker. Test zmiany obiektu historii,
 battle i rewind odrzuca dowód ze starej epoki. Native submission
 jest tu kontrolowanym wynikiem, nie uruchomieniem silnika.
 
+## Korekta powtórzonej próbki po drugim przeglądzie
+
+[LEAD](https://github.com/HeisenbergC29/autoplay-xcom2/pull/148#issuecomment-7254369672)
+potwierdził obie poprzednie korekty na `6fcfd2cbc59a8eb076b9f832a7a2404d70cd39e1`.
+Pozostały duplikaty końca: native GetAllPathableTiles może już zawierać
+ClosestTile, a ręczne InsertItem(0, ClosestTile) celowo gwarantuje jego
+udział przy ograniczonej liczbie próbek. Nie zmieniamy native listy,
+indeksów próbkowania ani limitu 512. W bPrioritizeRoutineContact
+HasRoutineLocalDestination odrzuca późniejsze wystąpienie dokładnego
+TTile (w tym wysokość), po kwalifikacji próbki, przed AddItem i rankingiem.
+Pierwsze wystąpienie oraz kolejność unikalnych próbek pozostają; stabilny
+ranking i ogon są bez zmian. To lokalny filtr w jednym wywołaniu,
+nie pamięć między decyzjami i nie kolejna blokada odwiedzin.
+Poza priorytetowym #146 (m.in. aktywna zasadzka) nie działa.
+Koszt maksymalny to 512*511/2 = 130816 prostych porównań pól przy
+512 unikalnych próbkach; bez nowych zapytań natywnych lub alokacji listy.
+Nie mierzono rzeczywistej latencji.
+
+Regresja `test_duplicate_closest_endpoint_cannot_starve_fresh_blue`:
+15 pól / 1024 par / 512 LOS, 8 detektorów; prefiks Caution po 4
+krokach, próbki [najbliższa, świeża, najbliższa]. Powtórzony koniec
+ma 4 kroki/Caution i wstępny zysk 30; świeży koniec 7 kroków/Clear
+i zysk 25. Rzeczywista miękka kara PenaltyFor 28 dla powrotu do
+najbliższego końca (bez hard visited veto) zachowuje świeżą propozycję
+w niesortowanym wariancie. Identyczne dane dla zwykłego i drugiego blue.
+
+| Wariant | Próby (w tym prefiks) | Pola | Pary | LOS | Świeża trasa | Zwykły ruch | Drugi blue |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| Oryginalna kolejność | 4 | 15 | 106 | 2 | Clear | 45 | 45 |
+| Priorytet, bez filtra | 4 | 12 | 75 | 3 | Unknown/decision_budget | 37 | brak |
+| Priorytet, z filtrem | 3 | 15 | 106 | 2 | Clear | 45 | 45 |
+
+Bez filtra powtórzona ocena zużywa 4 pola/25 par/1 LOS; zostają 3 pola
+i 949 par, więc 7-krokowa droga nie rozpoczyna pełnej oceny. Po
+korekcie ta sama droga wykorzystuje zachowaną pulę i zostawia 0 pól,
+918 par i 510 LOS. Jeden zamiast dwóch buildów i ocen najbliższego
+końca. Drugi blue zachowuje ścisłe Clear i nie otrzymuje kolejnego
+biletu pierwszego blue. Test przechodzi przez rzeczywisty sample store,
+ranking, AssessRoute, PenaltyFor, finalny CanUseMove i dowód wybranej
+ścieżki; wejściowe próbki odpowiadają wynikowi native sampling,
+a ścieżki, scoring i geometria są kontrolowanymi doubles. Nie jest
+to pełne wykonanie natywnego GetAllPathableTiles ani gry.
+Dwa dodatkowe testy sprawdzają pełną tożsamość TTile, zachowanie
+pierwszej próbki i kontrakt kolejności w kodzie oraz niezmienione
+powtórzenia przy aktywnym patrolu.
+
+Python na `2701f20da755544cbed43faeb2c76e1ea06922d9`:
+1112 testów, 1013 PASS / 99 SKIP, trzy nowe testy PASS.
+[CI 46252242833](https://github.com/HeisenbergC29/autoplay-xcom2/actions/runs/46252242833).
+Końcowe CI dokładnego HEAD w PR #148. Prywatny pełny audyt/testy
+na poprzednim SHA wykonał LEAD; nie przenosimy tego wyniku na nowy SHA.
+Windows/game NOT RUN. Nie zmieniamy rewizji v56 w nieukończonym PR;
+do prób użytkownika nadal obowiązuje paczka v55 wskazana przez LEAD.
+
 ## Odtworzenie syntetyczne
 
 Test `test_four_soldiers_best_route_resolved_in_same_budget` porównuje
