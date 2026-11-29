@@ -74,6 +74,44 @@ const PoisonWeaponRadiusMeters = 11;
 const PoisonSource = 12;
 const PoisonFactCount = 13;
 
+/** Primary-target pull and declared control chain, independent of poison rows.
+ * Status: 0 unknown, 1 observed/known, 2 absent supported declaration.
+ * Numeric ranges are native world units, NOT tiles or effective targeting.
+ */
+const PullEffect = 0;
+const PullVisibleLanding = 1;
+const PullImmediate = 2;
+const PullInstalledFollowup = 3;
+const PullChainedControl = 4;
+const PullDirectBind = 5;
+const PullMinRange = 6;
+const PullMaxRange = 7;
+const PullTargetFlags = 8;
+const PullVisibilityFlags = 9;
+const PullNeighbor = 10;
+const PullNeighborVisible = 11;
+const PullSingleTarget = 12;
+const PullWeaponRangeGate = 13;
+const PullTargetUnmodeled = 14;
+const PullFactCount = 15;
+
+/** Selected native declarations; masks contain observed positive restrictions. */
+const PullTargetDead = 1;
+const PullTargetRobotic = 2;
+const PullTargetAlien = 4;
+const PullTargetFriendly = 8;
+const PullTargetLarge = 16;
+const PullTargetCivilian = 32;
+const PullTargetImpaired = 64;
+const PullTargetBound = 128;
+const PullTargetCarry = 256;
+const PullVisibilityGameplay = 1;
+const PullVisibilityLOS = 2;
+const PullVisibilityBasic = 4;
+const PullVisibilityCannotPeek = 8;
+const PullVisibilityNoHighCover = 16;
+const PullVisibilitySquadsight = 32;
+
 /**
  * Classify a scalar independently of the unit's name or ID. Zero is known.
  * Negative offense/defense modifiers are legitimate; negative HP/shield/
@@ -1058,6 +1096,546 @@ static function bool ReadUnitPoisonFields(XComGameStateHistory History, int Hist
     {
         AbilityIDs.Length = 0;
         SourceItemIDs.Length = 0;
+        Values.Length = 0;
+        Status.Length = 0;
+        return false;
+    }
+    return true;
+}
+
+
+/** Exact, understood non-pull/non-activation classes. An arbitrary effect
+ * (including a derived implementation) is not evidence that pull is absent.
+ */
+private static function bool KnownOtherPullEffect(X2Effect Effect)
+{
+    return Effect != none
+        && (Effect.Class == class'X2Effect_ApplyWeaponDamage'
+            || Effect.Class == class'X2Effect_ApplyDirectionalWorldDamage'
+            || Effect.Class == class'X2Effect_GrantActionPoints'
+            || Effect.Class == class'X2Effect_PersistentStatChange'
+            || Effect.Class == class'X2Effect_ViperBindSustained'
+            || Effect.Class == class'X2Effect_Knockback'
+            || Effect.Class == class'X2Effect_ApplyPoisonToWorld');
+}
+
+/** One supported exact effect index, -2 absent, -1 unresolved/ambiguous.
+ * Positive exact evidence survives unrelated unknown effects. Multiple
+ * matching effects or a derived matching implementation are ambiguous.
+ */
+private static function int FindPullDeclaration(const out array<X2Effect> Effects,
+    bool bImmediate)
+{
+    local X2Effect Effect;
+    local int Index, Found;
+    local bool bIncomplete;
+
+    if (Effects.Length > 32)
+        return -1;
+    Found = -2;
+    Index = -1;
+    bIncomplete = false;
+    foreach Effects(Effect)
+    {
+        ++Index;
+        if (Effect == none)
+        {
+            bIncomplete = true;
+            continue;
+        }
+        if ((!bImmediate && Effect.Class == class'X2Effect_GetOverHere')
+            || (bImmediate && Effect.Class == class'X2Effect_ImmediateAbilityActivation'))
+        {
+            if (Found >= 0)
+                return -1;
+            Found = Index;
+            continue;
+        }
+        if ((!bImmediate && Effect.IsA('X2Effect_GetOverHere'))
+            || (bImmediate && Effect.IsA('X2Effect_ImmediateAbilityActivation')))
+            return -1;
+        if (Effect.Class != class'X2Effect_GetOverHere'
+            && Effect.Class != class'X2Effect_ImmediateAbilityActivation'
+            && !KnownOtherPullEffect(Effect))
+            bIncomplete = true;
+    }
+    if (Found < 0 && bIncomplete)
+        return -1;
+    return Found;
+}
+
+/** Recognize the declared stock bound status plus exact sustained mechanism
+ * that owns/removes it. The native status name is an effect identity, not an
+ * ability name. A custom effect or incomplete declaration remains unknown.
+ * This does not certify actual immobilization, activation, immunity or duration.
+ */
+private static function int DeclaredBindControl(X2AbilityTemplate Template)
+{
+    local X2Effect Effect;
+    local X2Effect_Persistent Persistent;
+    local X2Effect_ViperBindSustained Sustain;
+    local bool bBound, bSustained, bIncomplete;
+
+    if (Template == none || Template.AbilityTargetEffects.Length > 32)
+        return EquipmentUnknown;
+    bBound = false;
+    bSustained = false;
+    bIncomplete = false;
+    foreach Template.AbilityTargetEffects(Effect)
+    {
+        if (Effect == none)
+        {
+            bIncomplete = true;
+            continue;
+        }
+        Persistent = X2Effect_Persistent(Effect);
+        if (Effect.Class == class'X2Effect_PersistentStatChange'
+            && Persistent != none
+            && Persistent.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
+            bBound = true;
+        if (Effect.Class == class'X2Effect_ViperBindSustained')
+        {
+            Sustain = X2Effect_ViperBindSustained(Effect);
+            if (Sustain.SustainedAbilityName != ''
+                && Sustain.EffectsToRemoveFromTarget.Length <= 32
+                && Sustain.EffectsToRemoveFromTarget.Find(
+                    class'X2AbilityTemplateManager'.default.BoundName) != INDEX_NONE)
+                bSustained = true;
+            else
+                bIncomplete = true;
+        }
+        if (!KnownOtherPullEffect(Effect)
+            && Effect.Class != class'X2Effect_GetOverHere'
+            && Effect.Class != class'X2Effect_ImmediateAbilityActivation')
+            bIncomplete = true;
+    }
+    if (bBound && bSustained)
+        return EquipmentPresent;
+    if (bBound || bSustained || bIncomplete || Template.AbilityMultiTargetEffects.Length > 0)
+        return EquipmentUnknown;
+    return EquipmentAbsent;
+}
+
+/** Resolve the explicit native reference only against the authorized installed
+ * templates of this same subject. A duplicate name or unresolved row prevents
+ * claiming which ability native FindAbility would choose.
+ */
+private static function int FindInstalledPullFollowup(
+    const out array<X2AbilityTemplate> Templates, name FollowupName)
+{
+    local X2AbilityTemplate Template;
+    local int Index, Found;
+    local bool bIncomplete;
+
+    if (FollowupName == '' || Templates.Length > 128)
+        return -1;
+    Found = -2;
+    Index = -1;
+    bIncomplete = false;
+    foreach Templates(Template)
+    {
+        ++Index;
+        if (Template == none || Template.DataName == '')
+        {
+            bIncomplete = true;
+            continue;
+        }
+        if (Template.DataName == FollowupName)
+        {
+            if (Found >= 0)
+                return -1;
+            Found = Index;
+        }
+    }
+    if (bIncomplete)
+        return -1;
+    return Found;
+}
+
+/** Nominal min/max from exact UnitProperty declarations, in world units.
+ * Intersect multiple explicit constraints. -2 means no supported declaration,
+ * -1 malformed/unknown. Other native/custom conditions may further restrict
+ * range; this is never an effective attack distance.
+ */
+private static function float DeclaredPullRange(
+    const out array<X2Condition> Conditions, bool bMinimum)
+{
+    local X2Condition Condition;
+    local X2Condition_UnitProperty PropertyCondition;
+    local float Range, Value;
+
+    if (Conditions.Length > 32)
+        return -1.0;
+    Range = -2.0;
+    foreach Conditions(Condition)
+    {
+        if (Condition == none)
+            return -1.0;
+        if (Condition.Class != class'X2Condition_UnitProperty')
+        {
+            if (Condition.IsA('X2Condition_UnitProperty'))
+                return -1.0;
+            continue;
+        }
+        PropertyCondition = X2Condition_UnitProperty(Condition);
+        if (bMinimum && PropertyCondition.RequireWithinMinRange)
+            Value = PropertyCondition.WithinMinRange;
+        else if (!bMinimum && PropertyCondition.RequireWithinRange)
+            Value = PropertyCondition.WithinRange;
+        else
+            continue;
+        if (Value != Value || Value < 0.0 || Value > 10000000.0)
+            return -1.0;
+        if (Range < 0.0)
+            Range = Value;
+        else if (bMinimum)
+            Range = FMax(Range, Value);
+        else
+            Range = FMin(Range, Value);
+    }
+    return Range;
+}
+
+/** Selected positive target-property declarations, not an executable predicate. */
+private static function int PullPropertyMask(X2Condition_UnitProperty PropertyCondition)
+{
+    local int Mask;
+
+    Mask = 0;
+    if (PropertyCondition.ExcludeDead)
+        Mask = Mask | PullTargetDead;
+    if (PropertyCondition.ExcludeRobotic)
+        Mask = Mask | PullTargetRobotic;
+    if (PropertyCondition.ExcludeAlien)
+        Mask = Mask | PullTargetAlien;
+    if (PropertyCondition.ExcludeFriendlyToSource)
+        Mask = Mask | PullTargetFriendly;
+    if (PropertyCondition.ExcludeLargeUnits)
+        Mask = Mask | PullTargetLarge;
+    if (PropertyCondition.ExcludeCivilian)
+        Mask = Mask | PullTargetCivilian;
+    if (PropertyCondition.ExcludeImpaired)
+        Mask = Mask | PullTargetImpaired;
+    return Mask;
+}
+
+/** Selected visibility restrictions; no native LOS or target check is invoked. */
+private static function int PullVisibilityMask(X2Condition_Visibility VisibilityCondition)
+{
+    local int Mask;
+
+    Mask = 0;
+    if (VisibilityCondition.bRequireGameplayVisible)
+        Mask = Mask | PullVisibilityGameplay;
+    if (VisibilityCondition.bRequireLOS)
+        Mask = Mask | PullVisibilityLOS;
+    if (VisibilityCondition.bRequireBasicVisibility)
+        Mask = Mask | PullVisibilityBasic;
+    if (VisibilityCondition.bCannotPeek)
+        Mask = Mask | PullVisibilityCannotPeek;
+    if (VisibilityCondition.bRequireNotMatchCoverType && VisibilityCondition.TargetCover == CT_Standing)
+        Mask = Mask | PullVisibilityNoHighCover;
+    if (VisibilityCondition.bAllowSquadsight || VisibilityCondition.bActAsSquadsight)
+        Mask = Mask | PullVisibilitySquadsight;
+    return Mask;
+}
+
+/** Explicit effect exclusions only; arbitrary effect predicates remain unmodeled. */
+private static function int PullEffectExclusionMask(X2Condition_UnitEffects EffectsCondition)
+{
+    local int Mask;
+
+    Mask = 0;
+    if (EffectsCondition.ExcludeEffects.Length > 32)
+        return -1;
+    if (EffectsCondition.ExcludeEffects.Find('EffectName',
+        class'X2AbilityTemplateManager'.default.BoundName) != INDEX_NONE)
+        Mask = Mask | PullTargetBound;
+    if (EffectsCondition.ExcludeEffects.Find('EffectName',
+        class'X2Ability_CarryUnit'.default.CarryUnitEffectName) != INDEX_NONE)
+        Mask = Mask | PullTargetCarry;
+    return Mask;
+}
+
+/** Preserve known independent range and positive restrictions even if another
+ * condition is opaque. Unmodeled counts unsupported/null/oversized condition
+ * entries, not every unsupported property inside a recognized class.
+ */
+private static function ReadPullTargetConditions(X2AbilityTemplate Template, int Start,
+    out array<float> Values, out array<int> Status)
+{
+    local X2Condition Condition;
+    local int TargetMask, VisibilityMask, UnknownCount, Exclusions;
+    local float Minimum, Maximum;
+
+    if (Template.AbilityTargetConditions.Length > 32)
+        return;
+    Minimum = DeclaredPullRange(Template.AbilityTargetConditions, true);
+    Maximum = DeclaredPullRange(Template.AbilityTargetConditions, false);
+    if (Minimum >= 0.0 && Maximum >= 0.0 && Minimum > Maximum)
+    {
+        Minimum = -1.0;
+        Maximum = -1.0;
+    }
+    StoreFact(Values, Status, Start + PullMinRange, Minimum, true, false);
+    StoreFact(Values, Status, Start + PullMaxRange, Maximum, true, false);
+    if (Minimum == -2.0)
+        Status[Start + PullMinRange] = EquipmentAbsent;
+    if (Maximum == -2.0)
+        Status[Start + PullMaxRange] = EquipmentAbsent;
+    TargetMask = 0;
+    VisibilityMask = 0;
+    UnknownCount = 0;
+    foreach Template.AbilityTargetConditions(Condition)
+    {
+        if (Condition == none)
+        {
+            ++UnknownCount;
+            continue;
+        }
+        if (Condition.Class == class'X2Condition_UnitProperty')
+            TargetMask = TargetMask | PullPropertyMask(X2Condition_UnitProperty(Condition));
+        else if (Condition.Class == class'X2Condition_Visibility')
+            VisibilityMask = VisibilityMask | PullVisibilityMask(X2Condition_Visibility(Condition));
+        else if (Condition.Class == class'X2Condition_UnitEffects')
+        {
+            Exclusions = PullEffectExclusionMask(X2Condition_UnitEffects(Condition));
+            if (Exclusions < 0)
+                ++UnknownCount;
+            else
+                TargetMask = TargetMask | Exclusions;
+        }
+        else
+            ++UnknownCount;
+    }
+    StoreFact(Values, Status, Start + PullTargetFlags, float(TargetMask), true, false);
+    StoreFact(Values, Status, Start + PullVisibilityFlags, float(VisibilityMask), true, false);
+    StoreFact(Values, Status, Start + PullTargetUnmodeled, float(UnknownCount), true, false);
+}
+
+/** Read the explicit shooter-side neighbor condition. Unknown subclasses
+ * cannot certify absence or visibility requirements; no tile is searched.
+ */
+private static function ReadPullNeighbor(X2AbilityTemplate Template, int Start,
+    out array<float> Values, out array<int> Status)
+{
+    local X2Condition Condition;
+    local X2Condition_UnblockedNeighborTile Neighbor;
+    local bool bFound, bVisible, bIncomplete;
+
+    if (Template.AbilityShooterConditions.Length > 32)
+        return;
+    bFound = false;
+    bVisible = false;
+    bIncomplete = false;
+    foreach Template.AbilityShooterConditions(Condition)
+    {
+        if (Condition == none)
+        {
+            bIncomplete = true;
+            continue;
+        }
+        if (Condition.Class == class'X2Condition_UnblockedNeighborTile')
+        {
+            Neighbor = X2Condition_UnblockedNeighborTile(Condition);
+            bFound = true;
+            bVisible = bVisible || Neighbor.RequireVisible;
+        }
+        else if (Condition.IsA('X2Condition_UnblockedNeighborTile'))
+            bIncomplete = true;
+    }
+    if (bFound)
+    {
+        StoreFact(Values, Status, Start + PullNeighbor, 1.0, true, false);
+        if (!bIncomplete || bVisible)
+        {
+            StoreFact(Values, Status, Start + PullNeighborVisible, 0.0, true, false);
+            if (bVisible)
+                Values[Start + PullNeighborVisible] = 1.0;
+        }
+    }
+    else if (!bIncomplete)
+        Status[Start + PullNeighbor] = EquipmentAbsent;
+}
+
+/** One row of declared target mechanics. A single-target weapon range gate
+ * is just a flag; no native hit-range or readiness query is performed.
+ */
+private static function ReadPullTemplateConditions(X2AbilityTemplate Template, int Start,
+    out array<float> Values, out array<int> Status)
+{
+    local X2AbilityTarget_Single SingleTarget;
+
+    ReadPullTargetConditions(Template, Start, Values, Status);
+    ReadPullNeighbor(Template, Start, Values, Status);
+    SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
+    if (SingleTarget == none)
+        Status[Start + PullSingleTarget] = EquipmentAbsent;
+    else if (SingleTarget.Class == class'X2AbilityTarget_Single')
+    {
+        StoreFact(Values, Status, Start + PullSingleTarget, 1.0, true, false);
+        StoreFact(Values, Status, Start + PullWeaponRangeGate, 0.0, true, false);
+        if (SingleTarget.OnlyIncludeTargetsInsideWeaponRange)
+            Values[Start + PullWeaponRangeGate] = 1.0;
+    }
+}
+
+/** Resolve one primary pull and its explicit immediate source-to-same-target
+ * activation. FollowupName is the actual declared reference, not a whitelist.
+ * No inferred AdditionalAbilities or recursion through sustained chains.
+ */
+private static function ReadPullMechanism(int Row,
+    const out array<X2AbilityTemplate> Templates, const out array<int> AbilityIDs,
+    out array<name> FollowupNames, out array<int> FollowupIDs,
+    out array<float> Values, out array<int> Status)
+{
+    local X2AbilityTemplate Template;
+    local X2Effect_GetOverHere Pull;
+    local X2Effect_ImmediateAbilityActivation Immediate;
+    local int Start, Index, Followup;
+
+    Start = Row * PullFactCount;
+    Template = Templates[Row];
+    if (Template == none)
+        return;
+    Status[Start + PullDirectBind] = DeclaredBindControl(Template);
+    if (Status[Start + PullDirectBind] == EquipmentPresent)
+        Values[Start + PullDirectBind] = 1.0;
+    ReadPullTemplateConditions(Template, Start, Values, Status);
+    Index = FindPullDeclaration(Template.AbilityTargetEffects, false);
+    if (Index < 0)
+    {
+        if (Index == -2 && Template.AbilityMultiTargetEffects.Length == 0)
+        {
+            Status[Start + PullEffect] = EquipmentAbsent;
+            Status[Start + PullChainedControl] = EquipmentAbsent;
+        }
+        return;
+    }
+    Pull = X2Effect_GetOverHere(Template.AbilityTargetEffects[Index]);
+    StoreFact(Values, Status, Start + PullEffect, 1.0, true, false);
+    StoreFact(Values, Status, Start + PullVisibleLanding, 0.0, true, false);
+    if (Pull.RequireVisibleTile)
+        Values[Start + PullVisibleLanding] = 1.0;
+
+    Index = FindPullDeclaration(Template.AbilityTargetEffects, true);
+    if (Index < 0)
+    {
+        if (Index == -2 && Template.AbilityMultiTargetEffects.Length == 0)
+        {
+            Status[Start + PullImmediate] = EquipmentAbsent;
+            Status[Start + PullInstalledFollowup] = EquipmentAbsent;
+            Status[Start + PullChainedControl] = EquipmentAbsent;
+        }
+        return;
+    }
+    Immediate = X2Effect_ImmediateAbilityActivation(Template.AbilityTargetEffects[Index]);
+    FollowupNames[Row] = Immediate.AbilityName;
+    if (Immediate.AbilityName == '' || Immediate.ActivateAbilityOnTarget
+        || !Immediate.EffectTargetOnly)
+        return;
+    StoreFact(Values, Status, Start + PullImmediate, 1.0, true, false);
+    Followup = FindInstalledPullFollowup(Templates, Immediate.AbilityName);
+    if (Followup < 0)
+    {
+        if (Followup == -2)
+        {
+            Status[Start + PullInstalledFollowup] = EquipmentAbsent;
+            Status[Start + PullChainedControl] = EquipmentAbsent;
+        }
+        return;
+    }
+    if (Followup == Row)
+        return;
+    FollowupIDs[Row] = AbilityIDs[Followup];
+    StoreFact(Values, Status, Start + PullInstalledFollowup, 1.0, true, false);
+    Status[Start + PullChainedControl] = DeclaredBindControl(Templates[Followup]);
+    if (Status[Start + PullChainedControl] == EquipmentPresent)
+        Values[Start + PullChainedControl] = 1.0;
+}
+
+/** Re-resolve installed rows from the same authorized snapshot. Missing
+ * templates remain explicit nulls, never inferred from global template names.
+ */
+private static function X2AbilityTemplate CurrentPullTemplate(XComGameStateHistory History,
+    int HistoryIndex, int SubjectID, int AbilityID, name ExpectedName)
+{
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+
+    if (AbilityID <= 0 || !IsCurrentSnapshot(History, HistoryIndex))
+        return none;
+    Ability = XComGameState_Ability(History.GetGameStateForObjectID(
+        AbilityID, eReturnType_Reference, HistoryIndex));
+    if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != SubjectID)
+        return none;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.DataName != ExpectedName
+        || !IsCurrentSnapshot(History, HistoryIndex))
+        return none;
+    return Template;
+}
+
+/** Current authorized installed primary-target pull facts. Each identity and
+ * follow-up array has one entry per ability, Values/Status PullFactCount per
+ * row. A resolved follow-up ID is not a forecast of activation. False clears
+ * every output. Existing 128-row cap, bounded 32-item scans; no enemy AP,
+ * readiness, target delegates, action cache, state mutation or scoring.
+ */
+static function bool ReadUnitPullFacts(XComGameStateHistory History, int HistoryIndex,
+    int ObserverID, int SubjectID, out array<int> AbilityIDs,
+    out array<name> FollowupNames, out array<int> FollowupIDs,
+    out array<float> Values, out array<int> Status)
+{
+    local array<name> TemplateNames;
+    local array<int> SourceItemIDs;
+    local array<name> AreaStyles;
+    local array<int> Facts;
+    local array<int> UnknownAbilityIDs;
+    local array<name> UnknownScopes;
+    local array<name> UnknownClasses;
+    local array<X2AbilityTemplate> Templates;
+    local int Index;
+
+    AbilityIDs.Length = 0;
+    FollowupNames.Length = 0;
+    FollowupIDs.Length = 0;
+    Values.Length = 0;
+    Status.Length = 0;
+    if (!ReadUnitAbilities(History, HistoryIndex, ObserverID, SubjectID, AbilityIDs,
+        TemplateNames, SourceItemIDs, AreaStyles, Facts, UnknownAbilityIDs,
+        UnknownScopes, UnknownClasses))
+        return false;
+    Templates.Length = AbilityIDs.Length;
+    FollowupNames.Length = AbilityIDs.Length;
+    FollowupIDs.Length = AbilityIDs.Length;
+    Values.Length = AbilityIDs.Length * PullFactCount;
+    Status.Length = Values.Length;
+    for (Index = 0; Index < AbilityIDs.Length; ++Index)
+    {
+        if (!IsCurrentSnapshot(History, HistoryIndex))
+            break;
+        FollowupNames[Index] = '';
+        Templates[Index] = none;
+        if (Facts[Index * AbilityFactCount + AbilityPresence] == EquipmentPresent
+            && Facts[Index * AbilityFactCount + AbilityTemplateStatus] == EquipmentPresent)
+            Templates[Index] = CurrentPullTemplate(History, HistoryIndex, SubjectID,
+                AbilityIDs[Index], TemplateNames[Index]);
+    }
+    if (IsCurrentSnapshot(History, HistoryIndex))
+    {
+        for (Index = 0; Index < AbilityIDs.Length; ++Index)
+        {
+            if (!IsCurrentSnapshot(History, HistoryIndex))
+                break;
+            ReadPullMechanism(Index, Templates, AbilityIDs, FollowupNames, FollowupIDs, Values, Status);
+        }
+    }
+    if (!IsCurrentSnapshot(History, HistoryIndex))
+    {
+        AbilityIDs.Length = 0;
+        FollowupNames.Length = 0;
+        FollowupIDs.Length = 0;
         Values.Length = 0;
         Status.Length = 0;
         return false;
