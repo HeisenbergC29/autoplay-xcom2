@@ -59,7 +59,7 @@ def stock_item(added):
         ThrownGrenadeEffects=UCArray([status,visual]),LaunchedGrenadeEffects=UCArray([status,visual]))
 
 
-def native_template(launch=False):
+def native_template(builder,launch=False):
     """Stock throw or launch contracts with read-only cost and mine-condition APIs."""
     aim=typed("X2AbilityToHitCalc_StandardAim",bIndirectFire=True,bAllowCrit=False,bMeleeAttack=False)
     ammo=typed("X2AbilityCost_Ammo",iAmmo=1,bFreeCost=False,bConsumeAllAmmo=False,
@@ -80,8 +80,8 @@ def native_template(launch=False):
         AbilityMultiTargetConditions=UCArray([typed("X2Condition_UnitProperty"),
             typed("X2Condition_AbilitySourceWeapon",CheckGrenadeFriendlyFire=True)]),
         bAllowAmmoEffects=False,bAllowBonusWeaponEffects=False,
-        AbilityEventListeners=UCArray(),PostActivationEvents=UCArray(),
-        BuildNewGameStateFn=Mock(side_effect=AssertionError("never build state")))
+        AbilityEventListeners=UCArray(),PostActivationEvents=UCArray(),bIsPassive=False,
+        AbilityTriggers=UCArray([typed("X2AbilityTrigger_PlayerInput")]),BuildNewGameStateFn=builder)
 
 
 class FlashbangTests(unittest.TestCase):
@@ -94,7 +94,8 @@ class FlashbangTests(unittest.TestCase):
         self.source=SOURCE.read_text(encoding="utf-8-sig")
         self.added=Mock(side_effect=AssertionError("never execute gameplay delegate"))
         self.item=stock_item(self.added)
-        self.template=native_template()
+        self.stock_builder=Mock(side_effect=AssertionError("never build state"))
+        self.template=native_template(self.stock_builder)
         self.status,self.visual=self.item.ThrownGrenadeEffects
         self.roster=[self.fx.attacker,self.fx.victim,self.fx.enemy,self.fx.other]
         self.fx.enemy.AppliedEffects.clear()
@@ -140,7 +141,7 @@ class FlashbangTests(unittest.TestCase):
         self.bind_radius()
         self.env=dict(self.fx.env, XWORLD=NS(GetTileCoordinatesFromPosition=lambda x:x,
             GetPositionFromTileCoordinates=lambda x:x,GetActorsOnTile=lambda *_:UCArray()),
-            X2StatusEffects=NS(),StockAddedDelegate=self.added,DisorientName="Disoriented",
+            X2StatusEffects=NS(),StockAddedDelegate=self.added,StockBuilderDelegate=self.stock_builder,DisorientName="Disoriented",
             DisorientType="Disorient",DisorientTurns=2,DisorientMobility=-6,DisorientAim=-20,
             eStat_Mobility="mobility",eStat_Offense="eStat_Offense",MODOP_Addition="addition",eDupe_Refresh="refresh",
             eGameRule_PlayerTurnBegin="PlayerTurnBegin",eHostility_Offensive="offensive",
@@ -203,9 +204,11 @@ class FlashbangTests(unittest.TestCase):
     def make_weapon(self,template):
         """Owned current source item with existing native visualizer."""
         template.WeaponPrecomputedPathData=object()
+        template.iEnvironmentDamage=getattr(template,"iEnvironmentDamage",0)
         pawn=NS(m_kPawn=object())
         return NS(bRemoved=False,OwnerStateObject=bind.ref(1),GetMyTemplate=lambda:template,
                   GetLoadedAmmoTemplate=lambda _:self.item,HasLoadedAmmo=lambda:False,
+                  GetItemEnvironmentDamage=lambda:template.iEnvironmentDamage,
                   GetMyWeaponUpgradeTemplateNames=lambda:UCArray(),
                   GetVisualizer=lambda:NS(GetEntity=lambda:pawn))
 
@@ -257,6 +260,7 @@ class FlashbangTests(unittest.TestCase):
             ("class'X2Item_DefaultDamageTypes'.default.DisorientDamageType","DisorientType"),
             ("class'X2AbilityTemplateManager'.default.DisorientedName","DisorientName"),
             ("class'X2StatusEffects'.static.DisorientedAdded","StockAddedDelegate"),
+            ("class'X2Ability'.static.TypicalAbility_BuildGameState","StockBuilderDelegate"),
             ("class'X2StatusEffects'.default.DISORIENTED_TURNS","DisorientTurns"),
             ("class'X2StatusEffects'.default.DISORIENTED_MOBILITY_ADJUST","DisorientMobility"),
             ("class'X2StatusEffects'.default.DISORIENTED_AIM_ADJUST","DisorientAim")):
@@ -390,6 +394,8 @@ class FlashbangTests(unittest.TestCase):
                               (self.template.AbilityCosts[1],"bFreeCost",True),
                               (self.template.AbilityCosts[1],"iNumPoints",2),
                               (self.template.AbilityToHitCalc,"bIndirectFire",False),
+                              (self.template,"BuildNewGameStateFn",Mock()),
+                              (self.template,"AbilityTriggers",UCArray()),
                               (self.weapon,"bRemoved",True),
                               (self.weapon,"OwnerStateObject",bind.ref(9))):
             old=getattr(obj,field)
@@ -401,12 +407,21 @@ class FlashbangTests(unittest.TestCase):
         self.action.AvailableCode="AA_Success"
         self.template.AbilityCosts[0].CanAfford.return_value="AA_CannotAfford_AmmoCost"
         self.assertFalse(self.supported())
-        self.template=native_template(launch=True)
+        self.template=native_template(self.stock_builder,launch=True)
         self.bind_radius()
         self.ability.GetMyTemplateName=lambda:"LaunchGrenade"
         self.ammo=self.weapon
         self.weapon=self.launcher
         self.assertTrue(self.supported())
+        plan=self.choose()
+        self.assertEqual((True,38),(plan[0],plan[5]))
+        self.assertTrue(self.prepare(plan))
+        # Only launched list matters when the actual grenade is loaded.
+        self.item.ThrownGrenadeEffects=UCArray([self.visual])
+        self.assertTrue(self.choose()[0])
+        self.weapon.GetMyTemplate().iEnvironmentDamage=50
+        self.assertFalse(self.supported())
+        self.weapon.GetMyTemplate().iEnvironmentDamage=0
         self.ammo=None
         self.assertFalse(self.supported())
 
@@ -443,8 +458,10 @@ class FlashbangTests(unittest.TestCase):
         self.assertGreater(plan[5],ordinary[3])
         self.fx.preview[10]=(12,12,0,100,0)
         self.assertLess(plan[5],self.fx.choose()[3])
+        for name in ("FlashbangGrenade","AlienGrenade","FragGrenade"):
+            self.item.DataName=name
+            self.assertEqual((True,38),(self.choose()[0],self.choose()[5]))
         self.item.DataName="FlashbangGrenade"
-        self.assertTrue(self.choose()[0])
         self.status.Class="Unknown"
         self.assertFalse(self.choose()[0])
         self.template.BuildNewGameStateFn.assert_not_called()
@@ -497,6 +514,10 @@ class FlashbangTests(unittest.TestCase):
         self.fx.enemy.IsCivilian.return_value=True
         self.assertFalse(self.choose()[0])
         self.fx.enemy.IsCivilian.return_value=False
+        original=self.env["Combat"].IsReclaimableControlledSquadmate
+        self.env["Combat"].IsReclaimableControlledSquadmate=lambda source,target:target.ObjectID==10
+        self.assertFalse(self.choose()[0])
+        self.env["Combat"].IsReclaimableControlledSquadmate=original
         self.assertTrue(self.choose()[0])
         self.fx.enemy.IsDisoriented.return_value=True
         self.assertFalse(self.prepare(plan))
