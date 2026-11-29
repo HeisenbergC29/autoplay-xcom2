@@ -9,6 +9,7 @@ import re
 import unittest
 
 import test_routine_contact_budget_v55 as previous
+import test_required_sweep_evac_v51 as evac
 from test_live_unit_stats import UCArray
 from test_ui_gating import function_body
 from uc_math import load_uc_function
@@ -98,6 +99,7 @@ class ReloadReserveTests(unittest.TestCase):
         self.install(1)
         self.install(2)
         self.bind_helpers()
+        self.install_rescue_context()
 
     @staticmethod
     def cost(points=1,free=False,consume_all=False,types=("standard","runandgun"),**overrides):
@@ -118,6 +120,9 @@ class ReloadReserveTests(unittest.TestCase):
         unit.GetTeam=lambda:"XCom"
         unit.IsAbleToAct=lambda:True
         unit.IsAlive=lambda:True
+        unit.IsCivilian=lambda:False
+        unit.IsUnitAffectedByEffectName=lambda _:False
+        unit.GetUnitAffectedByEffectState=lambda _:None
         unit.GetMyTemplate=lambda:NS(bCanTakeCover=False,bIsCosmetic=False)
         unit.native_move=True
         unit.FindAbility=lambda name:NS(ObjectID=uid*100+30 if name=="StandardMove" else 0)
@@ -352,15 +357,49 @@ class ReloadReserveTests(unittest.TestCase):
         """Public harmful-cloud fixture; only local units should reach this API."""
         return self.context.poison or unit.ObjectID in self.poison_units
 
-    def squad_poison_need(self,units,player=1,history=True):
-        """Execute the actual bounded squad guard on native history doubles."""
-        body=function_body(self.controller,"HasSquadPoisonEscapeNeed")
+    def squad_reload_veto(self,units,player=1,history=True):
+        """Execute the actual bounded context scan and rescue exception."""
+        body=function_body(self.controller,"HasSquadReloadPriorityVeto")
+        body=body.replace("class'XComGameState_EvacZone'.static.GetEvacZone","ReadEvac")
         body=body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)",
                           "for Soldier in Units")
-        run=self.bind("HasSquadPoisonEscapeNeed","PlayerID",
+        run=self.bind("HasSquadReloadPriorityVeto","PlayerID",
             "Checked = 0;"+body,dict(XCOMHISTORY=self.history if history else None,
-                                    Units=units,Hazard=NS(NeedsPoisonEscape=self.needs_poison_escape)))
+                                    Units=units,Hazard=NS(NeedsPoisonEscape=self.needs_poison_escape),
+                                    ReadEvac=self.read_evac_zone,
+                                    Mission=NS(IsRescueEvacuation=self.evac_uc["IsRescueEvacuation"])))
         return run(player)
+
+    def install_rescue_context(self):
+        """Use the existing Sweep policy and actual native evacuation goal branch."""
+        self.zone=None
+        self.zone_reads=0
+        self.carried=[]
+        self.commander=evac.objective("KillCommander",completed=True,strategy=True)
+        self.sweep=evac.objective("Sweep",tactical=True)
+        goals=UCArray([self.commander,self.sweep])
+        self.battle=NS(bMissionAborted=False,MapData=NS(
+            ActiveMission=NS(sType="NeutralizeFieldCommander",MissionObjectives=goals)))
+        self.battle.AllStrategyObjectivesCompleted=lambda:all(
+            g.bCompleted for g in goals if g.bIsStrategyObjective)
+        self.history.GetSingleGameStateObjectForClass=lambda *_:self.battle
+        source=MISSION.read_text(encoding="utf-8-sig")
+        self.evac_uc=evac.compile_gate(source,dict(
+            XCOMHISTORY=self.history,XComGameState_BattleData=lambda x:x,
+            eTeam_XCom="XCom",CarryName="carry",CarriedName="carried",
+            CarriedUnits=self.carried,HasObjectiveInfo=lambda unit:unit.objective,
+            INDEX_NONE=-1))
+        evac.compile_evac_branches(source,self.evac_uc)
+
+    def read_evac_zone(self,team):
+        """Count the one current native zone query; no path probe."""
+        self.assertEqual("XCom",team)
+        self.zone_reads+=1
+        return self.zone
+
+    def should_evacuate(self,unit):
+        """Use unchanged production policy plus the existing urgency fixture."""
+        return self.context.evac or self.evac_uc["ShouldEvacuate"](unit)
 
     def tempo_fixture(self,uid,first_blue=False,memory=False):
         """Run actual RouteTempo methods with real accepted-visit state."""
@@ -421,14 +460,17 @@ class ReloadReserveTests(unittest.TestCase):
                            ("class'APX_FullIntel'.default.","IntelDefaults."),
                            ("class'XComGameState_EvacZone'.static.GetEvacZone","ReadEvac")):
             body=body.replace(uc,fixture)
-        body=body.replace("return false;","return (false,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact);")
+        body=body.replace("return false;","return (false,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact,iEmergencyRoute);")
         body=("Path = UCArray(); DeferredBudgetPrefix = UCArray();"
               "bSecondBlue = false; bSingleBlue = false; bPrioritizeRoutineContact = false;"
-              +body+"return (true,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact);")
-        env=dict(ReadGoal=lambda _:True,Goal=NS(Tile=5000,bCombat=False,bImmediateThreats=False,
-                      bBerserkerSabotageGoal=False),VisibleEnemies=UCArray(),GoalSource="known_enemy_pursuit",
-                 ReadEvac=lambda _:None,eTeam_XCom="XCom",XGUnit=lambda x:x,
-                 ShouldEvacuate=lambda _:self.context.evac,
+              +body+"return (true,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact,iEmergencyRoute);")
+        goal=NS(Tile=5000,bCombat=False,bImmediateThreats=False,bFound=False,
+                bBerserkerSabotageGoal=False)
+        has_evac_goal=self.evac_uc["EvacGoalBranch"](unit,self.zone,goal)
+        env=dict(ReadGoal=lambda _:True,Goal=goal,VisibleEnemies=UCArray(),
+                 GoalSource="evac" if has_evac_goal else "known_enemy_pursuit",
+                 ReadEvac=lambda _:self.zone,eTeam_XCom="XCom",XGUnit=lambda x:x,
+                 ShouldEvacuate=self.should_evacuate,
                  HasBleedingSquadmate=lambda _:self.context.bleeding,
                  HasActiveMissionDeadline=lambda:self.context.deadline,
                  Hazard=NS(NeedsPoisonEscape=self.needs_poison_escape),
@@ -455,12 +497,12 @@ class ReloadReserveTests(unittest.TestCase):
         evidence,deferred,checks,records=[],[],[],[]
         if tempo is None:
             tempo=self.tempo_fixture(uid,first_blue,mode=="memory")
-        eligible,second,single,reason,prioritize=self.route_entry(unit,tempo,full_intel,ready_objective)
+        eligible,second,single,reason,prioritize,emergency=self.route_entry(unit,tempo,full_intel,ready_objective)
         if not eligible:
             return NS(unit=unit,found=False,path=UCArray(),score=0,routine=0,ticket=0,
                       deferred=UCArray(),deferred_score=0,evidence="",deferred_evidence="",
                       checks=checks,entry_reason=reason,second=second,tempo=tempo,
-                      poison_path=UCArray(),poison_score=0)
+                      poison_path=UCArray(),poison_score=0,emergency=emergency)
         candidates=[] if mode=="none" else [[0,-100,-200,-300,-400,-500,-600]]
         gain=8 if mode=="memory" else 60
         if gain_override is not None:
@@ -476,7 +518,7 @@ class ReloadReserveTests(unittest.TestCase):
                   routine=result[3],ticket=result[4],deferred=deferred[0],
                   deferred_score=deferred[1],evidence=evidence[0],deferred_evidence=evidence[1],
                   checks=checks,entry_reason=reason,second=second,tempo=tempo,
-                  poison_path=UCArray(),poison_score=0)
+                  poison_path=UCArray(),poison_score=0,emergency=emergency)
 
     def controller_selection(self,proposals,visited=(),recent=False,used=(),legacy_reload=False):
         """Real self candidates, poison and mission route in ordinary squad competition."""
@@ -491,7 +533,7 @@ class ReloadReserveTests(unittest.TestCase):
         start=make.index("bRoutineReloadPolicy = ")
         end=make.index("if (class'APX_CombatPlanner'.static.ChooseAction(",start)
         scope=make[start:end]
-        start=make.index("if (!bCombatThreats)\n        bSquadPoisonEscapeNeeded")
+        start=make.index("if (!bCombatThreats)\n        bSquadReloadPriorityVeto")
         squad_scope=make[start:make.index(";",start)+1]
         start=make.index("if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(")
         end=make.index("if (ChooseCompetitiveReposition(",start)
@@ -507,13 +549,13 @@ class ReloadReserveTests(unittest.TestCase):
         can_action=self.bind("CanUseAction","UnitState,Action,TargetIndex",
             "TargetID = 0;"+function_body(self.controller,"CanUseAction"),
             dict(bSquadOverwatchSafe=True,ActionUses=UCArray(used),MaxSameActionPerTurn=1,
-                 Mission=NS(IsRequiredSweepEvacuationBlocked=lambda _:False)))
+                 Mission=NS(IsRequiredSweepEvacuationBlocked=self.evac_uc["IsRequiredSweepEvacuationBlocked"])))
         env=dict(CanUseMove=can_move,CanUseAction=can_action,
                  TraceCandidateMove=lambda *_:True,TraceCandidateAction=lambda *_:True,
                  Mission=NS(HasActiveMissionDeadline=lambda:self.context.deadline,
                             HasBleedingSquadmate=lambda _:self.context.bleeding,
-                            ShouldEvacuate=lambda _:self.context.evac),
-                 HasSquadPoisonEscapeNeed=lambda pid:self.squad_poison_need([self.objects[1],self.objects[2]],pid),
+                            ShouldEvacuate=self.should_evacuate),
+                 HasSquadReloadPriorityVeto=lambda pid:self.squad_reload_veto([self.objects[1],self.objects[2]],pid),
                  PlayerRef=NS(ObjectID=1),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:self.context.staging),
                  ChooseSelf=lambda unit,routine:self.choose(unit.ObjectID,routine and not legacy_reload,recent),
@@ -523,12 +565,12 @@ class ReloadReserveTests(unittest.TestCase):
               "BestPath = UCArray(); BestLocations = UCArray(); bHavePlan = false; bMove = false; bArea = false;"
               "bSelectedFirstBlue = false; bContactSearch = false; BestMissionContactEvidence = \"\";"
               "BestMovePlanner = \"\"; MissionMovePlanner = \"mission\"; CandidateRouteGoal = 0;"
-              "bSquadPoisonEscapeNeeded = false;"+squad_scope+
+              "bSquadReloadPriorityVeto = false;"+squad_scope+
               "for Proposal in Proposals { UnitState = Proposal.unit;"+scope+
               "Found,Candidate,TargetIndex,Score = ChooseSelf(UnitState,bRoutineReloadPolicy);"
               "if (Found) {"+combat+"}"+poison+
               "bCandidateMove = Proposal.found; CandidatePath = Proposal.path; Score = Proposal.score;"
-              "iCandidateRoutine = Proposal.routine; iCandidateFirstBlue = Proposal.ticket; iCandidateEmergencyRoute = 0;"
+              "iCandidateRoutine = Proposal.routine; iCandidateFirstBlue = Proposal.ticket; iCandidateEmergencyRoute = Proposal.emergency;"
               "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
               "CandidateContactEvidence = Proposal.evidence; DeferredContactEvidence = Proposal.deferred_evidence;"
               +move+"} return (BestUnit,BestAction,BestPath,BestScore,bMove,bHavePlan);")
@@ -691,19 +733,19 @@ class ReloadReserveTests(unittest.TestCase):
     def test_squad_poison_guard_and_normal_two_soldier_competition(self):
         """Preserve existing escape score regardless of squad iteration order."""
         first,second=self.objects[1],self.objects[2]
-        self.assertFalse(self.squad_poison_need([first,second]))
+        self.assertFalse(self.squad_reload_veto([first,second]))
         self.poison_units.add(2)
-        self.assertTrue(self.squad_poison_need([first,second]))
-        self.assertTrue(self.squad_poison_need([second,first]))
+        self.assertTrue(self.squad_reload_veto([first,second]))
+        self.assertTrue(self.squad_reload_veto([second,first]))
         second.IsAbleToAct=lambda:False
-        self.assertFalse(self.squad_poison_need([first,second]))
+        self.assertFalse(self.squad_reload_veto([first,second]))
         second.IsAbleToAct=lambda:True
         second.GetAssociatedPlayerID=lambda:99
-        self.assertFalse(self.squad_poison_need([first,second]))
+        self.assertFalse(self.squad_reload_veto([first,second]))
         second.GetAssociatedPlayerID=lambda:1
-        self.assertTrue(self.squad_poison_need([first],player=0))
-        self.assertTrue(self.squad_poison_need([first],history=False))
-        self.assertTrue(self.squad_poison_need([first]*257))
+        self.assertTrue(self.squad_reload_veto([first],player=0))
+        self.assertTrue(self.squad_reload_veto([first],history=False))
+        self.assertTrue(self.squad_reload_veto([first]*257))
         self.weapon(2).Ammo=6
         # Native planner boundary supplies a qualified escape; the real
         # scoring function and controller competition run unmodified.
@@ -722,6 +764,177 @@ class ReloadReserveTests(unittest.TestCase):
         self.poison_units.clear()
         chosen=self.controller_selection([reload,hazard])
         self.assertEqual((1,120,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+
+    def rescue_prefix(self,unit,blocked=False):
+        """Run actual native-prefix qualification using a controlled A* and tile cache."""
+        body=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseRoutePrefix")
+        body=body.replace("local array<TTile> FullPath, CandidatePath;",
+                          "local array<TTile> FullPath; local array<TTile> CandidatePath;")
+        body=body.replace("for (Index = FullPath.Length - 1; Index > 0; --Index)",
+                          "for Index in range(FullPath.Length - 1,0,-1)")
+        route=[unit.TileLocation,self.zone.CenterLocation]
+
+        def build_global(_unit,start,end,out,_flag):
+            """Controlled A* path from actual fixture start to native evac center."""
+            self.assertEqual(route,[start,end])
+            out[:]=route
+            return True
+
+        def build_local(tile,out):
+            """Native reachable-cache path for the selected endpoint."""
+            self.assertEqual(route[-1],tile)
+            out[:]=route
+            return True
+
+        visualizer=NS(GetMobility=lambda:12,m_kReachableTilesCache=NS(
+            IsTileReachable=lambda _:True,GetPathCostToTile=lambda _:1,
+            BuildPathToTile=build_local))
+        env=dict(ShouldEvacuate=self.should_evacuate,
+                 NearestSupportDistance=lambda *_:0,
+                 PathSolver=NS(BuildPath=build_global),
+                 TileDistance=lambda a,b:abs(a-b),
+                 IsSupportedCombatDestination=lambda *_:True,
+                 IsSupportedAdvanceDestination=lambda *_:True,
+                 IsSupportedAdvanceStep=lambda *_:True,
+                 Hazard=NS(HasBlockingHazard=lambda *_:blocked),
+                 AdvanceCoverLevel=lambda *_:0,SquadPositionScore=lambda *_:0,
+                 AdvanceEndpointScore=load_uc_function(MISSION,"AdvanceEndpointScore"))
+        path=UCArray()
+        found=previous.compile_fragment("ChooseRoutePrefix",
+            "UnitState,UnitVisualizer,GoalTile,Path,bCombatRoute,RouteTempo,CurrentTurn",
+            body.replace("return Path.Length > 1;","return (Path.Length > 1,Path);")
+                .replace("return false;","return (false,Path);"),env)(
+                    unit,visualizer,self.zone.CenterLocation,path,False,None,1)
+        return found
+
+    def rescue_route_proposal(self,uid,blocked=False):
+        """Real evacuation goal, full entry, native prefix guards and score."""
+        unit=self.objects[uid]
+        proposal=self.route_proposal(uid=uid,mode="none")
+        self.assertIn("goal=evac",proposal.entry_reason)
+        self.assertEqual(1,proposal.emergency)
+        found,path=self.rescue_prefix(unit,blocked)
+        if not found:
+            return proposal
+        # The production ChooseMove prefix applies exposure and the existing
+        # emergency guard before returning; no contact/tempo penalty in evac.
+        source=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
+        start=source.index("Score = ScoreRouteAdvance(")
+        end=source.index("UnitVisualizer.m_kReachableTilesCache.GetAllPathableTiles",start)
+        body=source[start:end].rstrip()
+        body=body[:body.rfind("}")].rstrip()
+        body=body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear);")
+        endpoint=self.bind("RoutineEndpointBlocked","Destination,BlockedEndpoints,bPriority,EmergencyRoute",
+            function_body(MISSION.read_text(encoding="utf-8-sig"),"RoutineEndpointBlocked"))
+        env=dict(SquadPositionScore=lambda *_:0,ExposureRisk=lambda *_:0,
+                 RoutineEndpointBlocked=endpoint,RoutineBlockedEndpoints=UCArray(),
+                 bPrioritizeRoutineContact=False,iEmergencyRoute=proposal.emergency,
+                 bSabotageRush=False,bCoverUrgent=True,bInspectContact=False,
+                 bSecondBlue=False,bSingleBlue=False,bConcealmentUrgent=True,
+                 ContactStatus=0,CurrentContactEvidence="",RouteTempo=None,
+                 VisibleEnemies=UCArray(),MeleeThreatReaches=UCArray(),ThreatWeights=UCArray(),
+                 ShouldEvacuate=self.should_evacuate,HasBleedingSquadmate=lambda _:False,
+                 HasActiveMissionDeadline=lambda:False,FMax=max,
+                 **{name:load_uc_function(MISSION,name) for name in
+                    ("ScoreRouteAdvance","RoutineRouteExposureAllowed","ApplyConstructiveSoftPenalty")})
+        run=previous.compile_fragment("EvacPrefix","UnitState,Path",
+            'CurrentContactEvidence = ""; '+body+"return (false,Path,0,0,0);",env)
+        proposal.found,proposal.path,proposal.score,proposal.routine,proposal.ticket=run(unit,path)
+        return proposal
+
+    def test_rescue_context_uses_existing_exception_and_zone(self):
+        """Bounded scan covers civilian/carrier, ownership, active AP and absent zone."""
+        a,b=self.objects[1],self.objects[2]
+        self.zone=NS(CenterLocation=-100)
+        self.assertFalse(self.squad_reload_veto([a,b]))
+        b.IsCivilian=lambda:True
+        self.zone_reads=0
+        self.assertTrue(self.squad_reload_veto([a,b]))
+        self.assertEqual(1,self.zone_reads)
+        self.zone=None
+        self.assertFalse(self.squad_reload_veto([a,b]))
+        self.zone=NS(CenterLocation=-100)
+        b.GetAssociatedPlayerID=lambda:99
+        self.assertFalse(self.squad_reload_veto([a,b]))
+        b.GetAssociatedPlayerID=lambda:1
+        b.IsAbleToAct=lambda:False
+        self.assertFalse(self.squad_reload_veto([a,b]))
+        b.IsAbleToAct=lambda:True
+        b.IsCivilian=lambda:False
+        b.IsUnitAffectedByEffectName=lambda name:name=="carry"
+        for carried in (evac.soldier(99,carrier_id=2,objective_unit=False),
+                        evac.soldier(99,carrier_id=1,objective_unit=True),
+                        evac.soldier(99,objective_unit=True)):
+            self.carried[:]=[carried]
+            self.assertFalse(self.squad_reload_veto([a,b]))
+        self.carried[:]=[evac.soldier(99,carrier_id=2,objective_unit=True)]
+        self.assertTrue(self.squad_reload_veto([a,b]))
+        self.assertFalse(self.should_evacuate(a))
+        self.assertTrue(self.should_evacuate(b))
+
+    def test_e2e_rescue_evacuation_beats_other_soldier_reload(self):
+        """Both native rescue forms win 25 over Reload12 in either unit order."""
+        a,b=self.objects[1],self.objects[2]
+        self.zone=NS(CenterLocation=-100)
+        self.weapon(2).Ammo=6
+        self.set_points(2,"standard")
+        for civilian in (True,False):
+            b.IsCivilian=lambda:civilian
+            b.IsUnitAffectedByEffectName=lambda name:not civilian and name=="carry"
+            self.carried[:]=[] if civilian else [evac.soldier(99,carrier_id=2,objective_unit=True)]
+            self.assertFalse(self.should_evacuate(a))
+            self.assertTrue(self.should_evacuate(b))
+            reload=self.route_proposal(mode="none")
+            rescue=self.rescue_route_proposal(2)
+            self.assertEqual((True,25,1,-100),(rescue.found,rescue.score,rescue.emergency,rescue.path[-1]))
+            self.assertEqual(81,self.choose()[3])
+            for proposals in ([reload,rescue],[rescue,reload]):
+                self.zone_reads=0
+                chosen=self.controller_selection(proposals)
+                self.assertEqual((2,-100,25,True),(chosen[0].ObjectID,chosen[2][-1],chosen[3],chosen[4]))
+                self.assertEqual(1,self.zone_reads)
+            # Known rescue context is not a guaranteed route; no safe prefix
+            # leaves ordinary legacy Reload legal.
+            blocked=self.rescue_route_proposal(2,blocked=True)
+            self.assertFalse(blocked.found)
+            chosen=self.controller_selection([reload,blocked])
+            self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        self.zone=None
+        absent=self.route_proposal(uid=2,mode="none")
+        chosen=self.controller_selection([reload,absent])
+        self.assertEqual((1,120,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+
+    def test_ordinary_carried_casualty_and_sweep_evac_gate(self):
+        """Ordinary carried casualties grant neither rescue priority nor Evac permission."""
+        a,b=self.objects[1],self.objects[2]
+        self.zone=NS(CenterLocation=-100)
+        b.IsUnitAffectedByEffectName=lambda name:name=="carry"
+        self.carried[:]=[evac.soldier(99,carrier_id=2,objective_unit=False)]
+        self.weapon(2).Ammo=6
+        chosen=self.controller_selection([self.route_proposal(mode="none"),
+                                          self.route_proposal(uid=2,mode="none")])
+        self.assertEqual((1,120,81,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        use=self.bind("CanUseAction","UnitState,Action,TargetIndex",
+            "TargetID = 0;"+function_body(self.controller,"CanUseAction"),
+            dict(bSquadOverwatchSafe=True,ActionUses=UCArray(),MaxSameActionPerTurn=1,
+                 Mission=NS(IsRequiredSweepEvacuationBlocked=self.evac_uc["IsRequiredSweepEvacuationBlocked"])))
+        for unit in (a,b):
+            aid=unit.ObjectID*100+40
+            self.objects[aid]=NS(ObjectID=aid,OwnerStateObject=NS(ObjectID=unit.ObjectID),
+                                 GetMyTemplateName=lambda:"Evac")
+            candidate=NS(AbilityObjectRef=NS(ObjectID=aid),AvailableCode="AA_Success",
+                         AvailableTargets=UCArray())
+            self.assertFalse(self.evac_uc["EvacGoalBranch"](unit,self.zone,NS(bFound=False)))
+            self.assertFalse(self.evac_uc["EvacActionBranch"](unit,"Evac",[candidate]))
+            self.assertFalse(use(unit,candidate,-1))
+        self.carried[:]=[evac.soldier(99,carrier_id=2,objective_unit=True)]
+        self.assertTrue(self.evac_uc["EvacActionBranch"](b,"Evac",[candidate]))
+        self.assertTrue(use(b,candidate,-1))
+        candidate.AvailableCode="AA_CannotAfford_ActionPoints"
+        self.assertFalse(use(b,candidate,-1))
+        self.sweep.bCompleted=True
+        self.assertFalse(self.evac_uc["IsRequiredSweepEvacuationBlocked"](a))
+        self.assertTrue(self.should_evacuate(a))
 
     def test_e2e_unknown_cost_and_reaction_context_preserved(self):
         """No inferred wasted AP; unchanged urgent/combat and actual reaction competition."""
@@ -791,7 +1004,7 @@ class ReloadReserveTests(unittest.TestCase):
         self.assertIn("CanUseAction(UnitState, Candidate, TargetIndex)",make)
         self.assertNotIn("DeferredReload",make)
         self.assertNotIn("iDeferReload",self.source)
-        self.assertEqual(1,make.count("HasSquadPoisonEscapeNeed("))
+        self.assertEqual(1,make.count("HasSquadReloadPriorityVeto("))
         self.assertIn("CanUseAction(PatrolSupporter, PatrolReaction, PatrolReactionIndex)",make)
         cost=function_body(self.source,"ReadReloadPointCost")
         self.assertIn("ProjectAfterAction(Ability, UnitState, RemainingPoints)",cost)
