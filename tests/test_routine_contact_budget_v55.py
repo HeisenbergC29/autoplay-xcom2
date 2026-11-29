@@ -152,6 +152,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.describe = compile_fragment("DescribeRouteContact",
             "Status,Reason,RemainingDetectors,RemainingTiles,RemainingLOS",
             function_body(self.contact,"DescribeRouteContact"),{})
+        self.has_destination = compile_fragment("HasRoutineLocalDestination",
+            "Candidates,Destination",
+            function_body(MISSION.read_text(encoding="utf-8-sig"),"HasRoutineLocalDestination"),{})
         self.endpoint_blocked = compile_fragment("RoutineEndpointBlocked",
             "Destination,BlockedEndpoints,bPriority,EmergencyRoute",
             function_body(MISSION.read_text(encoding="utf-8-sig"),"RoutineEndpointBlocked"),{})
@@ -228,7 +231,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      local_gain=12, second=False, cover_risk=0, stealth_risk=False, cohesion_gain=0,
                      tempo=None, goal=5000, turn=1, deferred=None, evidence=None,
                      gains=None, prioritize=None, rejected=(), hazards=(), path_checks=None,
-                     visited=(), emergency=0):
+                     visited=(), emergency=0, deduplicate=True):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -252,6 +255,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                               DescribeRouteContact=self.describe),
                    PrioritizeRoutineLocalCandidates=self.prioritize,
                    RoutineEndpointBlocked=self.endpoint_blocked,
+                   HasRoutineLocalDestination=self.has_destination if deduplicate else lambda *_:False,
                    MakeCandidateArray=RouteCandidateArray, MakeSample=NS,
                    Hazard=NS(HasBlockingHazard=lambda _,tile:tile in hazards),
                    UnitVisualizer=NS(m_kReachableTilesCache=NS(BuildPathToTile=build)),
