@@ -3045,7 +3045,9 @@ private static function PrioritizeRoutineLocalCandidates(out array<LocalRouteCan
  * Unknown alternative for the controller's endpoint-specific veto; score is its original
  * adjusted value, never a second-blue ticket. Outputs are cleared at entry and when
  * the prefix itself is returned. Evidence follows the exact path through each
- * fallback, not the most recently evaluated path. No new searches on controller rejection. */
+ * fallback, not the most recently evaluated path. The optional blocked endpoints
+ * are the current unit's ordinary turn visits, not soft route memory. No new
+ * searches on controller rejection. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
@@ -3066,7 +3068,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out int iEmergencyRoute, optional out string MoveDiagnostic,
     optional bool bPreservePatrolContactBudget,
     optional out array<TTile> DeferredBudgetPrefix, optional out float DeferredBudgetScore,
-    optional out string SelectedContactEvidence, optional out string DeferredContactEvidence)
+    optional out string SelectedContactEvidence, optional out string DeferredContactEvidence,
+    optional const out array<TTile> RoutineBlockedEndpoints)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -3215,7 +3218,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         bPrefixFound = true;
         Score = ScoreRouteAdvance(SquadPositionScore(UnitState, UnitState.TileLocation),
             SquadPositionScore(UnitState, Path[Path.Length - 1]));
-        if (bSabotageRush)
+        if (bPrioritizeRoutineContact && iEmergencyRoute == 0
+            && RoutineBlockedEndpoints.Find(Path[Path.Length - 1]) != INDEX_NONE)
+        {
+            // This ordinary prefix cannot pass the current-turn endpoint gate.
+            // Do not spend contact work or preserve it as a fallback.
+            Path.Length = 0;
+        }
+        else if (bSabotageRush)
         {
             Score = ScoreBerserkerObjectivePath(UnitState, Path, VisibleEnemies,
                 GoalTile, Goal.BerserkerSabotageGoalSource);
@@ -3415,6 +3425,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             CurrentRisk, CandidateRisk, UnitState.NumActionPoints(), default.MinimumPositionGain))
         {
             ++GainRejected;
+            continue;
+        }
+        // Filter the controller's per-unit hard revisit veto before ranking.
+        // Urgent moves and active patrols keep their existing exceptions.
+        if (bPrioritizeRoutineContact && iEmergencyRoute == 0
+            && RoutineBlockedEndpoints.Find(Tile) != INDEX_NONE)
+        {
+            ++EndpointRejected;
             continue;
         }
         LocalCandidate.Destination = Tile;
