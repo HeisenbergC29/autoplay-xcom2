@@ -563,6 +563,27 @@ class ControllerWindowTests(unittest.TestCase):
         self.tracker.ResetTracking()
         self.assertFalse(self.tracker.IsTracking())
 
+    def test_no_candidate_after_progress_preserves_existing_end_turn(self):
+        """Actual empty native cache and no route preserve skip/disabled branches."""
+        self.refresh()
+        self.selection.caches[2].clear()
+        chosen=self.choose(move=False)
+        self.assertFalse(chosen[5])
+        self.assertEqual((False,True),self.final_gate(chosen,1))
+        self.assertEqual(("end",1),self.events[-1])
+        self.assertTrue(any("reason=existing_end_turn" in detail
+                            for kind,detail in self.markers
+                            if kind=="routine_overwatch_decision"))
+        self.assertEqual((False,True),self.final_gate(chosen,1,auto=False))
+        self.assertEqual("NoPlan",self.events[-1][-1])
+        self.assertTrue(any("reason=auto_end_disabled" in detail
+                            for kind,detail in self.markers
+                            if kind=="routine_overwatch_decision"))
+        for args in ((True,False,False,0,True),(False,True,False,0,True),
+                     (False,False,True,0,True),(False,False,False,1,True),
+                     (False,False,False,0,False)):
+            self.assertFalse(self.scope(*args))
+
     def test_existing_endpoint_rejection_is_reported_without_second_search(self):
         """Actual route and visited endpoint gate yield the existing rejection reason."""
         self.refresh()

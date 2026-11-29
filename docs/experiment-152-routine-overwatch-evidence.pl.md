@@ -91,7 +91,8 @@ być Unknown, jeśli natywny begin nie jest dostępny w historii.
 IsRoutineOverwatchContext wyłącza obserwację przy aktualnym lub pamiętanym
 kontakcie, aktywnym zweryfikowanym patrolu, stagingu, rzeczywistym
 ambush preparation lub braku squad OW safety. Kontakt rozpoznany już
-podczas skanu drużyny i zaakceptowane przygotowanie unieważniają turę.
+podczas skanu drużyny i wybrane przygotowanie unieważniają turę
+konserwatywnie przed wysłaniem; odrzucona akcja zachowuje stop.
 InvalidateTurn usuwa pending i streak; późniejszy spokojny wybór w tej
 samej turze nie może przywrócić ciągłości. OFF/StopAutoplay oraz zmiana
 epoki/cofnięcie historii zerują obserwatora. Zwykły ruch, Reload i inne
@@ -121,7 +122,7 @@ Brak nowego dispatcher, odczytów wroga ani natywnej aktywacji w readerze.
   existing_low_score_fallback, no_plan, existing_end_turn lub
   auto_end_disabled. To stan **wyboru**, nie potwierdzenie wysłania.
   Rejestrujemy spokojny low score lub wybór po co najmniej jednym
-  zweryfikowanym oknie; istniejący chosen_result potwierdza akceptację.
+  zweryfikowanym oknie; istniejący event chosen z polem accepted potwierdza przyjęcie.
 - routine_overwatch_move_scan: istniejące ograniczone MoveStopDiagnostics
   (do 16 na decyzję, omitted), emitowane przy spokojnym braku alternatywy
   >2. outcome=not_proposed/selected/outscored/controller_rejected oraz
@@ -155,7 +156,9 @@ okna bez reakcji, czwarty wybór legalnego ruchu nadal wygrywa,
 reakcja w czwartym oknie resetuje serię. Oddzielny przypadek
 odmowy, akceptacja bez commitu, kontakt, OFF, rewind, battle/start,
 brak begin i duplikat. Rzeczywista bramka odwiedzonego endpointu
-odrzuca trasę i zapisuje controller_rejected. Trzy waits prawdziwego
+odrzuca trasę i zapisuje controller_rejected. Pusty cache i brak
+trasy po znaczącym postępie zachowują AutoEndTurn lub stop przy OFF
+tej opcji. Trzy waits prawdziwego
 patrolu: realne NoteSubmitted, CanWaitForContact, NoteWaitRequested
 i NoteWaitConfirmed na kontrolowanym natywnym handoff, bez czwartego
 oczekiwania. Test nie jest pełnym uruchomieniem MakeDecision ani
