@@ -33,11 +33,16 @@ def stock_template():
                           iPerTurnShedChance=0, bUniqueTarget=False,
                           bRemoveWhenSourceDies=False, bRemoveWhenTargetDies=True,
                           bRemoveWhenSourceDamaged=False, bRemoveWhenTargetConcealmentBroken=False,
+                          EffectAddedFn=None, EffectRemovedFn=None, EffectTickedFn=None,
+                          EffectAppliedEventName="", GameStateEffectClass="XComGameState_Effect",
+                          DuplicateResponse="refresh", bStackOnRefresh=False,
                           TargetIsValidForAbility=Mock(return_value=True))
     stasis.EffectName = "Stasis"
     return NS(AbilityTargetEffects=UCArray([removal, stasis]),
               AbilityMultiTargetStyle=None, AbilityMultiTargetEffects=UCArray(),
               AbilityShooterEffects=UCArray(), AbilityMultiTargetConditions=UCArray(),
+              AbilityEventListeners=UCArray(), PostActivationEvents=UCArray(),
+              bIsPassive=False, SecondaryTargetingMethod=None,
               bAllowAmmoEffects=False, bAllowBonusWeaponEffects=False,
               bUseThrownGrenadeEffects=False, bUseLaunchedGrenadeEffects=False,
               Hostility="offensive", BuildNewGameStateFn=Mock(side_effect=AssertionError("native builder")),
@@ -67,6 +72,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.risk = Mock(return_value=15.0)
         self.env.update(XWORLD=object(), Mission=NS(ThreatRiskAtTile=self.risk),
                         eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="PlayerTurnBegin",
+                        eDupe_Refresh="refresh",
                         BindSustainedName="BindSustained", StasisName="Stasis",
                         SupportAbilities=UCArray(), float=float)
         self.fx.defaults.SupportAbilities = UCArray()
@@ -77,8 +83,10 @@ class SingleTargetStasisTests(unittest.TestCase):
             if isinstance(unit, bind.UnitFixture):
                 unit.TileLocation = 0
                 for name in ("IsChosen", "IsInStasis", "IsImpaired", "IsStunned",
-                             "IsPanicked", "IsUnconscious", "IsDazed", "IsConcealed"):
+                             "IsPanicked", "IsUnconscious", "IsDazed", "IsConcealed",
+                             "IsFrozen", "IsInVoidConduit"):
                     setattr(unit, name, Mock(return_value=False))
+                unit.IsUnitAffectedByEffectName=Mock(return_value=False)
         self.fx.enemy.AppliedEffects.clear()
         self.fx.victim.AffectedByEffects.clear()
         self.fx.preview = {10:(2,2,0,50,0), 11:(2,2,0,50,0)}
@@ -105,8 +113,7 @@ class SingleTargetStasisTests(unittest.TestCase):
                      "APX_RevealedFocus":"Focus","APX_BerserkerFocus":"Focus",
                      "APX_MedicalApproach":"Medical"}[cls]
             body = body.replace("class'"+cls+"'.static.",alias+".")
-        body = re.sub(r"class'(X2\w+)'",r"'\1'",body)
-        body = body.replace("Template.TargetingMethod.default.ProvidesPath","Template.TargetingMethod.default.ProvidesPath")
+        body = re.sub(r"class'(X2\w+|XComGameState_Effect)'",r"'\1'",body)
         body = body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
                             "for Index in range(Candidate.AvailableTargets.Length)")
         body = body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length && Index < 32; ++Index)",
@@ -176,7 +183,11 @@ class SingleTargetStasisTests(unittest.TestCase):
             setattr(template,field,value)
             self.assertFalse(supported(template),field)
         for field,value in (("Class","Unknown"),("iNumTurns",2),("bInfiniteDuration",True),
-                            ("WatchRule","EnemyTurn"),("bUseSourcePlayerState",False)):
+                            ("WatchRule","EnemyTurn"),("bUseSourcePlayerState",False),
+                            ("EffectAddedFn",Mock()),("EffectRemovedFn",Mock()),
+                            ("EffectTickedFn",Mock()),("EffectAppliedEventName","Extra"),
+                            ("GameStateEffectClass","CustomEffect"),("DuplicateResponse","allow"),
+                            ("bStackOnRefresh",True)):
             template=stock_template()
             setattr(template.AbilityTargetEffects[1],field,value)
             self.assertFalse(supported(template),field)
@@ -196,16 +207,20 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.assertEqual(-10000,score(5,1,1))
         self.assertEqual(-10000,score(20,1,2))
         self.assertEqual(-10000,score(20,0,1))
+        self.assertEqual(-10000,score(6,.25,1))
 
     def test_target_qualification(self):
         """No stale, impaired, concealed, friendly, additional or immune target."""
         self.assertEqual(30,self.score())
         for field in ("IsChosen","IsInStasis","IsImpaired","IsStunned","IsPanicked",
-                      "IsUnconscious","IsDazed"):
+                      "IsUnconscious","IsDazed","IsFrozen","IsInVoidConduit"):
             method=getattr(self.fx.enemy,field)
             method.return_value=True
             self.assertEqual(-10000,self.score(),field)
             method.return_value=False
+        self.fx.enemy.IsUnitAffectedByEffectName.return_value=True
+        self.assertEqual(-10000,self.score())
+        self.fx.enemy.IsUnitAffectedByEffectName.return_value=False
         self.template.AbilityTargetEffects[1].TargetIsValidForAbility.return_value=False
         self.assertEqual(-10000,self.score())
         self.template.AbilityTargetEffects[1].TargetIsValidForAbility.return_value=True
