@@ -1471,7 +1471,7 @@ function MakeDecision(XComTacticalController PC)
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
-    local bool bConditionalPaidReload;
+    local int iConditionalPaidReload;
     local AvailableAction OrdinaryCombatAction, PendingCombatAction;
     local int OrdinaryCombatTarget, PendingCombatTarget;
     local float OrdinaryCombatScore, PendingCombatScore, CombatEntryBestScore;
@@ -1822,7 +1822,7 @@ function MakeDecision(XComTacticalController PC)
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
             bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
             bRoutineReloadPolicy, OrdinaryCombatAction, OrdinaryCombatTarget,
-            OrdinaryCombatScore, bConditionalPaidReload) && !bConditionalPaidReload)
+            OrdinaryCombatScore, iConditionalPaidReload) && iConditionalPaidReload == 0)
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -1844,7 +1844,7 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             }
         }
-        if (bConditionalPaidReload)
+        if (iConditionalPaidReload > 0)
         {
             // Preserve the original winner and the independent ordinary
             // winner before the other planners reuse these candidate locals.
@@ -2013,7 +2013,7 @@ function MakeDecision(XComTacticalController PC)
         // Resolve only the conditional paid partial premium against this
         // soldier's own qualified ordinary blue, regardless of current BestScore.
         // Every other native action already participated in the ordinary ranking.
-        if (bConditionalPaidReload)
+        if (iConditionalPaidReload > 0)
         {
             if (HasQualifiedReloadBlue(UnitState, bCandidateMove, MissionMovePlanner,
                 CandidatePath, Score, iCandidateRoutine, iCandidateEmergencyRoute,

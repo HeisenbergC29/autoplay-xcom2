@@ -38,7 +38,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional bool bBerserkerOpeningContact, optional int RangedFocusTargetID,
     optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
     optional out AvailableAction OrdinaryAction, optional out int OrdinaryTarget,
-    optional out float OrdinaryScore, optional out bool bConditionalPaidReload)
+    optional out float OrdinaryScore, optional out int iConditionalPaidReload)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -52,7 +52,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int Index, SelfIndex;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
-    local bool bFound, bConditionalCandidate;
+    local bool bFound;
+    local int iConditionalCandidate;
 
     Action = EmptyAction;
     TargetIndex = INDEX_NONE;
@@ -60,7 +61,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     OrdinaryAction = EmptyAction;
     OrdinaryTarget = INDEX_NONE;
     OrdinaryScore = -10000.0;
-    bConditionalPaidReload = false;
+    iConditionalPaidReload = 0;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
         return false;
 
@@ -109,7 +110,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = true;
-                    bConditionalPaidReload = false;
+                    iConditionalPaidReload = 0;
                 }
             }
             continue;
@@ -184,7 +185,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = CandidateScore > -1000.0;
-                    bConditionalPaidReload = false;
+                    iConditionalPaidReload = 0;
                 }
             }
         }
@@ -221,7 +222,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = CandidateScore > -1000.0;
-                    bConditionalPaidReload = false;
+                    iConditionalPaidReload = 0;
                 }
             }
         }
@@ -244,7 +245,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = CandidateScore > -1000.0;
-                    bConditionalPaidReload = false;
+                    iConditionalPaidReload = 0;
                 }
             }
         }
@@ -254,10 +255,10 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
                 continue;
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
-                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, bConditionalCandidate);
+                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate);
             if (bRoutineReloadPolicy)
             {
-                if (bConditionalCandidate)
+                if (iConditionalCandidate > 0)
                     KeepOrdinaryAction(Candidate, SelfIndex, ScorePartialReload(false, false),
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
                 else
@@ -270,7 +271,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 TargetIndex = SelfIndex;
                 Score = CandidateScore;
                 bFound = CandidateScore > -1000.0;
-                bConditionalPaidReload = bConditionalCandidate;
+                iConditionalPaidReload = iConditionalCandidate;
             }
         }
     }
@@ -1078,13 +1079,13 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
     array<StateObjectReference> VisibleEnemies, bool bSquadOverwatchSafe,
     optional bool bRecentContact, optional bool bRoutineReloadPolicy,
-    optional out bool bConditionalPaidReload)
+    optional out int iConditionalPaidReload)
 {
     local XComGameState_Item Weapon;
     local int RangedThreats, NearbyMelee, ClipSize, PointCost, RetainedTotal, RetainedStandard;
     local float RangedRisk, HealthFraction, ReloadScore, ReserveScore;
 
-    bConditionalPaidReload = false;
+    iConditionalPaidReload = 0;
     if (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE)
     {
         Weapon = XComGameState_Item(`XCOMHISTORY.GetGameStateForObjectID(Ability.SourceWeapon.ObjectID));
@@ -1104,8 +1105,9 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
         PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);
         ReserveScore = ScoreReloadReserve(Weapon.Ammo, ClipSize, PointCost, RetainedTotal,
             RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore);
-        bConditionalPaidReload = IsConditionalPaidPartialReload(Weapon.Ammo, PointCost,
-            UnitState.NumActionPoints('standard'), ReloadScore, ReserveScore);
+        if (IsConditionalPaidPartialReload(Weapon.Ammo, PointCost,
+            UnitState.NumActionPoints('standard'), ReloadScore, ReserveScore))
+            iConditionalPaidReload = 1;
         return ReserveScore;
     }
     if (default.OverwatchAbilities.Find(AbilityName) == INDEX_NONE
