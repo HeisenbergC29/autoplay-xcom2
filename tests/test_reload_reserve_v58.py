@@ -768,7 +768,9 @@ class ReloadReserveTests(unittest.TestCase):
     def rescue_prefix(self,unit,blocked=False):
         """Run actual native-prefix qualification using a controlled A* and tile cache."""
         body=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseRoutePrefix")
-        body=body.replace("local array<TTile> FullPath, CandidatePath;",\n                          "local array<TTile> FullPath; local array<TTile> CandidatePath;")\n        body=body.replace("for (Index = FullPath.Length - 1; Index > 0; --Index)",
+        body=body.replace("local array<TTile> FullPath, CandidatePath;",
+                          "local array<TTile> FullPath; local array<TTile> CandidatePath;")
+        body=body.replace("for (Index = FullPath.Length - 1; Index > 0; --Index)",
                           "for Index in range(FullPath.Length - 1,0,-1)")
         route=[unit.TileLocation,self.zone.CenterLocation]
 
