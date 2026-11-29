@@ -182,7 +182,7 @@ private static function bool CollectOwnPositions(XComGameState_Unit Observer,
             || FriendUnit.GetTeam() != eTeam_XCom || !FriendUnit.IsAlive()
             || FriendUnit.bRemovedFromPlay || FriendUnit.IsCivilian()
             || FriendUnit.GetMyTemplate() == none || FriendUnit.GetMyTemplate().bIsCosmetic
-            || !Observer.IsFriendlyUnit(FriendUnit))
+            || (FriendUnit.ObjectID != Observer.ObjectID && !Observer.IsFriendlyUnit(FriendUnit)))
             continue;
         if (Positions.Length >= 12 || FriendUnit.UnitSize != 1
             || `XWORLD.IsTileOutOfRange(FriendUnit.TileLocation))
@@ -260,7 +260,10 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
     Reason = "native_blue_unavailable";
-    if (!Preparer.IsAbleToAct() || Preparer.NumActionPoints() < 2
+    if (!Preparer.IsAlive() || Preparer.bRemovedFromPlay || !Preparer.IsAbleToAct()
+        || Preparer.GetAssociatedPlayerID() != Opener.GetAssociatedPlayerID()
+        || (Preparer.ObjectID != Opener.ObjectID && !Opener.IsFriendlyUnit(Preparer))
+        || Preparer.NumActionPoints() < 2
         || Preparer.NumActionPoints('standard') < 2 || Preparer.NumActionPointsForMoving() < 2
         || !class'APX_MissionPlanner'.static.HasLegalMove(Preparer)
         || class'APX_HazardKnowledge'.static.NeedsPoisonEscape(Preparer))
