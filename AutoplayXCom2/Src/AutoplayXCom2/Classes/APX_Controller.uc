@@ -2237,10 +2237,11 @@ function MakeDecision(XComTacticalController PC)
             bContactSnapshotComplete, BestMovePlanner, BestMissionContactEvidence))
         {
             PreContactReason = "no_clear_blue_alternative";
-            if (PreContactUnit != none && CanUseMove(PreContactUnit, PreContactPath)
-                && class'APX_PreContactPoison'.static.ComparePreparation(BestUnit, BestPath,
-                    BestScore, PreContactUnit, PreContactPath, PreContactScore,
-                    ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason))
+            if (PreContactUnit != none && CanUseMove(PreContactUnit, PreContactPath))
+                bPreContactChoice = class'APX_PreContactPoison'.static.ComparePreparation(
+                    BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
+                    ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason);
+            if (bPreContactChoice)
             {
                 PreContactEvidence = PreContactEvidence @ "aoe_preparation=" $ PreContactReason
                     @ "opener_unit=" $ BestUnit.ObjectID;
@@ -2255,7 +2256,6 @@ function MakeDecision(XComTacticalController PC)
                 SelectedRouteDestination = BestPath[BestPath.Length - 1];
                 bSelectedPatrolMove = false;
                 bSelectedPatrolReaction = false;
-                bPreContactChoice = true;
             }
         }
         if (!bPreContactChoice)
