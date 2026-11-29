@@ -395,6 +395,10 @@ class PreContactPoisonTests(unittest.TestCase):
         """Before contact: ordinary opener wins without the pair benefit; clear preparation wins with it."""
         proposals,remaining,records=self.proposals()
         self.assertEqual(3,len(records))
+        self.assertEqual([1,1,0],[r[1] for r in records])
+        self.assertEqual([4,4,7],[r[5] for r in records])
+        self.assertEqual([25,25,56],[r[2] for r in records])
+        self.assertEqual([918,113,506],remaining)
         snapshot=remaining[:]
         accepted,rejected=self.controller(proposals)
         self.assertEqual((12,-576,46,False),(accepted[0].ObjectID,accepted[1][-1],accepted[2],accepted[3]))
