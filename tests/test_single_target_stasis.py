@@ -76,6 +76,8 @@ class SingleTargetStasisTests(unittest.TestCase):
                         BindSustainedName="BindSustained", StasisName="Stasis",
                         SupportAbilities=UCArray(), float=float)
         self.fx.defaults.SupportAbilities = UCArray()
+        self.fx.defaults.HunkerAbilities = UCArray()
+        self.fx.defaults.ReloadAbilities = UCArray()
         for cls in ("X2AbilityTarget_Single", "X2AbilityCost_ActionPoints",
                     "X2Effect_RemoveEffects", "X2Effect_Stasis", "X2Condition_Visibility"):
             self.env[cls] = lambda obj, c=cls: obj if obj is not None and getattr(obj,"Class",None)==c else None
@@ -87,6 +89,7 @@ class SingleTargetStasisTests(unittest.TestCase):
                              "IsFrozen", "IsInVoidConduit"):
                     setattr(unit, name, Mock(return_value=False))
                 unit.IsUnitAffectedByEffectName=Mock(return_value=False)
+                unit.FindAbility=Mock(return_value=bind.ref(0))
         self.fx.enemy.AppliedEffects.clear()
         self.fx.victim.AffectedByEffects.clear()
         self.fx.preview = {10:(2,2,0,50,0), 11:(2,2,0,50,0)}
@@ -102,6 +105,12 @@ class SingleTargetStasisTests(unittest.TestCase):
                            ("IsSupportedStasis","Template"),
                            ("ScoreStasisTarget","SourceUnit,Ability,Target,TargetUnit,VisibleEnemies")):
             self.env[name] = self.compile(name,args,function_body(self.source,name))
+        self.env["KeepOrdinaryAction"] = self.compile("KeepOrdinaryAction",
+            "Candidate,CandidateTarget,CandidateScore,OrdinaryAction,OrdinaryTarget,OrdinaryScore",
+            function_body(self.source,"KeepOrdinaryAction")+
+            "return (OrdinaryAction,OrdinaryTarget,OrdinaryScore);")
+        self.env["GetActionReason"] = self.compile("GetActionReason", "UnitState,AbilityName",
+            function_body(self.source,"GetActionReason"))
 
     def compile(self, name, args, body):
         """Translate native constants/casts and known loop/out boundaries only."""
@@ -120,7 +129,7 @@ class SingleTargetStasisTests(unittest.TestCase):
                             "for Index in range(min(Candidate.AvailableTargets.Length,32))")
         return compile_fragment(name,args,body,self.env)
 
-    def choose(self):
+    def choose(self, routine=False):
         """Run actual ChooseAction cache scan, attack/medical and Stasis branches."""
         body = function_body(self.source,"ChooseAction")
         prefix = body[:body.index("if (AbilityName == 'Faceoff')")]
@@ -137,14 +146,17 @@ class SingleTargetStasisTests(unittest.TestCase):
                             "bPath,MeleePenalty = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
         scan = scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                             "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
+        scan = re.sub(r"KeepOrdinaryAction\((.*?)\);",
+                      r"OrdinaryAction, OrdinaryTarget, OrdinaryScore = KeepOrdinaryAction(\1);",
+                      scan, flags=re.S)
         run = self.compile("ChooseStasisFixture",
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
-             "} return (bFound,Action,TargetIndex,Score);").replace(
-                "return false;","return (false,Action,TargetIndex,Score);"))
-        return run(self.fx.attacker)
+             "} return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore);").replace(
+                "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore);"))
+        return run(self.fx.attacker,routine)
 
     def score(self):
         """Call actual target scorer for the currently supplied legal native target."""
@@ -153,7 +165,7 @@ class SingleTargetStasisTests(unittest.TestCase):
 
     def winner(self):
         """Return native identity, actual target and score from the normal rank."""
-        found, action, index, score = self.choose()
+        found, action, index, score = self.choose()[:4]
         self.assertTrue(found)
         return action.AbilityObjectRef.ObjectID, action.AvailableTargets[index].PrimaryTarget.ObjectID, score
 
@@ -249,6 +261,20 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.fx.preview[10]=(12,12,0,100,0)
         self.assertEqual((120,10),self.winner()[:2])
         self.template.BuildNewGameStateFn.assert_not_called()
+
+    def test_diagnostics_and_both_rankings(self):
+        """Use owned native template for the reason; both ordinary and premium ranks retain control."""
+        self.fx.attacker.FindAbility.return_value=bind.ref(126)
+        reason=self.env["GetActionReason"]
+        self.assertEqual("temporary_single_target_control",reason(self.fx.attacker,"RenamedControl"))
+        self.ability.OwnerStateObject=bind.ref(2)
+        self.assertEqual("outside_combat_allowlist",reason(self.fx.attacker,"RenamedControl"))
+        self.ability.OwnerStateObject=bind.ref(1)
+        result=self.choose(routine=True)
+        self.assertEqual((126,0,30),(result[1].AbilityObjectRef.ObjectID,result[2],result[3]))
+        self.assertEqual((126,0,30),(result[4].AbilityObjectRef.ObjectID,result[5],result[6]))
+        self.template.AbilityTargetEffects[1].Class="Unknown"
+        self.assertEqual("outside_combat_allowlist",reason(self.fx.attacker,"Stasis"))
 
     def test_e2e_native_rejections_and_urgent_medical(self):
         """Native AA, friendly shield targets, existing impairment and rescue still win correctly."""
