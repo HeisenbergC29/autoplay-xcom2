@@ -53,9 +53,6 @@ def compile_actual(name,args,body,env):
     body=re.sub(r"RangedRisk = DefensiveRisk\((.*?)\);",
                 r"RangedRisk, RangedThreats, NearbyMelee = DefensiveRisk(\1);",
                 body,flags=re.S)
-    body=re.sub(r"CandidateScore = ScoreSelfAction\((.*?)\);",
-                r"CandidateScore, iDeferReload = ScoreSelfAction(\1);",
-                body,flags=re.S)
     return previous.compile_fragment(name,args,body,env)
 
 
@@ -177,16 +174,11 @@ class ReloadReserveTests(unittest.TestCase):
             body=body.replace("return "+value+";","return ("+value+",RetainedTotal,RetainedStandard);")
         self.bind("ReadReloadPointCost","UnitState,Ability,Weapon,RetainedTotal,RetainedStandard",body)
         self.bind("DescribeReloadReserve","UnitState,Ability")
-        body=function_body(self.source,"ScoreReloadReserve")
-        body=re.sub(r"return (.*?);",r"return (\1,iDeferReload);",body,flags=re.S)
         self.bind("ScoreReloadReserve",
-            "Ammo,ClipSize,PointCost,RetainedTotal,RetainedStandard,StandardBefore,LegacyScore,iDeferReload",body)
+            "Ammo,ClipSize,PointCost,RetainedTotal,RetainedStandard,StandardBefore,LegacyScore")
         body=function_body(self.source,"ScoreSelfAction")
         body="RetainedTotal = 0; RetainedStandard = 0; RangedThreats = 0; NearbyMelee = 0;"+body
-        # ScoreReloadReserve returns the actual scalar/out pair at this boundary.
-        body=re.sub(r"return (?!ScoreReloadReserve\()(.*?);",
-                    r"return (\1,iDeferReload);",body,flags=re.S)
-        self.bind("ScoreSelfAction","UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,iDeferReload",body)
+        self.bind("ScoreSelfAction","UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy",body)
         self.bind("FindSelfTarget","Action,UnitID")
 
     def weapon(self,uid=1):
@@ -210,7 +202,7 @@ class ReloadReserveTests(unittest.TestCase):
         source=function_body(self.source,"ChooseAction")
         end=source.index("AbilityName = Ability.GetMyTemplateName();")+len("AbilityName = Ability.GetMyTemplateName();")
         prefix=source[:end]
-        prefix=prefix.replace("Action = EmptyAction;","EmptyAction = MakeAction(); bFound = false; iDeferReload = 0; Action = EmptyAction;")
+        prefix=prefix.replace("Action = EmptyAction;","EmptyAction = MakeAction(); bFound = false; Action = EmptyAction;")
         prefix=prefix.replace("if (!\x60TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))",
                               "UnitCache = ReadCache(UnitState); if (UnitCache == none)")
         prefix=prefix.replace("class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(\n        UnitState.ControllingPlayer.ObjectID, VisibleEnemies);","VisibleEnemies = ReadVisible();")
@@ -223,11 +215,11 @@ class ReloadReserveTests(unittest.TestCase):
         guard_end=source.index("if (default.AttackAbilities.Find",guard_start)
         guard=source[guard_start:guard_end]
         body=prefix+guard+branch+"} return bFound;"
-        outputs=",Action,TargetIndex,Score,DeferredReload,DeferredReloadTarget,DeferredReloadScore"
+        outputs=",Action,TargetIndex,Score"
         body=body.replace("return false;","return (false"+outputs+");")
         body=body.replace("return bFound;","return (bFound"+outputs+");")
-        run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,DeferredReload,DeferredReloadTarget,DeferredReloadScore",body)
-        return run(self.objects[uid],None,-1,0,safe,recent,routine,None,-1,0)
+        run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy",body)
+        return run(self.objects[uid],None,-1,0,safe,recent,routine)
 
     def points(self,uid=1):
         """Read actual supported AP projection, clearing unknown outputs."""
@@ -306,39 +298,38 @@ class ReloadReserveTests(unittest.TestCase):
     def test_reserve_scores_and_empty_combat_policy(self):
         """Differentiate low/full/near-full, verified free and paid final AP."""
         score=self.helpers["ScoreReloadReserve"]
-        for args,want in (((1,6,1,1,1,2,12,False),(81,False)),
-                          ((2,6,1,1,1,2,12,False),(81,False)),
-                          ((3,6,1,1,1,2,12,False),(12,False)),
-                          ((5,6,1,1,1,2,12,False),(12,False)),
-                          ((5,6,1,0,0,1,12,False),(12,True)),
-                          ((1,6,1,0,0,1,12,False),(12,True)),
-                          ((0,6,1,0,0,1,18,False),(18,False)),
-                          ((5,6,0,1,1,1,12,False),(81,False)),
-                          ((5,6,-1,-1,-1,1,12,False),(12,False)),
-                          ((6,6,0,1,1,1,12,False),(-10000,False)),
-                          ((7,6,1,1,1,2,12,False),(-10000,False))):
+        for args,want in (((1,6,1,1,1,2,12),81),
+                          ((2,6,1,1,1,2,12),81),
+                          ((3,6,1,1,1,2,12),12),
+                          ((5,6,1,1,1,2,12),12),
+                          ((5,6,1,0,0,1,12),12),
+                          ((1,6,1,0,0,1,12),12),
+                          ((0,6,1,0,0,1,18),18),
+                          ((5,6,0,1,1,1,12),81),
+                          ((5,6,-1,-1,-1,1,12),12),
+                          ((6,6,0,1,1,1,12),-10000),
+                          ((7,6,1,1,1,2,12),-10000)):
             self.assertEqual(want,score(*args))
-        self.assertEqual((12,False),score(1,6,1,1,0,1,12,False))
+        self.assertEqual(12,score(1,6,1,1,0,1,12))
         self.assertEqual(35,self.env["ScoreEmptyReload"](True,False))
         self.assertEqual(35,self.env["ScoreEmptyReload"](False,True))
 
     def test_actual_self_scan_cost_and_native_availability(self):
-        """The current available-action scan retains only native legal deferred candidates."""
+        """The native scan returns the best legal ordinary self action."""
         result=self.choose()
-        self.assertEqual((True,120,81,-10000),(result[0],result[1].AbilityObjectRef.ObjectID,result[3],result[6]))
+        self.assertEqual((True,120,81),(result[0],result[1].AbilityObjectRef.ObjectID,result[3]))
         self.weapon().Ammo=5
         self.set_points(1,"standard")
         result=self.choose()
-        self.assertEqual((True,121,2,120,12),(result[0],result[1].AbilityObjectRef.ObjectID,
-                         result[3],result[4].AbilityObjectRef.ObjectID,result[6]))
+        self.assertEqual((True,120,12),(result[0],result[1].AbilityObjectRef.ObjectID,result[3]))
         self.caches[1][0].AvailableCode="AA_CannotAfford_ActionPoints"
-        self.assertEqual(-10000,self.choose()[6])
+        self.assertEqual((121,2),(self.choose()[1].AbilityObjectRef.ObjectID,self.choose()[3]))
         self.caches[1][0].AvailableCode="AA_Success"
         self.caches[1][0].bInputTriggered=False
-        self.assertEqual(-10000,self.choose()[6])
+        self.assertEqual((121,2),(self.choose()[1].AbilityObjectRef.ObjectID,self.choose()[3]))
         self.caches[1][0].bInputTriggered=True
         self.caches[1][0].AvailableTargets[0].PrimaryTarget.ObjectID=2
-        self.assertEqual(-10000,self.choose()[6])
+        self.assertEqual((121,2),(self.choose()[1].AbilityObjectRef.ObjectID,self.choose()[3]))
         self.caches[1][0].AvailableTargets[0].PrimaryTarget.ObjectID=1
         self.weapon().Ammo=6
         self.assertEqual(121,self.choose()[1].AbilityObjectRef.ObjectID)
@@ -346,16 +337,16 @@ class ReloadReserveTests(unittest.TestCase):
         self.visible.AddItem(NS(ObjectID=999))
         self.lane=True
         result=self.choose()
-        self.assertEqual((120,35,-10000),(result[1].AbilityObjectRef.ObjectID,result[3],result[6]))
+        self.assertEqual((120,35),(result[1].AbilityObjectRef.ObjectID,result[3]))
         self.weapon().Ammo=5
         result=self.choose()
-        self.assertEqual((121,17,-10000),(result[1].AbilityObjectRef.ObjectID,result[3],result[6]))
+        self.assertEqual((121,17),(result[1].AbilityObjectRef.ObjectID,result[3]))
         self.visible.Length=0
         self.lane=False
         self.weapon().Ammo=5
         self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost(free=True)]
         result=self.choose()
-        self.assertEqual((120,81,-10000),(result[1].AbilityObjectRef.ObjectID,result[3],result[6]))
+        self.assertEqual((120,81),(result[1].AbilityObjectRef.ObjectID,result[3]))
 
     def needs_poison_escape(self,unit):
         """Public harmful-cloud fixture; only local units should reach this API."""
@@ -485,24 +476,17 @@ class ReloadReserveTests(unittest.TestCase):
                   poison_path=UCArray(),poison_score=0)
 
     def controller_selection(self,proposals,visited=(),recent=False,used=()):
-        """Real self candidates -> real ordinary squad competition -> deferred reinsertion."""
+        """Real self candidates, poison and mission route in ordinary squad competition."""
         make=function_body(self.controller,"MakeDecision")
         start=make.index("if (TraceCandidateAction(UnitState, \"combat\", Candidate,")
         end=make.index("bReadyObjectiveCandidate =",start)
         combat=make[start:end].rstrip()
         combat=combat[:combat.rfind("}")].rstrip()
-        start=make.index("if (DeferredReloadScore > -1000.0 && bCandidateMove")
-        end=make.index('if (bCandidateMove && MissionMovePlanner == "mission"',start)
-        useful=make[start:end]
         start=make.index("if (bCandidateMove\n            && TraceCandidateMove")
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         move=make[start:end]
-        start=make.index("if (DeferredReloadScore > -1000.0 && !bUsefulReloadMove")
-        end=make.index("if (ExploreUnseenMap",start)
-        fallback=make[start:end].rstrip()
-        fallback=fallback[:fallback.rfind("}")].rstrip()
         start=make.index("bRoutineReloadPolicy = ")
-        end=make.index("bUsefulReloadMove = false;",start)
+        end=make.index("if (class'APX_CombatPlanner'.static.ChooseAction(",start)
         scope=make[start:end]
         start=make.index("if (!bCombatThreats)\n        bSquadPoisonEscapeNeeded")
         squad_scope=make[start:make.index(";",start)+1]
@@ -517,13 +501,11 @@ class ReloadReserveTests(unittest.TestCase):
             dict(VisitedPositions=UCArray([NS(UnitID=i,Tile=t,bLeftWhileConcealed=False)
                                            for i,t in visited]),
                  IsPostRevealShotReturn=load_uc_function(CONTROLLER,"IsPostRevealShotReturn")))
-        useful_move=self.bind("IsUsefulReloadMove","UnitState,Path,Score",
-                    function_body(self.controller,"IsUsefulReloadMove"),dict(CanUseMove=can_move))
         can_action=self.bind("CanUseAction","UnitState,Action,TargetIndex",
             "TargetID = 0;"+function_body(self.controller,"CanUseAction"),
             dict(bSquadOverwatchSafe=True,ActionUses=UCArray(used),MaxSameActionPerTurn=1,
                  Mission=NS(IsRequiredSweepEvacuationBlocked=lambda _:False)))
-        env=dict(CanUseMove=can_move,IsUsefulReloadMove=useful_move,CanUseAction=can_action,
+        env=dict(CanUseMove=can_move,CanUseAction=can_action,
                  TraceCandidateMove=lambda *_:True,TraceCandidateAction=lambda *_:True,
                  Mission=NS(HasActiveMissionDeadline=lambda:self.context.deadline,
                             HasBleedingSquadmate=lambda _:self.context.bleeding,
@@ -540,14 +522,13 @@ class ReloadReserveTests(unittest.TestCase):
               "BestMovePlanner = \"\"; MissionMovePlanner = \"mission\"; CandidateRouteGoal = 0;"
               "bSquadPoisonEscapeNeeded = false;"+squad_scope+
               "for Proposal in Proposals { UnitState = Proposal.unit;"+scope+
-              "bUsefulReloadMove = false;"
-              "Found,Candidate,TargetIndex,Score,DeferredReload,DeferredReloadTarget,DeferredReloadScore = ChooseSelf(UnitState,bRoutineReloadPolicy);"
+              "Found,Candidate,TargetIndex,Score = ChooseSelf(UnitState,bRoutineReloadPolicy);"
               "if (Found) {"+combat+"}"+poison+
               "bCandidateMove = Proposal.found; CandidatePath = Proposal.path; Score = Proposal.score;"
               "iCandidateRoutine = Proposal.routine; iCandidateFirstBlue = Proposal.ticket; iCandidateEmergencyRoute = 0;"
               "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
               "CandidateContactEvidence = Proposal.evidence; DeferredContactEvidence = Proposal.deferred_evidence;"
-              +useful+move+fallback+"} return (BestUnit,BestAction,BestPath,BestScore,bMove,bHavePlan);")
+              +move+"} return (BestUnit,BestAction,BestPath,BestScore,bMove,bHavePlan);")
         run=self.bind("Select","Proposals",body,env)
         return run(proposals)
 
@@ -604,7 +585,8 @@ class ReloadReserveTests(unittest.TestCase):
         self.assertEqual((1,120,12,False),(chosen[0].ObjectID,chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
         used=[NS(UnitID=1,AbilityID=120,TargetID=1,Count=1)]
         chosen=self.controller_selection([self.route_proposal()],used=used)
-        self.assertEqual((121,2,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
+        self.assertIsNone(chosen[0])
+        self.assertFalse(chosen[5])
         self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost(free=True)]
         chosen=self.controller_selection([second])
         self.assertEqual((120,81,False),(chosen[1].AbilityObjectRef.ObjectID,chosen[3],chosen[4]))
@@ -729,15 +711,16 @@ class ReloadReserveTests(unittest.TestCase):
         make=function_body(self.controller,"MakeDecision")
         self.assertEqual(1,make.count("class'APX_MissionPlanner'.static.ChooseMove("))
         self.assertEqual(1,make.count("class'APX_CombatPlanner'.static.ChooseAction("))
-        self.assertIn("CanUseAction(UnitState, DeferredReload, DeferredReloadTarget)",make)
-        self.assertLess(make.index("DeferredReloadScore > -1000.0 && !bUsefulReloadMove"),
-                        make.index("if (bSquadOverwatchSafe && bPatrolActive"))
+        self.assertIn("CanUseAction(UnitState, Candidate, TargetIndex)",make)
+        self.assertNotIn("DeferredReload",make)
+        self.assertNotIn("iDeferReload",self.source)
+        self.assertEqual(1,make.count("HasSquadPoisonEscapeNeed("))
         self.assertIn("CanUseAction(PatrolSupporter, PatrolReaction, PatrolReactionIndex)",make)
         cost=function_body(self.source,"ReadReloadPointCost")
         self.assertIn("ProjectAfterAction(Ability, UnitState, RemainingPoints)",cost)
         self.assertNotIn("FreeReloadCostFn(",self.source)
         self.assertNotRegex(cost,r"UnitState\.ActionPoints\s*(?:=|\[)")
-        self.assertNotIn("GetAllPathableTiles(",function_body(self.controller,"IsUsefulReloadMove"))
+        self.assertNotIn("IsUsefulReloadMove",self.controller)
 
 
 if __name__=="__main__":
