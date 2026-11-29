@@ -3032,6 +3032,25 @@ private static function bool RoutineEndpointBlocked(TTile Destination,
 }
 
 /**
+ * An endpoint already retained in this decision's bounded local sample list
+ * needs no second path or contact assessment. Compare the exact native tile
+ * (including height); retain the first sample, including the injected closest
+ * tile. This is not a visited-position veto or a cache across decisions.
+ */
+private static function bool HasRoutineLocalDestination(
+    const out array<LocalRouteCandidate> Candidates, TTile Destination)
+{
+    local LocalRouteCandidate Candidate;
+
+    foreach Candidates(Candidate)
+    {
+        if (Candidate.Destination == Destination)
+            return true;
+    }
+    return false;
+}
+
+/**
  * Give up to eight strongest endpoint samples first access to the existing
  * route checks. Stable ties and original order of the remaining samples
  * preserve all fallback opportunities. No extra path or geometry query.
@@ -3454,6 +3473,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             ++EndpointRejected;
             continue;
         }
+        // ClosestTile was inserted first and can also occur in the native list.
+        // Deduplicate only the prioritized sample list, before either copy
+        // could spend the shared route work; keep original sampling and order.
+        if (bPrioritizeRoutineContact && HasRoutineLocalDestination(LocalCandidates, Tile))
+            continue;
         LocalCandidate.Destination = Tile;
         LocalCandidate.PositionValue = CandidateScore;
         LocalCandidate.Risk = CandidateRisk;
