@@ -541,8 +541,8 @@ static function float ScoreSourceBenefits(float KillChance, int ReleasedAllies, 
         * FMin(90.0, float(Max(0, ReleasedAllies)) * 45.0 + float(Max(0, LinkedEnemies)) * 25.0);
 }
 
-/** Return a fresh active effect, only when its reference belongs to the
- * supplied unit's current list. No historical or prospective enemy data.
+/** Resolve one current active effect ID supplied by the caller's bounded
+ * applied/affected list. No historical or prospective enemy data.
  */
 private static function XComGameState_Effect ReadBindLink(XComGameStateHistory History, int EffectID)
 {
@@ -652,6 +652,7 @@ private static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker
     History = `XCOMHISTORY;
     if (History == none || `TACTICALRULES == none || Attacker == none || Enemy == none
         || Attacker.ObjectID == Enemy.ObjectID || !Attacker.IsAbleToAct()
+        || Attacker.bRemoved || Attacker.bRemovedFromPlay || Attacker.IsCivilian()
         || !Enemy.IsAlive() || Enemy.bRemoved || Enemy.bRemovedFromPlay
         || Enemy.GetMyTemplate() == none || Enemy.GetMyTemplate().bIsCosmetic
         || Enemy.AppliedEffects.Length > 64 || !Attacker.IsEnemyUnit(Enemy))
@@ -687,7 +688,7 @@ private static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker
             EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID));
         if (Victim == none || Victim.ObjectID == Attacker.ObjectID || Victim.ObjectID == Enemy.ObjectID
             || Victim.GetAssociatedPlayerID() != PlayerID || Victim.GetTeam() != eTeam_XCom
-            || !Attacker.IsFriendlyUnit(Victim) || !Victim.IsAlive() || Victim.bRemoved
+            || !Attacker.IsFriendlyUnit(Victim) || !Victim.IsAlive() || Victim.IsCivilian() || Victim.bRemoved
             || Victim.bRemovedFromPlay || Victim.GetMyTemplate() == none
             || Victim.GetMyTemplate().bIsCosmetic
             || !HasActiveBindChild(History, Enemy, Victim, EffectState))

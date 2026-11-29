@@ -105,6 +105,7 @@ class BindReleaseTests(unittest.TestCase):
         self.visible=UCArray([ref(10),ref(11)])
         self.defaults=NS(MinimumHitChance=1,AttackAbilities=UCArray(["RenamedShot"]),
                          HealAbilities=UCArray(["MedikitHeal"]),StabilizeAbilities=UCArray(["Stabilize"]),
+                         OverwatchAbilities=UCArray(["Overwatch"]),
                          EmergencyHealthFraction=0.25)
         self.targets=UCArray([NS(PrimaryTarget=ref(10),AdditionalTargets=UCArray()),
                               NS(PrimaryTarget=ref(11),AdditionalTargets=UCArray())])
@@ -277,8 +278,8 @@ class BindReleaseTests(unittest.TestCase):
         for case in ("missing","removed","wrong_source","wrong_target","wrong_ability",
                      "missing_applying_ability","foreign_ability","no_child","child_not_applied",
                      "no_sustain","child_other_class","child_same_name","derived_sustain",
-                     "same_name_sustain","duplicate_child","duplicate_sustain","no_cleanup",
-                     "bad_mobility","no_callback","zero_threshold","foreign_victim","dead_victim",
+                     "same_name_sustain","same_name_extra_sustain","duplicate_child","duplicate_sustain","no_cleanup",
+                     "bad_mobility","no_callback","zero_threshold","foreign_victim","dead_victim","civilian_victim",
                      "stale_enemy","too_many_source","too_many_victim","history_change"):
             with self.subTest(case=case):
                 self.setUp()
@@ -296,6 +297,9 @@ class BindReleaseTests(unittest.TestCase):
                 elif case=="child_same_name": self.bound.Class="OtherPersistent"
                 elif case=="derived_sustain": self.sustain.Class="DerivedSustain"
                 elif case=="same_name_sustain": self.sustain.Class="OtherPersistent"; self.sustain.IsA=lambda _:False
+                elif case=="same_name_extra_sustain":
+                    self.objects[202]=effect_state(202,effect_template("OtherPersistent","CustomSustain"))
+                    self.victim.AffectedByEffects.append(ref(202))
                 elif case=="duplicate_child": self.victim.AffectedByEffects.append(ref(201))
                 elif case=="duplicate_sustain": self.enemy.AppliedEffects.append(ref(200))
                 elif case=="no_cleanup": self.sustain.EffectsToRemoveFromTarget.clear()
@@ -304,6 +308,7 @@ class BindReleaseTests(unittest.TestCase):
                 elif case=="zero_threshold": self.sustain.FragileAmount=0
                 elif case=="foreign_victim": self.victim.GetAssociatedPlayerID=lambda:9
                 elif case=="dead_victim": self.victim.IsAlive=lambda:False
+                elif case=="civilian_victim": self.victim.IsCivilian=lambda:True
                 elif case=="stale_enemy": self.objects[10]=NS()
                 elif case=="too_many_source": self.enemy.AppliedEffects[:]=[ref(200)]*65
                 elif case=="too_many_victim": self.victim.AffectedByEffects[:]=[ref(201)]*65
@@ -397,6 +402,41 @@ class BindReleaseTests(unittest.TestCase):
         self.victim.AffectedByEffects.clear()
         found,action,target_index,score=self.choose()
         self.assertEqual(11,action.AvailableTargets[target_index].PrimaryTarget.ObjectID)
+
+    def test_e2e_separate_native_actions_and_controller_retry(self):
+        """Both actual cache entries compete, selected action still needs controller gate."""
+        self.objects[121]=NS(ObjectID=121,OwnerStateObject=ref(1),
+            GetMyTemplate=lambda:self.tpl,GetMyTemplateName=lambda:"AnotherShot",
+            GetShotBreakdown=self.shot_preview,GetDamagePreview=self.damage_preview)
+        self.defaults.AttackAbilities.append("AnotherShot")
+        self.actions[0].AvailableTargets=UCArray([self.targets[0]])
+        self.actions.append(NS(AbilityObjectRef=ref(121),AvailableCode="AA_Success",
+                               bInputTriggered=True,bFreeAim=False,AvailableTargets=UCArray([self.targets[1]])))
+        controller=CONTROLLER.read_text(encoding="utf-8-sig")
+        body=function_body(controller,"CanUseAction")
+        body=body.replace("class'APX_CombatPlanner'.default.","CombatDefaults.")
+        body=body.replace("class'APX_MissionPlanner'.static.","Mission.")
+        body=body.replace("for (Index = 0; Index < ActionUses.Length; ++Index)",
+                          "for Index in range(ActionUses.Length)")
+        used=UCArray()
+        env=dict(self.env,ActionUses=used,MaxSameActionPerTurn=1,bSquadOverwatchSafe=True,
+                 CombatDefaults=self.defaults,Mission=NS(IsRequiredSweepEvacuationBlocked=lambda _:False))
+        gate=compile_fragment("CanUseAction","UnitState,Action,TargetIndex","TargetID = 0;"+body,env)
+        for reverse in (False,True):
+            if reverse:
+                self.actions.reverse()
+            found,action,target_index,score=self.choose()
+            self.assertTrue(found)
+            self.assertEqual(120,action.AbilityObjectRef.ObjectID)
+            self.assertTrue(gate(self.attacker,action,target_index))
+            used.append(NS(UnitID=1,AbilityID=120,TargetID=10,Count=1))
+            self.assertFalse(gate(self.attacker,action,target_index))
+            used.clear()
+            self.sustain.FragileAmount=2
+            found,action,target_index,score=self.choose()
+            self.assertEqual(121,action.AbilityObjectRef.ObjectID)
+            self.assertTrue(gate(self.attacker,action,target_index))
+            self.sustain.FragileAmount=1
 
     def test_source_single_native_consumer_and_no_mutation(self):
         """Only native scan opts in; existing dispatch and source-kill utility stay."""
