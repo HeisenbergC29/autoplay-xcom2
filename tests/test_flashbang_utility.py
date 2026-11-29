@@ -278,6 +278,9 @@ class FlashbangTests(unittest.TestCase):
                           "MinRange, MaxRange = Ability.GetValidWeaponRange();")
         body=body.replace("SnapTile = `XWORLD.GetTileCoordinatesFromPosition(Impact);\n    while (SnapTile.Z >= 0 && !`XWORLD.GetFloorPositionForTile(SnapTile, Impact))\n        --SnapTile.Z;",
                           "SnapTile, Impact = SnapFloor(Impact);")
+        # UC initializes every local array, including comma-separated declarations.
+        body=re.sub(r"local array<(\w+)> ([\w, ]+);",
+                    lambda m:"; ".join("local array<"+m[1]+"> "+v.strip() for v in m[2].split(","))+";",body)
         body=body.replace("local WeaponDamageValue MinDamage, MaxDamage, EmptyDamage;",
                           "EmptyDamage = ZeroDamage();")
         body=re.sub(r"(VisualHit|Effect)\.GetDamagePreview\(TargetRef, Ability, false, MinDamage, MaxDamage, AllowsShield\);",
