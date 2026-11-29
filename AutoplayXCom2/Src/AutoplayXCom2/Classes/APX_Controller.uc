@@ -1299,6 +1299,38 @@ function int CountRoutineContactUnits(int PlayerID)
     return Count;
 }
 
+/** Preserve legacy reload competition when an acting local unit needs to
+ * leave a harmful cloud or has the existing rescue exception with a native
+ * XCOM evac zone. Query the zone once; unknown roster coverage also vetoes
+ * the premium. This is context, NOT proof of a safe route or legal Evac.
+ * No path search, AP changes, reserve read or action submission here.
+ */
+function bool HasSquadReloadPriorityVeto(int PlayerID)
+{
+    local XComGameState_Unit Soldier;
+    local int Checked;
+    local bool bHasEvacZone;
+
+    if (`XCOMHISTORY == none || PlayerID <= 0)
+        return true;
+    bHasEvacZone = class'XComGameState_EvacZone'.static.GetEvacZone(eTeam_XCom) != none;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)
+    {
+        ++Checked;
+        if (Checked > 256)
+            return true;
+        if (Soldier.GetAssociatedPlayerID() != PlayerID
+            || Soldier.GetTeam() != eTeam_XCom || !Soldier.IsAlive()
+            || Soldier.GetMyTemplate() == none || Soldier.GetMyTemplate().bIsCosmetic
+            || !Soldier.IsAbleToAct())
+            continue;
+        if (class'APX_HazardKnowledge'.static.NeedsPoisonEscape(Soldier)
+            || (bHasEvacZone && class'APX_MissionPlanner'.static.IsRescueEvacuation(Soldier)))
+            return true;
+    }
+    return false;
+}
+
 /** Copy the current turn's blocked ordinary endpoints for this unit only.
  * Ordinary mission proposals have no verified post-reveal shot exception.
  * The planner applies this snapshot only in the non-emergency #146 context;
@@ -1357,6 +1389,7 @@ function MakeDecision(XComTacticalController PC)
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
+    local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
     local vector CandidateAim, BestAim;
@@ -1611,6 +1644,8 @@ function MakeDecision(XComTacticalController PC)
     PruneObservedDefeats(PlayerRef.ObjectID);
     bContactSearch = !bVisibleThreats && RecentContacts.Length > 0;
     bCombatThreats = bVisibleThreats || bContactSearch;
+    if (!bCombatThreats)
+        bSquadReloadPriorityVeto = HasSquadReloadPriorityVeto(PlayerRef.ObjectID);
     // Read the current installed timer once per squad decision, not a
     // speculative future clock. The selection only concerns BerserkerMP X4.
     TimedNativeTimer = -1;
@@ -1676,12 +1711,21 @@ function MakeDecision(XComTacticalController PC)
                     @ "completed_waits=" $ PatrolAmbushPlanner.ConfirmedWaitCount()
                     @ "horizon=variants_unknown");
         }
+        // Do not change reload timing in actual/recent combat, an active
+        // preparation, or an emergency. All action candidates remain native.
+        bRoutineReloadPolicy = !bCombatThreats && !bPatrolActive
+            && !PatrolAmbushPlanner.HasActiveStaging() && !bSquadUrgentHealAvailable
+            && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+            && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
+            && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
+            && !bSquadReloadPriorityVeto;
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,
             ((bFocusedGoal || (bNativeStrikeOnly
                 && UnitState.ObjectID == NativeStrikeAttackerID)) ? FocusTargetID : 0),
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
-            bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID))
+            bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
+            bRoutineReloadPolicy))
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
