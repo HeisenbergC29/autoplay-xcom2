@@ -18,9 +18,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     bool bSquadOverwatchSafe,
     optional bool bRecentContact, optional int BerserkerFocusTargetID,
     optional bool bBerserkerOpeningContact, optional int RangedFocusTargetID,
-    optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
-    optional out AvailableAction DeferredReload, optional out int DeferredReloadTarget,
-    optional out float DeferredReloadScore)
+    optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -35,12 +33,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
     local bool bFound;
-    local int iDeferReload;
 
     Action = EmptyAction;
-    DeferredReload = EmptyAction;
-    DeferredReloadTarget = INDEX_NONE;
-    DeferredReloadScore = -10000.0;
     TargetIndex = INDEX_NONE;
     Score = -10000.0;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
@@ -220,19 +214,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
                 continue;
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
-                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iDeferReload);
-            // Preserve a paid last-point reload as a fallback, not as the
-            // unit's only combat proposal before movement has been evaluated.
-            if (iDeferReload > 0)
-            {
-                if (CandidateScore > DeferredReloadScore)
-                {
-                    DeferredReload = Candidate;
-                    DeferredReloadTarget = SelfIndex;
-                    DeferredReloadScore = CandidateScore;
-                }
-                continue;
-            }
+                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy);
             if (CandidateScore > Score)
             {
                 Action = Candidate;
@@ -1045,14 +1027,11 @@ static function bool HasPlausibleLocalReactionLane(XComGameState_Unit Soldier,
 static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
     array<StateObjectReference> VisibleEnemies, bool bSquadOverwatchSafe,
-    optional bool bRecentContact, optional bool bRoutineReloadPolicy,
-    optional out int iDeferReload)
+    optional bool bRecentContact, optional bool bRoutineReloadPolicy)
 {
     local XComGameState_Item Weapon;
     local int RangedThreats, NearbyMelee, ClipSize, PointCost, RetainedTotal, RetainedStandard;
     local float RangedRisk, HealthFraction, ReloadScore;
-
-    iDeferReload = 0;
 
     if (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE)
     {
@@ -1072,7 +1051,7 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
             return ReloadScore;
         PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);
         return ScoreReloadReserve(Weapon.Ammo, ClipSize, PointCost, RetainedTotal,
-            RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore, iDeferReload);
+            RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore);
     }
     if (default.OverwatchAbilities.Find(AbilityName) == INDEX_NONE
         && default.HunkerAbilities.Find(AbilityName) == INDEX_NONE)
@@ -1230,26 +1209,20 @@ static function string DescribeReloadReserve(XComGameState_Unit UnitState,
  * route (capped at 80), if a one-point reload leaves a standard AP.
  * This deliberately trades travel for reserve: one remaining AP without a
  * genuine first-blue ticket cannot authorize routine movement. A zero-AP
- * projection under the supported builder does not spend a standard point. A paid nonempty reload
- * using all remaining points is deferred until actual alternatives are known.
- * Unknown cost, invalid evidence and no alternative retain legacy scoring.
+ * projection under the supported builder does not spend a standard point.
+ * Paid last-AP reloads and other non-priority or unknown costs keep their
+ * legacy score in the ordinary competition. Qualified routine second-blue
+ * moves already outrank a partial reload at 12; no speculative deferral.
  */
 static function float ScoreReloadReserve(int Ammo, int ClipSize, int PointCost,
-    int RetainedTotal, int RetainedStandard, int StandardBefore, float LegacyScore,
-    out int iDeferReload)
+    int RetainedTotal, int RetainedStandard, int StandardBefore, float LegacyScore)
 {
-    iDeferReload = 0;
     if (ClipSize <= 0 || Ammo < 0 || Ammo >= ClipSize)
         return -10000.0;
     if (PointCost < 0 || RetainedTotal < 0 || RetainedStandard < 0)
         return LegacyScore;
     if (PointCost == 0)
         return FMax(LegacyScore, 81.0);
-    if (Ammo > 0 && RetainedTotal == 0)
-    {
-        iDeferReload = 1;
-        return LegacyScore;
-    }
     if (Ammo <= Max(1, ClipSize / 3) && PointCost == 1
         && StandardBefore >= 2 && RetainedStandard > 0)
         return FMax(LegacyScore, 81.0);
