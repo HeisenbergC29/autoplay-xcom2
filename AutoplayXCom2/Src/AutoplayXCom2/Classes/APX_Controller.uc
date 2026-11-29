@@ -1471,6 +1471,10 @@ function MakeDecision(XComTacticalController PC)
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
+    local bool bConditionalPaidReload;
+    local AvailableAction OrdinaryCombatAction, PendingCombatAction;
+    local int OrdinaryCombatTarget, PendingCombatTarget;
+    local float OrdinaryCombatScore, PendingCombatScore, CombatEntryBestScore;
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
     local vector CandidateAim, BestAim;
@@ -1810,13 +1814,15 @@ function MakeDecision(XComTacticalController PC)
             && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
             && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
             && !bSquadReloadPriorityVeto;
+        CombatEntryBestScore = BestScore;
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,
             ((bFocusedGoal || (bNativeStrikeOnly
                 && UnitState.ObjectID == NativeStrikeAttackerID)) ? FocusTargetID : 0),
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
             bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
-            bRoutineReloadPolicy))
+            bRoutineReloadPolicy, OrdinaryCombatAction, OrdinaryCombatTarget,
+            OrdinaryCombatScore, bConditionalPaidReload) && !bConditionalPaidReload)
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -1837,6 +1843,14 @@ function MakeDecision(XComTacticalController PC)
                 bHavePlan = true;
             bSelectedRoute = false;
             }
+        }
+        if (bConditionalPaidReload)
+        {
+            // Preserve the original winner and the independent ordinary
+            // winner before the other planners reuse these candidate locals.
+            PendingCombatAction = Candidate;
+            PendingCombatTarget = TargetIndex;
+            PendingCombatScore = Score;
         }
         bReadyObjectiveCandidate = class'APX_MissionPlanner'.static.ChooseInteraction(UnitState, Candidate, TargetIndex, Score);
         bAnyReadyObjective = bAnyReadyObjective || bReadyObjectiveCandidate;
@@ -1995,6 +2009,42 @@ function MakeDecision(XComTacticalController PC)
                 RemainingContactDetectors = RoutineContactAllowance;
             else
                 RemainingRoutineContactChecks = RoutineContactAllowance;
+        }
+        // Resolve only the conditional paid partial premium against this
+        // soldier's own qualified ordinary blue, regardless of current BestScore.
+        // Every other native action already participated in the ordinary ranking.
+        if (bConditionalPaidReload)
+        {
+            if (HasQualifiedReloadBlue(UnitState, bCandidateMove, MissionMovePlanner,
+                CandidatePath, Score, iCandidateRoutine, iCandidateEmergencyRoute,
+                DeferredBudgetPrefix, DeferredBudgetScore))
+            {
+                PendingCombatAction = OrdinaryCombatAction;
+                PendingCombatTarget = OrdinaryCombatTarget;
+                PendingCombatScore = OrdinaryCombatScore;
+            }
+            if (PendingCombatScore > -1000.0)
+            {
+                PendingCombatScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
+                    PendingCombatScore, class'APX_SquadPlanner'.static.UnsupportedOpeningPenaltyForAction(
+                        UnitState, PendingCombatAction, PendingCombatTarget));
+                if (TraceCandidateAction(UnitState, "combat", PendingCombatAction, PendingCombatTarget,
+                    PendingCombatScore)
+                    && WinsDelayedCombatComparison(PendingCombatScore, BestScore,
+                        CombatEntryBestScore, BestUnit == UnitState)
+                    && CanUseAction(UnitState, PendingCombatAction, PendingCombatTarget))
+                {
+                    BestAction = PendingCombatAction;
+                    BestTargetIndex = PendingCombatTarget;
+                    BestScore = PendingCombatScore;
+                    BestUnit = UnitState;
+                    bMove = false;
+                    bArea = false;
+                    BestLocations.Length = 0;
+                    bHavePlan = true;
+                    bSelectedRoute = false;
+                }
+            }
         }
         // Retain one already qualified alternative, even when it loses the
         // ordinary squad comparison. Never run another movement search here.
@@ -2658,6 +2708,33 @@ function bool TraceCandidateMove(XComGameState_Unit UnitState,
     if (MissionRecorder != none && RecordCandidateScores)
         MissionRecorder.CandidateMove(UnitState, Path, Score);
     return true;
+}
+
+/** A proposed ordinary native blue or retained qualified budget prefix is
+ * evidence only after the existing hard endpoint gate. No path query, ticket
+ * creation or global score comparison. A soft return can still lose at 8.
+ */
+function bool HasQualifiedReloadBlue(XComGameState_Unit UnitState, bool bProposed,
+    string PlannerName, const out array<TTile> Path, float MoveScore,
+    int Routine, int Emergency, const out array<TTile> DeferredPath, float DeferredScore)
+{
+    if (UnitState == none || !bProposed || PlannerName != "mission" || Emergency > 0
+        || UnitState.NumActionPoints('standard') != 2)
+        return false;
+    if (Routine > 0 && MoveScore > 2.0 && CanUseMove(UnitState, Path))
+        return true;
+    return DeferredPath.Length > 1 && DeferredScore > 2.0 && CanUseMove(UnitState, DeferredPath);
+}
+
+/** Restore the original first-in-unit combat tie priority without replacing
+ * an equal-scoring earlier squad winner. A later planner of this same unit
+ * ran while the conditional combat result was held back.
+ */
+static function bool WinsDelayedCombatComparison(float CandidateScore, float BestScore,
+    float EntryBestScore, bool bSameUnit)
+{
+    return CandidateScore > BestScore
+        || (bSameUnit && CandidateScore == BestScore && CandidateScore > EntryBestScore);
 }
 
 /** Check whether a previously visited tile has a newly available offensive use since concealment broke. */

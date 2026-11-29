@@ -12,13 +12,33 @@ var config array<name> SupportAbilities;
 var config int MinimumHitChance;
 var config float EmergencyHealthFraction;
 
-/** Rank legal actions for this unit using the squad's current permission to arm reactions. */
+/** Keep the best ordinary candidate in native scan order. Only the supported
+ * paid partial reload bonus can differ between the two comparisons.
+ */
+private static function KeepOrdinaryAction(AvailableAction Candidate, int CandidateTarget,
+    float CandidateScore, out AvailableAction OrdinaryAction, out int OrdinaryTarget,
+    out float OrdinaryScore)
+{
+    if (CandidateScore > OrdinaryScore)
+    {
+        OrdinaryAction = Candidate;
+        OrdinaryTarget = CandidateTarget;
+        OrdinaryScore = CandidateScore;
+    }
+}
+
+/** Rank legal actions once. In quiet travel also retain the full alternative
+ * ranking without the conditional paid partial Reload premium. The caller
+ * decides which winner to compare using its already planned own blue move.
+ */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
     bool bSquadOverwatchSafe,
     optional bool bRecentContact, optional int BerserkerFocusTargetID,
     optional bool bBerserkerOpeningContact, optional int RangedFocusTargetID,
-    optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy)
+    optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
+    optional out AvailableAction OrdinaryAction, optional out int OrdinaryTarget,
+    optional out float OrdinaryScore, optional out bool bConditionalPaidReload)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -32,11 +52,15 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int Index, SelfIndex;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
-    local bool bFound;
+    local bool bFound, bConditionalCandidate;
 
     Action = EmptyAction;
     TargetIndex = INDEX_NONE;
     Score = -10000.0;
+    OrdinaryAction = EmptyAction;
+    OrdinaryTarget = INDEX_NONE;
+    OrdinaryScore = -10000.0;
+    bConditionalPaidReload = false;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
         return false;
 
@@ -76,12 +100,16 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 CandidateScore = class'APX_NativeMultiTarget'.static.ScoreFaceoff(
                     UnitState, Ability, Candidate.AvailableTargets[Index],
                     VisibleEnemies);
+                if (bRoutineReloadPolicy && CandidateScore > -1000.0)
+                    KeepOrdinaryAction(Candidate, Index, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
                 if (CandidateScore > Score && CandidateScore > -1000.0)
                 {
                     Action = Candidate;
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = true;
+                    bConditionalPaidReload = false;
                 }
             }
             continue;
@@ -147,12 +175,16 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                                 CandidateScore, true);
                     }
                 }
+                if (bRoutineReloadPolicy)
+                    KeepOrdinaryAction(Candidate, Index, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
                 if (CandidateScore > Score)
                 {
                     Action = Candidate;
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = CandidateScore > -1000.0;
+                    bConditionalPaidReload = false;
                 }
             }
         }
@@ -180,12 +212,16 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
+                if (bRoutineReloadPolicy)
+                    KeepOrdinaryAction(Candidate, Index, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
                 if (CandidateScore > Score)
                 {
                     Action = Candidate;
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = CandidateScore > -1000.0;
+                    bConditionalPaidReload = false;
                 }
             }
         }
@@ -199,12 +235,16 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
+                if (bRoutineReloadPolicy)
+                    KeepOrdinaryAction(Candidate, Index, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
                 if (CandidateScore > Score)
                 {
                     Action = Candidate;
                     TargetIndex = Index;
                     Score = CandidateScore;
                     bFound = CandidateScore > -1000.0;
+                    bConditionalPaidReload = false;
                 }
             }
         }
@@ -214,13 +254,23 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
                 continue;
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
-                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy);
+                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, bConditionalCandidate);
+            if (bRoutineReloadPolicy)
+            {
+                if (bConditionalCandidate)
+                    KeepOrdinaryAction(Candidate, SelfIndex, ScorePartialReload(false, false),
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
+                else
+                    KeepOrdinaryAction(Candidate, SelfIndex, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
+            }
             if (CandidateScore > Score)
             {
                 Action = Candidate;
                 TargetIndex = SelfIndex;
                 Score = CandidateScore;
                 bFound = CandidateScore > -1000.0;
+                bConditionalPaidReload = bConditionalCandidate;
             }
         }
     }
@@ -1027,12 +1077,14 @@ static function bool HasPlausibleLocalReactionLane(XComGameState_Unit Soldier,
 static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
     array<StateObjectReference> VisibleEnemies, bool bSquadOverwatchSafe,
-    optional bool bRecentContact, optional bool bRoutineReloadPolicy)
+    optional bool bRecentContact, optional bool bRoutineReloadPolicy,
+    optional out bool bConditionalPaidReload)
 {
     local XComGameState_Item Weapon;
     local int RangedThreats, NearbyMelee, ClipSize, PointCost, RetainedTotal, RetainedStandard;
-    local float RangedRisk, HealthFraction, ReloadScore;
+    local float RangedRisk, HealthFraction, ReloadScore, ReserveScore;
 
+    bConditionalPaidReload = false;
     if (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE)
     {
         Weapon = XComGameState_Item(`XCOMHISTORY.GetGameStateForObjectID(Ability.SourceWeapon.ObjectID));
@@ -1050,8 +1102,11 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
         if (!bRoutineReloadPolicy || bRecentContact || VisibleEnemies.Length > 0)
             return ReloadScore;
         PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);
-        return ScoreReloadReserve(Weapon.Ammo, ClipSize, PointCost, RetainedTotal,
+        ReserveScore = ScoreReloadReserve(Weapon.Ammo, ClipSize, PointCost, RetainedTotal,
             RetainedStandard, UnitState.NumActionPoints('standard'), ReloadScore);
+        bConditionalPaidReload = IsConditionalPaidPartialReload(Weapon.Ammo, PointCost,
+            UnitState.NumActionPoints('standard'), ReloadScore, ReserveScore);
+        return ReserveScore;
     }
     if (default.OverwatchAbilities.Find(AbilityName) == INDEX_NONE
         && default.HunkerAbilities.Find(AbilityName) == INDEX_NONE)
@@ -1207,8 +1262,10 @@ static function string DescribeReloadReserve(XComGameState_Unit UnitState,
 /**
  * In peaceful routine travel, fill genuinely low stock before an ordinary
  * route (capped at 80), if a one-point reload leaves a standard AP.
- * This deliberately trades travel for reserve: one remaining AP without a
- * genuine first-blue ticket cannot authorize routine movement. A zero-AP
+ * Without a qualified own ordinary blue, this deliberately trades travel
+ * for reserve. #166 makes only the paid partial premium conditional on the
+ * existing own movement result in the controller. One remaining AP without
+ * a genuine first-blue ticket cannot authorize routine movement. A zero-AP
  * projection under the supported builder does not spend a standard point.
  * Paid last-AP reloads and other non-priority or unknown costs keep their
  * legacy score in the ordinary competition. Qualified routine second-blue
@@ -1227,6 +1284,17 @@ static function float ScoreReloadReserve(int Ammo, int ClipSize, int PointCost,
         && StandardBefore >= 2 && RetainedStandard > 0)
         return FMax(LegacyScore, 81.0);
     return LegacyScore;
+}
+
+/** Only a supported positive paid partial premium with exactly two standard
+ * AP is conditional. The existing reserve scorer establishes low stock,
+ * retained standard AP and known cost before this check. Empty and free
+ * reloads keep their premium, unknown cost never receives it.
+ */
+static function bool IsConditionalPaidPartialReload(int Ammo, int PointCost,
+    int StandardBefore, float LegacyScore, float ReserveScore)
+{
+    return Ammo > 0 && PointCost == 1 && StandardBefore == 2 && ReserveScore > LegacyScore;
 }
 
 /** Legacy partial-reload context value, also the unknown-cost fallback. */
