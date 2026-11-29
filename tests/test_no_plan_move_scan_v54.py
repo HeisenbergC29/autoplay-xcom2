@@ -285,7 +285,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         end = self.move_body.index("if (bCombatGoal)", start)
         tail = self.move_body[start:end].replace("return false;", "return (false, MoveDiagnostic);")
         body = ("NativePathRejected = 0; EndpointRejected = 0; GainRejected = 0;"
-                "UnsafePathRejected = 0; SampleCount = 1; bPrefixFound = false;"
+                "UnsafePathRejected = 0; SampleCount = 1; bPrefixFound = false; bPrefixAttempted = true;"
                 "for Tile in Tiles {\n" + gate + "\n}\n" + tail)
         native = Mock(return_value=False)
         visualizer = NS(m_kReachableTilesCache=NS(BuildPathToTile=native))
