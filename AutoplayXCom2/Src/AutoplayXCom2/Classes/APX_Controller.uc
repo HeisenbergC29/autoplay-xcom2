@@ -1444,8 +1444,10 @@ function RecordRoutineOverwatchDecision(int Turn, bool bHavePlan, float BestScor
     if (!bHavePlan || BestScore <= 2.0)
     {
         foreach MoveDiagnostics(Detail)
+        {
             MissionRecorder.Marker("routine_overwatch_move_scan",
                 Detail @ "omitted=" $ Omitted);
+        }
     }
 }
 

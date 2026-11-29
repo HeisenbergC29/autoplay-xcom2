@@ -360,7 +360,7 @@ class PreContactPoisonTests(unittest.TestCase):
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         ordinary=make[start:end]
         start=make.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"')
-        end=make.index('if ((!bHavePlan || (BestScore <= 2.0',start)
+        end=make.index('bRoutineOverwatchContext = IsRoutineOverwatchContext(',start)
         compare=make[start:end]
         accept=make[make.index("if (bMove && bPreContactChoice)"):
                     make.index("if (!bMove && bNativeStrikeOnly",make.index("if (bMove && bPreContactChoice)"))]

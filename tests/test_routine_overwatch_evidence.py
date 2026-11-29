@@ -38,7 +38,7 @@ def compile_reader(history):
               "PendingSources PendingAbilities PendingHistories PendingNames").split()
     env.update({field: UCArray() if field.startswith("Pending") else 0 for field in fields})
     env["WindowHistory"] = None
-    for name, params in re.findall(r"\bfunction\s+\w+\s+(\w+)\s*\(([^)]*)\)\s*\{",
+    for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{",
                                    source, flags=re.S):
         body = function_body(source, name)
         for native, test in (
