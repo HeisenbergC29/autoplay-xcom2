@@ -1198,7 +1198,9 @@ private static function bool HasDeclaredBoundStatus(X2Effect Effect)
 
 /** Recognize the declared stock bound status plus exact sustained mechanism
  * that owns/removes it. The native status name is an effect identity, not an
- * ability name. A custom effect or incomplete declaration remains unknown.
+ * ability name. Require one declaration of each identity, not merely one
+ * valid match among duplicates. Derived/conflicting same-identity effects
+ * are ambiguous. Unrelated unknown effects do not erase positive evidence.
  * This does not certify actual immobilization, activation, immunity or duration.
  */
 private static function int DeclaredBindControl(X2AbilityTemplate Template)
@@ -1206,10 +1208,13 @@ private static function int DeclaredBindControl(X2AbilityTemplate Template)
     local X2Effect Effect;
     local X2Effect_Persistent Persistent;
     local X2Effect_ViperBindSustained Sustain;
+    local int BoundCount, SustainedCount;
     local bool bBound, bSustained, bIncomplete;
 
     if (Template == none || Template.AbilityTargetEffects.Length > 32)
         return EquipmentUnknown;
+    BoundCount = 0;
+    SustainedCount = 0;
     bBound = false;
     bSustained = false;
     bIncomplete = false;
@@ -1221,19 +1226,25 @@ private static function int DeclaredBindControl(X2AbilityTemplate Template)
             continue;
         }
         Persistent = X2Effect_Persistent(Effect);
-        if (Effect.Class == class'X2Effect_PersistentStatChange'
-            && Persistent != none
+        if (Persistent != none
             && Persistent.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
         {
+            ++BoundCount;
+            if (BoundCount > 1)
+                return EquipmentUnknown;
             if (HasDeclaredBoundStatus(Effect))
                 bBound = true;
             else
                 bIncomplete = true;
         }
-        if (Effect.Class == class'X2Effect_ViperBindSustained')
+        if (Effect.IsA('X2Effect_ViperBindSustained'))
         {
+            ++SustainedCount;
+            if (SustainedCount > 1)
+                return EquipmentUnknown;
             Sustain = X2Effect_ViperBindSustained(Effect);
-            if (Sustain.bApplyOnHit && Sustain.SustainedAbilityName != ''
+            if (Effect.Class == class'X2Effect_ViperBindSustained'
+                && Sustain != none && Sustain.bApplyOnHit && Sustain.SustainedAbilityName != ''
                 && Sustain.EffectsToRemoveFromTarget.Length <= 32
                 && Sustain.EffectsToRemoveFromTarget.Find(
                     class'X2AbilityTemplateManager'.default.BoundName) != INDEX_NONE)
@@ -1246,7 +1257,8 @@ private static function int DeclaredBindControl(X2AbilityTemplate Template)
             && Effect.Class != class'X2Effect_ImmediateAbilityActivation')
             bIncomplete = true;
     }
-    if (bBound && bSustained && Template.AbilityTargetStyle != none
+    if (BoundCount == 1 && SustainedCount == 1 && bBound && bSustained
+        && Template.AbilityTargetStyle != none
         && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Single')
         return EquipmentPresent;
     if (bBound || bSustained || bIncomplete || Template.AbilityMultiTargetEffects.Length > 0)
@@ -1361,7 +1373,9 @@ private static function int PullPropertyMask(X2Condition_UnitProperty PropertyCo
     return Mask;
 }
 
-/** Selected visibility restrictions; no native LOS or target check is invoked. */
+/** Selected visibility metadata, including Squadsight modes that may expand
+ * target availability. No native LOS or target check is invoked.
+ */
 private static function int PullVisibilityMask(X2Condition_Visibility VisibilityCondition)
 {
     local int Mask;
@@ -1382,7 +1396,10 @@ private static function int PullVisibilityMask(X2Condition_Visibility Visibility
     return Mask;
 }
 
-/** Explicit effect exclusions only; arbitrary effect predicates remain unmodeled. */
+/** Explicit effect exclusions only; PullTargetCarry refers to the carrier's
+ * CarryUnitEffectName, not BeingCarriedEffectName on the carried unit.
+ * Arbitrary effect predicates remain unmodeled.
+ */
 private static function int PullEffectExclusionMask(X2Condition_UnitEffects EffectsCondition)
 {
     local int Mask;
@@ -1404,7 +1421,9 @@ private static function int PullEffectExclusionMask(X2Condition_UnitEffects Effe
 
 /** Preserve known independent range and positive restrictions even if another
  * condition is opaque. Unmodeled counts unsupported/null/oversized condition
- * entries, not every unsupported property inside a recognized class.
+ * entries in a fully visited bounded list, not every unsupported property
+ * inside a recognized class. An oversized entire list leaves all these
+ * facts Unknown (including the count), rather than a partial or zero count.
  */
 private static function ReadPullTargetConditions(X2AbilityTemplate Template, int Start,
     out array<float> Values, out array<int> Status)
