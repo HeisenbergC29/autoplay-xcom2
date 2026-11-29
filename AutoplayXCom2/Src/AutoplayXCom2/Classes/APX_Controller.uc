@@ -1064,6 +1064,10 @@ simulated event Tick(float DeltaTime)
         return;
     UntilDecision = FMax(0.25, DecisionInterval);
     MakeDecision(PC);
+    // Existing decision records, including stop, chosen result and native
+    // end-turn request, always get their ordinary slots before optional OW.
+    if (MissionRecorder != none)
+        MissionRecorder.FlushRoutineOverwatchMarkers();
 }
 
 function bool HandleOwnedHack(float DeltaTime)
@@ -1397,7 +1401,7 @@ function RefreshRoutineOverwatch(int PlayerID, int Turn)
         RoutineOverwatch = new(self) class'APX_RoutineOverwatchEvidence';
     if (RoutineOverwatch.AdvanceWindow(`XCOMHISTORY, PlayerID, Turn)
         && MissionRecorder != none)
-        MissionRecorder.Marker("routine_overwatch_window",
+        MissionRecorder.QueueRoutineOverwatchMarker("routine_overwatch_window",
             "turn=" $ RoutineOverwatch.EvidenceTurn()
             @ "orders=" $ RoutineOverwatch.EvidenceOrders()
             @ "evidence=" $ RoutineOverwatch.Evidence()
@@ -1423,7 +1427,7 @@ static function string RoutineOverwatchDecisionReason(bool bHavePlan,
     return "existing_low_score_fallback";
 }
 
-/** Emit existing bounded mission-move diagnostics on a low-score decision.
+/** Queue bounded diagnostics for emission after existing decision records.
  * The selected plan is proven by the existing competition, not by retesting
  * outscored candidates. Other planners are not claimed exhaustively legal.
  */
@@ -1435,17 +1439,19 @@ function RecordRoutineOverwatchDecision(int Turn, bool bHavePlan, float BestScor
         return;
     if (RoutineOverwatch.Streak() <= 0 && BestScore > 2.0)
         return;
-    MissionRecorder.Marker("routine_overwatch_decision",
+    MissionRecorder.QueueRoutineOverwatchMarker("routine_overwatch_decision",
         "turn=" $ Turn @ "streak=" $ RoutineOverwatch.Streak()
         @ "evidence=" $ RoutineOverwatch.Evidence()
         @ "best_score=" $ BestScore @ "meaningful=" $ MeaningfulActionsThisTurn
         @ "reason=" $ RoutineOverwatchDecisionReason(bHavePlan, BestScore,
             MeaningfulActionsThisTurn, AutoEndTurn));
-    if (!bHavePlan || BestScore <= 2.0)
+    // The existing NoPlan branch already reports the same movement details.
+    // Do not queue a second set, or consume a slot ahead of autoplay_stop.
+    if (MeaningfulActionsThisTurn > 0 && (!bHavePlan || BestScore <= 2.0))
     {
         foreach MoveDiagnostics(Detail)
         {
-            MissionRecorder.Marker("routine_overwatch_move_scan",
+            MissionRecorder.QueueRoutineOverwatchMarker("routine_overwatch_move_scan",
                 Detail @ "omitted=" $ Omitted);
         }
     }

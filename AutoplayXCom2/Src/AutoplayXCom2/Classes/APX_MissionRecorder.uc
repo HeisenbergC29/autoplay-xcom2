@@ -25,6 +25,8 @@ var private int HistoryCursor;
 var private string SessionID;
 var private string LastPhase;
 var private string PreparedChoiceFields;
+// At most one decision's optional OW diagnostics, never terminal records.
+var private array<string> PendingRoutineKinds, PendingRoutineDetails;
 var private bool bStarted;
 var private bool bFinished;
 var private bool bLimitReported;
@@ -548,6 +550,42 @@ function Marker(string Kind, string Details)
         Clock = "|history=" $ CurrentHistory $ "|turn=" $ TurnAtHistory(CurrentHistory);
     }
     Emit("marker", "|kind=" $ Safe(Kind) $ "|details=" $ Safe(Details) $ Clock);
+}
+
+/** Freeze optional OW details until the current controller decision returns.
+ * One window, one summary, at most 16 route details. No ordinary slot or
+ * limit notification is consumed by queueing.
+ */
+function QueueRoutineOverwatchMarker(string Kind, string Details)
+{
+    if (!bStarted || bFinished || bLimitReported || PendingRoutineKinds.Length >= 18)
+        return;
+    PendingRoutineKinds.AddItem(Kind);
+    PendingRoutineDetails.AddItem(Details);
+}
+
+/** Emit optional OW records only after existing decision records had priority.
+ * Leave at least one ordinary slot for the next existing record (including
+ * a later native end-turn confirmation). Drop overflow silently; only the
+ * unchanged Emit path reports the normal detail cap. Never carry the queue
+ * into another decision, even if the epoch changed or the report finished.
+ */
+function FlushRoutineOverwatchMarkers()
+{
+    local int Index;
+
+    if (PendingRoutineKinds.Length > 0 && Sequence + 1 < Clamp(MaxRecords, 100, 100000)
+        && IsRecordingMission())
+    {
+        for (Index = 0; Index < PendingRoutineKinds.Length; ++Index)
+        {
+            if (Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+                break;
+            Marker(PendingRoutineKinds[Index], PendingRoutineDetails[Index]);
+        }
+    }
+    PendingRoutineKinds.Length = 0;
+    PendingRoutineDetails.Length = 0;
 }
 
 function BeginDecision()
