@@ -31,6 +31,19 @@ class PriorityContactTileTests(unittest.TestCase):
         """Four moved tiles; the last hits the first of eight detectors."""
         return [0,100,200,300,1000]
 
+    def test_tile_share_stock_integer_division(self):
+        """Check integral results and conservation across the supported budget."""
+        source=function_body(previous.CONTACT.read_text(encoding="utf-8-sig"),
+                             "RoutineContactTileShare")
+        self.assertIn("RemainingTiles / Max(1, UnitsRemaining)",source)
+        self.assertNotIn("int(",source)
+        for remaining in range(-2,129):
+            for units in range(-2,129):
+                actual=self.route.share(remaining,units)
+                expected=0 if remaining<=0 else min(remaining,max(1,remaining//max(1,units)))
+                self.assertIs(type(actual),int)
+                self.assertEqual(expected,actual)
+
     def test_share_bounds_and_unused_work_flows_forward(self):
         """Share the existing tiles; never allocate extra or negative work."""
         for available, units, expected in ((128,4,32),(95,3,31),(5,2,2),

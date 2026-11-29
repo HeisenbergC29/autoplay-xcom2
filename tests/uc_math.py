@@ -9,6 +9,7 @@ import re
 
 
 def load_uc_function(path: Path, name: str):
+    """Load a real numeric helper with the explicitly supported UC semantics."""
     source = re.sub(r'//[^\n]*|/\*.*?\*/', '', path.read_text(), flags=re.S)
     match = re.search(r'\bfunction\s+(?:float|int|bool)\s+' + re.escape(name) + r'\s*\((.*?)\)\s*\{', source, re.S)
     if not match:
@@ -41,7 +42,15 @@ def load_uc_function(path: Path, name: str):
     tokens = [token.strip() for token in re.split(r'([{};])', body) if token.strip() and token != ';']
 
     def expression(text):
+        """Translate expressions, including the specifically typed tile share."""
         text = ' '.join(text.split())
+        # Both operands of this stock UC expression are int, the numerator
+        # is positive after its early return, and Max clamps the divisor to 1.
+        # Python / is floating-point; // is equivalent for this expression.
+        # Leave all other division (including float scoring) unchanged.
+        if name == 'RoutineContactTileShare':
+            text = text.replace('RemainingTiles / Max(1, UnitsRemaining)',
+                                'RemainingTiles // Max(1, UnitsRemaining)')
         text = re.sub(r'\btrue\b', 'True', text, flags=re.I)
         text = re.sub(r'\bfalse\b', 'False', text, flags=re.I)
         text = text.replace('&&', ' and ').replace('||', ' or ')

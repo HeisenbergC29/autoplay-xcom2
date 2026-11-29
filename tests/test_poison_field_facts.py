@@ -225,6 +225,18 @@ class PoisonFieldTests(unittest.TestCase):
             self.assertEqual(modified[2][:2]+modified[2][3:],
                              reference[2][:2]+reference[2][3:])
 
+    def test_cylinder_style_identifiers_do_not_shadow_stock_struct(self):
+        """Keep exact native class and avoid the stock Object.Cylinder name."""
+        source=CHECKS.without_comments(SOURCE.read_text(encoding="utf-8-sig"))
+        self.assertIn("NominalPoisonRadius(X2AbilityMultiTarget_Cylinder CylinderStyle,",source)
+        populate=function_body(source,"PopulatePoisonField")
+        self.assertIn("local X2AbilityMultiTarget_Cylinder CylinderStyle;",populate)
+        self.assertNotRegex(populate,r"\bCylinder\b")
+        radius=function_body(source,"NominalPoisonRadius")
+        self.assertNotRegex(radius,r"\bCylinder\b")
+        self.assertIn("CylinderStyle.Class != class'X2AbilityMultiTarget_Cylinder'",radius)
+        self.assertIn("CylinderStyle.Class != class'X2AbilityMultiTarget_Cylinder'",populate)
+
     def test_nominal_range_radius_boundaries(self):
         """Check tile-meter conversion, melee, sight, offsets and unsupported shape."""
         throw=self.uc["NominalPoisonThrow"]

@@ -906,16 +906,16 @@ private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
  * radius is enabled. No effective scalar, bonus-ability or coverage forecast.
  * A missing source only invalidates a weapon-dependent radius.
  */
-private static function float NominalPoisonRadius(X2AbilityMultiTarget_Cylinder Cylinder,
+private static function float NominalPoisonRadius(X2AbilityMultiTarget_Cylinder CylinderStyle,
     X2WeaponTemplate Weapon)
 {
-    if (Cylinder == none || Cylinder.Class != class'X2AbilityMultiTarget_Cylinder')
+    if (CylinderStyle == none || CylinderStyle.Class != class'X2AbilityMultiTarget_Cylinder')
         return -1.0;
-    if (!Cylinder.bUseWeaponRadius)
-        return Cylinder.fTargetRadius;
+    if (!CylinderStyle.bUseWeaponRadius)
+        return CylinderStyle.fTargetRadius;
     if (Weapon == none || Weapon.iRadius < 0)
         return -1.0;
-    return float(Weapon.iRadius) + Cylinder.fTargetRadius;
+    return float(Weapon.iRadius) + CylinderStyle.fTargetRadius;
 }
 
 /**
@@ -926,7 +926,7 @@ private static function float NominalPoisonRadius(X2AbilityMultiTarget_Cylinder 
 private static function PopulatePoisonField(X2AbilityTemplate Template, X2WeaponTemplate Weapon,
     int Start, out array<float> Values, out array<int> Status)
 {
-    local X2AbilityMultiTarget_Cylinder Cylinder;
+    local X2AbilityMultiTarget_Cylinder CylinderStyle;
     local int WorldStatus, Turns;
 
     // Independent source template fields survive an unavailable ability template.
@@ -958,27 +958,27 @@ private static function PopulatePoisonField(X2AbilityTemplate Template, X2Weapon
 
     StoreFact(Values, Status, Start + PoisonThrowMeters,
         NominalPoisonThrow(X2AbilityTarget_Cursor(Template.AbilityTargetStyle), Weapon), true, false);
-    Cylinder = X2AbilityMultiTarget_Cylinder(Template.AbilityMultiTargetStyle);
-    if (Cylinder == none)
+    CylinderStyle = X2AbilityMultiTarget_Cylinder(Template.AbilityMultiTargetStyle);
+    if (CylinderStyle == none)
     {
         Status[Start + PoisonCylinder] = EquipmentAbsent;
         return;
     }
-    if (Cylinder.Class != class'X2AbilityMultiTarget_Cylinder')
+    if (CylinderStyle.Class != class'X2AbilityMultiTarget_Cylinder')
         return;
     Status[Start + PoisonCylinder] = EquipmentPresent;
     Values[Start + PoisonCylinder] = 1.0;
     StoreFact(Values, Status, Start + PoisonRadiusMeters,
-        NominalPoisonRadius(Cylinder, Weapon), true, false);
-    StoreFact(Values, Status, Start + PoisonHeightMeters, Cylinder.fTargetHeight, true, false);
+        NominalPoisonRadius(CylinderStyle, Weapon), true, false);
+    StoreFact(Values, Status, Start + PoisonHeightMeters, CylinderStyle.fTargetHeight, true, false);
     Status[Start + PoisonGroundOnly] = FactKnown;
-    if (Cylinder.bUseOnlyGroundTiles)
+    if (CylinderStyle.bUseOnlyGroundTiles)
         Values[Start + PoisonGroundOnly] = 1.0;
     // Keep the declared offset even when the weapon-dependent sum is unknown.
     StoreFact(Values, Status, Start + PoisonDeclaredRadiusMeters,
-        Cylinder.fTargetRadius, true, Cylinder.bUseWeaponRadius);
+        CylinderStyle.fTargetRadius, true, CylinderStyle.bUseWeaponRadius);
     Status[Start + PoisonUsesWeaponRadius] = FactKnown;
-    if (Cylinder.bUseWeaponRadius)
+    if (CylinderStyle.bUseWeaponRadius)
         Values[Start + PoisonUsesWeaponRadius] = 1.0;
 }
 
