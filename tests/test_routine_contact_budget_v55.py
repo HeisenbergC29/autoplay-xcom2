@@ -231,7 +231,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      local_gain=12, second=False, cover_risk=0, stealth_risk=False, cohesion_gain=0,
                      tempo=None, goal=5000, turn=1, deferred=None, evidence=None,
                      gains=None, prioritize=None, rejected=(), hazards=(), path_checks=None,
-                     visited=(), emergency=0, deduplicate=True):
+                     visited=(), emergency=0, deduplicate=True, goal_source="known_enemy_pursuit",
+                     sweep_recovery=None, diagnostic=None, visualizer=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -257,8 +258,14 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    RoutineEndpointBlocked=self.endpoint_blocked,
                    HasRoutineLocalDestination=self.has_destination if deduplicate else lambda *_:False,
                    MakeCandidateArray=RouteCandidateArray, MakeSample=NS,
+                   CanTryMapSweepFallback=compile_fragment("CanTryMapSweepFallback",
+                       "GoalSource,bPriority,bSingleBlue,PathLength,DeferredLength",
+                       function_body(MISSION.read_text(encoding="utf-8-sig"),"CanTryMapSweepFallback"),{}),
+                   TryMapSweepFallback=sweep_recovery,
+                   GoalSource=goal_source,
+                   RecoveryEnemies=self.fixture.refs if sweep_recovery is not None else UCArray(),
                    Hazard=NS(HasBlockingHazard=lambda _,tile:tile in hazards),
-                   UnitVisualizer=NS(m_kReachableTilesCache=NS(BuildPathToTile=build)),
+                   UnitVisualizer=visualizer or NS(m_kReachableTilesCache=NS(BuildPathToTile=build)),
                    ApplyConstructiveSoftPenalty=load_uc_function(MISSION,"ApplyConstructiveSoftPenalty"),
                    ScoreOrdinaryRouteCandidate=load_uc_function(MISSION,"ScoreOrdinaryRouteCandidate"),
                    ScoreRouteAdvance=load_uc_function(MISSION,"ScoreRouteAdvance"),
@@ -292,6 +299,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
         end=self.choose.index("\n    }\n    if (!bSecondBlue && Path.Length < 2 && DeferredBudgetPrefix.Length > 1)",loop_start)
         local=self.choose[loop_start:end+len("\n    }")]
         fallback=self.choose[end+len("\n    }\n"):]
+        # UC out parameters become an explicit tuple only at this actual call.
+        fallback=re.sub(r"if \(TryMapSweepFallback\((.*?)\)\)",
+            r"bSweepRecovered, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason = TryMapSweepFallback(\1); if (bSweepRecovered)",
+            fallback,flags=re.S)
         body = (
             "RiskyRoute = UCArray(); RiskyRouteScore = 0; RiskyRouteCoverRisk = 0;"
             "RiskyContactEvidence = \"\"; CurrentContactEvidence = \"\"; BestContactEvidence = \"\";"
@@ -300,23 +311,24 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0;"
             "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bInspectContact = true; bSingleBlue = !bSecondBlue;"
             "CoverRisk = 0.0; bCoverUrgent = false;"
-            "VisibleEnemies = UCArray(); MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
+            "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
-            + self.choose[score_start:score_end] + prefix
+            "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
+            "bPrefixFound = Path.Length > 1;"
+            + "if (Path.Length > 1) {" + self.choose[score_start:score_end] + prefix + "}"
             + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = 0;"
             "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
             "bBestBlueFullyClear = false; bUsedLocalFallback = false;"
-            "SampleCount = 0; EndpointRejected = 0; GainRejected = 0;"
-            "NativePathRejected = 0; UnsafePathRejected = 0; bPrefixFound = true;"
-            "MoveDiagnostic = \"\";"
+            "SampleCount = len(Candidates); EndpointRejected = 0; GainRejected = 0;"
+            "NativePathRejected = 0; UnsafePathRejected = 0;"
             "LocalCandidates = MakeCandidateArray(); bRequireSupport = false;"
             "for CandidatePath in Candidates {"
             "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = 0;"
             "LocalCandidate = MakeSample();"
             + sample_store + "}" + rank_call + local + fallback)
-        body = body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence);")
-        body = body.replace("return false;","return (false,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence);")
+        body = body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal);")
+        body = body.replace("return false;","return (false,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal);")
         result = compile_fragment("Choose",
             "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
@@ -327,7 +339,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
         if deferred is not None:
             deferred[:] = result[5:7]
         if evidence is not None:
-            evidence[:] = result[7:]
+            evidence[:] = result[7:9]
+        if diagnostic is not None:
+            diagnostic[:] = result[9:]
         return result[:5]
 
     def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None,
@@ -483,10 +497,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
             unit,long,[[0,1000]],[64,128,512],[])
         self.assertEqual((True,-1200,17,0),(found,path[-1],score,ticket))
 
-    def tempo_memory(self, goal, tile=-600):
+    def tempo_memory(self, goal, tile=-600, unit_id=1):
         """Actual soft visit penalty for a prior return tile in the supplied goal."""
         body=function_body(TEMPO.read_text(encoding="utf-8-sig"),"PenaltyFor")
-        visits=UCArray([NS(UnitID=1,GoalTile=goal,FromTile=tile,ToTile=0,Turn=1)])
+        visits=UCArray([NS(UnitID=unit_id,GoalTile=goal,FromTile=tile,ToTile=0,Turn=1)])
         penalty=compile_fragment("PenaltyFor","UnitID,Goal,Destination,CurrentTurn",body,
             dict(Visits=visits,EnableSoftRouteMemory=True,FMax=max,MaxMemoryTurns=3,
                  ReturnTilePenalty=28,RevisitTilePenalty=12,
