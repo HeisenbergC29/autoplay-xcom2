@@ -820,7 +820,7 @@ class ReloadReserveTests(unittest.TestCase):
         # emergency guard before returning; no contact/tempo penalty in evac.
         source=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
         start=source.index("Score = ScoreRouteAdvance(")
-        end=source.index("// Blue moves preserve an action",start)
+        end=source.index("UnitVisualizer.m_kReachableTilesCache.GetAllPathableTiles",start)
         body=source[start:end].rstrip()
         body=body[:body.rfind("}")].rstrip()
         body=body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear);")
