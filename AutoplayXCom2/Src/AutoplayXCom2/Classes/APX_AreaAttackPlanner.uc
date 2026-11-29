@@ -319,6 +319,7 @@ private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
     local X2Condition_AbilitySourceWeapon GrenadeCondition, MineCondition;
     local X2Effect Mine;
     local XComGameState_Item ActiveGrenade;
+    local array<name> UpgradeNames;
 
     Template = Ability.GetMyTemplate();
     if (ReadFlashbangEffect(Template, Grenade) == none || Radius == none
@@ -362,9 +363,10 @@ private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
             return false;
         ActiveGrenade = SourceWeapon;
     }
+    UpgradeNames = ActiveGrenade.GetMyWeaponUpgradeTemplateNames();
     if (ActiveGrenade.bRemoved || ActiveGrenade.OwnerStateObject.ObjectID != UnitState.ObjectID
         || ActiveGrenade.GetMyTemplate() != Grenade || ActiveGrenade.HasLoadedAmmo()
-        || ActiveGrenade.GetMyWeaponUpgradeTemplateNames().Length != 0)
+        || UpgradeNames.Length != 0)
         return false;
 
     if (Template.AbilityMultiTargetConditions[0] == none
@@ -389,7 +391,7 @@ private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
  */
 static function float FlashbangThreatValue(float Risk)
 {
-    if (Risk < 6.0)
+    if (!(Risk >= 6.0))
         return 0.0;
     return FMin(28.0, 10.0 + Risk * 0.75);
 }
@@ -399,7 +401,7 @@ static function float FlashbangThreatValue(float Risk)
  */
 static function float ScoreFlashbangOutcome(int Count, int RequiredTargets, float Utility)
 {
-    if (Count < Max(2, RequiredTargets) || Utility <= 18.0)
+    if (Count < Max(2, RequiredTargets) || !(Utility > 18.0))
         return -10000.0;
     return FMin(55.0, Utility - 18.0);
 }
@@ -529,8 +531,8 @@ function bool GetSupportedGrenade(XComGameState_Unit UnitState,
         Grenade = X2GrenadeTemplate(SourceWeapon.GetLoadedAmmoTemplate(Ability));
     else if (Template.bUseThrownGrenadeEffects)
         Grenade = X2GrenadeTemplate(SourceWeapon.GetMyTemplate());
-    // These two SDK templates have direct explosive damage and no persistent
-    // poison, fire, smoke, EMP immunity exceptions, or delayed proximity trigger.
+    // Preserve the two established direct-damage templates. All other items
+    // need the exact supported physical-disorientation delivery contract.
     if (Grenade == none || ((Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade')
         && !IsSupportedFlashbang(UnitState, Ability, Grenade, Radius, SourceWeapon, Ammo)))
     {
