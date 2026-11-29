@@ -1,0 +1,386 @@
+"""#155: actual authorized installed pull/control reader with stock SDK doubles.
+
+Metadata and current history only. No native targeting, ability activation,
+enemy readiness, or game simulation.
+"""
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+import unittest
+
+import test_unit_abilities as abilities
+from test_live_unit_stats import SOURCE, UCArray
+from test_poison_field_facts import cast_as, effect
+from test_ui_gating import function_body
+
+
+def pull_effect(**overrides):
+    """Exact stock displacement with independently loaded on-hit/landing properties."""
+    fields = dict(RequireVisibleTile=False, bApplyOnHit=True)
+    fields.update(overrides)
+    return effect("X2Effect_GetOverHere", **fields)
+
+
+def immediate(name="Bind", **overrides):
+    """Exact declared source-to-same-target immediate activation."""
+    fields = dict(AbilityName=name, ActivateAbilityOnTarget=False,
+                  EffectTargetOnly=True, bApplyOnHit=True)
+    fields.update(overrides)
+    return effect("X2Effect_ImmediateAbilityActivation", **fields)
+
+
+def bound(**overrides):
+    """Bound-status declaration from the loaded stock stat-change mechanism."""
+    fields = dict(EffectName="Bind", bApplyOnHit=True, EffectAddedFn=object(),
+                  m_aStatChanges=UCArray([NS(StatType="eStat_Mobility",
+                      ModOp="MODOP_PostMultiplication", StatAmount=0.0)]))
+    fields.update(overrides)
+    return effect("X2Effect_PersistentStatChange", "X2Effect_Persistent", **fields)
+
+
+def sustained(**overrides):
+    """The actual sustained effect links its target cleanup to the bound status."""
+    fields = dict(SustainedAbilityName="ContinueHolding", bApplyOnHit=True,
+                  EffectsToRemoveFromTarget=UCArray(["Bind"]))
+    fields.update(overrides)
+    return effect("X2Effect_ViperBindSustained", "X2Effect_Sustained",
+                  "X2Effect_Persistent", **fields)
+
+
+def properties(minimum=None, maximum=None, **overrides):
+    """Nominal world-unit constraints and selected stock target-property flags."""
+    fields = dict(ExcludeDead=True, ExcludeRobotic=True, ExcludeAlien=True,
+                  ExcludeFriendlyToSource=True, ExcludeLargeUnits=False,
+                  ExcludeCivilian=False, ExcludeImpaired=False,
+                  RequireWithinMinRange=minimum is not None, WithinMinRange=minimum or 0,
+                  RequireWithinRange=maximum is not None, WithinRange=maximum or 0)
+    fields.update(overrides)
+    return effect("X2Condition_UnitProperty", **fields)
+
+
+def visibility(**overrides):
+    """Exact target visibility metadata, independent of actual LOS."""
+    fields = dict(bRequireGameplayVisible=True, bRequireLOS=False,
+                  bRequireBasicVisibility=False, bCannotPeek=False,
+                  bRequireNotMatchCoverType=False, TargetCover="CT_Standing",
+                  bAllowSquadsight=False, bActAsSquadsight=False)
+    fields.update(overrides)
+    return effect("X2Condition_Visibility", **fields)
+
+
+def exclusions(*names):
+    """Stock effect exclusions, not an inspection of the current target's effects."""
+    return effect("X2Condition_UnitEffects",
+                  ExcludeEffects=UCArray([NS(EffectName=name) for name in names]))
+
+
+def neighbor(visible=False):
+    """Native shooter requirement for a free neighboring tile."""
+    return effect("X2Condition_UnblockedNeighborTile", RequireVisible=visible)
+
+
+def template(name, target=(), shooter=(), conditions=(), shooter_conditions=(),
+             multi=(), target_style=None):
+    """Build a loaded template with no private runtime action interfaces."""
+    obj = abilities.template(name, target=target, multi=multi, shooter=shooter)
+    obj.AbilityTargetConditions = UCArray(conditions)
+    obj.AbilityShooterConditions = UCArray(shooter_conditions)
+    obj.AbilityTargetStyle = (effect("X2AbilityTarget_Single",
+        OnlyIncludeTargetsInsideWeaponRange=False) if target_style is None else target_style)
+    return obj
+
+
+def pull_template(name="GetOverHere", followup="Bind", **kwargs):
+    """Stock declarations; ranges are from supplied WOTC config, not production constants."""
+    target = [pull_effect()]
+    if followup is not None:
+        target.append(immediate(followup))
+    fields = dict(target=target,
+                  shooter=[effect("X2Effect_GrantActionPoints")],
+                  conditions=[properties(288, 1152), exclusions("Bind", "Carry", "VoidConduit"),
+                              visibility()],
+                  shooter_conditions=[properties(), neighbor()])
+    fields.update(kwargs)
+    return template(name, **fields)
+
+
+def bind_template(name="Bind", **kwargs):
+    """Stock-style followup with independent range and bound/sustained declarations."""
+    fields = dict(target=[bound(), sustained(), effect("X2Effect_ApplyWeaponDamage"),
+                          effect("X2Effect_ApplyDirectionalWorldDamage")],
+                  conditions=[properties(maximum=96), exclusions("Bind", "Carry"),
+                              visibility(bCannotPeek=True, bRequireNotMatchCoverType=True)],
+                  shooter_conditions=[properties()])
+    fields.update(kwargs)
+    return template(name, **fields)
+
+
+class PullControlFactsTests(unittest.TestCase):
+    """Execute every new helper through direct tests and the normal public entry."""
+
+    def setUp(self):
+        """Install the existing authorized history/ability reader and native metadata doubles."""
+        self.fixture = abilities.InstalledAbilityTests()
+        self.fixture.setUp()
+        self.uc = self.fixture.uc
+        native_names = ("X2Effect_GetOverHere", "X2Effect_ImmediateAbilityActivation",
+                        "X2Effect_ViperBindSustained", "X2Effect_PersistentStatChange",
+                        "X2Effect_ApplyWeaponDamage", "X2Effect_ApplyDirectionalWorldDamage",
+                        "X2Effect_GrantActionPoints", "X2Effect_Knockback",
+                        "X2Effect_ApplyPoisonToWorld", "X2Condition_UnitProperty",
+                        "X2Condition_Visibility", "X2Condition_UnitEffects",
+                        "X2Condition_UnblockedNeighborTile", "X2AbilityTarget_Single")
+        self.uc.update(NativeClasses={name: NS(Name=name) for name in native_names},
+                       BoundStatusName="Bind", CarryStatusName="Carry",
+                       eStat_Mobility="eStat_Mobility",
+                       MODOP_PostMultiplication="MODOP_PostMultiplication",
+                       CT_Standing="CT_Standing", FMax=max, FMin=min)
+        for name in native_names + ("X2Effect_Persistent",):
+            self.uc[name] = cast_as(name)
+
+    def install(self, aid, tpl, unit=None):
+        """Install one real ability reference and expose its stored native template name."""
+        unit = self.fixture.enemy if unit is None else unit
+        ability = self.fixture.install(unit, aid, tpl)
+        ability.GetMyTemplateName = Mock(return_value=tpl.DataName if tpl is not None else "")
+        return ability
+
+    def read(self, index=None, subject=21, observer=11, arrays=None):
+        """Run actual public reader and verify all parallel output dimensions."""
+        arrays = [UCArray() for _ in range(5)] if arrays is None else arrays
+        history = self.fixture.history
+        ok = self.uc["ReadUnitPullFacts"](history,
+            history.index if index is None else index, observer, subject, *arrays)
+        ids, names, linked, values, statuses = arrays
+        width = self.uc["PullFactCount"]
+        self.assertEqual(len(ids), len(names))
+        self.assertEqual(len(ids), len(linked))
+        self.assertEqual(len(ids)*width, len(values))
+        self.assertEqual(len(values), len(statuses))
+        rows = [NS(id=aid, name=names[i], followup=linked[i],
+                   values=values[i*width:(i+1)*width],
+                   status=statuses[i*width:(i+1)*width]) for i, aid in enumerate(ids)]
+        return ok, rows
+
+    def fact(self, row, name):
+        """Return a scalar and its independent status."""
+        index = self.uc["Pull" + name]
+        return row.values[index], row.status[index]
+
+    def test_exact_effect_index_and_unknown_effects(self):
+        """Only explicit exact pull/activation declarations qualify; subclasses stay unknown."""
+        find = self.uc["FindPullDeclaration"]
+        known = self.uc["KnownOtherPullEffect"]
+        damage = effect("X2Effect_ApplyWeaponDamage")
+        self.assertTrue(known(damage))
+        self.assertFalse(known(None))
+        self.assertFalse(known(effect("CustomDamage", "X2Effect_ApplyWeaponDamage")))
+        for effects, pull, link in (([], -2, -2), ([damage], -2, -2),
+                ([effect("X2Effect_Knockback")], -2, -2),
+                ([effect("UnknownEffect")], -1, -1), ([None], -1, -1),
+                ([damage,pull_effect(),immediate()], 1, 2),
+                ([effect("UnknownEffect"),pull_effect(),immediate()], 1, 2),
+                ([pull_effect(),pull_effect()], -1, -2),
+                ([effect("CustomPull","X2Effect_GetOverHere")], -1, -1),
+                ([pull_effect(),effect("CustomLink","X2Effect_ImmediateAbilityActivation")], 0, -1),
+                ([pull_effect()]*33,-1,-1)):
+            with self.subTest(pull=pull,link=link):
+                self.assertEqual(pull,find(UCArray(effects),False))
+                self.assertEqual(link,find(UCArray(effects),True))
+
+    def test_control_requires_actual_bound_properties(self):
+        """A renamed native chain is supported, a hollow bind declaration is not."""
+        verify = self.uc["HasDeclaredBoundStatus"]
+        classify = self.uc["DeclaredBindControl"]
+        self.assertTrue(verify(bound()))
+        for candidate in (None, bound(EffectName="Other"), bound(bApplyOnHit=False),
+                          bound(EffectAddedFn=None), bound(m_aStatChanges=UCArray()),
+                          bound(m_aStatChanges=UCArray([NS(StatType="eStat_Mobility",
+                                  ModOp="MODOP_PostMultiplication", StatAmount=1.0)])),
+                          bound(m_aStatChanges=UCArray([NS(StatType="eStat_Offense",
+                                  ModOp="MODOP_PostMultiplication", StatAmount=0.0)]))):
+            self.assertFalse(verify(candidate))
+        self.assertEqual(1,classify(bind_template("RenamedControl")))
+        self.assertEqual(2,classify(template("Bind",target=[effect("X2Effect_ApplyWeaponDamage")])))
+        for effects in ([bound()], [sustained()], [bound(),sustained(SustainedAbilityName="")],
+                        [bound(),sustained(bApplyOnHit=False)], [bound(EffectAddedFn=None),sustained()],
+                        [bound(),sustained(EffectsToRemoveFromTarget=UCArray(["Other"]))],
+                        [effect("CustomControl")], [None],
+                        [effect("X2Effect_ApplyWeaponDamage")]*33):
+            self.assertEqual(0,classify(template("Bind",target=effects)))
+        self.assertEqual(0,classify(None))
+
+    def test_installed_link_resolution(self):
+        """Unique current same-owner template only; ambiguity and missing rows differ."""
+        resolve = self.uc["FindInstalledPullFollowup"]
+        control = bind_template("Renamed")
+        self.assertEqual(1,resolve(UCArray([pull_template(),control]),"Renamed"))
+        self.assertEqual(-2,resolve(UCArray([control]),"Other"))
+        self.assertEqual(-1,resolve(UCArray([control,control]),"Renamed"))
+        self.assertEqual(-1,resolve(UCArray([control,None]),"Renamed"))
+        self.assertEqual(-1,resolve(UCArray([control]),""))
+        self.assertEqual(-1,resolve(UCArray([control]*129),"Renamed"))
+
+    def test_range_intersections_and_partial_masks(self):
+        """Actual world-unit properties intersect; a subclass/invalid range is unknown."""
+        declared = self.uc["DeclaredPullRange"]
+        conditions = UCArray([properties(288,1152),properties(384,960),visibility()])
+        self.assertEqual(384,declared(conditions,True))
+        self.assertEqual(960,declared(conditions,False))
+        self.assertEqual(-2,declared(UCArray([visibility()]),True))
+        self.assertEqual(-1,declared(UCArray([None]),False))
+        self.assertEqual(-1,declared(UCArray([properties(maximum=-1)]),False))
+        self.assertEqual(-1,declared(UCArray([properties(maximum=float("nan"))]),False))
+        self.assertEqual(-1,declared(UCArray([effect("CustomRange","X2Condition_UnitProperty")]),False))
+        self.assertEqual(-1,declared(UCArray([visibility()]*33),False))
+        self.assertEqual(127,self.uc["PullPropertyMask"](properties(
+            ExcludeLargeUnits=True,ExcludeCivilian=True,ExcludeImpaired=True)))
+        self.assertEqual(63,self.uc["PullVisibilityMask"](visibility(
+            bRequireLOS=True,bRequireBasicVisibility=True,bCannotPeek=True,
+            bRequireNotMatchCoverType=True,bAllowSquadsight=True)))
+        self.assertEqual(384,self.uc["PullEffectExclusionMask"](exclusions("Bind","Carry","Other")))
+        self.assertEqual(-1,self.uc["PullEffectExclusionMask"](exclusions(*(["Other"]*33))))
+        self.install(101,pull_template(conditions=[properties(1200,900),
+                    visibility(),effect("CustomCondition"),exclusions(*(["Other"]*33))]))
+        row=self.read()[1][0]
+        self.assertEqual((0,0),self.fact(row,"MinRange"))
+        self.assertEqual((0,0),self.fact(row,"MaxRange"))
+        self.assertEqual((15,1),self.fact(row,"TargetFlags"))
+        self.assertEqual((1,1),self.fact(row,"VisibilityFlags"))
+        self.assertEqual((2,1),self.fact(row,"TargetUnmodeled"))
+
+    def test_normal_entry_installed_stock_and_renamed_chain(self):
+        """Same loaded properties and explicit link, independent of ability/unit names."""
+        self.install(101,pull_template())
+        self.install(102,bind_template())
+        self.install(103,pull_template("RenamedPull","RenamedControl"))
+        self.install(104,bind_template("RenamedControl"))
+        self.fixture.enemy.GetMyTemplate.return_value.Name="RenamedEnemy"
+        ok,rows=self.read()
+        self.assertTrue(ok)
+        for index, name, link in ((0,"Bind",102),(2,"RenamedControl",104)):
+            row=rows[index]
+            self.assertEqual((name,link),(row.name,row.followup))
+            self.assertEqual([1,0,1,1,1,0,288,1152,399,1,1,0,1,0,0,1,1],row.values)
+            self.assertEqual([1,1,1,1,1,2,1,1,1,1,1,1,1,1,1,1,1],row.status)
+        for row in (rows[1],rows[3]):
+            self.assertEqual((1,1),self.fact(row,"DirectBind"))
+            self.assertEqual((0,2),self.fact(row,"Effect"))
+            self.assertEqual((96,1),self.fact(row,"MaxRange"))
+            self.assertEqual((0,2),self.fact(row,"MinRange"))
+            self.assertEqual((25,1),self.fact(row,"VisibilityFlags"))
+            self.assertEqual((0,2),self.fact(row,"Neighbor"))
+
+    def test_same_name_changed_mechanism_and_missing_chain(self):
+        """Replace actual templates without renaming them; never infer AdditionalAbilities."""
+        opener=self.install(101,pull_template())
+        follow=self.install(102,bind_template())
+        self.assertEqual((1,1),self.fact(self.read()[1][0],"ChainedControl"))
+        follow.GetMyTemplate.return_value=template("Bind",target=[effect("X2Effect_ApplyWeaponDamage")])
+        self.assertEqual((0,2),self.fact(self.read()[1][0],"ChainedControl"))
+        follow.GetMyTemplate.return_value=template("Bind",target=[effect("UnknownModEffect")])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"ChainedControl"))
+        opener.GetMyTemplate.return_value=pull_template(followup=None)
+        opener.GetMyTemplate.return_value.AdditionalAbilities=UCArray(["Bind"])
+        row=self.read()[1][0]
+        self.assertEqual((1,1),self.fact(row,"Effect"))
+        self.assertEqual((0,2),self.fact(row,"Immediate"))
+        self.assertEqual((0,2),self.fact(row,"ChainedControl"))
+        opener.GetMyTemplate.return_value=template("GetOverHere",target=[effect("X2Effect_ApplyWeaponDamage")])
+        self.assertEqual((0,2),self.fact(self.read()[1][0],"Effect"))
+        opener.GetMyTemplate.return_value=template("GetOverHere",target=[effect("UnknownModEffect")])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"Effect"))
+
+    def test_modes_neighbors_and_hit_properties(self):
+        """Unsupported activation modes, hit gates and derived conditions stay explicit."""
+        self.install(101,pull_template(target=[pull_effect(RequireVisibleTile=True),
+            immediate(ActivateAbilityOnTarget=True)],shooter_conditions=[neighbor(True)]))
+        self.install(102,bind_template())
+        row=self.read()[1][0]
+        self.assertEqual(("Bind",0),(row.name,row.followup))
+        self.assertEqual((1,1),self.fact(row,"VisibleLanding"))
+        self.assertEqual((1,1),self.fact(row,"NeighborVisible"))
+        self.assertEqual((0,0),self.fact(row,"Immediate"))
+        self.assertEqual((0,0),self.fact(row,"ChainedControl"))
+        tpl=self.fixture.history.objects[101].GetMyTemplate.return_value
+        tpl.AbilityTargetEffects=UCArray([pull_effect(),immediate(EffectTargetOnly=False)])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"Immediate"))
+        tpl.AbilityTargetEffects=UCArray([pull_effect(bApplyOnHit=False),immediate()])
+        row=self.read()[1][0]
+        self.assertEqual((0,1),self.fact(row,"OnHit"))
+        self.assertEqual((1,1),self.fact(row,"InstalledFollowup"))
+        self.assertEqual((0,0),self.fact(row,"ChainedControl"))
+        tpl.AbilityTargetEffects=UCArray([pull_effect(),immediate(bApplyOnHit=False)])
+        row=self.read()[1][0]
+        self.assertEqual((0,1),self.fact(row,"ImmediateOnHit"))
+        self.assertEqual((0,0),self.fact(row,"ChainedControl"))
+        tpl.AbilityShooterConditions=UCArray([effect("CustomNeighbor","X2Condition_UnblockedNeighborTile")])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"Neighbor"))
+        tpl.AbilityShooterConditions=UCArray([neighbor(False),None])
+        row=self.read()[1][0]
+        self.assertEqual((1,1),self.fact(row,"Neighbor"))
+        self.assertEqual((0,0),self.fact(row,"NeighborVisible"))
+        tpl.AbilityTargetStyle=effect("X2AbilityTarget_Single",OnlyIncludeTargetsInsideWeaponRange=True)
+        self.assertEqual((1,1),self.fact(self.read()[1][0],"WeaponRangeGate"))
+        tpl.AbilityTargetStyle=effect("CustomTarget","X2AbilityTarget_Single")
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"SingleTarget"))
+
+    def test_uninstalled_duplicate_and_unverified_owners(self):
+        """Global names or another unit's ability do not resolve a same-owner link."""
+        self.install(101,pull_template())
+        self.install(202,bind_template(),unit=self.fixture.other)
+        row=self.read()[1][0]
+        self.assertEqual(("Bind",0),(row.name,row.followup))
+        self.assertEqual((0,2),self.fact(row,"InstalledFollowup"))
+        follow=self.install(102,bind_template())
+        self.assertEqual((1,1),self.fact(self.read()[1][0],"ChainedControl"))
+        follow.GetMyTemplateName.return_value="WrongStoredName"
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"InstalledFollowup"))
+        follow.GetMyTemplateName.return_value="Bind"
+        duplicate=self.install(103,bind_template())
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"InstalledFollowup"))
+        duplicate.OwnerStateObject.ObjectID=99
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"InstalledFollowup"))
+        self.fixture.enemy.Abilities.pop()
+        follow.bRemoved=True
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"InstalledFollowup"))
+
+    def test_current_snapshot_and_output_reset(self):
+        """Stale/unauthorized/changed history and duplicate IDs clear all output arrays."""
+        self.install(101,pull_template())
+        follow=self.install(102,bind_template())
+        self.assertTrue(self.read()[0])
+        arrays=[UCArray([99,98]) for _ in range(5)]
+        self.assertEqual((False,[]),self.read(index=41,arrays=arrays))
+        self.assertEqual([[]]*5,arrays)
+        self.fixture.allowed=[]
+        self.assertEqual((False,[]),self.read(arrays=arrays))
+        self.fixture.allowed=[21,99]
+        self.fixture.enemy.Abilities.append(NS(ObjectID=101))
+        self.assertEqual((False,[]),self.read(arrays=arrays))
+        self.fixture.enemy.Abilities.pop()
+        tpl=follow.GetMyTemplate.return_value
+        def change():
+            """Simulate a history change while reading a loaded template."""
+            self.fixture.history.index+=1
+            return tpl
+        follow.GetMyTemplate.side_effect=change
+        self.assertEqual((False,[]),self.read(arrays=arrays))
+        self.assertEqual([[]]*5,arrays)
+
+    def test_read_only_contract(self):
+        """No tactical consumer, activation, target check or private readiness calls."""
+        source=SOURCE.read_text(encoding="utf-8-sig")
+        new=source[source.index("private static function bool KnownOtherPullEffect"):]
+        for token in ("CanActivateAbility(", "CanAfford(", "GetGameRulesCache",
+                      "GetCurrentStat(", "NumActionPoints(", "GetHitRange(",
+                      "MeetsCondition(", "FindAvailableNeighborTile(", "ModifyStateObject(",
+                      "SubmitGameState(", "GetAmmo", "GetCooldown", "FindAbility("):
+            self.assertNotIn(token,new)
+        for path in SOURCE.parent.glob("*.uc"):
+            if path!=SOURCE:
+                self.assertNotIn("ReadUnitPullFacts(",path.read_text(encoding="utf-8-sig"))
+        self.assertIn("ReadUnitAbilities(",function_body(source,"ReadUnitPullFacts"))
+
+
+if __name__=="__main__":
+    unittest.main()
