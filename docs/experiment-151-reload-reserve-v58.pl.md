@@ -92,35 +92,64 @@ W spokojnej fazie ScoreReloadReserve:
   biletu. W kontrolowanym spokojnym przykładzie następną kandydaturą jest
   OW2. Wybieramy uzupełnienie magazynka kosztem postępu w tej turze.
   Pozostały punkt może posłużyć innym aktualnie legalnym akcjom.
-- płatny partial (ammo>0), który zużywa wszystkie pozostałe
-  typed AP: odłóż do osobnego outputu ChooseAction (int flag
-  zamiast niedozwolonego out bool). Zachowaj oryginalną
-  punktację i realny AvailableAction/target. Najwyżej jedna
-  najlepsza odłożona kandydatura jednostki, stabilny strict >.
-- pozostałe i unknown: legacy score. Pusty ostatni AP nie jest
-  odłożony. Gdy pozostają tylko specjalne typy AP, nie
-  dowodzimy, że wszystkie są bezużyteczne; brak last-point veto.
+- wszystkie pozostałe, również płatny częściowy Reload za ostatni AP
+  oraz unknown: legacy score. Pusty ostatni AP zachowuje dawną ocenę.
+  Gdy pozostają tylko specjalne typy AP, nie dowodzimy, że są bezużyteczne.
+
+### Usunięcie nieudowodnionego odraczania (drugi etap review #151)
+
+Po dodatkowej kontroli kryterium issue #151 usunięto osobny output
+DeferredReload, IsUsefulReloadMove i późniejszą reinsertion. Nie znaleziono
+przypadku rzeczywiście zakwalifikowanego zwykłego drugiego blue, który
+przegrywałby z częściowym Reload12. Natywne wejście ChooseMove przy
+1 AP bez autentycznego biletu odrzuca rutynowy ruch (reserve_ap_gate);
+przy bilecie drugi blue wymaga pełnego aktualnego Clear, sprawdzenia
+ekspozycji i braku zagrożeń wybuchowych/ujawnienia. Miękki fallback
+z powrotem8 nie jest dopuszczalną drugą nogą.
+
+Dolny pułap czystego prefiksu wynika z ScoreRouteAdvance = 25 +
+clamp(różnica spójności,-6,8), minimum19. IsRoutineBlueExposureAllowed
+dopuszcza najwyżej wzrost ekspozycji3; maksymalny koszt prefiksu
+3*0,6 = 1,8. Clear nie ma kary kontaktowej; cover, stealth i
+niepełne dowody nie kwalifikują drugiego blue. Stąd minimum17,2.
+Zakwalifikowana zwykła lokalna trasa z dodatnią końcową wartością
+względem aktualnego pola osiąga co najmniej20. Obie oceny już
+przewyższają 12. W testach realny Clear prefix19 i lokalna25
+wygrywają z Reload12 zarówno z nową polityką, jak i z wyłączoną
+premią reload. Wyliczenie17,2 jest kontrolą granicy funkcji,
+nie wynikiem z natywnej mapy. Nie uogólniamy tego na dowolny
+planer, custom mod, specjalne AP ani wszystkie możliwe akcje.
 
 MakeDecision nadal raz wywołuje ChooseAction i raz ChooseMove
-dla jednostki. Po rzeczywistym mission proposal, jeżeli istnieje
-deferred reload, IsUsefulReloadMove wymaga score>2 i rzeczywistego
-CanUseMove (także twardy visited endpoint). Uwzględnij
-nieemergency primary lub niezależny DeferredBudgetPrefix,
-również zwykły ruch bez full-intel route ticket **tylko gdy przeszedł
-pełne aktualne wejście planera**. Przy rutynowym 1 AP bez autentycznego
-biletu pierwszego blue ruch nie przechodzi bramki; przy prawidłowym
-bilecie drugi blue wymaga pełnego aktualnego Clear i nie używa miękkiego
-awaryjnego powrotu. Użyteczna
-alternatywa tej jednostki pozostaje ważna nawet gdy inny
-żołnierz ma wyższą globalną ocenę. Nie ma drugiego path search
-ani sztucznego ruchu. Jeśli brak użytecznej legalnej drogi i
-nie wybrano użytecznego ruchu tej jednostki innym planerem,
-przywróć odłożony reload z legacy score do tej samej konkurencji
-(TraceCandidateAction, strict >, CanUseAction i retry budget).
-Nie wstrzymujemy reload na podstawie samego HasLegalMove albo
-przypuszczenia, że ruch się znajdzie. Stare strict > przy
-reinsert może preferować wcześniej ocenioną akcję w remisie.
-Nie projektujemy kolejnego ruchu, reakcji, celów ani hitów.
+dla jednostki; bez odłożonego Reload, dodatkowego CanUseMove
+i zmiany kolejności remisów. Zwykła konkurencja, TraceCandidateAction,
+TraceCandidateMove, strict >, CanUseAction i CanUseMove zachowane.
+Odrzucony przez retry guard Reload nie jest wysłany; bez żadnego
+innego planu fixture może zwrócić brak kandydatury, jak wcześniej,
+zamiast sztucznie wybierać inną self-action z już zakończonego skanu.
+Prawidłowy drugi blue nadal wygrywa, brak legalnej drogi pozostawia
+legalne Reload12. Zachowanie innych kategorii ruchu/akcji nie zostało
+zmienione. Nie przewidujemy przyszłej reakcji, celów ani hitów.
+
+### Koszt dla kilku żołnierzy
+
+Dwa kolejne wybory kontrolera na tym samym modelu drużyny A/B
+(po 1 naboju z 6, 2 standard AP, clear route80 dla obu):
+1. Legacy: move80 wygrywa z reload12. Nowa polityka: A reload81,
+   B nadal ma trasę80.
+2. Fixture uzupełnia A i stosuje rzeczywistą projekcję kosztu.
+   A ma 1 AP i nie ma biletu, więc brak rutynowego ruchu.
+   B reload81 wygrywa z własną trasą80.
+3. Po uzupełnieniu B oboje mają 6 nabojów, po 1 AP, zero biletów
+   i żaden nie kwalifikuje rutynowego ruchu. Następną kandydaturą
+   w tym spokojnym fixture jest A OW2. To rzeczywisty koszt
+   modelu wyboru, nie dowód zachowania w natywnej grze.
+
+Premia81 zostaje jako świadoma, ograniczona decyzja o zapasie,
+nie jako gwarancja ruchu po Reload. Jeżeli w próbie Cemetery
+cały oddział straci turę marszu na niepotrzebne przeładowania,
+porównać koszt z uzyskaną rezerwą i wynikiem misji, zanim
+zmienimy politykę. Nie tworzymy ticketów ani nie osłabiamy bramek.
 
 Overwatch/Hunker/formuła reakcji/tempo i zasadzka bez zmian.
 Rzeczywista reakcja z istniejącą lane w kontakcie nadal
@@ -141,7 +170,7 @@ Runtime mission-report-v58, bez publikacji.
 
 ## Testy
 
-test_reload_reserve_v58.py: 10 testów po poprawce. Realne ciała nowych
+test_reload_reserve_v58.py: 12 testów po poprawkach. Realne ciała nowych
 funkcji i ProjectAfterAction, normalna pętla native self-action
 ChooseAction dla kontrolowanych self-action cache, istniejące
 ScoreOverwatchDefense i ScoreEmptyReload. Testy wykonują pełne wejście
@@ -153,7 +182,7 @@ Dopiero po jego przejściu wykonują wcześniejsze fragmenty rzeczywistej
 oceny contact/tempo/route, z kwalifikacją second-blue z wejścia, nie
 ustawioną przez scenariusz. Bilet rejestruje rzeczywiste ciało RecordAccepted
 na fixture zaakceptowanego pierwszego ruchu. MakeDecision: realne
-fragmenty porównania self-action, poison escape, ruchu i reinsertion,
+fragmenty porównania self-action, poison escape i ruchu,
 CanUseMove i CanUseAction. Native AP cost API, geometry/cache,
 lane i precontact position gain są explicit doubles, nie replay gry.
 W przypadku trucizny propozycja native escape jest wejściem fixture;
@@ -164,7 +193,8 @@ kontrolera. Nie uruchamiamy natywnej gry ani całej pętli silnika.
 | --- | --- |
 | Ammo1/6, 2 standard, zwykły ruch80 | reload81 |
 | Następny snapshot po paid Reload, 1 AP bez biletu | reserve_ap_gate, pełny magazynek, OW2 w fixture |
-| Ammo5/6, 1 AP z rzeczywistym accepted first-blue, Clear | drugi blue80 |
+| Ammo5/6, 1 AP z rzeczywistym accepted first-blue, Clear | drugi blue80; niski Clear prefix19 i local25 też wygrywają bez deferral |
+| Dwie jednostki Ammo1/6, 2 AP, trasy80 | Reload A81, Reload B81, potem obie bez rutynowego ruchu i 1 AP; OW2 |
 | Ammo5/6, 1 AP bez biletu | reload12 |
 | Ammo5/6, 1 AP z biletem, unknown / niedostateczny memory return / visited / brak drogi | reload12 |
 | Ammo5/6, 1 AP, projekcja kosztu0 i Clear second-blue | reload81 |
@@ -183,11 +213,12 @@ wyłączony full intel oraz gotowe native objective. Nie ma zmiany
 polityki trasy, patrolu, RNG, AP ani sztucznych ticketów.
 Testy obejmują effective clip, 1/near-full/full/empty,
 0 AP i unknown callback, niedostępne native action, foreign
-source, unsupported cost, typed AP, reinsert retry, missing builder,
+source, unsupported cost, typed AP, native retry veto, missing builder,
 brak jego wywołania, ograniczenie skanu rosteru i zachowanie pilności.
 Freeze diagnostyki przed zmianą ammo; brak dodatkowego Emit.
 
-SDK ZIP CRC 4171 wpisów PASS (powtórzona kontrola po review); sprawdzone powyższe natywne
+SDK ZIP CRC 4171 wpisów PASS w poprzednim etapie; w tej rundzie
+nie powtarzano testu archiwum (bez nowych API SDK); sprawdzone powyższe natywne
 definicje, w tym X2AbilityCost_ActionPoints.GetPointCost,
 ApplyCost, ConsumeAllPoints, X2WeaponUpgradeTemplate.FreeReloadCostFn,
 X2Item_DefaultUpgrades.FreeReloadCost, GetClipSize i aktualne
