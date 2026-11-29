@@ -1582,8 +1582,8 @@ private static function ReadPullMechanism(int Row,
     StoreFact(Values, Status, Start + PullImmediateOnHit, 0.0, true, false);
     if (Immediate.bApplyOnHit)
         Values[Start + PullImmediateOnHit] = 1.0;
-    if (Immediate.AbilityName == '' || Immediate.ActivateAbilityOnTarget
-        || !Immediate.EffectTargetOnly)
+    if (Immediate.AbilityName == '' || Immediate.EffectAddedFn == none
+        || Immediate.ActivateAbilityOnTarget || !Immediate.EffectTargetOnly)
         return;
     StoreFact(Values, Status, Start + PullImmediate, 1.0, true, false);
     Followup = FindInstalledPullFollowup(Templates, Immediate.AbilityName);

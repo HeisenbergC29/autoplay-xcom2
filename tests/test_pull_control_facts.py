@@ -23,7 +23,7 @@ def pull_effect(**overrides):
 def immediate(name="Bind", **overrides):
     """Exact declared source-to-same-target immediate activation."""
     fields = dict(AbilityName=name, ActivateAbilityOnTarget=False,
-                  EffectTargetOnly=True, bApplyOnHit=True)
+                  EffectTargetOnly=True, bApplyOnHit=True, EffectAddedFn=object())
     fields.update(overrides)
     return effect("X2Effect_ImmediateAbilityActivation", **fields)
 
@@ -307,6 +307,8 @@ class PullControlFactsTests(unittest.TestCase):
         tpl=self.fixture.history.objects[101].GetMyTemplate.return_value
         tpl.AbilityTargetEffects=UCArray([pull_effect(),immediate(EffectTargetOnly=False)])
         self.assertEqual((0,0),self.fact(self.read()[1][0],"Immediate"))
+        tpl.AbilityTargetEffects=UCArray([pull_effect(),immediate(EffectAddedFn=None)])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"Immediate"))
         tpl.AbilityTargetEffects=UCArray([pull_effect(bApplyOnHit=False),immediate()])
         row=self.read()[1][0]
         self.assertEqual((0,1),self.fact(row,"OnHit"))
@@ -326,6 +328,29 @@ class PullControlFactsTests(unittest.TestCase):
         self.assertEqual((1,1),self.fact(self.read()[1][0],"WeaponRangeGate"))
         tpl.AbilityTargetStyle=effect("CustomTarget","X2AbilityTarget_Single")
         self.assertEqual((0,0),self.fact(self.read()[1][0],"SingleTarget"))
+
+    def test_primary_scope_and_bounded_condition_lists(self):
+        """Other effect scopes and oversized lists cannot manufacture a primary chain."""
+        opener=self.install(101,pull_template(target=[],shooter=[pull_effect(),immediate()]))
+        self.install(102,bind_template())
+        row=self.read()[1][0]
+        self.assertEqual((0,2),self.fact(row,"Effect"))
+        opener.GetMyTemplate.return_value=pull_template(target=[pull_effect()],
+                                                        multi=[immediate()])
+        row=self.read()[1][0]
+        self.assertEqual((1,1),self.fact(row,"Effect"))
+        self.assertEqual((0,0),self.fact(row,"ChainedControl"))
+        opener.GetMyTemplate.return_value=pull_template(target=[],multi=[pull_effect(),immediate()])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"Effect"))
+        opener.GetMyTemplate.return_value=pull_template(target=[pull_effect(),effect("Unknown")])
+        self.assertEqual((0,0),self.fact(self.read()[1][0],"Immediate"))
+        opener.GetMyTemplate.return_value=pull_template(conditions=[properties()]*33,
+                                                        shooter_conditions=[neighbor()]*33)
+        row=self.read()[1][0]
+        self.assertEqual((0,0),self.fact(row,"MinRange"))
+        self.assertEqual((0,0),self.fact(row,"TargetFlags"))
+        self.assertEqual((0,0),self.fact(row,"Neighbor"))
+        self.assertEqual((1,1),self.fact(row,"ChainedControl"))
 
     def test_uninstalled_duplicate_and_unverified_owners(self):
         """Global names or another unit's ability do not resolve a same-owner link."""
