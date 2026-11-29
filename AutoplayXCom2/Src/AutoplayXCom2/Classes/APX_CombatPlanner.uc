@@ -249,6 +249,28 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 }
             }
         }
+        else if (IsSupportedStasis(AbilityTemplate))
+        {
+            // Use the unmodified native action/target, not a synthetic dispatch.
+            for (Index = 0; Index < Candidate.AvailableTargets.Length && Index < 32; ++Index)
+            {
+                TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
+                    Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
+                CandidateScore = ScoreStasisTarget(UnitState, Ability,
+                    Candidate.AvailableTargets[Index], TargetUnit, VisibleEnemies);
+                if (CandidateScore > -1000.0 && bRoutineReloadPolicy)
+                    KeepOrdinaryAction(Candidate, Index, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
+                if (CandidateScore > Score && CandidateScore > -1000.0)
+                {
+                    Action = Candidate;
+                    TargetIndex = Index;
+                    Score = CandidateScore;
+                    bFound = true;
+                    iConditionalPaidReload = 0;
+                }
+            }
+        }
         else
         {
             SelfIndex = FindSelfTarget(Candidate, UnitState.ObjectID);
@@ -276,6 +298,126 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         }
     }
     return bFound;
+}
+
+/** Confirm deterministic stock-shaped effect application without invoking it.
+ * Unknown chance callbacks, conditional effects and stat contests are unsupported.
+ */
+private static function bool IsPlainStasisEffect(X2Effect Effect)
+{
+    return Effect != none && Effect.bApplyOnHit && !Effect.bApplyOnMiss
+        && !Effect.bAppliesDamage && Effect.ApplyChance == 0
+        && Effect.ApplyChanceFn == none && Effect.MinStatContestResult == 0
+        && Effect.MaxStatContestResult == 0 && Effect.TargetConditions.Length == 0;
+}
+
+/** Recognize the installed one-AP, one-source-turn stock Stasis mechanism by
+ * structure, not the ability name. Return false for unsupported extra effects,
+ * target styles, cost models or conditions. Never invoke a builder or RNG.
+ */
+static function bool IsSupportedStasis(X2AbilityTemplate Template)
+{
+    local X2AbilityCost_ActionPoints Cost;
+    local X2AbilityTarget_Single SingleTarget;
+    local X2Effect_RemoveEffects Removal;
+    local X2Effect_Stasis Stasis;
+    local X2Condition_Visibility Visibility;
+
+    if (Template == none || Template.AbilityTargetEffects.Length != 2
+        || Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
+        || Template.AbilityShooterEffects.Length != 0 || Template.AbilityMultiTargetConditions.Length != 0
+        || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
+        || Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects
+        || Template.Hostility != eHostility_Offensive || Template.BuildNewGameStateFn == none
+        || Template.AbilityCosts.Length != 1 || Template.AbilityTargetConditions.Length != 2
+        || Template.AbilityTriggers.Length != 1 || Template.AbilityTriggers[0] == none
+        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
+        || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return false;
+
+    SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    if (SingleTarget == none || SingleTarget.Class != class'X2AbilityTarget_Single'
+        || SingleTarget.bAllowInteractiveObjects || SingleTarget.bAllowDestructibleObjects
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
+        || Cost == none || Cost.Class != class'X2AbilityCost_ActionPoints'
+        || Cost.iNumPoints != 1 || Cost.bFreeCost || Cost.bConsumeAllPoints
+        || Cost.bMoveCost || Cost.bAddWeaponTypicalCost || Cost.AllowedTypes.Length == 0)
+        return false;
+
+    if (Template.AbilityTargetConditions[0] == none
+        || Template.AbilityTargetConditions[0].Class != class'X2Condition_StasisTarget')
+        return false;
+    Visibility = X2Condition_Visibility(Template.AbilityTargetConditions[1]);
+    if (Visibility == none || Visibility.Class != class'X2Condition_Visibility'
+        || !Visibility.bRequireGameplayVisible || !Visibility.bRequireBasicVisibility)
+        return false;
+
+    Removal = X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]);
+    Stasis = X2Effect_Stasis(Template.AbilityTargetEffects[1]);
+    if (Removal == none || Removal.Class != class'X2Effect_RemoveEffects'
+        || !IsPlainStasisEffect(Removal) || Removal.bCheckSource || !Removal.bCleanse
+        || Removal.DamageTypes.Length != 0 || Removal.EffectNamesToRemove.Length != 1
+        || Removal.EffectNamesToRemove[0] != class'X2Ability_Viper'.default.BindSustainedEffectName
+        || Stasis == none || Stasis.Class != class'X2Effect_Stasis' || !IsPlainStasisEffect(Stasis))
+        return false;
+
+    return Stasis.iNumTurns == 1 && !Stasis.bInfiniteDuration
+        && Stasis.WatchRule == eGameRule_PlayerTurnBegin && Stasis.bUseSourcePlayerState
+        && !Stasis.bIgnorePlayerCheckOnTick && !Stasis.bTickWhenApplied
+        && !Stasis.bCanTickEveryAction && Stasis.TickTriggers.Length == 0
+        && Stasis.ApplyOnTick.Length == 0 && Stasis.iInitialShedChance == 0
+        && Stasis.iPerTurnShedChance == 0 && !Stasis.bUniqueTarget
+        && !Stasis.bRemoveWhenSourceDies && Stasis.bRemoveWhenTargetDies
+        && !Stasis.bRemoveWhenSourceDamaged && !Stasis.bRemoveWhenTargetConcealmentBroken
+        && Stasis.EffectName == class'X2Effect_Stasis'.default.EffectName;
+}
+
+/** Value at most one denied enemy turn in the existing action-score units.
+ * Risk is the current-position exposure estimate, not predicted enemy AP.
+ * Charge for the AP and for protecting the enemy from squad attacks until
+ * the next source turn; low-health enemies are particularly costly to isolate.
+ * A score of -10000 means no worthwhile control candidate.
+ */
+static function float ScoreStasisUtility(float Risk, float HealthFraction, int PointCost)
+{
+    if (Risk < 6.0 || HealthFraction <= 0.0 || PointCost != 1)
+        return -10000.0;
+    return FMin(30.0, Risk * 3.0 - 8.0 - 6.0 * float(PointCost)
+        - 8.0 * (1.0 - FClamp(HealthFraction, 0.0, 1.0)));
+}
+
+/** Score only a current native primary target of a confirmed Stasis template.
+ * StasisShield friendlies, already disabled enemies and reclaimable soldiers
+ * are not supported. TargetIsValidForAbility checks effect damage immunities
+ * without applying effects. No enemy AP, ammunition or cooldown is consulted.
+ */
+private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
+    XComGameState_Ability Ability, AvailableTarget Target, XComGameState_Unit TargetUnit,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local X2Effect_Stasis Stasis;
+    local float Risk;
+
+    if (SourceUnit == none || Ability == none || TargetUnit == none
+        || SourceUnit.IsConcealed() || Target.AdditionalTargets.Length != 0
+        || Target.PrimaryTarget.ObjectID != TargetUnit.ObjectID
+        || !IsVisibleHostile(SourceUnit, TargetUnit, VisibleEnemies)
+        || TargetUnit.bRemoved || TargetUnit.bRemovedFromPlay || TargetUnit.IsChosen()
+        || TargetUnit.IsInStasis() || TargetUnit.IsImpaired()
+        || TargetUnit.IsStunned() || TargetUnit.IsPanicked() || TargetUnit.IsUnconscious()
+        || TargetUnit.IsDazed() || IsReclaimableControlledSquadmate(SourceUnit, TargetUnit)
+        || `XWORLD == none)
+        return -10000.0;
+
+    Stasis = X2Effect_Stasis(Ability.GetMyTemplate().AbilityTargetEffects[1]);
+    if (Stasis == none || !Stasis.TargetIsValidForAbility(TargetUnit, SourceUnit, Ability))
+        return -10000.0;
+    Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(
+        SourceUnit, TargetUnit, SourceUnit.TileLocation);
+    return ScoreStasisUtility(Risk, TargetUnit.GetCurrentStat(eStat_HP)
+        / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)), 1);
 }
 
 static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
