@@ -326,6 +326,8 @@ static function bool IsSupportedStasis(X2AbilityTemplate Template)
     if (Template == none || Template.AbilityTargetEffects.Length != 2
         || Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
         || Template.AbilityShooterEffects.Length != 0 || Template.AbilityMultiTargetConditions.Length != 0
+        || Template.AbilityEventListeners.Length != 0 || Template.PostActivationEvents.Length != 0
+        || Template.bIsPassive || Template.SecondaryTargetingMethod != none
         || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
         || Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects
         || Template.Hostility != eHostility_Offensive || Template.BuildNewGameStateFn == none
@@ -371,6 +373,10 @@ static function bool IsSupportedStasis(X2AbilityTemplate Template)
         && Stasis.iPerTurnShedChance == 0 && !Stasis.bUniqueTarget
         && !Stasis.bRemoveWhenSourceDies && Stasis.bRemoveWhenTargetDies
         && !Stasis.bRemoveWhenSourceDamaged && !Stasis.bRemoveWhenTargetConcealmentBroken
+        && Stasis.EffectAddedFn == none && Stasis.EffectRemovedFn == none
+        && Stasis.EffectTickedFn == none && Stasis.EffectAppliedEventName == ''
+        && Stasis.GameStateEffectClass == class'XComGameState_Effect'
+        && Stasis.DuplicateResponse == eDupe_Refresh && !Stasis.bStackOnRefresh
         && Stasis.EffectName == class'X2Effect_Stasis'.default.EffectName;
 }
 
@@ -401,13 +407,16 @@ private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
     local float Risk;
 
     if (SourceUnit == none || Ability == none || TargetUnit == none
-        || SourceUnit.IsConcealed() || Target.AdditionalTargets.Length != 0
+        || SourceUnit.IsConcealed() || TargetUnit.GetMyTemplate() == none
+        || Target.AdditionalTargets.Length != 0
         || Target.PrimaryTarget.ObjectID != TargetUnit.ObjectID
         || !IsVisibleHostile(SourceUnit, TargetUnit, VisibleEnemies)
         || TargetUnit.bRemoved || TargetUnit.bRemovedFromPlay || TargetUnit.IsChosen()
         || TargetUnit.IsInStasis() || TargetUnit.IsImpaired()
         || TargetUnit.IsStunned() || TargetUnit.IsPanicked() || TargetUnit.IsUnconscious()
-        || TargetUnit.IsDazed() || IsReclaimableControlledSquadmate(SourceUnit, TargetUnit)
+        || TargetUnit.IsDazed() || TargetUnit.IsFrozen() || TargetUnit.IsInVoidConduit()
+        || TargetUnit.IsUnitAffectedByEffectName(class'X2Effect_Stasis'.default.EffectName)
+        || IsReclaimableControlledSquadmate(SourceUnit, TargetUnit)
         || `XWORLD == none)
         return -10000.0;
 
