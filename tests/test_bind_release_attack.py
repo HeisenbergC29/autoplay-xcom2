@@ -1,0 +1,415 @@
+"""#169: actual current-effect reader and ordinary legal attack competition.
+
+Controlled native history, cache and shot/damage previews, not WOTC execution.
+No private reports, damage RNG, effect callbacks or AP mutation.
+"""
+import re
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+from test_live_unit_stats import UCArray, UnitFixture
+from test_routine_contact_budget_v55 import CLASSES, compile_fragment
+from test_ui_gating import function_body
+from uc_math import load_uc_function
+
+COMBAT=CLASSES/"APX_CombatPlanner.uc"
+CONTROLLER=CLASSES/"APX_Controller.uc"
+
+
+def ref(oid):
+    """Native object reference fixture."""
+    return NS(ObjectID=oid)
+
+
+def effect_template(cls, name="", **overrides):
+    """Explicit native class identity and declaration, independent of ability names."""
+    fields=dict(Class=cls,EffectName=name,bApplyOnHit=True,bAppliesDamage=False,
+                ApplyChanceFn=None,ApplyChance=0,MinStatContestResult=0,MaxStatContestResult=0,
+                bIgnoreArmor=False,IsExplosiveDamage=lambda:False,
+                IsA=lambda kind:cls==kind)
+    fields.update(overrides)
+    return NS(**fields)
+
+
+def effect_state(oid, template, source=10, target=2, ability=101):
+    """Current active link, with the same native refs in each list."""
+    return NS(ObjectID=oid,bRemoved=False,GetX2Effect=lambda:template,
+              ApplyEffectParameters=NS(SourceStateObjectRef=ref(source),
+                  TargetStateObjectRef=ref(target),AbilityStateObjectRef=ref(ability)))
+
+
+def ability_template(effects):
+    """Stock normal single-target declaration, not a template-name allowlist."""
+    return NS(AbilityTargetStyle=effect_template("X2AbilityTarget_Single"),
+              AbilityMultiTargetStyle=None,AbilityMultiTargetEffects=UCArray(),
+              AbilityToHitCalc=NS(Class="X2AbilityToHitCalc_StandardAim",bMeleeAttack=False),
+              DamagePreviewFn=None,bUseThrownGrenadeEffects=False,bUseLaunchedGrenadeEffects=False,
+              AbilityTargetEffects=UCArray(effects),TargetingMethod=None)
+
+
+class BindReleaseTests(unittest.TestCase):
+    """Current native effect states and one actual attack scan."""
+
+    def setUp(self):
+        """Install two local units, two visible enemies and stock-like effect links."""
+        self.source=COMBAT.read_text(encoding="utf-8-sig")
+        self.objects={}
+        self.index=42
+        for oid,owner,team in ((1,1,"XCom"),(2,1,"XCom"),(10,9,"Alien"),(11,9,"Alien")):
+            unit=UnitFixture(oid,"RenamedUnit",owner,team)
+            unit.AppliedEffects=UCArray()
+            unit.IsAbleToAct=lambda:True
+            unit.IsMindControlled=lambda:False
+            unit.IsFriendlyUnit=lambda other,t=team:other.GetTeam()==t
+            unit.GetMyTemplateName=lambda:"RenamedUnit"
+            unit.GetReference=lambda uid=oid:ref(uid)
+            unit.ControllingPlayer=ref(owner)
+            unit.GetRupturedValue=lambda:0
+            unit.GetArmorMitigationForUnitFlag=Mock(return_value=1)
+            unit.IsBleedingOut=lambda:False
+            unit.IsPoisoned=lambda:False
+            self.objects[oid]=unit
+        self.attacker,self.victim,self.enemy,self.other=[self.objects[i] for i in (1,2,10,11)]
+        self.enemy.stats["eStat_HP"]=10
+        self.other.stats["eStat_HP"]=10
+        self.victim.stats["eStat_HP"]=2
+        self.victim.IsAbleToAct=lambda:False
+        self.history=NS(GetGameStateForObjectID=Mock(side_effect=self.objects.get),
+                        GetCurrentHistoryIndex=lambda:self.index)
+        self.rules=NS(GetLocalClientPlayerObjectID=lambda:1)
+        self.sustain=effect_template("X2Effect_ViperBindSustained","CustomSustain",
+            FragileAmount=1,SustainedAbilityName="RenamedSustainAbility",
+            EffectsToRemoveFromTarget=UCArray(["BoundStatus"]))
+        self.bound=effect_template("X2Effect_PersistentStatChange","BoundStatus",
+            EffectAddedFn=Mock(side_effect=AssertionError("never execute bound callback")),
+            EffectRemovedFn=Mock(side_effect=AssertionError("never remove effect")),
+            m_aStatChanges=UCArray([NS(StatType="eStat_Mobility",
+                                     ModOp="MODOP_PostMultiplication",StatAmount=0.0)]))
+        self.objects[101]=NS(ObjectID=101,OwnerStateObject=ref(10),
+                             GetMyTemplateName=lambda:"RenamedBindAbility")
+        self.objects[200]=effect_state(200,self.sustain)
+        self.objects[201]=effect_state(201,self.bound)
+        self.enemy.AppliedEffects[:]=[ref(200),ref(201)]
+        self.victim.AffectedByEffects[:]=[ref(201),ref(200)]
+        self.hit=effect_template("X2Effect_Shredder",bAppliesDamage=True)
+        self.miss=effect_template("X2Effect_ApplyWeaponDamage",bApplyOnHit=False,
+                                  bAppliesDamage=True)
+        self.tpl=ability_template([effect_template("X2Effect_HoloTarget"),self.hit,self.miss,
+                                   effect_template("X2Effect_Knockback"),
+                                   effect_template("X2Effect_Persistent")])
+        self.ability=NS(ObjectID=120,OwnerStateObject=ref(1),GetMyTemplate=lambda:self.tpl,
+                        GetMyTemplateName=lambda:"RenamedShot",
+                        GetShotBreakdown=self.shot_preview,GetDamagePreview=self.damage_preview)
+        self.objects[120]=self.ability
+        self.visible=UCArray([ref(10),ref(11)])
+        self.defaults=NS(MinimumHitChance=1,AttackAbilities=UCArray(["RenamedShot"]),
+                         HealAbilities=UCArray(["MedikitHeal"]),StabilizeAbilities=UCArray(["Stabilize"]),
+                         EmergencyHealthFraction=0.25)
+        self.targets=UCArray([NS(PrimaryTarget=ref(10),AdditionalTargets=UCArray()),
+                              NS(PrimaryTarget=ref(11),AdditionalTargets=UCArray())])
+        self.actions=UCArray([NS(AbilityObjectRef=ref(120),AvailableTargets=self.targets,
+                                  AvailableCode="AA_Success",bInputTriggered=True,bFreeAim=False)])
+        self.preview={10:(2,2,0,70,10),11:(4,4,0,70,10)}
+        self.env=dict(XCOMHISTORY=self.history,TACTICALRULES=self.rules,
+                      XComGameState_Unit=lambda x:x,XComGameState_Effect=lambda x:x,
+                      XComGameState_Ability=lambda x:x,X2Effect_PersistentStatChange=lambda x:x,
+                      X2Effect_ViperBindSustained=lambda x:x,
+                      X2Effect_ApplyWeaponDamage=lambda x:x if x.Class in
+                          ("X2Effect_ApplyWeaponDamage","X2Effect_Shredder") else None,
+                      X2AbilityMultiTarget_BurstFire=lambda x:x,
+                      X2AbilityToHitCalc_StandardAim=lambda x:x,
+                      eTeam_XCom="XCom",eStat_HP="eStat_HP",eStat_ShieldHP="eStat_ShieldHP",
+                      eStat_Mobility="eStat_Mobility",MODOP_PostMultiplication="MODOP_PostMultiplication",
+                      eHit_Success="success",eHit_Crit="crit",INDEX_NONE=-1,
+                      NativeClasses={name:name for name in (
+                          "X2Effect_PersistentStatChange","X2Effect_ViperBindSustained",
+                          "X2AbilityTarget_Single","X2Effect_ApplyWeaponDamage","X2Effect_Shredder",
+                          "X2Effect_HoloTarget","X2Effect_Knockback","X2Effect_Persistent",
+                          "X2AbilityToHitCalc_StandardAim")},
+                      BoundStatusName="BoundStatus",default=self.defaults,
+                      Max=max,Min=min,FMax=max,FMin=min,Clamp=self.clamp,FClamp=self.clamp,
+                      EnemyKnowledge=NS(TargetThreat=lambda _:1,HasMeleeCounter=lambda _:False),
+                      GetKnownSourceBenefits=lambda *args:(0,0),
+                      WasControlledByPlayerBeforeEffect=lambda *_:False,
+                      ReadCache=lambda _:NS(AvailableActions=self.actions),
+                      ReadVisible=lambda:UCArray(self.visible),
+                      MakeAction=lambda:NS(AbilityObjectRef=ref(0),AvailableTargets=UCArray()),
+                      ScoreObjectiveAttack=lambda *_:-10000,
+                      Focus=NS(LegalShotFocusBonus=lambda *_:0,FocusAttackBonus=lambda *_:0,
+                               ContactRelayScore=lambda score,*_:score),
+                      XComGameState_Destructible=lambda _:None,
+                      Economy=NS(ScoreWithRetainedAttack=lambda unit,ability,score,*_:(score,0,0,0)),
+                      Medical=NS(HasRemovableEffect=lambda *_:False,ScoreUsefulHealing=lambda score,*_:score))
+        for name in ("PreviewDamageAfterArmor","EstimatedKillChance","ScoreDamage",
+                     "BurstKillChance","ScoreSourceBenefits","BindReleaseBonus"):
+            self.env[name]=load_uc_function(COMBAT,name)
+        for name,args in (
+                ("ReadBindLink","History,EffectID"),
+                ("IsActiveBindChild","EffectTemplate"),
+                ("HasActiveBindChild","History,Enemy,Victim,SustainState"),
+                ("ReadBindReleaseThreshold","Attacker,Enemy"),
+                ("BindSingleHitEffect","Template"),
+                ("ScoreBindReleaseAttack","Attacker,Enemy,Ability,Target,Breakdown,HitChance,MinDamage,Armor"),
+                ("AbilityIgnoresArmor","AbilityTemplate"),
+                ("IsReclaimableControlledSquadmate","SourceUnit,TargetUnit"),
+                ("IsVisibleHostile","SourceUnit,TargetUnit,VisibleEnemies"),
+                ("AdditionalTargetsAreSafe","SourceUnit,Target,VisibleEnemies"),
+                ("ScoreMedical","SourceUnit,TargetUnit,bStabilize")):
+            self.bind(name,args)
+        body=function_body(self.source,"ScoreAttack")
+        body=body.replace("HitChance = Clamp(Ability.GetShotBreakdown(Target, Breakdown), 0, 100);",
+                          "HitChance, Breakdown = Ability.GetShotBreakdown(Target); HitChance = Clamp(HitChance,0,100);")
+        body=body.replace("Ability.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);",
+                          "MinDamage, MaxDamage, AllowsShield = Ability.GetDamagePreview(Target.PrimaryTarget);")
+        body=body.replace("GetKnownSourceBenefits(SourceUnit, TargetUnit, ReleasedAllies, LinkedEnemies);",
+                          "ReleasedAllies, LinkedEnemies = GetKnownSourceBenefits(SourceUnit, TargetUnit);")
+        self.bind("ScoreAttack","Ability,Target,TargetUnit,bNativeBindRelease=False",body)
+        # Native stationary single-target route gate, stopping before any moving-melee search.
+        body=function_body(self.source,"HasRequiredMeleePath")
+        end=body.index("if (AbilityTemplate.AbilityTargetStyle == none")
+        body=body[:end]+"return false;"
+        body=body.replace("return false;","return (false,RiskPenalty);").replace("return true;","return (true,RiskPenalty);")
+        self.bind("HasRequiredMeleePath","SourceUnit,TargetState,AbilityTemplate,VisibleEnemies",body)
+
+    @staticmethod
+    def clamp(v,lo,hi):
+        """Native numeric clamp."""
+        return max(lo,min(hi,v))
+
+    def bind(self,name,args,body=None):
+        """Adapt known syntax and out-boundaries, never duplicate the scoring rule."""
+        if body is None:
+            body=function_body(self.source,name)
+        body=body.replace("for (Index = 0; Index < Bound.m_aStatChanges.Length; ++Index)",
+                          "for Index in range(Bound.m_aStatChanges.Length)")
+        body=body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
+                          "for Index in range(Candidate.AvailableTargets.Length)")
+        for cls in ("X2Effect_Shredder","X2Effect_HoloTarget","X2Effect_Knockback",
+                    "X2Effect_Persistent","X2AbilityToHitCalc_StandardAim"):
+            body=body.replace("class'"+cls+"'","NativeClasses['"+cls+"']")
+        for cls,alias in (("APX_RevealedFocus","Focus"),("APX_BerserkerFocus","Focus"),
+                          ("APX_MedicalApproach","Medical"),("APX_ActionEconomy","Economy")):
+            body=body.replace("class'"+cls+"'.static.",alias+".")
+        self.env[name]=compile_fragment(name,args,body,self.env)
+        return self.env[name]
+
+    def shot_preview(self,target):
+        """Explicit native UI hit table including grazes; no roll."""
+        _,_,_,hit,graze=self.preview[target.PrimaryTarget.ObjectID]
+        return hit,NS(ResultTable={"success":hit-graze,"crit":0})
+
+    def damage_preview(self,target):
+        """Native raw damage range, not a damage execution."""
+        low,high,pierce,_,_=self.preview[target.ObjectID]
+        return NS(Damage=low,Pierce=pierce),NS(Damage=high,Pierce=pierce),1
+
+    def threshold(self):
+        """Read the actual production link reader."""
+        return self.env["ReadBindReleaseThreshold"](self.attacker,self.enemy)
+
+    def bonus(self):
+        """Execute real single-hit consumer on current native preview values."""
+        hit,table=self.shot_preview(self.targets[0])
+        low,_,_=self.damage_preview(ref(10))
+        return self.env["ScoreBindReleaseAttack"](self.attacker,self.enemy,self.ability,
+                self.targets[0],table,hit,low,self.enemy.GetArmorMitigationForUnitFlag())
+
+    def choose(self):
+        """Actual ChooseAction native scan, attack and medical branches.
+
+        Only the fixture's attack/medical entries are installed. The self,
+        Faceoff and support cases are not run; other native reads are explicit.
+        """
+        body=function_body(self.source,"ChooseAction")
+        prefix=body[:body.index("if (AbilityName == 'Faceoff')")]
+        prefix=prefix.replace("Action = EmptyAction;","EmptyAction = MakeAction(); bFound = false; Action = EmptyAction;",1)
+        prefix=prefix.replace("if (!\x60TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))",
+                              "UnitCache = ReadCache(UnitState); if (UnitCache == none)")
+        prefix=prefix.replace("class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(\n        UnitState.ControllingPlayer.ObjectID, VisibleEnemies);","VisibleEnemies = ReadVisible();")
+        start=body.index("if (AbilityTemplate.AbilityMultiTargetStyle != none")
+        end=body.index("else if (default.SupportAbilities.Find",start)
+        scan=body[start:end]
+        scan=scan.replace("if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n                        VisibleEnemies, MeleePenalty))",
+                          "bPath,MeleePenalty = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
+        scan=scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
+                          "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
+        # #166 may merge first; its conditional reload is disabled in this
+        # fixture and ordinary output state is initialized but not consumed.
+        run=self.bind("ChooseActionFixture",
+            "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
+            "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
+            "bNativeBerserkerStrikeOnly=False",
+            ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
+             "} return (bFound,Action,TargetIndex,Score);").replace(
+                "return false;","return (false,Action,TargetIndex,Score);"))
+        return run(self.attacker)
+
+    def test_numeric_threshold_hit_chance_and_shield(self):
+        """A nonlethal full hit earns at most 40, never a guaranteed release."""
+        score=self.env["BindReleaseBonus"]
+        self.assertAlmostEqual(24,score(1,2,1,0,0,60))
+        self.assertEqual(0,score(2,2,1,0,0,60))
+        self.assertEqual(40,score(2,2,1,1,0,100))
+        for args in ((0,2,1,0,0,60),(1,0,0,0,0,60),(1,1,1,0,0,60),
+                     (1,2,-1,0,0,60),(1,2,1,-1,0,60),(1,2,1,0,1,60),
+                     (1,2,1,0,-1,60),(1,2,1,0,0,0)):
+            self.assertEqual(0,score(*args),args)
+
+    def test_current_link_threshold_not_names_or_ap(self):
+        """Read actual active state and positive instance threshold only."""
+        self.assertEqual(1,self.threshold())
+        self.sustain.FragileAmount=3
+        self.assertEqual(3,self.threshold())
+        self.assertEqual(0,self.bonus())
+        self.sustain.FragileAmount=1
+        self.assertAlmostEqual(24,self.bonus())
+        self.sustain.SustainedAbilityName="AnotherCustomName"
+        self.assertAlmostEqual(24,self.bonus())
+        self.bound.EffectAddedFn.assert_not_called()
+        self.bound.EffectRemovedFn.assert_not_called()
+        self.assertFalse(self.victim.IsAbleToAct())
+        self.assertEqual([201,200],[x.ObjectID for x in self.victim.AffectedByEffects])
+
+    def test_current_link_rejects_mismatches_and_duplicates(self):
+        """No current support from wrong, incomplete, duplicate or derived state."""
+        for case in ("missing","removed","wrong_source","wrong_target","wrong_ability",
+                     "missing_applying_ability","foreign_ability","no_child","child_not_applied",
+                     "no_sustain","child_other_class","child_same_name","derived_sustain",
+                     "same_name_sustain","duplicate_child","duplicate_sustain","no_cleanup",
+                     "bad_mobility","no_callback","zero_threshold","foreign_victim","dead_victim",
+                     "stale_enemy","too_many_source","too_many_victim","history_change"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case=="missing": del self.objects[200]
+                elif case=="removed": self.objects[200].bRemoved=True
+                elif case=="wrong_source": self.objects[200].ApplyEffectParameters.SourceStateObjectRef=ref(11)
+                elif case=="wrong_target": self.objects[200].ApplyEffectParameters.TargetStateObjectRef=ref(1)
+                elif case=="wrong_ability": self.objects[201].ApplyEffectParameters.AbilityStateObjectRef=ref(999)
+                elif case=="missing_applying_ability": del self.objects[101]
+                elif case=="foreign_ability": self.objects[101].OwnerStateObject=ref(11)
+                elif case=="no_child": self.victim.AffectedByEffects[:]=[ref(200)]
+                elif case=="child_not_applied": self.enemy.AppliedEffects[:]=[ref(200)]
+                elif case=="no_sustain": self.victim.AffectedByEffects[:]=[ref(201)]
+                elif case=="child_other_class": self.bound.Class="DerivedStatChange"
+                elif case=="child_same_name": self.bound.Class="OtherPersistent"
+                elif case=="derived_sustain": self.sustain.Class="DerivedSustain"
+                elif case=="same_name_sustain": self.sustain.Class="OtherPersistent"; self.sustain.IsA=lambda _:False
+                elif case=="duplicate_child": self.victim.AffectedByEffects.append(ref(201))
+                elif case=="duplicate_sustain": self.enemy.AppliedEffects.append(ref(200))
+                elif case=="no_cleanup": self.sustain.EffectsToRemoveFromTarget.clear()
+                elif case=="bad_mobility": self.bound.m_aStatChanges[0].StatAmount=1
+                elif case=="no_callback": self.bound.EffectRemovedFn=None
+                elif case=="zero_threshold": self.sustain.FragileAmount=0
+                elif case=="foreign_victim": self.victim.GetAssociatedPlayerID=lambda:9
+                elif case=="dead_victim": self.victim.IsAlive=lambda:False
+                elif case=="stale_enemy": self.objects[10]=NS()
+                elif case=="too_many_source": self.enemy.AppliedEffects[:]=[ref(200)]*65
+                elif case=="too_many_victim": self.victim.AffectedByEffects[:]=[ref(201)]*65
+                elif case=="history_change": self.history.GetCurrentHistoryIndex=Mock(side_effect=[42,43])
+                self.assertEqual(0,self.threshold())
+
+    def test_exact_native_single_hit_mechanism(self):
+        """Stock rifle and pistol shapes pass; unknown or combined damage does not."""
+        read=self.env["BindSingleHitEffect"]
+        self.assertIs(self.hit,read(self.tpl))
+        self.hit.Class="X2Effect_ApplyWeaponDamage"
+        self.assertIs(self.hit,read(self.tpl))
+        for case in ("multi","extra_target_effects","custom_preview","unknown_damage","unknown_other",
+                     "two_hit_effects","miss_only","explosive","custom_aim","cursor","chance_fn",
+                     "chance","contest","null","over_budget"):
+            with self.subTest(case=case):
+                self.setUp()
+                read=self.env["BindSingleHitEffect"]
+                if case=="multi": self.tpl.AbilityMultiTargetStyle=object()
+                elif case=="extra_target_effects": self.tpl.AbilityMultiTargetEffects.append(self.hit)
+                elif case=="custom_preview": self.tpl.DamagePreviewFn=object()
+                elif case=="unknown_damage": self.hit.Class="CustomDamage"
+                elif case=="unknown_other": self.tpl.AbilityTargetEffects.append(effect_template("CustomEffect"))
+                elif case=="two_hit_effects": self.tpl.AbilityTargetEffects.append(self.hit)
+                elif case=="miss_only": self.hit.bApplyOnHit=False
+                elif case=="explosive": self.hit.IsExplosiveDamage=lambda:True
+                elif case=="custom_aim": self.tpl.AbilityToHitCalc.Class="CustomAim"
+                elif case=="cursor": self.tpl.AbilityTargetStyle.Class="X2AbilityTarget_Cursor"
+                elif case=="chance_fn": self.hit.ApplyChanceFn=Mock()
+                elif case=="chance": self.hit.ApplyChance=50
+                elif case=="contest": self.hit.MinStatContestResult=1
+                elif case=="null": self.tpl.AbilityTargetEffects.append(None)
+                elif case=="over_budget": self.tpl.AbilityTargetEffects[:]=[self.hit]*33
+                self.assertIsNone(read(self.tpl))
+
+    def test_actual_armor_pierce_shield_and_full_hit(self):
+        """Use raw armor and native full-hit table; never include a graze."""
+        self.assertAlmostEqual(24,self.bonus())
+        self.enemy.stats["eStat_ShieldHP"]=1
+        self.assertEqual(0,self.bonus())
+        self.enemy.stats["eStat_ShieldHP"]=0
+        self.enemy.GetArmorMitigationForUnitFlag.return_value=2
+        self.assertEqual(0,self.bonus())
+        self.preview[10]=(2,2,1,70,10)
+        self.assertAlmostEqual(24,self.bonus())
+        self.preview[10]=(2,2,1,70,70)
+        self.assertEqual(0,self.bonus())
+        self.preview[10]=(2,2,0,70,10)
+        self.hit.bIgnoreArmor=True
+        self.assertAlmostEqual(24,self.bonus())
+        self.enemy.GetRupturedValue=lambda:1
+        self.assertEqual(0,self.bonus())
+
+    def test_e2e_two_legal_targets_and_native_urgent_help(self):
+        """Actual native attack ranking chooses release utility only while supported."""
+        ordinary=self.env["ScoreAttack"]
+        self.assertLess(ordinary(self.ability,self.targets[0],self.enemy),
+                        ordinary(self.ability,self.targets[1],self.other))
+        self.assertGreater(ordinary(self.ability,self.targets[0],self.enemy,True),
+                           ordinary(self.ability,self.targets[1],self.other,True))
+        for reversed_order in (False,True):
+            if reversed_order: self.targets.reverse()
+            found,action,target_index,score=self.choose()
+            self.assertTrue(found)
+            self.assertEqual(10,action.AvailableTargets[target_index].PrimaryTarget.ObjectID)
+        self.enemy.stats["eStat_ShieldHP"]=1
+        found,action,target_index,score=self.choose()
+        self.assertEqual(11,action.AvailableTargets[target_index].PrimaryTarget.ObjectID)
+        self.enemy.stats["eStat_ShieldHP"]=0
+        self.sustain.FragileAmount=2
+        self.assertEqual(11,self.choose()[1].AvailableTargets[self.choose()[2]].PrimaryTarget.ObjectID)
+        self.sustain.FragileAmount=1
+        self.visible[:]=[ref(11)]
+        found,action,target_index,score=self.choose()
+        self.assertEqual(11,action.AvailableTargets[target_index].PrimaryTarget.ObjectID)
+        self.visible[:]=[ref(10),ref(11)]
+        self.actions[0].AvailableCode="AA_CannotAfford_ActionPoints"
+        self.assertFalse(self.choose()[0])
+        self.actions[0].AvailableCode="AA_Success"
+        self.victim.IsBleedingOut=lambda:True
+        self.objects[125]=NS(ObjectID=125,OwnerStateObject=ref(1),
+                            GetMyTemplateName=lambda:"Stabilize",GetMyTemplate=lambda:self.tpl)
+        self.actions.append(NS(AbilityObjectRef=ref(125),bInputTriggered=True,bFreeAim=False,
+            AvailableCode="AA_Success",AvailableTargets=UCArray([NS(PrimaryTarget=ref(2),
+            AdditionalTargets=UCArray())])))
+        self.assertEqual((125,400),(self.choose()[1].AbilityObjectRef.ObjectID,self.choose()[3]))
+        # Fresh state after removal: no promised release, subsequent ordinary ranking.
+        self.actions.pop()
+        self.victim.IsBleedingOut=lambda:False
+        self.enemy.AppliedEffects.clear()
+        self.victim.AffectedByEffects.clear()
+        found,action,target_index,score=self.choose()
+        self.assertEqual(11,action.AvailableTargets[target_index].PrimaryTarget.ObjectID)
+
+    def test_source_single_native_consumer_and_no_mutation(self):
+        """Only native scan opts in; existing dispatch and source-kill utility stay."""
+        choose=function_body(self.source,"ChooseAction")
+        self.assertEqual(1,choose.count("TargetUnit, true)"))
+        self.assertLess(choose.index("IsVisibleHostile("),choose.index("TargetUnit, true)"))
+        score=function_body(self.source,"ScoreAttack")
+        self.assertIn("bNativeBindRelease && Result > -1000.0",score)
+        for name in ("ReadBindReleaseThreshold","ScoreBindReleaseAttack","HasActiveBindChild"):
+            body=function_body(self.source,name)
+            self.assertNotRegex(body,r"(?i)ActivateAbility|SubmitGameState|RemoveEffect\(|SYNC_RAND|ActionPoints\s*=")
+        make=function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
+        self.assertIn("CanUseAction(UnitState, Candidate, TargetIndex)",make)
+
+
+if __name__=="__main__":
+    unittest.main()
