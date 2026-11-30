@@ -31,6 +31,7 @@ private static function KeepOrdinaryAction(AvailableAction Candidate, int Candid
  * ranking without the conditional paid partial Reload premium. The caller
  * decides which winner to compare using its already planned own blue move.
  * A moving melee candidate may not finish inside a known active blast area.
+ * The controller may supply one shared contact assessment for a SwordSlice.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -39,7 +40,12 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional bool bBerserkerOpeningContact, optional int RangedFocusTargetID,
     optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
     optional out AvailableAction OrdinaryAction, optional out int OrdinaryTarget,
-    optional out float OrdinaryScore, optional out int iConditionalPaidReload)
+    optional out float OrdinaryScore, optional out int iConditionalPaidReload,
+    optional const out array<StateObjectReference> ContactUnits,
+    optional const out array<int> ObservedContactUnits, optional int ContactHistoryIndex,
+    optional out int MeleeContactChecks, optional out int RemainingContactDetectors,
+    optional out int RemainingContactTiles, optional out int RemainingContactLOS,
+    optional out int AdditionalMeleeGroupID)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -49,7 +55,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local XComGameState_Destructible ObjectiveTarget;
     local X2AbilityTemplate AbilityTemplate;
     local array<StateObjectReference> VisibleEnemies;
-    local array<TTile> ReadyExplosionBounds;
+    local array<TTile> ReadyExplosionBounds, MeleePath;
     local TTile AttackTile;
     local name AbilityName;
     local int Index, SelfIndex;
@@ -65,6 +71,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     OrdinaryTarget = INDEX_NONE;
     OrdinaryScore = -10000.0;
     iConditionalPaidReload = 0;
+    AdditionalMeleeGroupID = 0;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
         return false;
 
@@ -137,7 +144,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         || !AdditionalTargetsAreSafe(UnitState, Candidate.AvailableTargets[Index], VisibleEnemies))
                         continue;
                     if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,
-                        VisibleEnemies, MeleePenalty, AttackTile))
+                        VisibleEnemies, MeleePenalty, AttackTile, MeleePath))
                         continue;
                     if (AttackTile != UnitState.TileLocation)
                     {
@@ -174,6 +181,27 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                                 / FMax(1.0, UnitState.GetMaxStat(eStat_HP)),
                             TargetUnit.GetCurrentStat(eStat_HP)
                                 / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)));
+                    // One otherwise competitive moving candidate shares the
+                    // controller's existing route budgets. A positive result
+                    // is a preference, not a new native targeting restriction.
+                    if (AbilityName == 'SwordSlice' && MeleePath.Length > 1
+                        && CandidateScore > 2.0 && CandidateScore > Score && MeleeContactChecks > 0)
+                    {
+                        --MeleeContactChecks;
+                        if (!class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+                            && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
+                            && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState))
+                        {
+                            AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(
+                                UnitState, TargetUnit, MeleePath, ContactUnits, VisibleEnemies,
+                                ObservedContactUnits, ContactHistoryIndex, RemainingContactDetectors,
+                                RemainingContactTiles, RemainingContactLOS);
+                            if (AdditionalMeleeGroupID > 0)
+                                CandidateScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
+                                    CandidateScore,
+                                    FMin(12.0, class'APX_ContactEnvelope'.static.PathStatusPenalty(1)));
+                        }
+                    }
                 }
                 else
                 {
@@ -449,12 +477,14 @@ private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
         / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)), 1);
 }
 
-/** Validate the native melee path and return its landing tile on success.
- * An action with no movement yields the source tile. On failure ignore outputs.
+/** Validate the native melee path and expose it without another native search.
+ * An action with no movement yields the source tile and an empty path.
+ * On failure ignore the landing tile and penalty.
  */
 static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
     XComGameState_BaseObject TargetState, X2AbilityTemplate AbilityTemplate,
-    array<StateObjectReference> VisibleEnemies, out float RiskPenalty, optional out TTile AttackTile)
+    array<StateObjectReference> VisibleEnemies, out float RiskPenalty, optional out TTile AttackTile,
+    optional out array<TTile> ValidatedMeleePath)
 {
     local array<TTile> Destinations, Path;
     local XGUnit UnitVisualizer;
@@ -465,6 +495,7 @@ static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
     local bool bRequireSupport;
 
     RiskPenalty = 0.0;
+    ValidatedMeleePath.Length = 0;
     if (SourceUnit == none || TargetState == none || AbilityTemplate == none)
         return false;
     AttackTile = SourceUnit.TileLocation;
@@ -523,6 +554,7 @@ static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
     RiskPenalty = class'APX_MissionPlanner'.static.ExposureRisk(
         SourceUnit, Destinations[0], VisibleEnemies) * 0.65;
     AttackTile = Destinations[0];
+    ValidatedMeleePath = Path;
     return true;
 }
 
