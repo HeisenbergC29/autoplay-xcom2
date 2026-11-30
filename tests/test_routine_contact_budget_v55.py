@@ -653,6 +653,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
         )+budget_flow[call_end:]
+        budget_flow=('SquadPreparationRank = 0; SquadPreparationUnitID = 0;'
+                     'SquadPreparationStage = ""; SquadPreparationScore = 0;'+budget_flow)
         budget_flow+="return (RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS);"
         share=self.share if fair else lambda available,_:available
         run=compile_fragment("Budget",
@@ -661,9 +663,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                              RoutineBlockedEndpoints=UCArray(),UnitState=NS(ObjectID=1),
                              CollectRoutineBlockedEndpoints=lambda *_:None,
                              bPreContactPoisonPrepared=False,bCombatThreats=False,
-                             UnitPreparationRank=0,UnitPreparationStage="",UnitPreparationScore=0,
-                             SquadPreparationRank=0,SquadPreparationUnitID=0,
-                             SquadPreparationStage="",SquadPreparationScore=0))
+                             UnitPreparationRank=0,UnitPreparationStage="",UnitPreparationScore=0))
         return run(patrol,ordinary_pairs,routine_pairs,tiles,los,later_units,visible,search)
 
     def test_active_patrol_preserves_original_los_work(self):
