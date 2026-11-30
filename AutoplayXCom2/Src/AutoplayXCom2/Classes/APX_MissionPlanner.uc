@@ -3012,6 +3012,71 @@ static function bool EmergencyRouteRevisitAllowed(bool bEvacGoal,
     return bEvacGoal || (bActiveDeadline && !bCombatMovement && !bCombatGoal);
 }
 
+/** Retain only a first-blue path that hit AssessRoute's zero-work tile
+ * preflight. A depleted shared pair/LOS pool cannot be recovered by returning
+ * unused local tiles. No other Unknown reason becomes a retry candidate.
+ */
+static function bool CanRetainBudgetPreparation(bool bCollect, bool bSingleBlue,
+    bool bPriority, int PathLength, int ContactStatus, string ContactReason,
+    int RemainingTiles, int RemainingPairs, int RemainingLOS)
+{
+    return bCollect && bSingleBlue && bPriority && PathLength > 1 && PathLength <= 64
+        && ContactStatus < 0 && ContactReason == "decision_budget"
+        && RemainingTiles < PathLength - 1 && RemainingPairs > 0 && RemainingLOS > 0;
+}
+
+/** Finish one retained native path in the same decision using ONLY unspent
+ * shared work. The original search already checked hazards, support, endpoint
+ * and soft cover/concealment gates. No path search or score adjustment here.
+ * Reuse the complete contact snapshot and the normal full-blue safety gates;
+ * no proof (including exhausted budget) is never permission to prepare.
+ */
+static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
+    const out array<TTile> Path, const out array<StateObjectReference> ContactUnits,
+    const out array<StateObjectReference> ContactInteractives, bool bSnapshotComplete,
+    string SnapshotReason, int HistoryIndex, out int RemainingContactDetectors,
+    out int RemainingContactTiles, out int RemainingContactLOS, out int RemainingTempoCoverChecks,
+    out string Evidence)
+{
+    local array<StateObjectReference> VisibleEnemies;
+    local array<float> MeleeThreatReaches, ThreatWeights;
+    local float CurrentRisk;
+    local int ContactStatus;
+    local string ContactReason;
+
+    Evidence = "";
+    if (UnitState == none || !bSnapshotComplete || `XCOMHISTORY == none
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || Path.Length < 2 || Path.Length > 64 || Path[0] != UnitState.TileLocation
+        || RemainingContactTiles < Path.Length - 1 || RemainingContactLOS <= 0
+        || RemainingTempoCoverChecks < Path.Length - 1
+        || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(Path.Length - 1,
+            ContactUnits.Length + ContactInteractives.Length, RemainingContactDetectors))
+        return false;
+    ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(
+        UnitState, Path, ContactUnits, ContactInteractives, bSnapshotComplete,
+        SnapshotReason, 0, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason, true);
+    if (ContactStatus != 0)
+        return false;
+    // The full-intel snapshot contains the same known-enemy source as FindGoal.
+    // Filter it for this soldier; do not enumerate another global roster.
+    VisibleEnemies = ContactUnits;
+    FilterLiveThreats(UnitState, VisibleEnemies);
+    GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);
+    GetThreatWeights(UnitState, VisibleEnemies, ThreatWeights);
+    CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation,
+        VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    if (!BlueRouteExposureSafe(UnitState, Path, VisibleEnemies, MeleeThreatReaches,
+        ThreatWeights, CurrentRisk))
+        return false;
+    if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks)
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
+        ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS);
+    return true;
+}
+
 /** Test the exact native tile against this unit's current hard visit veto.
  * No soft-memory or other-unit entries are consulted. Nonroutine and emergency
  * proposals keep their original final controller policy.
@@ -3348,7 +3413,10 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
  * The controller retains its existing bounded NoPlan marker policy.
  * PreparationRank/Stage/Score are fresh scalar observations of already
  * performed #140 first-blue checks, never a second candidate or permission
- * to move. The witness belongs to this UnitState; callers supply its ID. */
+ * to move. The witness belongs to this UnitState; callers supply its ID.
+ * BudgetPreparation outputs retain at most one already-built, locally skipped
+ * first-blue path for the controller's optional final preparation comparison.
+ * They never enter this method's ordinary ranking. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
@@ -3372,7 +3440,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out string SelectedContactEvidence, optional out string DeferredContactEvidence,
     optional const out array<TTile> RoutineBlockedEndpoints,
     optional out int PreparationRank, optional out string PreparationStage,
-    optional out float PreparationScore)
+    optional out float PreparationScore,
+    optional bool bCollectBudgetPreparation, optional out array<TTile> BudgetPreparationPath,
+    optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -3406,7 +3476,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local int EndpointRejected, GainRejected, NativePathRejected, UnsafePathRejected, LaterRejected;
     local bool bPrefixFound, bPrefixAttempted;
     local int PreparationUnitID;
+    local float PrefixClearScore;
+    local TTile EmptyPreparationGoal;
 
+    BudgetPreparationPath.Length = 0;
+    BudgetPreparationScore = 0.0;
+    BudgetPreparationGoal = EmptyPreparationGoal;
     PreparationRank = 0;
     PreparationStage = "";
     PreparationScore = 0.0;
@@ -3589,6 +3664,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         class'APX_PreContactPoison'.static.NotePreparationBudget(
                             PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
                             UnitState.ObjectID, ContactStatus, ContactReason);
+                    PrefixClearScore = Score;
                     Score = ApplyConstructiveSoftPenalty(Score,
                         class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus));
                 }
@@ -3665,6 +3741,19 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         DeferredContactEvidence = CurrentContactEvidence;
                         if (MemoryPenalty > 0.0)
                             DeferredBudgetScore = FMax(8.0, Score - MemoryPenalty);
+                        // This path has passed the original prefix, support,
+                        // exposure, endpoint and concealment gates. Save the
+                        // ordinary Clear score, not the Unknown penalty.
+                        if (CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
+                            bPrioritizeRoutineContact, Path.Length, ContactStatus, ContactReason,
+                            RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS))
+                        {
+                            BudgetPreparationPath = Path;
+                            BudgetPreparationScore = PrefixClearScore;
+                            if (MemoryPenalty > 0.0)
+                                BudgetPreparationScore = FMax(8.0, PrefixClearScore - MemoryPenalty);
+                            BudgetPreparationGoal = GoalTile;
+                        }
                         MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=retained_budget_prefix";
                         Path.Length = 0;
                     }
@@ -3928,6 +4017,20 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             }
             if (bSecondBlue && CoverRisk > 0.0)
                 continue;
+            // A local route may be retained only after the existing native,
+            // gain, hazard, support and soft-risk gates. Do not recover a
+            // prefiltered or partially checked route. One prefix takes priority.
+            if (BudgetPreparationPath.Length == 0 && CandidateScore > BestScore
+                && CoverRisk <= 0.0 && !bStealthRisk
+                && CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
+                    bPrioritizeRoutineContact, CandidatePath.Length, ContactStatus, ContactReason,
+                    RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS))
+            {
+                BudgetPreparationPath = CandidatePath;
+                BudgetPreparationScore = ScoreOrdinaryRouteCandidate(CandidateScore - CurrentScore
+                    + class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus));
+                BudgetPreparationGoal = GoalTile;
+            }
             // Compare only qualified, fully assessed alternatives against a
             // budget-skipped prefix; uncertain or weaker local routes cannot
             // displace its original legal fallback.
