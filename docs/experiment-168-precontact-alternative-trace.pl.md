@@ -24,10 +24,12 @@ kandydatur, limity, pilny cel i weta walki/patrolu bez zmian.
 
 ## Kontrakt śladu
 
-PreparationTrace ma cztery pola: Rank, UnitID, Score, Stage.
-Lokalna struktura zeruje się przy każdym ChooseMove. Druga
-struktura jest lokalna dla MakeDecision i przechowuje jedną
-obserwację drużyny. NotePreparationTrace preferuje dowód
+Ślad zawiera cztery wartości: Rank, UnitID, Score, Stage.
+ChooseMove zeruje trzy skalarne wyjścia (rank, stage, score)
+oraz lokalne ID przed pierwszą bramką. Kontroler zna ID
+bieżącej jednostki i przekazuje je do agregacji. MakeDecision
+przechowuje cztery lokalne skalary jednej obserwacji drużyny.
+NotePreparationTrace preferuje dowód
 bardziej szczegółowy, przy równym rank >=3 większą zwykłą ocenę,
 przy remisie pierwszą kolejność. Dla niższych stanów zachowuje
 pierwszy obserwowany powód. Nie dodaje ścieżki do porównania.
@@ -111,8 +113,10 @@ test #140 zachowuje wybór przygotowania46 zamiast otwarcia41,
 rezerwę AP po przygotowaniu i limit po native acceptance.
 
 Prywatny SDK ZIP: CRC 4171/4171 bez błędu; sprawdzono istniejące
-przykłady typów kwalifikowanych, m.in. KMeshProps.KAggregateGeom
-w BrushComponent, oraz brak nowych natywnych API. Pełny prywatny
+brak nowych natywnych API. Wcześniejszy przykład kwalifikowanego
+typu SDK (BrushComponent/KMeshProps) nie potwierdza dopuszczalności
+przekazywania własnej struktury między klasami moda; patrz poprawka
+integracyjna poniżej. Pełny prywatny
 zestaw, SDK reference audit, Windows WOTC make i gra NOT RUN
 przez HELPER. Dokładne SHA i wynik CI w PR. Po integracji w
 Gas Station Legacy 1/1 Commander sprawdzić pierwszy wybrany
@@ -150,3 +154,36 @@ konkurencyjne Caution innej jednostki i istniejący rekord chosen.
 Porównanie obserwator off/on obejmuje końce, oceny, AP, budżety,
 odczyty risk/cover, path cache i CanUseMove oraz liczbę rekordów.
 Scenariusz gry i granice dowodu bez zmian; wyniki końcowego CI w PR.
+
+
+## Ponowny przegląd LEAD — granica klas moda
+
+LEAD zaakceptował przypadek remisu 25:25, ale wskazał naruszenie
+AGENTS.md: własna struktura APX_PreContactPoison.PreparationTrace
+była używana przez ChooseMove i Controller. Usunięto tę strukturę.
+W ChooseMove zamiast jednego parametru strukturalnego są trzy
+opcjonalne wyjścia prostych typów: int PreparationRank,
+string PreparationStage, float PreparationScore. Lokalny
+PreparationUnitID nie opuszcza metody. Kontroler dołącza
+UnitState.ObjectID, a własny ślad drużyny przechowuje jako cztery
+lokalne skalary. NotePreparationTrace/NotePreparationBudget
+przyjmują cztery wyjścia skalarne; DescribePreparationTrace
+przyjmuje je jako wartości. Nie dodano żadnego DependsOn ani
+innego obcego typu. Wyjścia są zerowane przed pierwszą bramką
+ChooseMove, także dla nieudanego wejścia; opcjonalne parametry
+pozostają na końcu podpisu dla pozostałych wywołań.
+
+Porównanie świadków, rank, remisy, wartości i format rekordu
+pozostają identyczne. Nie zmieniono istniejących bramek
+bezpieczeństwa, natywnych zapytań, budżetów ani wyboru drogi.
+Testy wykonują rzeczywiste ciała helperów i adaptują wyłącznie
+natywne out-parametry do krotek Pythona; opakowanie dla asercji
+nie stanowi typu UC. Test granicy sprawdza brak obcej struktury,
+brak mod–mod DependsOn, trzy wyjścia, ID z kontrolera oraz
+wykonuje rzeczywisty reset na starych wartościach. Test wejścia
+przechodzi przez reset; zachowany scenariusz 25:25 z niezależnym
+Caution41 i porównaniem obserwator off/on nadal obowiązuje.
+Aktualna baza integracji zawiera #173 (main
+3ebbf0b5c946fc67561bc9431cc4883353004e5f). Pełny prywatny audyt
+i natywny Windows WOTC make/game pozostają NOT RUN przez HELPER.
+Końcowe wyniki CI i dokładny HEAD są w PR.
