@@ -2459,17 +2459,19 @@ function MakeDecision(XComTacticalController PC)
             // to their allocation, scores or choices on a failed proof.
             if (PreContactUnit == none && BudgetPreparationUnit != none
                 && !bSquadReloadPriorityVeto && BudgetPreparationScore > 2.0
-                && CanUseMove(BudgetPreparationUnit, BudgetPreparationPath)
-                && class'APX_MissionPlanner'.static.TryFinishBudgetPreparation(
+                && CanUseMove(BudgetPreparationUnit, BudgetPreparationPath))
+            {
+                if (class'APX_MissionPlanner'.static.TryFinishBudgetPreparation(
                     BudgetPreparationUnit, BudgetPreparationPath, ContactSnapshotUnits,
                     ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
                     FocusHistoryIndex, RemainingRoutineContactChecks, RemainingContactTiles,
                     RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence))
-            {
-                PreContactUnit = BudgetPreparationUnit;
-                PreContactPath = BudgetPreparationPath;
-                PreContactScore = BudgetPreparationScore;
-                PreContactGoal = BudgetPreparationGoal;
+                {
+                    PreContactUnit = BudgetPreparationUnit;
+                    PreContactPath = BudgetPreparationPath;
+                    PreContactScore = BudgetPreparationScore;
+                    PreContactGoal = BudgetPreparationGoal;
+                }
             }
             if (PreContactUnit != none)
             {
