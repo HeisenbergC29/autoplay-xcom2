@@ -56,7 +56,7 @@ class ReadyExplosionAttackSelectionTests(unittest.TestCase):
             GetMyTemplateName=lambda: "SwordSlice",
             GetShotBreakdown=lambda _: (100, NS(ResultTable={"success": 100, "crit": 0})),
             GetDamagePreview=lambda _: (NS(Damage=12, Pierce=0), NS(Damage=12, Pierce=0), 1))
-        self.read_explosions = Mock(side_effect=self.native.uc.CollectReadyExplosionBounds)
+        self.read_explosions = Mock(side_effect=self.native.uc.ReadDecisionExplosionBounds)
         self.combat.env.update(
             XGUnit=lambda actor: actor, SelectMeleeTile=self.native_select,
             Mission=NS(ShouldEvacuate=lambda _: False, NearestSupportDistance=lambda *_: 1.0,
@@ -65,7 +65,7 @@ class ReadyExplosionAttackSelectionTests(unittest.TestCase):
                        IsSupportedAdvanceStep=lambda *_: True, ExposureRisk=lambda *_: 0.0),
             Hazard=NS(HasBlockingHazard=lambda *_: False),
             Visibility=NS(CanSquadSeeLocation=lambda *_: True),
-            Cover=NS(CollectReadyExplosionBounds=self.read_explosions,
+            Cover=NS(ReadDecisionExplosionBounds=self.read_explosions,
                      IsInReadyExplosionBounds=self.native.uc.IsInReadyExplosionBounds))
         self.bind_native_melee_path()
 

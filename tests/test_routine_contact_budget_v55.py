@@ -177,6 +177,12 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.contact = CONTACT.read_text(encoding="utf-8-sig")
         self.choose = function_body(MISSION.read_text(encoding="utf-8-sig"), "ChooseMove")
         self.budget = load_uc_function(CONTACT, "RoutineDetectorBudget")
+        cover = CLASSES / "APX_ExplosiveCoverKnowledge.uc"
+        membership = function_body(cover.read_text(encoding="utf-8-sig"), "IsInReadyExplosionBounds")
+        self.ready_explosion_at = compile_fragment("IsInReadyExplosionBounds", "Tile,Bounds",
+            membership.replace("for (Index = 0; Index + 1 < Bounds.Length; Index += 2)",
+                               "for Index in range(0, Bounds.Length - 1, 2)"),
+            dict(BlastExtentsContain=load_uc_function(cover, "BlastExtentsContain")))
         self.preflight = load_uc_function(CONTACT, "HasRoutinePairBudget")
         self.share = load_uc_function(CONTACT, "RoutineContactTileShare")
         self.describe = compile_fragment("DescribeRouteContact",
@@ -264,7 +270,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      visited=(), emergency=0, deduplicate=True, goal_source="known_enemy_pursuit",
                      sweep_recovery=None, diagnostic=None, visualizer=None,
                      prefix_risk_reader=None,prefix_attempted=True,prep_trace=None,
-                     trace_enabled=True,single=None,blue_checks=None,budget_candidate=None):
+                     trace_enabled=True,single=None,blue_checks=None,budget_candidate=None,
+                     ready_bounds=()):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -322,7 +329,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
                                   InspectPathRisk=lambda _,route,*__:stealth_risk and len(route)<len(path)),
                    # Existing cover_risk describes a local alternative, not the
                    # earlier prefix. Keep independent native endpoint inputs.
-                   Cover=NS(InspectRiskAtTile=lambda _,tile,*__:0 if path and tile==path[-1] else cover_risk),
+                   ReadyExplosionBounds=UCArray(ready_bounds),
+                   Cover=NS(IsInReadyExplosionBounds=self.ready_explosion_at,
+                            InspectRiskAtTile=lambda _,tile,*__:0 if path and tile==path[-1] else cover_risk),
                    RouteTempo=tempo, GoalTile=goal, CurrentTurn=turn,
                    ConcealmentDefaults=NS(ConcealmentRiskPenalty=18))
         # Run the entire existing prefix qualification after its native
@@ -659,7 +668,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",budget_flow[call_start:call_end])
         self.assertIn("CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,",budget_flow[call_start:call_end])
         self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore,",budget_flow[call_start:call_end])
-        self.assertIn("UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal)",budget_flow[call_start:call_end])
+        self.assertIn("UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ExplosionSnapshot)",budget_flow[call_start:call_end])
         budget_flow=budget_flow[:call_start]+(
             "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"

@@ -1554,7 +1554,6 @@ function MakeDecision(XComTacticalController PC)
     if (PlayerState == none || PC.m_XGPlayer == none
         || PC.m_XGPlayer.ObjectID != PlayerRef.ObjectID)
         return;
-    ExplosionSnapshot = new class'APX_ExplosiveCoverKnowledge';
     RefreshRoutineOverwatch(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     RefreshAreaRejectionScope(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     if (PlayerState.PlayerTurnCount != LastTurn)
@@ -1756,6 +1755,7 @@ function MakeDecision(XComTacticalController PC)
     if (bContactSearch && MissionRecorder != none)
         MissionRecorder.Marker("recent_contacts", "count=" $ RecentContacts.Length);
 
+    ExplosionSnapshot = new(self) class'APX_ExplosiveCoverKnowledge';
     BestScore = -10000.0;
     if (!bVisibleThreats && !bContactSearch)
         RoutineUnitsRemaining = CountRoutineContactUnits(PlayerRef.ObjectID);

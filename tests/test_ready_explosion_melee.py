@@ -22,7 +22,9 @@ METHODS = (
     "CollectDestructionFuseIDs",
     "ReadReadyExplosiveActor",
     "AppendReadyExplosionBounds",
+    "ReadyExplosionPlayerID",
     "CollectReadyExplosionBounds",
+    "ReadDecisionExplosionBounds",
     "IsInReadyExplosionBounds",
 )
 FUSE = "X2Effect_DelayedDestruction"
@@ -53,7 +55,7 @@ def cast(value, kind):
 
 
 def bind_readers(source, environment):
-    """Adapt native iteration and out parameters and execute the six real bodies."""
+    """Adapt native iteration and out parameters and execute the production reader bodies."""
     declarations = CHECKS.without_comments(source)
     env = dict(environment, INDEX_NONE=-1, TELT_PersistantEffect=PERSISTENT,
                eReturnType_Reference="reference", eTeam_XCom="xcom",
@@ -83,6 +85,8 @@ def bind_readers(source, environment):
                             "for Index in range(0, Bounds.Length - 1, 2)")
         body = re.sub(r"(\w+)\.GetBlastExtents\((\w+)\s*,\s*(\w+)\);",
                       r"\2, \3 = \1.GetBlastExtents();", body)
+        # UC copies an array to the caller's out slot; model that write in place.
+        body = body.replace("Bounds = Snapshot.SnapshotBounds;", "Bounds[:] = Snapshot.SnapshotBounds;")
         if name == "AppendReadyExplosionBounds":
             body = body.replace("return;", "return RemainingEvents;") + "\nreturn RemainingEvents;"
         body = re.sub(r"AppendReadyExplosionBounds\((\w+)\s*,\s*(\w+)\s*,\s*(\w+)\);",
