@@ -1,0 +1,110 @@
+"""#182: keep all active runtime recording markers on the same revision.
+
+Source contracts and synthetic analyzer integration only; not a native WOTC
+build or proof that the new DLL/UnrealScript package ran in the game.
+"""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+from test_mission_log import TOOL, record
+from test_ui_gating import CHECKS, function_body
+
+CLASSES = Path(__file__).resolve().parents[1] / 'AutoplayXCom2/Src/AutoplayXCom2/Classes'
+REVISION = 'mission-report-v59'
+
+
+class RecordingRevisionTests(unittest.TestCase):
+    """Cover every active marker and compatibility of historical recordings."""
+
+    def test_all_active_runtime_revision_literals(self):
+        """Detect stale, mismatched, missing or extra revision emissions in UC."""
+        expected = {
+            'APX_MissionRecorder.uc': [REVISION],
+            'APX_UITacticalControl.uc': [REVISION] * 4,
+            'X2DownloadableContentInfo_AutoplayXCom2.uc': [REVISION] * 2,
+        }
+        actual = {}
+        for path in CLASSES.glob('*.uc'):
+            source = CHECKS.without_comments(path.read_text(encoding='utf-8-sig'))
+            markers = re.findall(r'revision=(mission-report-v\d+)', source)
+            if markers:
+                actual[path.name] = markers
+        self.assertEqual(expected, actual)
+
+    def test_revision_on_each_active_emission_path(self):
+        """Check startup, immediate/deferred reveal, HUD polling/end and MP paths."""
+        cases = (
+            ('APX_MissionRecorder.uc', 'Start', (
+                '"|revision=' + REVISION + '|full_intel_enabled="',
+            )),
+            ('APX_UITacticalControl.uc', 'InitAutoplayControl', (
+                '"Full intel|revision=' + REVISION + '|enabled=True|map_revealed=True"',
+                '"HUD score polling|revision=' + REVISION + '|stable_interval_seconds=',
+            )),
+            ('APX_UITacticalControl.uc', 'Tick', (
+                '"Full intel|revision=' + REVISION + '|enabled=True|map_revealed=True"',
+            )),
+            ('APX_UITacticalControl.uc', 'QuiescePostMissionHUD', (
+                '"HUD quiesced after native tactical end|revision=' + REVISION + '"',
+            )),
+            ('X2DownloadableContentInfo_AutoplayXCom2.uc', 'OnPostTemplatesCreated', (
+                '"MP visualization patch|revision=' + REVISION + '|status=manager_unavailable"',
+                '"MP visualization patch|revision=' + REVISION + '|templates="',
+            )),
+        )
+        for filename, method, tokens in cases:
+            with self.subTest(filename=filename, method=method):
+                body = function_body((CLASSES / filename).read_text(encoding='utf-8-sig'), method)
+                for token in tokens:
+                    self.assertEqual(1, body.count(token), token)
+                self.assertEqual(len(tokens), body.count('revision=' + REVISION))
+
+    def test_cli_preserves_v58_and_v59_recordings(self):
+        """Analyze a real ZIP with separate synthetic v58 and v59 sessions.
+
+        Both recording revisions keep APXREC schema v=1; neither is rewritten,
+        dropped, or treated as an unsupported schema version.
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = root / 'report.zip'
+            output = root / 'report.json'
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                for revision, filename in (
+                    ('mission-report-v58', 'Logs/Launch-backup.log'),
+                    (REVISION, 'Logs/Launch.log'),
+                ):
+                    lines = [
+                        record(1, 'start', 'mission=ChallengeAbductionGasStation|revision=' + revision,
+                               session=revision),
+                        record(2, 'end', 'outcome=win', session=revision),
+                    ]
+                    bundle.writestr(filename, '\n'.join(lines))
+            result = subprocess.run([sys.executable, str(TOOL), str(archive), '--json', str(output)],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, result.returncode, result.stderr)
+            report = json.loads(output.read_text(encoding='utf-8'))
+            self.assertEqual(1, report['format_version'])
+            self.assertEqual(4, report['record_count'])
+            self.assertEqual([], report['malformed_records'])
+            self.assertEqual(0, report['duplicate_records'])
+            self.assertEqual(['mission-report-v58', REVISION],
+                             [session['session'] for session in report['sessions']])
+            for session, filename in zip(report['sessions'],
+                                         ('Logs/Launch-backup.log', 'Logs/Launch.log')):
+                self.assertEqual('win', session['outcome'])
+                start = session['records'][0]
+                self.assertEqual(1, start['v'])
+                self.assertEqual(session['session'], start['revision'])
+                self.assertEqual(filename, start['log_file'])
+                self.assertEqual(1, start['log_line'])
+
+
+if __name__ == '__main__':
+    unittest.main()
