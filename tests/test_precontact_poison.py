@@ -540,7 +540,8 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore,",make)
         self.assertIn("UnitPreparationRank, UnitState.ObjectID, UnitPreparationStage, UnitPreparationScore);",make)
         body=function_body(planner,"ChooseMove")
-        reset=body[body.index("PreparationRank = 0;"):body.index("Path.Length = 0;")]
+        reset_start=body.index("PreparationRank = 0;")
+        reset=body[reset_start:body.index("Path.Length = 0;",reset_start)]
         self.assertLess(body.index(reset),body.index("return false;"))
         run=previous.compile_fragment("ResetTrace","PreparationRank,PreparationStage,PreparationScore",
             reset+"return (PreparationRank,PreparationStage,PreparationScore,PreparationUnitID);",{})
@@ -586,6 +587,7 @@ class PreContactPoisonTests(unittest.TestCase):
         source=previous.MISSION.read_text(encoding="utf-8-sig")
         checks,risk,cover,cover_left=self.actual_blue_checks()
         body=function_body(source,"TryFinishBudgetPreparation")
+        body=body.replace("local string ContactReason;",'ContactReason = "";')
         body=body.replace("local array<float> MeleeThreatReaches, ThreatWeights;",
                           "MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();")
         # Translate the native integer out value at the existing full-path gate.
@@ -598,16 +600,24 @@ class PreContactPoisonTests(unittest.TestCase):
             """Expose the actual full-blue cover check's decremented out parameter."""
             cover_left[0]=remaining
             return checks[1](unit,path,enemies,remaining),cover_left[0]
+        observed=[]
+        def assess(*args):
+            """Record the real contact result for explicit Clear/Caution/Unknown assertions."""
+            result=self.route.assess(*args)
+            observed.append(result)
+            return result
         env=dict(XCOMHISTORY=self.history,UCArray=UCArray,
                  Contact=NS(HasRoutinePairBudget=self.route.preflight,
-                            AssessRoute=self.route.assess,DescribeRouteContact=self.route.describe),
+                            AssessRoute=assess,DescribeRouteContact=self.route.describe),
                  FilterLiveThreats=lambda *_:None,GetMeleeThreatReaches=lambda *_:None,
                  GetThreatWeights=lambda *_:None,ExposureRisk=risk,
                  BlueRouteExposureSafe=checks[0],CoverWithBudget=cover_with_budget)
         run=previous.compile_fragment("FinishBudget",
             "UnitState,Path,ContactUnits,ContactInteractives,bSnapshotComplete,SnapshotReason,HistoryIndex,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence",
             body,env)
-        return Mock(side_effect=run),risk,cover
+        finish=Mock(side_effect=run)
+        finish.observations=observed
+        return finish,risk,cover
 
     def budget_proposals(self,mode="clear",enabled=True):
         """Real planner entry and ordinary loop with a fair local share, then unused shared work.
@@ -626,19 +636,12 @@ class PreContactPoisonTests(unittest.TestCase):
         tempo=entry.tempo_fixture(unit.ObjectID)
         single,priority=self.normal_entry(unit,tempo,entry)
         path=UCArray([Tile(96-i*96) for i in range(11)])
-        if mode in ("caution","unknown"):
+        if mode=="caution":
             path=UCArray([Tile(96+i*96) for i in range(11)])
-        if mode=="unknown":
-            original=self.route.fixture.world.CanSeeTileToTile
-            def see(origin,destination,visibility):
-                """Only the alternative's far half has unverified peek geometry."""
-                if destination in path[5:]:
-                    self.route.fixture.los_reads+=1
-                    return False
-                return original(origin,destination,visibility)
-            self.route.fixture.world.CanSeeTileToTile=see
-            # Rebind the existing real assessor to the modified native double.
-            # The world object is shared by the compiled fixture.
+        elif mode=="unknown":
+            # One uncertain native peek near the sight buffer, then all far
+            # from the detector. The ordinary opener's geometry stays identical.
+            path=UCArray([Tile(96),Tile(150)]+[Tile(-i*96) for i in range(9)])
         checks,_,_,_=self.actual_blue_checks()
         shared=[64,1024,27,512]
         proposals,records,path_calls=[],[],[]
@@ -708,6 +711,7 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual((12,path[-1],46,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
                     self.assertTrue(chosen[-1])
                     finish.assert_called_once()
+                    self.assertEqual(0,finish.observations[0][0])
                     self.assertEqual(10,before[1]-remaining[1])
                     self.assertEqual(80,before[0]-remaining[0])
                     self.assertEqual(10,before[3]-remaining[3])
@@ -734,7 +738,7 @@ class PreContactPoisonTests(unittest.TestCase):
                     mode=mode if mode in ("caution","unknown") else "clear")
                 finish,risk,cover=self.finish_budget_reader()
                 if mode=="no_gain":
-                    self.facts.weapon.iRadius=5
+                    self.facts.weapon.iRadius=0
                 elif mode=="cover":
                     cover.return_value=1
                 elif mode=="exposure":
@@ -761,6 +765,10 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual(before,remaining)
                 else:
                     finish.assert_called_once()
+                if mode in ("caution","unknown"):
+                    self.assertEqual(1 if mode=="caution" else -1,finish.observations[0][0])
+                    risk.assert_not_called()
+                    cover.assert_not_called()
                 if mode in ("tiles","pairs","los","tempo_cover"):
                     self.assertEqual(before,remaining)
                     risk.assert_not_called()
