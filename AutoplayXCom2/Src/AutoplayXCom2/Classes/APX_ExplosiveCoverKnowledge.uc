@@ -3,6 +3,62 @@
 // No enemy AP, ammo, aim rolls, cooldowns or hidden AI actions are inspected.
 class APX_ExplosiveCoverKnowledge extends Object;
 
+// Owned by one synchronous controller decision; empty results also spend the scan.
+var private XComGameStateHistory SnapshotHistory;
+var private int SnapshotIndex, SnapshotPlayerID;
+var private array<TTile> SnapshotBounds;
+
+/** Return the current local XCOM owner for this observer, or zero if this
+ * unit or its tactical world cannot supply current player-visible evidence.
+ */
+static function int ReadyExplosionPlayerID(XComGameState_Unit Observer, XComGameStateHistory History)
+{
+    local int PlayerID;
+
+    if (History == none || `XWORLD == none || `TACTICALRULES == none
+        || Observer == none || Observer.bRemoved || Observer.bRemovedFromPlay
+        || Observer.ObjectID <= 0 || Observer.GetTeam() != eTeam_XCom
+        || History.GetGameStateForObjectID(Observer.ObjectID) != Observer)
+        return 0;
+    PlayerID = Observer.GetAssociatedPlayerID();
+    if (PlayerID <= 0 || PlayerID != `TACTICALRULES.GetLocalClientPlayerObjectID())
+        return 0;
+    return PlayerID;
+}
+
+/** Copy the local player's positive blast boxes into one planner's working set.
+ * A standalone caller gets a fresh bounded read. Within a decision the first
+ * valid observer pays for the scan, even if no ready object was found. A changed
+ * history or owner cannot inherit that evidence or reset its inspection budget.
+ */
+static function ReadDecisionExplosionBounds(XComGameState_Unit Observer,
+    out array<TTile> Bounds, optional APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local XComGameStateHistory History;
+    local int PlayerID;
+
+    if (Snapshot == none)
+    {
+        CollectReadyExplosionBounds(Observer, Bounds);
+        return;
+    }
+    Bounds.Length = 0;
+    History = `XCOMHISTORY;
+    PlayerID = ReadyExplosionPlayerID(Observer, History);
+    if (PlayerID <= 0)
+        return;
+    if (Snapshot.SnapshotHistory == none)
+    {
+        Snapshot.SnapshotHistory = History;
+        Snapshot.SnapshotIndex = History.GetCurrentHistoryIndex();
+        Snapshot.SnapshotPlayerID = PlayerID;
+        CollectReadyExplosionBounds(Observer, Snapshot.SnapshotBounds);
+    }
+    if (Snapshot.SnapshotHistory == `XCOMHISTORY && Snapshot.SnapshotPlayerID == PlayerID
+        && Snapshot.SnapshotIndex == History.GetCurrentHistoryIndex())
+        Bounds = Snapshot.SnapshotBounds;
+}
+
 static function bool BlastExtentsContain(int X, int Y, int Z,
     int MinX, int MinY, int MinZ, int MaxX, int MaxY, int MaxZ)
 {
@@ -128,13 +184,8 @@ static function CollectReadyExplosionBounds(XComGameState_Unit Observer, out arr
 
     Bounds.Length = 0;
     History = `XCOMHISTORY;
-    if (Observer == none || Observer.ObjectID <= 0 || Observer.bRemoved
-        || Observer.bRemovedFromPlay || Observer.GetTeam() != eTeam_XCom
-        || History == none || `XWORLD == none || `TACTICALRULES == none)
-        return;
-    PlayerID = Observer.GetAssociatedPlayerID();
-    if (PlayerID <= 0 || PlayerID != `TACTICALRULES.GetLocalClientPlayerObjectID()
-        || History.GetGameStateForObjectID(Observer.ObjectID) != Observer)
+    PlayerID = ReadyExplosionPlayerID(Observer, History);
+    if (PlayerID <= 0)
         return;
 
     HistoryIndex = History.GetCurrentHistoryIndex();

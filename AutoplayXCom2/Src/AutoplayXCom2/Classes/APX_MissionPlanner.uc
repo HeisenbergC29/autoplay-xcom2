@@ -3213,7 +3213,8 @@ private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitS
  */
 private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitState,
     XGUnit UnitVisualizer, TTile GoalTile, const out array<TTile> BlockedEndpoints,
-    float StartSupport, out array<TTile> Path, out string Reason, out string QueryDiagnostic)
+    float StartSupport, out array<TTile> Path, out string Reason, out string QueryDiagnostic,
+    optional const out array<TTile> ReadyExplosionBounds)
 {
     local array<TTile> FullPath;
     local TTile Destination, CandidateTile;
@@ -3252,6 +3253,7 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
         Distance = TileDistance(CandidateTile, GoalTile);
         if (StartDistance - Distance < 1.0 || Distance >= BestDistance
             || RoutineEndpointBlocked(CandidateTile, BlockedEndpoints, true, 0)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(CandidateTile, ReadyExplosionBounds)
             || !IsKnownCombatTile(CandidateTile)
             || !IsSupportedCombatDestination(UnitState, CandidateTile)
             || !UnitVisualizer.m_kReachableTilesCache.IsTileReachable(CandidateTile)
@@ -3315,7 +3317,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     out int RemainingContactLOS, out int RemainingTempoCoverChecks,
     out int RemainingConcealmentChecks, out array<TTile> Path,
     out float Score, TTile SelectedRouteGoal, out string Evidence, out string Reason,
-    out string QueryDiagnostic)
+    out string QueryDiagnostic, optional const out array<TTile> ReadyExplosionBounds)
 {
     local XComGameState_BattleData BattleData;
     local TTile AlternativeGoal, Destination;
@@ -3345,7 +3347,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
         return false;
     StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
     if (!BuildMapSweepFallbackPath(UnitState, UnitVisualizer, AlternativeGoal,
-        BlockedEndpoints, StartSupport, CandidatePath, Reason, QueryDiagnostic))
+        BlockedEndpoints, StartSupport, CandidatePath, Reason, QueryDiagnostic, ReadyExplosionBounds))
         return false;
     Destination = CandidatePath[CandidatePath.Length - 1];
     Reason = "sweep_native_blue_cost_changed";
@@ -3442,10 +3444,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out int PreparationRank, optional out string PreparationStage,
     optional out float PreparationScore,
     optional bool bCollectBudgetPreparation, optional out array<TTile> BudgetPreparationPath,
-    optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal)
+    optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
+    local array<TTile> ReadyExplosionBounds;
     local array<TTile> Tiles, CandidatePath, RiskyRoute, LocalFallbackPath, MemoryFallbackPath;
     local array<LocalRouteCandidate> LocalCandidates;
     local LocalRouteCandidate LocalCandidate;
@@ -3587,6 +3591,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     }
 
     UnitVisualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    // Urgent actions keep their existing route choices. A ready explosion is a
+    // landing hazard; existing fire, poison and route checks still inspect steps.
+    if (!bCoverUrgent && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
+        class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
+            UnitState, ReadyExplosionBounds, ExplosionSnapshot);
     // One movement-search snapshot for the early A* endpoint and later local
     // fallback. No re-scan per candidate tile.
     GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);
@@ -3607,6 +3616,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             // This ordinary prefix cannot pass the current-turn endpoint gate.
             // Do not spend contact work or preserve it as a fallback.
             MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=hard_endpoint_rejected prefix_exposure=not_checked";
+            Path.Length = 0;
+        }
+        else if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
+            Path[Path.Length - 1], ReadyExplosionBounds))
+        {
+            MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=ready_explosion_endpoint prefix_exposure=not_checked";
             Path.Length = 0;
         }
         else if (bSabotageRush)
@@ -3905,7 +3920,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         }
         // Recheck the actual native endpoint too, not just the requested sample.
         if (RoutineEndpointBlocked(CandidatePath[CandidatePath.Length - 1],
-            RoutineBlockedEndpoints, bPrioritizeRoutineContact, iEmergencyRoute))
+            RoutineBlockedEndpoints, bPrioritizeRoutineContact, iEmergencyRoute)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
+                CandidatePath[CandidatePath.Length - 1], ReadyExplosionBounds))
         {
             ++EndpointRejected;
             continue;
@@ -4153,7 +4170,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             RoutineBlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason,
             RouteTempo, CurrentTurn, RemainingContactDetectors, RemainingContactTiles,
             RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
-            Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic))
+            Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic,
+            ReadyExplosionBounds))
         {
             iAcceptedRoutine = 1;
             iFirstBlueClear = 0; // Do not spend the reserved AP on a new goal.

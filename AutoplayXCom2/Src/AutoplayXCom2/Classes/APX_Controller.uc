@@ -1463,6 +1463,7 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit;
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
+    local APX_ExplosiveCoverKnowledge ExplosionSnapshot;
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
@@ -1553,6 +1554,7 @@ function MakeDecision(XComTacticalController PC)
     if (PlayerState == none || PC.m_XGPlayer == none
         || PC.m_XGPlayer.ObjectID != PlayerRef.ObjectID)
         return;
+    ExplosionSnapshot = new class'APX_ExplosiveCoverKnowledge';
     RefreshRoutineOverwatch(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     RefreshAreaRejectionScope(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     if (PlayerState.PlayerTurnCount != LastTurn)
@@ -1830,7 +1832,7 @@ function MakeDecision(XComTacticalController PC)
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
             bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
             bRoutineReloadPolicy, OrdinaryCombatAction, OrdinaryCombatTarget,
-            OrdinaryCombatScore, iConditionalPaidReload) && iConditionalPaidReload == 0)
+            OrdinaryCombatScore, iConditionalPaidReload, ExplosionSnapshot) && iConditionalPaidReload == 0)
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -2016,7 +2018,7 @@ function MakeDecision(XComTacticalController PC)
                 BudgetPreparationUnit == none && PreContactUnit == none
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
-                UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal);
+                UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ExplosionSnapshot);
             // One saved path for the entire decision. Never compete with it
             // until the final ordinary opener and MayPrepare are established.
             if (BudgetPreparationUnit == none && UnitBudgetPreparationPath.Length > 1)

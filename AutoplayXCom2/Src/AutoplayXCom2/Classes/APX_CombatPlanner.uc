@@ -39,7 +39,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional bool bBerserkerOpeningContact, optional int RangedFocusTargetID,
     optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
     optional out AvailableAction OrdinaryAction, optional out int OrdinaryTarget,
-    optional out float OrdinaryScore, optional out int iConditionalPaidReload)
+    optional out float OrdinaryScore, optional out int iConditionalPaidReload,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -143,8 +144,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     {
                         if (!bReadReadyExplosionBounds)
                         {
-                            class'APX_ExplosiveCoverKnowledge'.static.CollectReadyExplosionBounds(
-                                UnitState, ReadyExplosionBounds);
+                            class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
+                                UnitState, ReadyExplosionBounds, ExplosionSnapshot);
                             bReadReadyExplosionBounds = true;
                         }
                         if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
