@@ -154,9 +154,9 @@ class PreContactPoisonTests(unittest.TestCase):
                       Min=min,FMin=min,Square=lambda x:x*x,VSizeSq=lambda v:v.squared(),
                       MakeStruct=NS)
         self.helpers={}
-        self.bind("NotePreparationTrace","Trace,Rank,UnitID,Stage,Score=0")
-        self.bind("NotePreparationBudget","Trace,UnitID,ContactStatus,ContactReason")
-        self.bind("DescribePreparationTrace","Trace")
+        self.bind("NotePreparationTrace","TraceRank,TraceUnitID,TraceStage,TraceScore,Rank,UnitID,Stage,Score=0")
+        self.bind("NotePreparationBudget","TraceRank,TraceUnitID,TraceStage,TraceScore,UnitID,ContactStatus,ContactReason")
+        self.bind("DescribePreparationTrace","TraceRank,TraceUnitID,TraceStage,TraceScore")
         self.bind("IsContactOpeningEvidence","Evidence")
         self.bind("IsClearPreparationEvidence","Evidence,FirstBlue,EmergencyRoute")
         self.bind("MayPrepare","bAlreadyPrepared,bCombatThreats,bPatrolActive,bUrgent,bSnapshotComplete,MovePlanner,Evidence")
@@ -406,25 +406,25 @@ class PreContactPoisonTests(unittest.TestCase):
             'PreContactPath = UCArray(); PreContactEvidence = ""; PreContactReason = ""; PreContactComparedScore = 0;'
             'PreContactGoal = 0; bPreContactChoice = false; MissionMovePlanner = "mission";'
             "iCandidateEmergencyRoute = 0; CandidateRouteGoal = 0;"
+            'SquadPreparationRank = 0; SquadPreparationUnitID = 0; SquadPreparationStage = ""; SquadPreparationScore = 0;'
             "for Proposal in Proposals {UnitState = Proposal.unit; bCandidateMove = Proposal.found;"
             "CandidatePath = Proposal.path; Score = Proposal.score; iCandidateRoutine = Proposal.routine;"
             "iCandidateFirstBlue = Proposal.ticket; CandidateContactEvidence = Proposal.evidence;"
             "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
             "DeferredContactEvidence = Proposal.deferred_evidence;"
-            "UnitPreparationTrace = ReadTrace(Proposal);"+merge+ordinary+"}"+compare
+            "UnitPreparationRank, UnitPreparationStage, UnitPreparationScore = ReadTrace(Proposal);"+merge+ordinary+"}"+compare
             +"if (Accepted) {"+accept+"} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue,BestMissionContactEvidence,bPreContactPoisonPrepared);")
         helper=dict(self.helpers)
         if not trace_enabled:
-            helper.update(NotePreparationTrace=lambda *_:None,DescribePreparationTrace=lambda *_:"")
+            helper.update(NotePreparationTrace=lambda *args:args[:4],DescribePreparationTrace=lambda *_:"")
         env=dict(self.env,Poison=NS(**helper),TraceCandidateMove=trace,CanUseMove=endpoint_gate,
-                 SquadPreparationTrace=previous.preparation_trace(),
-                 ReadTrace=lambda proposal:getattr(proposal,"prep_trace",previous.preparation_trace()),
+                 ReadTrace=lambda proposal:tuple(getattr(getattr(proposal,"prep_trace",previous.preparation_trace()),field)
+                                                 for field in ("Rank","Stage","Score")),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:patrol),bSquadUrgentHealAvailable=False,
                  bContactSnapshotComplete=True,ContactSnapshotUnits=self.refs,FocusHistoryIndex=self.history.index)
         run=compile_actual("Controller","Proposals,bPreContactPoisonPrepared,bAnyReadyObjective,bPatrolActive,bCombatThreats,Accepted",body,env)
         accepted=run(proposals,already,ready,patrol,threats,True)
         endpoint_counts.clear()
-        env["SquadPreparationTrace"].__dict__.update(previous.preparation_trace().__dict__)
         rejected=run(proposals,already,ready,patrol,threats,False)
         return accepted,rejected
 
@@ -463,40 +463,58 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertIn("no_competitive_reduction",baseline[4])
 
     def test_trace_states_and_bounded_selection(self):
-        """Actual helper keeps one most informative observation, never guesses a score."""
-        trace=previous.preparation_trace()
+        """Actual scalar helpers retain one informative witness and never guess a score."""
+        trace=(0,0,"",0)
         note=self.helpers["NotePreparationTrace"]
         budget=self.helpers["NotePreparationBudget"]
         describe=self.helpers["DescribePreparationTrace"]
-        self.assertEqual("aoe_alt_state=no_qualified_evidence",describe(trace))
+        self.assertEqual("aoe_alt_state=no_qualified_evidence",describe(*trace))
         for args in ((0,1,"bad",1),(5,1,"bad",1),(1,0,"bad",1),(1,1,"",1)):
-            note(trace,*args)
-        self.assertEqual(0,trace.Rank)
-        note(trace,1,11,"prefix_early_return")
+            trace=note(*trace,*args)
+        self.assertEqual((0,0,"",0),trace)
+        trace=note(*trace,1,11,"prefix_early_return")
         self.assertEqual("aoe_alt_state=not_evaluated aoe_alt_stage=prefix_early_return aoe_alt_unit=11",
-                         describe(trace))
+                         describe(*trace))
         for status,reason in ((0,"detector_pair_budget"),(-1,"native_peek_unverified"),
                               (-1,"incomplete")):
-            budget(trace,12,status,reason)
-            self.assertEqual(1,trace.Rank)
+            self.assertEqual(trace,budget(*trace,12,status,reason))
         for reason in ("decision_budget","detector_pair_budget","tile_budget","detector_budget",
                        "los_budget","group_budget"):
-            other=previous.preparation_trace()
-            budget(other,12,-1,reason)
-            self.assertEqual(2,other.Rank)
-            self.assertIn("aoe_alt_stage="+reason,describe(other))
-            self.assertNotIn("aoe_alt_score",describe(other))
-        budget(trace,12,-1,"tile_budget")
-        note(trace,3,11,"local_rank_replaced",47)
-        note(trace,3,12,"memory_fallback_outscored",46)
-        note(trace,3,12,"memory_fallback_outscored",47)
-        self.assertEqual((3,11,47),(trace.Rank,trace.UnitID,trace.Score))
-        note(trace,3,12,"local_rank_replaced",48)
-        self.assertEqual((3,12,48),(trace.Rank,trace.UnitID,trace.Score))
-        note(trace,4,11,"controller_final_rejected",33)
-        note(trace,2,12,"los_budget")
+            other=budget(0,0,"",0,12,-1,reason)
+            self.assertEqual((2,12,reason,0),other)
+            self.assertIn("aoe_alt_stage="+reason,describe(*other))
+            self.assertNotIn("aoe_alt_score",describe(*other))
+        trace=budget(*trace,12,-1,"tile_budget")
+        trace=note(*trace,3,11,"local_rank_replaced",47)
+        trace=note(*trace,3,12,"memory_fallback_outscored",46)
+        trace=note(*trace,3,12,"memory_fallback_outscored",47)
+        self.assertEqual((3,11,"local_rank_replaced",47),trace)
+        trace=note(*trace,3,12,"local_rank_replaced",48)
+        self.assertEqual((3,12,"local_rank_replaced",48),trace)
+        trace=note(*trace,4,11,"controller_final_rejected",33)
+        trace=note(*trace,2,12,"los_budget")
         self.assertEqual("aoe_alt_state=checked_clear aoe_alt_stage=controller_final_rejected aoe_alt_unit=11 aoe_alt_score=33",
-                         describe(trace))
+                         describe(*trace))
+
+    def test_scalar_trace_boundary_and_fresh_outputs(self):
+        """Guard the native class boundary and execute the real entry reset on stale values."""
+        planner=previous.MISSION.read_text(encoding="utf-8-sig")
+        controller=previous.CONTROLLER.read_text(encoding="utf-8-sig")
+        helper=SOURCE.read_text(encoding="utf-8-sig")
+        for source in (planner,controller,helper):
+            self.assertNotIn("APX_PreContactPoison.PreparationTrace",source)
+            self.assertNotRegex(source,r"(?i)dependsOn\s*\(\s*APX_")
+        self.assertNotIn("struct PreparationTrace",helper)
+        self.assertRegex(planner,r"optional out int PreparationRank,\s*optional out string PreparationStage,\s*optional out float PreparationScore\)")
+        make=function_body(controller,"MakeDecision")
+        self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore);",make)
+        self.assertIn("UnitPreparationRank, UnitState.ObjectID, UnitPreparationStage, UnitPreparationScore);",make)
+        body=function_body(planner,"ChooseMove")
+        reset=body[body.index("PreparationRank = 0;"):body.index("Path.Length = 0;")]
+        self.assertLess(body.index(reset),body.index("return false;"))
+        run=previous.compile_fragment("ResetTrace","PreparationRank,PreparationStage,PreparationScore",
+            reset+"return (PreparationRank,PreparationStage,PreparationScore,PreparationUnitID);",{})
+        self.assertEqual((0,"",0,0),run(4,"stale",99))
 
     def normal_entry(self,unit,tempo,entry_fixture):
         """Execute the actual native AP/context gates of ChooseMove before the route."""
