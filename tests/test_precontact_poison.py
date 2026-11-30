@@ -537,7 +537,7 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertNotIn("struct PreparationTrace",helper)
         self.assertRegex(planner,r"optional out int PreparationRank,\s*optional out string PreparationStage,\s*optional out float PreparationScore,")
         make=function_body(controller,"MakeDecision")
-        self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore);",make)
+        self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore,",make)
         self.assertIn("UnitPreparationRank, UnitState.ObjectID, UnitPreparationStage, UnitPreparationScore);",make)
         body=function_body(planner,"ChooseMove")
         reset=body[body.index("PreparationRank = 0;"):body.index("Path.Length = 0;")]
