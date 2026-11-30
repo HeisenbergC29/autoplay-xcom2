@@ -1023,6 +1023,7 @@ class ReloadReserveTests(unittest.TestCase):
             function_body(MISSION.read_text(encoding="utf-8-sig"),"RoutineEndpointBlocked"))
         env=dict(SquadPositionScore=lambda *_:0,ExposureRisk=lambda *_:0,
                  RoutineEndpointBlocked=endpoint,RoutineBlockedEndpoints=UCArray(),
+                 Cover=NS(IsInReadyExplosionBounds=self.route.ready_explosion_at), ReadyExplosionBounds=UCArray(),
                  bPrioritizeRoutineContact=False,iEmergencyRoute=proposal.emergency,
                  bSabotageRush=False,bCoverUrgent=True,bInspectContact=False,
                  bSecondBlue=False,bSingleBlue=False,bConcealmentUrgent=True,

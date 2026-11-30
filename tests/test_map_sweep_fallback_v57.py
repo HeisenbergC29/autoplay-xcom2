@@ -127,7 +127,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                       ExposureRisk=self.exposure_read,
                       SquadPositionScore=lambda *_:0,
                       IsRoutineBlueExposureAllowed=load_uc_function(previous.MISSION,"IsRoutineBlueExposureAllowed"),
-                      Cover=NS(RiskAtTile=self.cover_read),
+                      Cover=NS(RiskAtTile=self.cover_read, IsInReadyExplosionBounds=self.route.ready_explosion_at),
                       default=NS(MinimumPositionGain=4),
                       MakeGoal=lambda:NS(bFound=False,bCombat=False,Value=0,Tile=0))
         self.compile_helpers()
@@ -179,7 +179,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
              ("return false;","return (false,Destination);"),
              ("return true;","return (true,Destination);")))
         self.build=compile_actual(source,"BuildMapSweepFallbackPath",
-            "UnitState,UnitVisualizer,GoalTile,BlockedEndpoints,StartSupport,Path,Reason,QueryDiagnostic=\"\"",self.env,
+            "UnitState,UnitVisualizer,GoalTile,BlockedEndpoints,StartSupport,Path,Reason,QueryDiagnostic=\"\",ReadyExplosionBounds=UCArray()",self.env,
             (("Path.Length = 0;\n    QueryDiagnostic =","Path.Length = 0; bFound = false;\n    QueryDiagnostic ="),
              ("for (Index = 1; Index < Min(64, FullPath.Length); ++Index)",
               "for Index in range(1,Min(64,FullPath.Length))"),
@@ -252,7 +252,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
             return match[1]+value+";"
         body=re.sub(r"((?:Reason|Evidence|QueryDiagnostic)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
         self.recover=previous.compile_fragment("TryMapSweepFallback",
-            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason,QueryDiagnostic=\"\"",
+            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason,QueryDiagnostic=\"\",ReadyExplosionBounds=UCArray()",
             body.replace("class'XComGameState_BattleData'","'battle'"),env)
 
     def test_native_sweep_qualification_and_scope(self):
