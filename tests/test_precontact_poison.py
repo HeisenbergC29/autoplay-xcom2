@@ -462,6 +462,19 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual(11,baseline[0].ObjectID)
         self.assertIn("no_competitive_reduction",baseline[4])
 
+    def test_trace_formatter_avoids_reserved_state_identifier(self):
+        """Guard the exact rejected UC local name while preserving trace labels."""
+        body=function_body(SOURCE.read_text(encoding="utf-8-sig"),"DescribePreparationTrace")
+        self.assertNotRegex(body,r"(?i)\bstate\b")
+        self.assertRegex(body,r"\blocal\s+string\s+TraceState\s*,\s*Detail\s*;")
+        describe=self.helpers["DescribePreparationTrace"]
+        for rank,expected in ((1,"not_evaluated"),(2,"budget_unknown"),(3,"checked_clear"),(4,"checked_clear")):
+            with self.subTest(rank=rank):
+                text="aoe_alt_state="+expected+" aoe_alt_stage=fixture aoe_alt_unit=11"
+                if rank>=3:
+                    text+=" aoe_alt_score=25"
+                self.assertEqual(text,describe(rank,11,"fixture",25))
+
     def test_trace_states_and_bounded_selection(self):
         """Actual scalar helpers retain one informative witness and never guess a score."""
         trace=(0,0,"",0)
