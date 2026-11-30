@@ -3034,8 +3034,8 @@ static function bool CanRetainBudgetPreparation(bool bCollect, bool bSingleBlue,
 static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     const out array<TTile> Path, const out array<StateObjectReference> ContactUnits,
     const out array<StateObjectReference> ContactInteractives, bool bSnapshotComplete,
-    string SnapshotReason, int HistoryIndex, out int RemainingPairs,
-    out int RemainingTiles, out int RemainingLOS, out int RemainingTempoCoverChecks,
+    string SnapshotReason, int HistoryIndex, out int RemainingContactDetectors,
+    out int RemainingContactTiles, out int RemainingContactLOS, out int RemainingTempoCoverChecks,
     out string Evidence)
 {
     local array<StateObjectReference> VisibleEnemies;
@@ -3048,14 +3048,14 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     if (UnitState == none || !bSnapshotComplete || `XCOMHISTORY == none
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
         || Path.Length < 2 || Path.Length > 64 || Path[0] != UnitState.TileLocation
-        || RemainingTiles < Path.Length - 1 || RemainingLOS <= 0
+        || RemainingContactTiles < Path.Length - 1 || RemainingContactLOS <= 0
         || RemainingTempoCoverChecks < Path.Length - 1
         || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(Path.Length - 1,
-            ContactUnits.Length + ContactInteractives.Length, RemainingPairs))
+            ContactUnits.Length + ContactInteractives.Length, RemainingContactDetectors))
         return false;
     ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(
         UnitState, Path, ContactUnits, ContactInteractives, bSnapshotComplete,
-        SnapshotReason, 0, RemainingPairs, RemainingTiles, RemainingLOS, ContactReason, true);
+        SnapshotReason, 0, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason, true);
     if (ContactStatus != 0)
         return false;
     // The full-intel snapshot contains the same known-enemy source as FindGoal.
@@ -3067,12 +3067,13 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation,
         VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     if (!BlueRouteExposureSafe(UnitState, Path, VisibleEnemies, MeleeThreatReaches,
-        ThreatWeights, CurrentRisk)
-        || !BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks)
+        ThreatWeights, CurrentRisk))
+        return false;
+    if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks)
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
     Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
-        ContactStatus, ContactReason, RemainingPairs, RemainingTiles, RemainingLOS);
+        ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS);
     return true;
 }
 
