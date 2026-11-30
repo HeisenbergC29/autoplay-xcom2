@@ -665,7 +665,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
         )+budget_flow[call_end:]
         budget_flow=('SquadPreparationRank = 0; SquadPreparationUnitID = 0;'
-                     'SquadPreparationStage = ""; SquadPreparationScore = 0;'+budget_flow)
+                     'SquadPreparationStage = ""; SquadPreparationScore = 0; BudgetPreparationUnit = none;'+budget_flow)
         budget_flow+="return (RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS);"
         share=self.share if fair else lambda available,_:available
         run=compile_fragment("Budget",
