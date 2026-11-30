@@ -62,16 +62,16 @@ static function NotePreparationBudget(out int TraceRank, out int TraceUnitID,
 static function string DescribePreparationTrace(int TraceRank, int TraceUnitID,
     string TraceStage, float TraceScore)
 {
-    local string State, Detail;
+    local string TraceState, Detail;
     if (TraceRank == 0)
         return "aoe_alt_state=no_qualified_evidence";
     if (TraceRank == 1)
-        State = "not_evaluated";
+        TraceState = "not_evaluated";
     else if (TraceRank == 2)
-        State = "budget_unknown";
+        TraceState = "budget_unknown";
     else
-        State = "checked_clear";
-    Detail = "aoe_alt_state=" $ State @ "aoe_alt_stage=" $ TraceStage
+        TraceState = "checked_clear";
+    Detail = "aoe_alt_state=" $ TraceState @ "aoe_alt_stage=" $ TraceStage
         @ "aoe_alt_unit=" $ TraceUnitID;
     if (TraceRank >= 3)
         Detail = Detail @ "aoe_alt_score=" $ TraceScore;
