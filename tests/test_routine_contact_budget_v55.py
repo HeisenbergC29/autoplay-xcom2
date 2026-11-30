@@ -81,7 +81,10 @@ def compile_fragment(name, params, body, env):
                            ("DeferredBudgetPrefix", "Path"), ("Path", "DeferredBudgetPrefix"),
                            ("Path", "LocalFallbackPath"), ("MemoryFallbackPath", "Path"),
                            ("MemoryFallbackPath", "CandidatePath"), ("Path", "MemoryFallbackPath"),
-                           ("BestPath", "CandidatePath"), ("CandidatePath", "DeferredBudgetPrefix")):
+                           ("BestPath", "CandidatePath"), ("CandidatePath", "DeferredBudgetPrefix"),
+                           ("BudgetPreparationPath", "Path"), ("BudgetPreparationPath", "CandidatePath"),
+                           ("BudgetPreparationPath", "UnitBudgetPreparationPath"),
+                           ("PreContactPath", "BudgetPreparationPath"), ("VisibleEnemies", "ContactUnits")):
         body = body.replace(f"{target} = {source};", f"{target} = UCArray({source});")
     body = body.replace("bInspectContact ? 1 : 0", "1 if bInspectContact else 0")
     # Replace the specific conditional expression used for the first-blue ticket.
@@ -261,7 +264,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      visited=(), emergency=0, deduplicate=True, goal_source="known_enemy_pursuit",
                      sweep_recovery=None, diagnostic=None, visualizer=None,
                      prefix_risk_reader=None,prefix_attempted=True,prep_trace=None,
-                     trace_enabled=True,single=None,blue_checks=None):
+                     trace_enabled=True,single=None,blue_checks=None,budget_candidate=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -286,6 +289,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
         env = dict(Poison=observer,
                    Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
                               DescribeRouteContact=self.describe),
+                   bCollectBudgetPreparation=budget_candidate is not None,
+                   CanRetainBudgetPreparation=compile_fragment("CanRetainBudgetPreparation",
+                       "bCollect,bSingleBlue,bPriority,PathLength,ContactStatus,ContactReason,RemainingTiles,RemainingPairs,RemainingLOS",
+                       function_body(MISSION.read_text(encoding="utf-8-sig"),"CanRetainBudgetPreparation"),{}),
                    PrioritizeRoutineLocalCandidates=self.prioritize,
                    RoutineEndpointBlocked=self.endpoint_blocked,
                    HasRoutineLocalDestination=self.has_destination if deduplicate else lambda *_:False,
@@ -340,6 +347,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             r"bSweepRecovered, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic = TryMapSweepFallback(\1); if (bSweepRecovered)",
             fallback,flags=re.S)
         body = (
+            "BudgetPreparationPath = UCArray(); BudgetPreparationScore = 0; BudgetPreparationGoal = 0;"
             "PreparationRank = 0; PreparationUnitID = 0; PreparationStage = \"\"; PreparationScore = 0;"
             "RiskyRoute = UCArray(); RiskyRouteScore = 0; RiskyRouteCoverRisk = 0;"
             "RiskyContactEvidence = \"\"; CurrentContactEvidence = \"\"; BestContactEvidence = \"\";"
@@ -364,8 +372,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = 0;"
             "LocalCandidate = MakeSample();"
             + sample_store + "}" + rank_call + local + fallback)
-        body = body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal,PreparationRank,PreparationUnitID,PreparationStage,PreparationScore);")
-        body = body.replace("return false;","return (false,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal,PreparationRank,PreparationUnitID,PreparationStage,PreparationScore);")
+        body = body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal,PreparationRank,PreparationUnitID,PreparationStage,PreparationScore,BudgetPreparationPath,BudgetPreparationScore,BudgetPreparationGoal);")
+        body = body.replace("return false;","return (false,Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal,PreparationRank,PreparationUnitID,PreparationStage,PreparationScore,BudgetPreparationPath,BudgetPreparationScore,BudgetPreparationGoal);")
         result = compile_fragment("Choose",
             "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
@@ -381,6 +389,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             diagnostic[:] = result[9:11]
         if prep_trace is not None:
             prep_trace[:] = [NS(Rank=result[11],UnitID=result[12],Stage=result[13],Score=result[14])]
+        if budget_candidate is not None:
+            budget_candidate[:] = result[15:18]
         return result[:5]
 
     def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None,
@@ -648,7 +658,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         call_end=budget_flow.index(";",call_start)+1
         self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",budget_flow[call_start:call_end])
         self.assertIn("CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,",budget_flow[call_start:call_end])
-        self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore)",budget_flow[call_start:call_end])
+        self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore,",budget_flow[call_start:call_end])
+        self.assertIn("UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal)",budget_flow[call_start:call_end])
         budget_flow=budget_flow[:call_start]+(
             "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
@@ -663,7 +674,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                              RoutineBlockedEndpoints=UCArray(),UnitState=NS(ObjectID=1),
                              CollectRoutineBlockedEndpoints=lambda *_:None,
                              bPreContactPoisonPrepared=False,bCombatThreats=False,
-                             UnitPreparationRank=0,UnitPreparationStage="",UnitPreparationScore=0))
+                             UnitPreparationRank=0,UnitPreparationStage="",UnitPreparationScore=0,
+                             BudgetPreparationUnit=None,UnitBudgetPreparationPath=UCArray()))
         return run(patrol,ordinary_pairs,routine_pairs,tiles,los,later_units,visible,search)
 
     def test_active_patrol_preserves_original_los_work(self):
