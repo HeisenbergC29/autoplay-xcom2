@@ -645,9 +645,12 @@ class PreContactPoisonTests(unittest.TestCase):
         checks,_,_,_=self.actual_blue_checks()
         shared=[64,1024,27,512]
         proposals,records,path_calls=[],[],[]
+        prep_prefix=UCArray() if mode=="local" else path
+        prep_candidates=[path] if mode=="local" else []
+        prep_gain=20 if mode=="local" else 12
         for soldier,prefix,candidates,gain,cohesion,later in (
                 (self.opener,self.opening[:-1],[self.opening],45,0,2),
-                (self.preparer,path,[],12,8,1)):
+                (self.preparer,prep_prefix,prep_candidates,prep_gain,8,1)):
             def choose(pairs,tiles,los,preserve):
                 """Execute real route flow at the controller-supplied local allowance."""
                 local=[pairs,tiles,los]
@@ -728,9 +731,41 @@ class PreContactPoisonTests(unittest.TestCase):
                 self.assertEqual(1,len(self.chosen_record(chosen,remaining)))
                 self.assertEqual(2,self.preparer.NumActionPoints())
 
+    def test_e2e_local_budget_skipped_blue_keeps_original_ordinary_score(self):
+        """A fully gated local native path uses its original Clear rank, not a bonus."""
+        proposals,records,paths,remaining,path=self.budget_proposals(mode="local")
+        self.assertEqual((-1,0,"decision_budget"),records[-1][1:4])
+        self.assertEqual((True,32,0),(proposals[1].found,proposals[1].score,proposals[1].ticket))
+        self.assertEqual((list(path),40,5000),
+                         (list(proposals[1].budget_preparation[0]),*proposals[1].budget_preparation[1:]))
+        self.assertEqual([self.opening[-1],path[-1]],paths)
+        finish,risk,cover=self.finish_budget_reader()
+        chosen,_=self.controller(proposals,finish_budget=finish,budget_remaining=remaining,run_rejected=False)
+        self.assertEqual((12,path[-1],53,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
+        self.assertIn("ordinary_score=40",chosen[4])
+        self.assertEqual(0,finish.observations[0][0])
+        finish.assert_called_once()
+        self.assertEqual(10,cover.call_count)
+
+    def test_local_capture_requires_existing_path_and_risk_gates(self):
+        """Rejected native path/endpoint/hazard/cover or low gain cannot be rescued."""
+        unit=self.preparer
+        path=UCArray([Tile(96-i*96) for i in range(11)])
+        for kwargs in (dict(rejected=(path[-1],)),dict(visited=((unit.ObjectID,path[-1]),)),
+                       dict(hazards=(path[2],)),dict(cover_risk=2),dict(local_gain=12),
+                       dict(single=False),dict(prioritize=False)):
+            with self.subTest(kwargs=kwargs):
+                captured=[]
+                options=dict(local_gain=20)
+                options.update(kwargs)
+                unit.GetMyTemplate.return_value.bCanTakeCover=True
+                self.route.choose_route(unit,UCArray(),[path],[1024,9,512],[],
+                                        budget_candidate=captured,**options)
+                self.assertEqual([],captured[0])
+
     def test_retry_failure_and_final_context_vetoes_leave_ordinary_opener(self):
         """No proof or improvement cannot change the selected ordinary action."""
-        for mode in ("caution","unknown","no_gain","cover","exposure","tiles","pairs","los",
+        for mode in ("caution","unknown","no_gain","no_poison","cover","exposure","tiles","pairs","los",
                      "tempo_cover","combat","patrol","urgent","ready","already","priority_veto"):
             with self.subTest(mode=mode):
                 self.setUp()
@@ -738,6 +773,9 @@ class PreContactPoisonTests(unittest.TestCase):
                     mode=mode if mode in ("caution","unknown") else "clear")
                 finish,risk,cover=self.finish_budget_reader()
                 if mode=="no_gain":
+                    self.facts.weapon.iRadius=8
+                    self.facts.weapon.iRange=30
+                elif mode=="no_poison":
                     self.facts.weapon.iRadius=0
                 elif mode=="cover":
                     cover.return_value=1
@@ -765,6 +803,10 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual(before,remaining)
                 else:
                     finish.assert_called_once()
+                if mode=="no_gain":
+                    self.assertIn("aoe_preparation=no_competitive_reduction",chosen[4])
+                if mode=="no_poison":
+                    self.assertIn("aoe_preparation=no_confirmed_persistent_poison",chosen[4])
                 if mode in ("caution","unknown"):
                     self.assertEqual(1 if mode=="caution" else -1,finish.observations[0][0])
                     risk.assert_not_called()
@@ -981,6 +1023,7 @@ class PreContactPoisonTests(unittest.TestCase):
                         make.index("BuildDispatchedMissionContact(BestUnit, BestPath"))
         self.assertLess(make.index("if (!bSuccess)"),make.index("if (bMove && bPreContactChoice)"))
         self.assertEqual(1,make.count("ComparePreparation("))
+        self.assertEqual(1,make.count("TryFinishBudgetPreparation("))
         self.assertEqual(1,make.count("class'APX_MissionPlanner'.static.ChooseMove("))
         self.assertIn("DispatchedContactEvidence);",make)
         self.assertGreaterEqual(make.count("bPreContactPoisonPrepared = false;"),2)
