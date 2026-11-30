@@ -581,6 +581,191 @@ class PreContactPoisonTests(unittest.TestCase):
             return ok
         return (exposure,checked_cover),risk,cover,remaining
 
+    def finish_budget_reader(self):
+        """Actual single retry and both full-blue gates with controlled native observations."""
+        source=previous.MISSION.read_text(encoding="utf-8-sig")
+        checks,risk,cover,cover_left=self.actual_blue_checks()
+        body=function_body(source,"TryFinishBudgetPreparation")
+        body=body.replace("local array<float> MeleeThreatReaches, ThreatWeights;",
+                          "MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();")
+        # Translate the native integer out value at the existing full-path gate.
+        body=body.replace("if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks)",
+                          "bCoverSafe, RemainingTempoCoverChecks = CoverWithBudget(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks); if (!bCoverSafe")
+        for value in ("true","false"):
+            body=body.replace("return "+value+";",
+                "return ("+value+",RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence);")
+        def cover_with_budget(unit,path,enemies,remaining):
+            """Expose the actual full-blue cover check's decremented out parameter."""
+            cover_left[0]=remaining
+            return checks[1](unit,path,enemies,remaining),cover_left[0]
+        env=dict(XCOMHISTORY=self.history,UCArray=UCArray,
+                 Contact=NS(HasRoutinePairBudget=self.route.preflight,
+                            AssessRoute=self.route.assess,DescribeRouteContact=self.route.describe),
+                 FilterLiveThreats=lambda *_:None,GetMeleeThreatReaches=lambda *_:None,
+                 GetThreatWeights=lambda *_:None,ExposureRisk=risk,
+                 BlueRouteExposureSafe=checks[0],CoverWithBudget=cover_with_budget)
+        run=previous.compile_fragment("FinishBudget",
+            "UnitState,Path,ContactUnits,ContactInteractives,bSnapshotComplete,SnapshotReason,HistoryIndex,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence",
+            body,env)
+        return Mock(side_effect=run),risk,cover
+
+    def budget_proposals(self,mode="clear",enabled=True):
+        """Real planner entry and ordinary loop with a fair local share, then unused shared work.
+
+        A third acting unit is represented by a no-work allocation. The retained
+        path has ten moves, larger than its local share of nine, but fits the
+        remainder. No global or native path search is rerun for the retry.
+        """
+        from test_reload_reserve_v58 import ReloadReserveTests
+        entry=ReloadReserveTests()
+        entry.setUp()
+        unit,_,_=entry.install(self.preparer.ObjectID)
+        unit.TileLocation=self.preparer.TileLocation
+        # Use the normal native entry on the real fixture unit, then reuse the
+        # existing poison fixture soldier for actual formation and path cost.
+        tempo=entry.tempo_fixture(unit.ObjectID)
+        single,priority=self.normal_entry(unit,tempo,entry)
+        path=UCArray([Tile(96-i*96) for i in range(11)])
+        if mode in ("caution","unknown"):
+            path=UCArray([Tile(96+i*96) for i in range(11)])
+        if mode=="unknown":
+            original=self.route.fixture.world.CanSeeTileToTile
+            def see(origin,destination,visibility):
+                """Only the alternative's far half has unverified peek geometry."""
+                if destination in path[5:]:
+                    self.route.fixture.los_reads+=1
+                    return False
+                return original(origin,destination,visibility)
+            self.route.fixture.world.CanSeeTileToTile=see
+            # Rebind the existing real assessor to the modified native double.
+            # The world object is shared by the compiled fixture.
+        checks,_,_,_=self.actual_blue_checks()
+        shared=[64,1024,27,512]
+        proposals,records,path_calls=[],[],[]
+        for soldier,prefix,candidates,gain,cohesion,later in (
+                (self.opener,self.opening[:-1],[self.opening],45,0,2),
+                (self.preparer,path,[],12,8,1)):
+            def choose(pairs,tiles,los,preserve):
+                """Execute real route flow at the controller-supplied local allowance."""
+                local=[pairs,tiles,los]
+                evidence,deferred,trace,captured=[],[],[],[]
+                found,selected,score,routine,ticket=self.route.choose_route(
+                    soldier,prefix,candidates,local,records,preserve=preserve,
+                    local_gain=gain,cohesion_gain=cohesion,tempo=tempo,
+                    evidence=evidence,deferred=deferred,prep_trace=trace,path_checks=path_calls,
+                    prioritize=priority,single=single,blue_checks=checks,
+                    budget_candidate=captured if enabled else None)
+                proposals.append(NS(unit=soldier,found=found,path=selected,score=score,
+                    routine=routine,ticket=ticket,evidence=evidence[0],deferred=deferred[0],
+                    deferred_score=deferred[1],deferred_evidence=evidence[1],
+                    prep_trace=trace[0],budget_preparation=tuple(captured) if captured else (UCArray(),0,0)))
+                return tuple(local)
+            shared[:]=self.route.budget_flow(choose,False,*shared,later_units=later)
+        shared[:]=self.route.budget_flow(lambda pairs,tiles,los,_:(pairs,tiles,los),
+                                       False,*shared,later_units=0)
+        return proposals,records,path_calls,[shared[1],shared[2],shared[3],64],path
+
+    def test_budget_retry_capture_contract(self):
+        """Retain solely a zero-work, locally skipped, eligible first blue."""
+        source=previous.MISSION.read_text(encoding="utf-8-sig")
+        run=previous.compile_fragment("CanRetainBudgetPreparation",
+            "bCollect,bSingleBlue,bPriority,PathLength,ContactStatus,ContactReason,RemainingTiles,RemainingPairs,RemainingLOS",
+            function_body(source,"CanRetainBudgetPreparation"),{})
+        base=[True,True,True,11,-1,"decision_budget",9,100,100]
+        self.assertTrue(run(*base))
+        for index,value in ((0,False),(1,False),(2,False),(3,1),(3,65),(4,0),(4,1),
+                            (5,"detector_pair_budget"),(5,"native_peek_unverified"),
+                            (6,10),(7,0),(8,0)):
+            with self.subTest(index=index,value=value):
+                changed=base[:]
+                changed[index]=value
+                self.assertFalse(run(*changed))
+
+    def test_e2e_finish_one_budget_skipped_blue_only_after_ordinary_competition(self):
+        """Normal proposals, real assessor, remaining shared work, actual comparison and recorder."""
+        for enabled in (False,True):
+            with self.subTest(enabled=enabled):
+                self.setUp()
+                proposals,records,path_calls,remaining,path=self.budget_proposals(enabled=enabled)
+                self.assertEqual((11,480,41),(proposals[0].unit.ObjectID,proposals[0].path[-1],proposals[0].score))
+                self.assertEqual((-1,0,"decision_budget"),records[-1][1:4])
+                self.assertEqual(0,records[-1][5])
+                self.assertEqual(9,records[-1][7])
+                self.assertEqual([self.opening[-1]],path_calls)
+                self.assertEqual(19,remaining[1])
+                self.assertEqual(0,proposals[1].ticket)
+                if enabled:
+                    self.assertEqual((list(path),33,5000),
+                        (list(proposals[1].budget_preparation[0]),*proposals[1].budget_preparation[1:]))
+                else:
+                    self.assertEqual([],proposals[1].budget_preparation[0])
+                finish,risk,cover=self.finish_budget_reader()
+                before=remaining[:]
+                pair_before=self.route.fixture.pair_reads
+                los_before=self.route.fixture.los_reads
+                chosen,_=self.controller(proposals,finish_budget=finish,budget_remaining=remaining,run_rejected=False)
+                if enabled:
+                    self.assertEqual((12,path[-1],46,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
+                    self.assertTrue(chosen[-1])
+                    finish.assert_called_once()
+                    self.assertEqual(10,before[1]-remaining[1])
+                    self.assertEqual(80,before[0]-remaining[0])
+                    self.assertEqual(10,before[3]-remaining[3])
+                    self.assertEqual(11,risk.call_count)
+                    self.assertEqual(10,cover.call_count)
+                    self.assertIn("aoe_preparation=prepared",chosen[4])
+                else:
+                    self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
+                    self.assertFalse(chosen[-1])
+                    finish.assert_not_called()
+                    self.assertEqual(before,remaining)
+                self.assertEqual(before[0]-remaining[0],self.route.fixture.pair_reads-pair_before)
+                self.assertEqual(before[2]-remaining[2],self.route.fixture.los_reads-los_before)
+                self.assertEqual(1,len(self.chosen_record(chosen,remaining)))
+                self.assertEqual(2,self.preparer.NumActionPoints())
+
+    def test_retry_failure_and_final_context_vetoes_leave_ordinary_opener(self):
+        """No proof or improvement cannot change the selected ordinary action."""
+        for mode in ("caution","unknown","no_gain","cover","exposure","tiles","pairs","los",
+                     "tempo_cover","combat","patrol","urgent","ready","already","priority_veto"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                proposals,_,_,remaining,path=self.budget_proposals(
+                    mode=mode if mode in ("caution","unknown") else "clear")
+                finish,risk,cover=self.finish_budget_reader()
+                if mode=="no_gain":
+                    self.facts.weapon.iRadius=5
+                elif mode=="cover":
+                    cover.return_value=1
+                elif mode=="exposure":
+                    risk.side_effect=lambda _,tile,*__:0 if tile==self.preparer.TileLocation else 4
+                elif mode=="tiles":
+                    remaining[1]=9
+                elif mode=="pairs":
+                    remaining[0]=79
+                elif mode=="los":
+                    remaining[2]=0
+                elif mode=="tempo_cover":
+                    remaining[3]=9
+                elif mode=="urgent":
+                    self.urgent=True
+                before=remaining[:]
+                chosen,_=self.controller(proposals,finish_budget=finish,budget_remaining=remaining,
+                    threats=mode=="combat",patrol=mode=="patrol",ready=mode=="ready",
+                    already=mode=="already",priority_veto=mode=="priority_veto",run_rejected=False)
+                self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
+                self.assertEqual(mode=="already",chosen[-1])
+                self.assertTrue(all(0<=left<=old for left,old in zip(remaining,before)))
+                if mode in ("combat","patrol","urgent","ready","already","priority_veto"):
+                    finish.assert_not_called()
+                    self.assertEqual(before,remaining)
+                else:
+                    finish.assert_called_once()
+                if mode in ("tiles","pairs","los","tempo_cover"):
+                    self.assertEqual(before,remaining)
+                    risk.assert_not_called()
+                    cover.assert_not_called()
+
     def observed_route(self,unit,prefix,candidates,gains,remaining,tempo,single,priority,enabled,checks):
         """Join real prefix/local flow to the existing one-candidate controller input."""
         records,evidence,deferred,trace,path_calls=[],[],[],[],[]
