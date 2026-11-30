@@ -1,0 +1,33 @@
+# #173 — użyteczność granatu dezorientującego
+
+HELPER, baza `9d88460b93365f6a42bbc5f9e600bf524993fbde`, v58 bez zmiany (LEAD integruje i wydaje wspólną paczkę).
+[Zadanie #173](https://github.com/HeisenbergC29/autoplay-xcom2/issues/173) · [PR #180](https://github.com/HeisenbergC29/autoplay-xcom2/pull/180)
+
+## Dowody prywatnego SDK i konfiguracji
+
+Sprawdzono rzeczywiste dostarczone źródła ZIP (4171 wpisów, CRC PASS) oraz konfiguracje gry i SDK z RAR:
+- XComGame/Classes/X2Item_DefaultGrenades.uc: CreateFlashbangGrenade deklaruje w obu listach efektów fizyczne CreateDisorientedStatusEffect(, , false) oraz X2Effect_ApplyWeaponDamage z Disorient; atrapa potrzebna do wizualizacji, nie dowód dodatniego damage.
+- X2StatusEffects.uc: CreateDisorientedStatusEffect deklaruje dokładną klasę PersistentStatChange, ujemną mobilność i offense, target turn begin, momentary impairment, refresh, warunek wyłączający roboty, DisorientedAdded (usuwa reserve AP). Nie wykonujemy tej funkcji gameplay ani nie odczytujemy reserve AP wroga.
+- X2Effect.uc: TargetIsValidForAbility wykonuje wszystkie trzy sprawdzenia warunków oraz DamageTypes immunity bez nakładania efektu.
+- X2Ability_Grenades.uc: ThrowGrenade / LaunchGrenade — native indirect fire, cursor range, radius weapon, jeden AP z consume-all i wyjątkami natywnymi, jedno ammo (loaded ammo dla launch), warunek friendly fire, jeden nieaktywny dla tego przedmiotu shooter-effect ProximityMine.
+- X2Effect_ApplyWeaponDamage.uc: GetDamagePreview dla secondary target; ApplyEffectToWorld może dodać obrażenia otoczenia zarówno aktywnego granatu, jak i samego granatnika. Dlatego sprawdzamy oba.
+- X2TacticalGameRulesetDataStructures.uc: WeaponDamageValue zawiera również Crit, Pierce, Shred, Rupture, Spread, PlusOne.
+- Config/DefaultGameCore.ini w obu archiwach: DISORIENTED_TURNS=2, MOBILITY_ADJUST=-6, AIM_ADJUST=-20; Config/DefaultGameData_WeaponData.ini: Flashbang base damage 0, environment 0; oba GrenadeLauncher/AdvGrenadeLauncher environment 0. Także odpowiadające XComGameCore.ini i XComGameData_WeaponData.ini w SDK. Kod porównuje z załadowanymi wartościami, nie hardcoduje tych trzech modyfikatorów. Surowe SDK/INI nie są częścią PR.
+
+## Kontrakt
+
+ReadFlashbangEffect: dokładne dwie klasy w aktywnej liście, znany typ Disorient (bez Mental), bez losowej szansy, dodatkowych efektów, statusowych callbacków tick/removal i dodatkowych obrażeń; sprawdzany fabryczny callback DisorientedAdded przez porównanie delegatów bez wywołania. Parametry statusu zgodne z zainstalowanymi defaultami, horyzont 1–4 tury; tylko ujemne zmiany mobility/offense. IsSupportedFlashbang sprawdza realny przedmiot, właściciela, launch/throw, native koszty, AA, cursor/radius, standard aim indirect, znany builder, stock trigger oraz nieaktywność warunku ProximityMine. AP/charge są tylko odczytane z własnego natywnego CanAfford; nie zmieniamy AP, amunicji, efektów ani RNG. Dwa wcześniejsze damage templates zachowują starą ścieżkę i scoring; potwierdzony mechanizm utility może być rozpoznany także pod ich nazwą. Nie jest to ogólna certyfikacja podmienionych szablonów damage.
+
+ScoreFlashbang: rzeczywisty native AdditionalTargets, do 64, bez duplikatów. Nieznany/niepotwierdzony target, chroniony lub niewidoczny unit albo niezerowy podgląd HP/armor damage dyskwalifikuje kandydata. Zwykły destruktybilny obiekt może pozostać w liście przy zerowym podglądzie, po dotychczasowym sprawdzeniu BlastIsSafe. Odporny, zdezorientowany, wyłączony, niegroźny cel nie dostaje punktów. Nie korzystamy z flagi bFriendlyFire jako zastępstwa ochrony. Nie używamy concealment do rozpoczęcia kontaktu.
+
+FlashbangThreatValue: risk >= 6 daje min(28, 10 + 0.75*risk); inaczej 0. Co najmniej max(2, MinimumTargets) świeżych potwierdzonych zagrożeń; min(55, suma - 18), dodatnia. 18 to konserwatywny koszt ograniczonego granatu i AP, w tym przy możliwych natywnych wyjątkach od consume-all. Nie przyznajemy punktów za obrażenia, niszczenie osłony, przewidywane usunięcie cudzej reakcji ani gwarantowane pozbawienie tury. Ryzyko na pozycji wykonawcy (istniejące ThreatRiskAtTile) i wagi to heurystyka; wpływ na innych sojuszników oraz wszystkie special abilities nie jest liczony.
+
+ChooseAction i PrepareForActivation używają tego samego istniejącego GetSupportedGrenade, ComputeImpact, BlastIsSafe, EvaluateImpact; zachowane limity centrów, native range, visibility, trajectory, footprint i ochrona obiektów/jednostek, fresh target set i location. Nie zmieniano dispatchu, Controller, punktacji misji, nazwy config UseExplosiveGrenades ani markerów wersji. Nierozpoznane warianty odrzucane; nadal nie certyfikujemy dowolnych globalnych listenerów lub zmodyfikowanych natywnych implementacji.
+
+## Weryfikacja
+
+test_flashbang_utility.py wykonuje rzeczywiste ciała nowych funkcji i normalne ChooseAction / PrepareForActivation, również dotychczasowe ComputeImpact (native floor snap fixture), IsLegalLocation, BlastIsSafe, TrajectoryIsSafe i ScoreBlast. Native trajectory, geometria/footprint, cache, target lists, aktualna ekspozycja i podglądy/status immunity są kontrolowanymi fixture; generator centrów zastąpiony pojedynczym kontrolowanym punktem (dotychczasowe testy geometrii nadal obowiązują). Nie wykonuje natywnego rzutu, nakładania efektu ani callbacków gameplay. Testy: throw i launch, aktywna lista, koszt, źródło, podmieniony callback, zmiana nazwy, dwa podatne cele przeciw zwykłemu rzeczywistemu ScoreAttack/ChooseAction, odporność, refresh, zakres, brak trajektorii i podłogi, zasłonięte lądowanie, cywil, odzyskiwalny żołnierz, sojusznik odfiltrowany przez native i cel misji, ponowna walidacja, zerowy podgląd kontra dodatni damage/shred, zwykły frag. Wstępne błędy adaptera Python (brak enum i inicjalizacji tablic) poprawiono; nie były wynikiem natywnej kompilacji. Końcowy wynik i SHA w PR.
+
+## Próba Windows — NOT RUN
+
+Po integracji LEAD użyć operatora z Flashbangiem, dwóch widocznych aktywnych podatnych wrogów w jednym legalnym obszarze (bez przyjaznego ciała, cywila, celu i niebezpiecznej scenografii), słabego legalnego strzału oraz alternatywnie pewnej eliminacji. Sprawdzić decyzję, payload natywnego rzutu, zużycie własnego AP i jednego ammo, oba efekty i brak obrażeń. Powtórzyć na granatniku, z celem odpornym (np. robot), już zdezorientowanym, oraz chronionym w obszarze. Sprawdzić standardowy frag w tym samym buildzie. Dalsza próba ma potwierdzić realne załadowane template, delegate binding, trafienie, czas działania i konkurencję rankingu. Pełny prywatny audyt repo, WOTC make i gra NOT RUN przez HELPER; lokalnego checkoutu repo brak. Porównanie delegatów jest nowe i wymaga potwierdzenia przez stock compiler. Nie publikować pośredniego PR jako wydania.
