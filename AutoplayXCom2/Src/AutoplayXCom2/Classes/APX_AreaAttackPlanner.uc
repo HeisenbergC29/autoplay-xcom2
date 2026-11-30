@@ -1,4 +1,4 @@
-// Conservative stock frag/plasma grenade targeting. Native trajectory and blast
+// Conservative stock frag/plasma and verified disorientation grenade targeting. Native trajectory and blast
 // queries are previews only; this object never builds an ability context or rolls RNG.
 class APX_AreaAttackPlanner extends Object config(AutoplayXCom2)
     dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, WorldInfo);
@@ -203,6 +203,295 @@ function bool EnsurePreviewPath()
     return true;
 }
 
+/** Confirm the stock non-mental Disorient damage channel, not an item name. */
+private static function bool HasOnlyDisorientType(X2Effect Effect)
+{
+    return Effect != none && Effect.DamageTypes.Length == 1
+        && Effect.DamageTypes[0] == class'X2Item_DefaultDamageTypes'.default.DisorientDamageType;
+}
+
+/** Zero damage includes armour effects, not only HP damage. */
+private static function bool IsZeroUtilityDamage(WeaponDamageValue Damage)
+{
+    return Damage.Damage == 0 && Damage.Spread == 0 && Damage.PlusOne == 0
+        && Damage.Crit == 0 && Damage.Pierce == 0 && Damage.Shred == 0
+        && Damage.Rupture == 0;
+}
+
+/** Reject stochastic or conditional-on-miss effect variants. */
+private static function bool IsPlainUtilityHit(X2Effect Effect)
+{
+    return Effect != none && Effect.bApplyOnHit && !Effect.bApplyOnMiss
+        && Effect.ApplyChance == 0 && Effect.ApplyChanceFn == none
+        && Effect.MinStatContestResult == 0 && Effect.MaxStatContestResult == 0;
+}
+
+/** Read the actual grenade effect list for this native delivery mode.
+ * Only stock-shaped physical disorientation and its zero-damage visual hit
+ * qualify. Compare installed status defaults and the stock gameplay delegate;
+ * do not execute the effect, its callback or a state builder.
+ */
+private static function X2Effect_PersistentStatChange ReadFlashbangEffect(
+    X2AbilityTemplate Template, X2GrenadeTemplate Grenade)
+{
+    local array<X2Effect> Effects;
+    local X2Effect_PersistentStatChange Status;
+    local X2Effect_ApplyWeaponDamage VisualHit;
+    local X2Condition_UnitProperty Condition;
+    local delegate<X2Effect_Persistent.EffectAdded> StockAdded;
+
+    if (Template == none || Grenade == none || Grenade.Class != class'X2GrenadeTemplate'
+        || Template.bUseThrownGrenadeEffects == Template.bUseLaunchedGrenadeEffects
+        || Grenade.iEnvironmentDamage != 0 || !IsZeroUtilityDamage(Grenade.BaseDamage)
+        || Grenade.ExtraDamage.Length != 0 || Grenade.BonusWeaponEffects.Length != 0)
+        return none;
+    if (Template.bUseLaunchedGrenadeEffects)
+        Effects = Grenade.LaunchedGrenadeEffects;
+    else
+        Effects = Grenade.ThrownGrenadeEffects;
+    if (Effects.Length != 2)
+        return none;
+    Status = X2Effect_PersistentStatChange(Effects[0]);
+    VisualHit = X2Effect_ApplyWeaponDamage(Effects[1]);
+    if (Status == none || Status.Class != class'X2Effect_PersistentStatChange'
+        || VisualHit == none || VisualHit.Class != class'X2Effect_ApplyWeaponDamage'
+        || !IsPlainUtilityHit(Status) || !IsPlainUtilityHit(VisualHit)
+        || !HasOnlyDisorientType(Status) || !HasOnlyDisorientType(VisualHit)
+        || Status.bAppliesDamage || !VisualHit.bAppliesDamage || !VisualHit.bExplosiveDamage
+        || VisualHit.bAlwaysKillsCivilians || VisualHit.bAllowWeaponUpgrade
+        || VisualHit.DamageTag != '' || VisualHit.EnvironmentalDamageAmount != 0
+        || VisualHit.TargetConditions.Length != 0
+        || !IsZeroUtilityDamage(VisualHit.EffectDamageValue))
+        return none;
+
+    StockAdded = class'X2StatusEffects'.static.DisorientedAdded;
+    if (Status.EffectName != class'X2AbilityTemplateManager'.default.DisorientedName
+        || Status.EffectAddedFn != StockAdded || Status.EffectRemovedFn != none
+        || Status.EffectTickedFn != none || Status.EffectAppliedEventName != ''
+        || Status.GameStateEffectClass != class'XComGameState_Effect'
+        || Status.iNumTurns != class'X2StatusEffects'.default.DISORIENTED_TURNS
+        || Status.iNumTurns < 1 || Status.iNumTurns > 4
+        || Status.WatchRule != eGameRule_PlayerTurnBegin
+        || Status.bUseSourcePlayerState || Status.bIgnorePlayerCheckOnTick
+        || Status.bInfiniteDuration || Status.bTickWhenApplied
+        || !Status.bCanTickEveryAction || !Status.bConvertTurnsToActions
+        || Status.TickTriggers.Length != 0 || Status.ApplyOnTick.Length != 0
+        || Status.iInitialShedChance != 0 || Status.iPerTurnShedChance != 0
+        || Status.bRemoveWhenSourceDies || !Status.bRemoveWhenTargetDies
+        || Status.bRemoveWhenSourceDamaged || Status.bRemoveWhenTargetConcealmentBroken
+        || Status.bUniqueTarget || Status.bStackOnRefresh || Status.bDupeForSameSourceOnly
+        || Status.bEffectForcesBleedout || Status.DuplicateResponse != eDupe_Refresh
+        || Status.bIsImpairing || !Status.bIsImpairingMomentarily
+        || Status.TargetConditions.Length != 1 || Status.m_aStatChanges.Length != 2)
+        return none;
+
+    Condition = X2Condition_UnitProperty(Status.TargetConditions[0]);
+    if (Condition == none || Condition.Class != class'X2Condition_UnitProperty'
+        || !Condition.ExcludeRobotic || Condition.ExcludeOrganic)
+        return none;
+    if (Status.m_aStatChanges[0].StatType != eStat_Mobility
+        || Status.m_aStatChanges[0].ModOp != MODOP_Addition
+        || Status.m_aStatChanges[0].StatAmount != class'X2StatusEffects'.default.DISORIENTED_MOBILITY_ADJUST
+        || Status.m_aStatChanges[0].StatAmount >= 0.0
+        || Status.m_aStatChanges[1].StatType != eStat_Offense
+        || Status.m_aStatChanges[1].ModOp != MODOP_Addition
+        || Status.m_aStatChanges[1].StatAmount != class'X2StatusEffects'.default.DISORIENTED_AIM_ADJUST
+        || Status.m_aStatChanges[1].StatAmount >= 0.0)
+        return none;
+    return Status;
+}
+
+/** Only stock-shaped indirect throw/launch with an actual owned grenade,
+ * one ammo charge and native one-point/consume-all AP cost. Native cache
+ * remains the authority for affordability and Salvo-like AP exceptions.
+ * The stock conditional proximity-mine shooter effect must be inactive.
+ */
+private static function bool IsSupportedFlashbang(XComGameState_Unit UnitState,
+    XComGameState_Ability Ability, X2GrenadeTemplate Grenade,
+    X2AbilityMultiTarget_Radius Radius, XComGameState_Item SourceWeapon,
+    XComGameState_Item Ammo)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_Ammo AmmoCost;
+    local X2AbilityCost_ActionPoints APCost;
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local X2AbilityTarget_Cursor Cursor;
+    local X2Condition_AbilitySourceWeapon GrenadeCondition, MineCondition;
+    local X2Effect Mine;
+    local XComGameState_Item ActiveGrenade;
+    local array<name> UpgradeNames;
+    local delegate<X2AbilityTemplate.BuildNewGameStateDelegate> StockBuilder, BaseBuilder;
+
+    // The stock grenade factory binds its inherited static builder. Allow the
+    // same function through the declaring class or the stock factory class.
+    StockBuilder = class'X2Ability_Grenades'.static.TypicalAbility_BuildGameState;
+    BaseBuilder = class'X2Ability'.static.TypicalAbility_BuildGameState;
+    Template = Ability.GetMyTemplate();
+    if (ReadFlashbangEffect(Template, Grenade) == none || Radius == none
+        || !Radius.bUseWeaponRadius || !Radius.bUseWeaponBlockingCoverFlag
+        || SourceWeapon == none || SourceWeapon.bRemoved
+        // The native world-damage effect also adds the launcher's own damage.
+        || SourceWeapon.GetItemEnvironmentDamage() != 0
+        || SourceWeapon.OwnerStateObject.ObjectID != UnitState.ObjectID
+        || Template.AbilityCosts.Length != 2 || Template.AbilityTargetEffects.Length != 0
+        || Template.AbilityMultiTargetEffects.Length != 0 || Template.AbilityShooterEffects.Length != 1
+        || Template.AbilityMultiTargetConditions.Length != 2 || Template.AbilityTargetConditions.Length != 0
+        || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
+        || Template.AbilityEventListeners.Length != 0 || Template.PostActivationEvents.Length != 0
+        || Template.bIsPassive || Template.AbilityTriggers.Length != 1
+        || Template.AbilityTriggers[0] == none
+        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
+        || (Template.BuildNewGameStateFn != StockBuilder && Template.BuildNewGameStateFn != BaseBuilder))
+        return false;
+    Cursor = X2AbilityTarget_Cursor(Template.AbilityTargetStyle);
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor'
+        || !Cursor.bRestrictToWeaponRange
+        || Aim == none || Aim.Class != class'X2AbilityToHitCalc_StandardAim'
+        || !Aim.bIndirectFire || Aim.bAllowCrit || Aim.bMeleeAttack)
+        return false;
+    AmmoCost = X2AbilityCost_Ammo(Template.AbilityCosts[0]);
+    APCost = X2AbilityCost_ActionPoints(Template.AbilityCosts[1]);
+    if (AmmoCost == none || AmmoCost.Class != class'X2AbilityCost_Ammo'
+        || AmmoCost.iAmmo != 1 || AmmoCost.bFreeCost || AmmoCost.bConsumeAllAmmo
+        || AmmoCost.UseLoadedAmmo != Template.bUseLaunchedGrenadeEffects
+        || APCost == none || APCost.Class != class'X2AbilityCost_ActionPoints'
+        || APCost.iNumPoints != 1 || !APCost.bConsumeAllPoints || APCost.bFreeCost
+        || APCost.bAddWeaponTypicalCost || APCost.bMoveCost
+        || AmmoCost.CanAfford(Ability, UnitState) != 'AA_Success'
+        || APCost.CanAfford(Ability, UnitState) != 'AA_Success')
+        return false;
+    if (Template.bUseLaunchedGrenadeEffects)
+    {
+        if (Ammo == none)
+            return false;
+        ActiveGrenade = Ammo;
+    }
+    else
+    {
+        if (Ammo != none)
+            return false;
+        ActiveGrenade = SourceWeapon;
+    }
+    UpgradeNames = ActiveGrenade.GetMyWeaponUpgradeTemplateNames();
+    if (ActiveGrenade.bRemoved || ActiveGrenade.OwnerStateObject.ObjectID != UnitState.ObjectID
+        || ActiveGrenade.GetMyTemplate() != Grenade || ActiveGrenade.HasLoadedAmmo()
+        || UpgradeNames.Length != 0)
+        return false;
+
+    if (Template.AbilityMultiTargetConditions[0] == none
+        || Template.AbilityMultiTargetConditions[0].Class != class'X2Condition_UnitProperty')
+        return false;
+    GrenadeCondition = X2Condition_AbilitySourceWeapon(Template.AbilityMultiTargetConditions[1]);
+    if (GrenadeCondition == none || GrenadeCondition.Class != class'X2Condition_AbilitySourceWeapon'
+        || !GrenadeCondition.CheckGrenadeFriendlyFire)
+        return false;
+    Mine = Template.AbilityShooterEffects[0];
+    if (Mine == none || Mine.Class != class'X2Effect_ProximityMine'
+        || Mine.TargetConditions.Length != 1)
+        return false;
+    MineCondition = X2Condition_AbilitySourceWeapon(Mine.TargetConditions[0]);
+    return MineCondition != none && MineCondition.Class == class'X2Condition_AbilitySourceWeapon'
+        && MineCondition.MatchGrenadeType == 'ProximityMine'
+        && MineCondition.AbilityMeetsCondition(Ability, UnitState) == 'AA_WeaponIncompatible';
+}
+
+/** Bound one target's mitigation utility in the ordinary combat-score units.
+ * Current exposure is an estimate, never a promise about enemy next actions.
+ */
+static function float FlashbangThreatValue(float Risk)
+{
+    if (!(Risk >= 6.0))
+        return 0.0;
+    return FMin(28.0, 10.0 + Risk * 0.75);
+}
+
+/** Require at least two materially affected threats, conserve one limited
+ * grenade and its turn-ending AP, cap the total below a good certain kill.
+ */
+static function float ScoreFlashbangOutcome(int Count, int RequiredTargets, float Utility)
+{
+    if (Count < Max(2, RequiredTargets) || !(Utility > 18.0))
+        return -10000.0;
+    return FMin(55.0, Utility - 18.0);
+}
+
+/** Check current native immunity/conditions and skip non-material refreshes.
+ * Do not consult enemy AP, cooldowns or private intent.
+ */
+private static function bool IsFreshDisorientationTarget(XComGameState_Unit SourceUnit,
+    XComGameState_Ability Ability, X2Effect_PersistentStatChange Status,
+    XComGameState_Unit Enemy)
+{
+    return Enemy != none && Enemy.IsAlive() && !Enemy.bRemoved && !Enemy.bRemovedFromPlay
+        && !Enemy.IsRobotic() && !Enemy.IsDisoriented()
+        && !Enemy.IsUnitAffectedByEffectName(Status.EffectName)
+        && !Enemy.IsIncapacitated() && !Enemy.IsImpaired() && !Enemy.IsStunned()
+        && !Enemy.IsPanicked() && !Enemy.IsInStasis() && !Enemy.IsFrozen()
+        && !Enemy.IsDazed() && !Enemy.IsInVoidConduit()
+        && Status.TargetIsValidForAbility(Enemy, SourceUnit, Ability);
+}
+
+/** Score only fresh susceptible visible threats in the already qualified
+ * native target list. No damage or cover-opening credit. A mixed unknown or
+ * protected target, duplicate, or any nonzero damage preview vetoes utility.
+ */
+private function float ScoreFlashbang(XComGameState_Unit UnitState,
+    XComGameState_Ability Ability, X2GrenadeTemplate Grenade,
+    AvailableTarget Target, const out array<StateObjectReference> VisibleEnemies)
+{
+    local X2Effect_PersistentStatChange Status;
+    local X2Effect VisualHit;
+    local XComGameState_BaseObject TargetObject;
+    local XComGameState_Unit Enemy;
+    local StateObjectReference TargetRef;
+    local array<int> Seen;
+    local WeaponDamageValue MinDamage, MaxDamage, EmptyDamage;
+    local int AllowsShield, Count;
+    local float Utility, Value;
+
+    Status = ReadFlashbangEffect(Ability.GetMyTemplate(), Grenade);
+    if (Status == none || UnitState.IsConcealed() || `XWORLD == none
+        || Target.AdditionalTargets.Length > 64)
+        return -10000.0;
+    if (Ability.GetMyTemplate().bUseLaunchedGrenadeEffects)
+        VisualHit = Grenade.LaunchedGrenadeEffects[1];
+    else
+        VisualHit = Grenade.ThrownGrenadeEffects[1];
+    foreach Target.AdditionalTargets(TargetRef)
+    {
+        if (TargetRef.ObjectID <= 0 || Seen.Find(TargetRef.ObjectID) != INDEX_NONE)
+            return -10000.0;
+        Seen.AddItem(TargetRef.ObjectID);
+        TargetObject = `XCOMHISTORY.GetGameStateForObjectID(TargetRef.ObjectID);
+        if (TargetObject == none || class'Helpers'.static.IsObjectiveTarget(TargetRef.ObjectID))
+            return -10000.0;
+        Enemy = XComGameState_Unit(TargetObject);
+        if (Enemy != none && (IsProtectedUnit(UnitState, Enemy)
+            || VisibleEnemies.Find('ObjectID', Enemy.ObjectID) == INDEX_NONE))
+            return -10000.0;
+        if (Enemy == none && XComGameState_Destructible(TargetObject) == none)
+            return -10000.0;
+        MinDamage = EmptyDamage;
+        MaxDamage = EmptyDamage;
+        AllowsShield = 0;
+        VisualHit.GetDamagePreview(TargetRef, Ability, false, MinDamage, MaxDamage, AllowsShield);
+        if (!IsZeroUtilityDamage(MinDamage) || !IsZeroUtilityDamage(MaxDamage))
+            return -10000.0;
+        if (Enemy == none
+            || !class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, Enemy, VisibleEnemies)
+            || !IsFreshDisorientationTarget(UnitState, Ability, Status, Enemy))
+            continue;
+        Value = FlashbangThreatValue(class'APX_MissionPlanner'.static.ThreatRiskAtTile(
+            UnitState, Enemy, UnitState.TileLocation));
+        if (Value <= 0.0)
+            continue;
+        Utility += Value;
+        ++Count;
+    }
+    return ScoreFlashbangOutcome(Count, MinimumTargets, Utility);
+}
+
 function bool GetSupportedGrenade(XComGameState_Unit UnitState,
     AvailableAction Action, out XComGameState_Ability Ability,
     out X2GrenadeTemplate Grenade, out X2AbilityMultiTarget_Radius Radius)
@@ -252,9 +541,17 @@ function bool GetSupportedGrenade(XComGameState_Unit UnitState,
         Grenade = X2GrenadeTemplate(SourceWeapon.GetLoadedAmmoTemplate(Ability));
     else if (Template.bUseThrownGrenadeEffects)
         Grenade = X2GrenadeTemplate(SourceWeapon.GetMyTemplate());
-    // These two SDK templates have direct explosive damage and no persistent
-    // poison, fire, smoke, EMP immunity exceptions, or delayed proximity trigger.
-    if (Grenade == none || (Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade'))
+    // Recognize control by mechanism, even if an item was given a legacy
+    // damage-template name. The established damage allowlist is unchanged.
+    if (Grenade != none && ReadFlashbangEffect(Template, Grenade) != none)
+    {
+        if (!IsSupportedFlashbang(UnitState, Ability, Grenade, Radius, SourceWeapon, Ammo))
+        {
+            RejectScan('unsupported', "disorientation_delivery_contract");
+            return false;
+        }
+    }
+    else if (Grenade == none || (Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade'))
     {
         RejectScan('unsupported', "grenade_template");
         return false;
@@ -805,6 +1102,11 @@ function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ab
     local XComGameState_Unit SingleEnemy;
     local bool bSingleFollowup, bSingleOpportunity;
 
+    // Utility is a separate rank, even if a supported item has a legacy name.
+    // Both native entries checked the delivery contract before this evaluation.
+    if ((Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade')
+        || ReadFlashbangEffect(Ability.GetMyTemplate(), Grenade) != none)
+        return ScoreFlashbang(UnitState, Ability, Grenade, Target, VisibleEnemies);
     if (Ability.GetMyTemplate().bUseLaunchedGrenadeEffects)
         Effects = Grenade.LaunchedGrenadeEffects;
     else
