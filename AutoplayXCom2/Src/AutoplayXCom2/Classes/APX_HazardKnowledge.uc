@@ -26,7 +26,7 @@ private static function XComGameState_Effect ReadActiveDelay(XComGameStateHistor
     XComGameState_Unit Source)
 {
     local StateObjectReference Ref;
-    local XComGameState_Effect State, Selected;
+    local XComGameState_Effect EffectState, Selected;
     local X2Effect_Persistent Effect;
     local int AppliedCount;
 
@@ -36,20 +36,20 @@ private static function XComGameState_Effect ReadActiveDelay(XComGameStateHistor
     {
         if (Ref.ObjectID <= 0)
             return none;
-        State = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
-        if (State == none || State.ObjectID != Ref.ObjectID || State.bRemoved)
+        EffectState = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
+        if (EffectState == none || EffectState.ObjectID != Ref.ObjectID || EffectState.bRemoved)
             return none;
-        Effect = State.GetX2Effect();
+        Effect = EffectState.GetX2Effect();
         if (Effect == none)
             return none;
         if (!Effect.IsA('X2Effect_DelayedAbilityActivation'))
             continue;
         if (Selected != none || Effect.Class != class'X2Effect_DelayedAbilityActivation'
-            || State.iTurnsRemaining != 1
-            || State.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Source.ObjectID
-            || State.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Source.ObjectID)
+            || EffectState.iTurnsRemaining != 1
+            || EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Source.ObjectID
+            || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Source.ObjectID)
             return none;
-        Selected = State;
+        Selected = EffectState;
     }
     if (Selected == none)
         return none;
@@ -199,16 +199,18 @@ private static function bool HasNativeDetonationListener(XComGameState_Ability S
  * The mark is not an outline. No tile-radius or LOS approximation is made.
  */
 private static function bool ReadObservedDetonationCenter(XComWorldData World,
-    int PlayerID, XComGameState_Effect State, XComGameState_Ability Stage2,
+    int PlayerID, XComGameState_Effect EffectState, XComGameState_Ability Stage2,
     out TTile Center)
 {
     local TTile SavedCenter;
+    local vector SavedPosition;
 
     if (World == none || Stage2.ValidActivationTiles.Length != 1
-        || State.ApplyEffectParameters.AbilityInputContext.TargetLocations.Length != 1)
+        || EffectState.ApplyEffectParameters.AbilityInputContext.TargetLocations.Length != 1)
         return false;
-    SavedCenter = World.GetTileCoordinatesFromPosition(
-        State.ApplyEffectParameters.AbilityInputContext.TargetLocations[0]);
+    // The WOTC compiler requires an addressable local for native const out Vector.
+    SavedPosition = EffectState.ApplyEffectParameters.AbilityInputContext.TargetLocations[0];
+    SavedCenter = World.GetTileCoordinatesFromPosition(SavedPosition);
     if (SavedCenter != Stage2.ValidActivationTiles[0] || World.IsTileOutOfRange(SavedCenter)
         || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(PlayerID, SavedCenter))
         return false;
@@ -232,7 +234,7 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
     local PendingDetonationField Empty;
     local XComGameStateHistory History;
     local XComWorldData World;
-    local XComGameState_Effect State;
+    local XComGameState_Effect EffectState;
     local X2Effect_DelayedAbilityActivation Delay;
     local X2Effect_MarkValidActivationTiles Mark;
     local XComGameState_Ability Stage1, Stage2;
@@ -259,15 +261,15 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
         || Source.GetMyTemplate() == none || Source.GetMyTemplate().bIsCosmetic
         || Source.Abilities.Length > 128)
         return false;
-    State = ReadActiveDelay(History, Source);
-    if (State == none)
+    EffectState = ReadActiveDelay(History, Source);
+    if (EffectState == none)
         return false;
-    Delay = X2Effect_DelayedAbilityActivation(State.GetX2Effect());
-    FirstID = State.ApplyEffectParameters.AbilityStateObjectRef.ObjectID;
+    Delay = X2Effect_DelayedAbilityActivation(EffectState.GetX2Effect());
+    FirstID = EffectState.ApplyEffectParameters.AbilityStateObjectRef.ObjectID;
     if (FirstID <= 0 || Source.Abilities.Find('ObjectID', FirstID) == INDEX_NONE
-        || State.ApplyEffectParameters.AbilityInputContext.AbilityRef.ObjectID != FirstID
-        || State.ApplyEffectParameters.AbilityInputContext.SourceObject.ObjectID != Source.ObjectID
-        || State.ApplyEffectParameters.EffectRef.LookupType != TELT_AbilityShooterEffects)
+        || EffectState.ApplyEffectParameters.AbilityInputContext.AbilityRef.ObjectID != FirstID
+        || EffectState.ApplyEffectParameters.AbilityInputContext.SourceObject.ObjectID != Source.ObjectID
+        || EffectState.ApplyEffectParameters.EffectRef.LookupType != TELT_AbilityShooterEffects)
         return false;
     Stage1 = XComGameState_Ability(History.GetGameStateForObjectID(FirstID));
     if (Stage1 == none || Stage1.ObjectID != FirstID || Stage1.bRemoved
@@ -275,11 +277,11 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
         return false;
     FirstTemplate = Stage1.GetMyTemplate();
     if (FirstTemplate == none || FirstTemplate.DataName == ''
-        || State.ApplyEffectParameters.AbilityInputContext.AbilityTemplateName != FirstTemplate.DataName
-        || State.ApplyEffectParameters.EffectRef.SourceTemplateName != FirstTemplate.DataName)
+        || EffectState.ApplyEffectParameters.AbilityInputContext.AbilityTemplateName != FirstTemplate.DataName
+        || EffectState.ApplyEffectParameters.EffectRef.SourceTemplateName != FirstTemplate.DataName)
         return false;
     Mark = ReadDelayMark(FirstTemplate, Delay,
-        State.ApplyEffectParameters.EffectRef.TemplateEffectLookupArrayIndex);
+        EffectState.ApplyEffectParameters.EffectRef.TemplateEffectLookupArrayIndex);
     if (Mark == none)
         return false;
     SecondRef = Source.FindAbility(Mark.AbilityToMark);
@@ -294,14 +296,14 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
     if (SecondTemplate == none || SecondTemplate.DataName != Mark.AbilityToMark)
         return false;
     Radius = ReadDetonationRadius(SecondTemplate, Delay.TriggerEventName);
-    if (Radius == none || !ReadObservedDetonationCenter(World, PlayerID, State, Stage2, Center)
+    if (Radius == none || !ReadObservedDetonationCenter(World, PlayerID, EffectState, Stage2, Center)
         || !HasNativeDetonationListener(Stage2, Delay.TriggerEventName)
         || History != `XCOMHISTORY || World != `XWORLD
         || History.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
 
     Field.SourceID = Source.ObjectID;
-    Field.EffectID = State.ObjectID;
+    Field.EffectID = EffectState.ObjectID;
     Field.Stage2ID = Stage2.ObjectID;
     Field.Center = Center;
     Field.NominalRadiusMeters = Radius.fTargetRadius;
