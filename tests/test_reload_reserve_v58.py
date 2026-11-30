@@ -479,7 +479,7 @@ class ReloadReserveTests(unittest.TestCase):
         any path evaluation. No test may force bSecondBlue past these gates.
         """
         source=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
-        start=source.index("Path.Length = 0;")
+        start=source.index("PreparationRank = 0;")
         end=source.index("UnitVisualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();")
         body=source[start:end]
         body=re.sub(r"if \(!FindGoal\((.*?)\)\)","if (!ReadGoal(UnitState))",body,flags=re.S)

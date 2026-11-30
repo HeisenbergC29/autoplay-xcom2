@@ -3345,7 +3345,10 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
  * are the current unit's ordinary turn visits, not soft route memory. No new
  * searches on controller rejection. MoveDiagnostic records only checks that
  * actually ran, and distinguishes discarded prefixes from retained fallbacks.
- * The controller retains its existing bounded NoPlan marker policy. */
+ * The controller retains its existing bounded NoPlan marker policy.
+ * PreparationRank/Stage/Score are fresh scalar observations of already
+ * performed #140 first-blue checks, never a second candidate or permission
+ * to move. The witness belongs to this UnitState; callers supply its ID. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
@@ -3367,7 +3370,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional bool bPreservePatrolContactBudget,
     optional out array<TTile> DeferredBudgetPrefix, optional out float DeferredBudgetScore,
     optional out string SelectedContactEvidence, optional out string DeferredContactEvidence,
-    optional const out array<TTile> RoutineBlockedEndpoints)
+    optional const out array<TTile> RoutineBlockedEndpoints,
+    optional out int PreparationRank, optional out string PreparationStage,
+    optional out float PreparationScore)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -3400,7 +3405,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local string GoalSource, SweepFallbackReason, SweepQueryDiagnostic;
     local int EndpointRejected, GainRejected, NativePathRejected, UnsafePathRejected, LaterRejected;
     local bool bPrefixFound, bPrefixAttempted;
+    local int PreparationUnitID;
 
+    PreparationRank = 0;
+    PreparationStage = "";
+    PreparationScore = 0.0;
+    PreparationUnitID = 0;
     Path.Length = 0;
     Score = 0;
     DeferredBudgetPrefix.Length = 0;
@@ -3575,6 +3585,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     CurrentContactEvidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
                         ContactStatus, ContactReason, RemainingContactDetectors,
                         RemainingContactTiles, RemainingContactLOS);
+                    if (bSingleBlue)
+                        class'APX_PreContactPoison'.static.NotePreparationBudget(
+                            PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                            UnitState.ObjectID, ContactStatus, ContactReason);
                     Score = ApplyConstructiveSoftPenalty(Score,
                         class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus));
                 }
@@ -3679,6 +3693,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                                 $ "|source=native_blue_clear", true, 'AutoplayXCom2');
                         SelectedContactEvidence = CurrentContactEvidence;
                         MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=accepted";
+                        if (bSingleBlue && bInspectContact)
+                            class'APX_PreContactPoison'.static.NotePreparationTrace(
+                                PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                                1, UnitState.ObjectID, "prefix_early_return");
                         return true;
                     }
                 }
@@ -3691,6 +3709,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     // Make sure the closest destination participates even with bounded sampling.
     Tiles.InsertItem(0, ClosestTile);
     SampleCount = Min(Tiles.Length, Clamp(default.MaxCandidateTiles, 1, 512));
+    if (bSingleBlue && bInspectContact && SampleCount < Tiles.Length)
+        class'APX_PreContactPoison'.static.NotePreparationTrace(
+            PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+            1, UnitState.ObjectID, "sample_limit");
     CurrentScore = PositionScore(UnitState, UnitState.TileLocation, GoalTile,
         bCombatGoal, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     BestScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
@@ -3777,6 +3799,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         CandidateRisk = LocalCandidate.Risk;
         if (CandidateScore <= BestScore)
         {
+            if (bSingleBlue && bInspectContact)
+                class'APX_PreContactPoison'.static.NotePreparationTrace(
+                    PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                    1, UnitState.ObjectID, "gain_prefilter");
             ++GainRejected;
             continue;
         }
@@ -3831,6 +3857,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 CurrentContactEvidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
                     ContactStatus, ContactReason, RemainingContactDetectors,
                     RemainingContactTiles, RemainingContactLOS);
+                if (bSingleBlue)
+                    class'APX_PreContactPoison'.static.NotePreparationBudget(
+                        PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                        UnitState.ObjectID, ContactStatus, ContactReason);
                 CandidateScore -= class'APX_ContactEnvelope'.static.PathStatusPenalty(
                     ContactStatus);
                 if (bSecondBlue && ContactStatus != 0)
@@ -3905,7 +3935,22 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 && (ContactStatus != 0 || CoverRisk > 0.0 || bStealthRisk
                     || CandidateScore <= BestScore
                     || ScoreOrdinaryRouteCandidate(CandidateScore - CurrentScore) <= DeferredBudgetScore))
+            {
+                // #168: this distinct first-blue alternative already passed the
+                // native route, exposure, explosion and soft-risk checks. It
+                // lost only to the retained prefix's ordinary rank (ties
+                // included). Observe that loss without another native query.
+                if (bSingleBlue && bInspectContact && ContactStatus == 0
+                    && bTempoCurrentPathSafe && CoverRisk <= 0.0 && !bStealthRisk
+                    && CandidateScore > BestScore
+                    && CandidatePath[CandidatePath.Length - 1]
+                        != DeferredBudgetPrefix[DeferredBudgetPrefix.Length - 1])
+                    class'APX_PreContactPoison'.static.NotePreparationTrace(
+                        PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                        3, UnitState.ObjectID, "deferred_prefix_outscored",
+                        ScoreOrdinaryRouteCandidate(CandidateScore - CurrentScore));
                 continue;
+            }
             if (!bSecondBlue && MemoryPenalty > 0.0)
             {
                 // Compare full costs before applying the floor, so equally
@@ -3914,6 +3959,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     CandidateScore - CurrentScore);
                 if (MemoryFallbackPath.Length < 2 || MemoryCandidateScore > MemoryFallbackRank)
                 {
+                    if (bMemoryFallbackFirstClear && MemoryFallbackPath.Length > 1
+                        && MemoryFallbackPath[MemoryFallbackPath.Length - 1] != CandidatePath[CandidatePath.Length - 1])
+                        class'APX_PreContactPoison'.static.NotePreparationTrace(
+                            PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                            3, UnitState.ObjectID, "memory_rank_replaced", MemoryFallbackScore);
                     MemoryFallbackPath = CandidatePath;
                     MemoryContactEvidence = CurrentContactEvidence;
                     MemoryFallbackRank = MemoryCandidateScore;
@@ -3932,6 +3982,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             // better path with a lower post-contact value in no-cover missions.
             if (bPrioritizeRoutineContact && Path.Length > 1 && CandidateScore <= BestScore)
                 continue;
+            // This previous winner already passed every normal local gate,
+            // including the same first-blue checks used for its returned ticket.
+            if (bSingleBlue && bBestBlueFullyClear && Path.Length > 1
+                && Path[Path.Length - 1] != CandidatePath[CandidatePath.Length - 1])
+                class'APX_PreContactPoison'.static.NotePreparationTrace(
+                    PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                    3, UnitState.ObjectID, "local_rank_replaced",
+                    ScoreOrdinaryRouteCandidate(BestScore - CurrentScore));
             BestScore = CandidateScore;
             BestRisk = CandidateRisk;
             BestContactEvidence = CurrentContactEvidence;
@@ -4033,6 +4091,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         Score = ScoreOrdinaryRouteCandidate(BestScore - CurrentScore);
     if (MemoryFallbackPath.Length > 1 && Score <= MemoryFallbackScore)
     {
+        if (bSingleBlue && bBestBlueFullyClear && !bUsedLocalFallback && Path.Length > 1
+            && Path[Path.Length - 1] != MemoryFallbackPath[MemoryFallbackPath.Length - 1])
+            class'APX_PreContactPoison'.static.NotePreparationTrace(
+                PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+                3, UnitState.ObjectID, "memory_fallback_won", Score);
         Path = MemoryFallbackPath;
         Score = MemoryFallbackScore;
         SelectedContactEvidence = MemoryContactEvidence;
@@ -4040,6 +4103,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         iFirstBlueClear = bMemoryFallbackFirstClear ? 1 : 0;
         return true;
     }
+    if (bMemoryFallbackFirstClear && MemoryFallbackPath.Length > 1
+        && Path.Length > 1 && Path[Path.Length - 1] != MemoryFallbackPath[MemoryFallbackPath.Length - 1])
+        class'APX_PreContactPoison'.static.NotePreparationTrace(
+            PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
+            3, UnitState.ObjectID, "memory_fallback_outscored", MemoryFallbackScore);
     // Once all alternatives failed, allow necessary progress with the same
     // bounded unavoidable-reveal cost as the retained route prefix.
     if (bUsedLocalFallback)

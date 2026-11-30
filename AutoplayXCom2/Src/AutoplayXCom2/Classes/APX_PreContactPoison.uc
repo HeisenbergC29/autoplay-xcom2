@@ -19,6 +19,65 @@ struct OwnPosition
     var TTile Tile;
 };
 
+/** Keep one observational alternative, not a path or a promise of legality.
+ * Rank: 0 no evidence, 1 not evaluated, 2 contact budget Unknown,
+ * 3 already-qualified planner Clear discarded, 4 returned Clear rejected
+ * at the existing controller/comparison gate. Higher rank is more specific.
+ * All outputs are scalar so callers do not depend on a foreign mod struct.
+ * Ties retain scan order unless another qualified candidate has a higher
+ * ordinary score. Does not evaluate a route or affect gameplay.
+ */
+static function NotePreparationTrace(out int TraceRank, out int TraceUnitID,
+    out string TraceStage, out float TraceScore, int Rank, int UnitID,
+    string Stage, optional float Score)
+{
+    if (Rank <= 0 || Rank > 4 || UnitID <= 0 || Stage == "")
+        return;
+    if (Rank < TraceRank || (Rank == TraceRank && (Rank < 3 || Score <= TraceScore)))
+        return;
+    TraceRank = Rank;
+    TraceUnitID = UnitID;
+    TraceStage = Stage;
+    TraceScore = Score;
+}
+
+/** Record only an explicitly reported Unknown caused by existing work limits,
+ * not a geometry failure or a guessed budget exhaustion.
+ */
+static function NotePreparationBudget(out int TraceRank, out int TraceUnitID,
+    out string TraceStage, out float TraceScore, int UnitID,
+    int ContactStatus, string ContactReason)
+{
+    if (ContactStatus < 0 && (ContactReason == "decision_budget"
+        || ContactReason == "detector_pair_budget" || ContactReason == "tile_budget"
+        || ContactReason == "detector_budget" || ContactReason == "los_budget"
+        || ContactReason == "group_budget"))
+        NotePreparationTrace(TraceRank, TraceUnitID, TraceStage, TraceScore,
+            2, UnitID, ContactReason);
+}
+
+/** Render the one retained observation. Only a genuinely qualified planner
+ * candidate has a meaningful ordinary score; a controller veto stays a veto.
+ */
+static function string DescribePreparationTrace(int TraceRank, int TraceUnitID,
+    string TraceStage, float TraceScore)
+{
+    local string State, Detail;
+    if (TraceRank == 0)
+        return "aoe_alt_state=no_qualified_evidence";
+    if (TraceRank == 1)
+        State = "not_evaluated";
+    else if (TraceRank == 2)
+        State = "budget_unknown";
+    else
+        State = "checked_clear";
+    Detail = "aoe_alt_state=" $ State @ "aoe_alt_stage=" $ TraceStage
+        @ "aoe_alt_unit=" $ TraceUnitID;
+    if (TraceRank >= 3)
+        Detail = Detail @ "aoe_alt_score=" $ TraceScore;
+    return Detail;
+}
+
 /** Accept only actual contact caution, not a budget Unknown or a traversal warning. */
 static function bool IsContactOpeningEvidence(string Evidence)
 {
