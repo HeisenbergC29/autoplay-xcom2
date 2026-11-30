@@ -13,7 +13,7 @@ from test_live_unit_stats import UCArray, UnitFixture
 import test_no_plan_move_scan_v54 as no_plan
 from test_recorder_terminal_limit_v52 import uc_concat
 from test_routine_contact_budget_v55 import CLASSES, compile_fragment
-from test_ui_gating import function_body
+from test_ui_gating import CHECKS, function_body
 
 SOURCE=CLASSES/"APX_HazardKnowledge.uc"
 RECORDER=no_plan.RECORDER
@@ -155,7 +155,7 @@ class PendingDetonationTests(unittest.TestCase):
                 ("ReadDelayMark","Template,Delay,EffectIndex"),
                 ("ReadDetonationRadius","Template,TriggerEvent"),
                 ("HasNativeDetonationListener","Stage2,TriggerEvent"),
-                ("ReadObservedDetonationCenter","World,PlayerID,State,Stage2,Center"),
+                ("ReadObservedDetonationCenter","World,PlayerID,EffectState,Stage2,Center"),
                 ("ReadPendingDetonation","PlayerID,Source,Field"),
                 ("DescribePendingDetonation","PlayerID,Source")):
             self.bind(name,args)
@@ -167,7 +167,7 @@ class PendingDetonationTests(unittest.TestCase):
                           "NativeLocationListener")
         body=body.replace("class'X2TacticalVisibilityHelpers'.static.","Visibility.")
         body=re.sub(r"class'([^']+)'",r"'\1'",body)
-        body=body.replace("local XComGameState_Effect State, Selected;","Selected = none;")
+        body=body.replace("local XComGameState_Effect EffectState, Selected;","Selected = none;")
         body=body.replace("local X2Effect_MarkValidActivationTiles Mark;","Mark = none;")
         body=body.replace("local TTile Center;","Center = MakeTile();")
         body=body.replace("Center = SavedCenter;","CopyTile(Center,SavedCenter);")
@@ -189,6 +189,41 @@ class PendingDetonationTests(unittest.TestCase):
             (result.SourceID,result.EffectID,result.Stage2ID,result.Center,
              result.NominalRadiusMeters,result.CoveragePercentage,result.GeometryStatus))
         return result
+
+    def test_native_compiler_contract_for_effect_identifier_and_position(self):
+        """Guard the two reported compiler restrictions, not a general UC compiler."""
+        source=CHECKS.without_comments(self.source_text)
+        for method in ("ReadActiveDelay","ReadObservedDetonationCenter","ReadPendingDetonation"):
+            with self.subTest(method=method):
+                signature=re.search(r"\bfunction\s+\w+\s+"+method+r"\s*\([^)]*\)",source)
+                self.assertIsNotNone(signature)
+                body=function_body(source,method)
+                self.assertNotRegex(signature.group(0)+body,r"(?i)\bstate\b")
+        body=function_body(source,"ReadObservedDetonationCenter")
+        self.assertRegex(body,r"\blocal\s+vector\s+SavedPosition\s*;")
+        gate=body.index("TargetLocations.Length != 1")
+        reject=body.index("return false;",gate)
+        copy=body.index("SavedPosition = EffectState.ApplyEffectParameters.AbilityInputContext.TargetLocations[0];")
+        convert=body.index("SavedCenter = World.GetTileCoordinatesFromPosition(SavedPosition);")
+        self.assertLess(gate,reject)
+        self.assertLess(reject,copy)
+        self.assertLess(copy,convert)
+        self.assertEqual(1,body.count("GetTileCoordinatesFromPosition("))
+        self.assertNotRegex(body,r"GetTileCoordinatesFromPosition\s*\([^;]*\[\s*\d+\s*\]")
+
+    def test_missing_or_multiple_location_never_reaches_native_conversion(self):
+        """Actual center helper exits before reading a missing/ambiguous array element."""
+        for locations,tiles in (([],[self.center]),([self.location,self.location],[self.center]),
+                                ([self.location],[]),([self.location],[self.center,self.center])):
+            with self.subTest(locations=len(locations),tiles=len(tiles)):
+                self.context.TargetLocations=UCArray(locations)
+                self.stage2.ValidActivationTiles=UCArray(tiles)
+                out=Tile(7,8,9)
+                self.assertFalse(self.helpers["ReadObservedDetonationCenter"](
+                    self.world,1,self.effect,self.stage2,out))
+                self.assertEqual(Tile(7,8,9),out)
+                self.world.GetTileCoordinatesFromPosition.assert_not_called()
+                self.visibility.CanSquadSeeLocation.assert_not_called()
 
     def test_exact_native_mechanism_and_dynamic_radius(self):
         """Every new helper reads current linked mechanism, not unit/ability names."""
