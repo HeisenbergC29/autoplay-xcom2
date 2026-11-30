@@ -41,7 +41,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
     optional out AvailableAction OrdinaryAction, optional out int OrdinaryTarget,
     optional out float OrdinaryScore, optional out int iConditionalPaidReload,
-    optional const out array<StateObjectReference> ContactUnits, optional int ContactHistoryIndex,
+    optional const out array<StateObjectReference> ContactUnits,
+    optional const out array<int> ObservedContactUnits, optional int ContactHistoryIndex,
     optional out int MeleeContactChecks, optional out int RemainingContactDetectors,
     optional out int RemainingContactTiles, optional out int RemainingContactLOS,
     optional out int AdditionalMeleeGroupID)
@@ -193,7 +194,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         {
                             AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(
                                 UnitState, TargetUnit, MeleePath, ContactUnits, VisibleEnemies,
-                                ContactHistoryIndex, RemainingContactDetectors,
+                                ObservedContactUnits, ContactHistoryIndex, RemainingContactDetectors,
                                 RemainingContactTiles, RemainingContactLOS);
                             if (AdditionalMeleeGroupID > 0)
                                 CandidateScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(

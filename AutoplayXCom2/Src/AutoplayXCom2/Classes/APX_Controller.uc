@@ -1495,6 +1495,8 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
     local int MeleeContactChecks, AdditionalMeleeGroupID;
+    local array<int> MeleeObservedUnits;
+    local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
@@ -1787,7 +1789,12 @@ function MakeDecision(XComTacticalController PC)
             // One probe across the whole decision, charged to the same
             // routine pair, tile and LOS pools as ordinary route assessment.
             if (bContactSnapshotComplete && !bSquadUrgentHealAvailable)
+            {
                 MeleeContactChecks = 1;
+                // RefreshContacts already discarded expired observations.
+                foreach RecentContacts(ObservedContact)
+                    MeleeObservedUnits.AddItem(ObservedContact.UnitID);
+            }
             if (MissionRecorder != none)
                 MissionRecorder.Marker("contact_snapshot",
                     "complete=" $ string(bContactSnapshotComplete)
@@ -1835,7 +1842,7 @@ function MakeDecision(XComTacticalController PC)
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
             bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
             bRoutineReloadPolicy, OrdinaryCombatAction, OrdinaryCombatTarget,
-            OrdinaryCombatScore, iConditionalPaidReload, ContactSnapshotUnits, FocusHistoryIndex,
+            OrdinaryCombatScore, iConditionalPaidReload, ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID) && iConditionalPaidReload == 0)
         {

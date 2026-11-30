@@ -485,11 +485,12 @@ static function XComGameState_AIGroup VerifiedMeleeContactGroup(
     return Group;
 }
 
-/** A group with a squad-visible member is already part of the contact.
+/** A group with a visible or recently observed member is already known.
  * Ignore malformed rosters rather than inferring that their members are hidden.
  */
 static function bool IsUnseenMeleeContactGroup(XComGameState_AIGroup Group,
-    int TargetGroupID, const out array<StateObjectReference> VisibleEnemies)
+    int TargetGroupID, const out array<StateObjectReference> VisibleEnemies,
+    const out array<int> ObservedUnits)
 {
     local StateObjectReference Member;
 
@@ -497,7 +498,8 @@ static function bool IsUnseenMeleeContactGroup(XComGameState_AIGroup Group,
         return false;
     foreach Group.m_arrMembers(Member)
     {
-        if (Member.ObjectID <= 0 || VisibleEnemies.Find('ObjectID', Member.ObjectID) != INDEX_NONE)
+        if (Member.ObjectID <= 0 || VisibleEnemies.Find('ObjectID', Member.ObjectID) != INDEX_NONE
+            || ObservedUnits.Find(Member.ObjectID) != INDEX_NONE)
             return false;
     }
     return true;
@@ -546,7 +548,7 @@ static function bool HasMeleeContactGeometry(XComGameState_Unit Soldier,
  */
 static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetGroupID,
     const out array<StateObjectReference> KnownUnits,
-    const out array<StateObjectReference> VisibleEnemies, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, const out array<int> ObservedUnits, int HistoryIndex,
     out int RemainingDetectors, out int RemainingLOS, out array<XComGameState_Unit> Detectors)
 {
     local StateObjectReference Ref;
@@ -569,8 +571,9 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
             || Detector.GetMyTemplate() == none || Detector.GetMyTemplate().bIsCosmetic)
             continue;
         Group = VerifiedMeleeContactGroup(Detector, HistoryIndex);
-        if (IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies)
-            && !HasMeleeContactGeometry(Soldier, Detector, Soldier.TileLocation, RemainingLOS)
+        if (!IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits))
+            continue;
+        if (!HasMeleeContactGeometry(Soldier, Detector, Soldier.TileLocation, RemainingLOS)
             && RemainingLOS > 0)
             Detectors.AddItem(Detector);
     }
@@ -582,7 +585,7 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
 static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
     XComGameState_Unit Target, const out array<TTile> Path,
     const out array<StateObjectReference> KnownUnits,
-    const out array<StateObjectReference> VisibleEnemies, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, const out array<int> ObservedUnits, int HistoryIndex,
     out int RemainingDetectors, out int RemainingTiles, out int RemainingLOS)
 {
     local XComGameStateHistory History;
@@ -597,7 +600,8 @@ static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
         || !class'APX_FullIntel'.default.EnableFullIntel || History.GetCurrentHistoryIndex() != HistoryIndex
         || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier
         || History.GetGameStateForObjectID(Target.ObjectID) != Target
-        || VisibleEnemies.Length > 64 || VisibleEnemies.Find('ObjectID', Target.ObjectID) == INDEX_NONE
+        || VisibleEnemies.Length > 64 || ObservedUnits.Length > 128
+        || VisibleEnemies.Find('ObjectID', Target.ObjectID) == INDEX_NONE
         || RemainingLOS <= 0 || Path.Length < 2 || Path.Length > 32 || RemainingTiles < Path.Length - 1
         || Path[0] != Soldier.TileLocation
         || !HasRoutinePairBudget(Path.Length, KnownUnits.Length, RemainingDetectors))
@@ -606,7 +610,7 @@ static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
     if (TargetGroup == none)
         return 0;
     CollectNewMeleeDetectors(Soldier, TargetGroup.ObjectID, KnownUnits, VisibleEnemies,
-        HistoryIndex, RemainingDetectors, RemainingLOS, Detectors);
+        ObservedUnits, HistoryIndex, RemainingDetectors, RemainingLOS, Detectors);
     if (Detectors.Length == 0)
         return 0;
     for (Step = 1; Step < Path.Length; ++Step)
