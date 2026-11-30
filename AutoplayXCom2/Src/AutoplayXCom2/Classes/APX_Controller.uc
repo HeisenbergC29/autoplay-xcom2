@@ -1493,7 +1493,10 @@ function MakeDecision(XComTacticalController PC)
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
-    local APX_PreContactPoison.PreparationTrace UnitPreparationTrace, SquadPreparationTrace;
+    // One unit's scalar outputs and one retained squad witness; no foreign struct.
+    local int UnitPreparationRank, SquadPreparationRank, SquadPreparationUnitID;
+    local string UnitPreparationStage, SquadPreparationStage;
+    local float UnitPreparationScore, SquadPreparationScore;
     local bool bReadyObjectiveCandidate, bAnyReadyObjective, bPreContactChoice;
     local int RemainingTempoCoverChecks, RemainingMedicalSamples;
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
@@ -2005,11 +2008,11 @@ function MakeDecision(XComTacticalController PC)
                 RemainingTempoCoverChecks, iCandidateEmergencyRoute, MissionMoveDiagnostic,
                 bPatrolActive, DeferredBudgetPrefix, DeferredBudgetScore,
                 CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,
-                UnitPreparationTrace);
+                UnitPreparationRank, UnitPreparationStage, UnitPreparationScore);
             if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)
-                class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
-                    UnitPreparationTrace.Rank, UnitPreparationTrace.UnitID,
-                    UnitPreparationTrace.Stage, UnitPreparationTrace.Score);
+                class'APX_PreContactPoison'.static.NotePreparationTrace(
+                    SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
+                    UnitPreparationRank, UnitState.ObjectID, UnitPreparationStage, UnitPreparationScore);
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (bPatrolActive)
                 RemainingContactDetectors = RoutineContactAllowance;
@@ -2069,7 +2072,8 @@ function MakeDecision(XComTacticalController PC)
                 PreContactEvidence = CandidateContactEvidence;
             }
             else
-                class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                class'APX_PreContactPoison'.static.NotePreparationTrace(
+                    SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
                     4, UnitState.ObjectID, "controller_endpoint_rejected", Score);
         }
         if (bCandidateMove
@@ -2441,16 +2445,19 @@ function MakeDecision(XComTacticalController PC)
                         BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
                         ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason);
                     if (!bPreContactChoice)
-                        class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                        class'APX_PreContactPoison'.static.NotePreparationTrace(
+                            SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
                             4, PreContactUnit.ObjectID, "comparison_rejected", PreContactScore);
                 }
                 else
-                    class'APX_PreContactPoison'.static.NotePreparationTrace(SquadPreparationTrace,
+                    class'APX_PreContactPoison'.static.NotePreparationTrace(
+                        SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
                         4, PreContactUnit.ObjectID, "controller_final_rejected", PreContactScore);
             }
             if (!bPreContactChoice)
                 BestMissionContactEvidence = BestMissionContactEvidence
-                    @ class'APX_PreContactPoison'.static.DescribePreparationTrace(SquadPreparationTrace);
+                    @ class'APX_PreContactPoison'.static.DescribePreparationTrace(
+                        SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore);
             if (bPreContactChoice)
             {
                 PreContactEvidence = PreContactEvidence @ "aoe_preparation=" $ PreContactReason
