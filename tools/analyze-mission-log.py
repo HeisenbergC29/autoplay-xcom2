@@ -75,9 +75,12 @@ def is_current_launch_log(entry: zipfile.ZipInfo, relative: PurePosixPath) -> bo
     ZIP creators may omit Unix file-type bits. Accept those unspecified types,
     but not explicit directories, special files, or DOS directory attributes.
     Never select a backup, a nested copy, or an entry by its timestamp.
+    ZipInfo.filename truncates at NUL; check orig_filename before matching
+    the normalized key. The default all-log mode keeps its legacy behavior.
     """
     mode = stat.S_IFMT(entry.external_attr >> 16)
-    return (str(relative).casefold() == 'logs/launch.log'
+    return ('\x00' not in entry.orig_filename
+            and str(relative).casefold() == 'logs/launch.log'
             and not entry.filename.replace('\\', '/').endswith('/')
             and not entry.external_attr & 0x10
             and mode in (0, stat.S_IFREG))
