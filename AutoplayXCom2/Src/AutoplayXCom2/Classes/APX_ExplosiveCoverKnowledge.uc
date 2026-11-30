@@ -80,7 +80,9 @@ static function XComDestructibleActor ReadReadyExplosiveActor(
         && (`XWORLD == none || `XWORLD.IsTileOutOfRange(ObjectTile)
             || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(PlayerID, ObjectTile)))
         return none;
-    if (Destructible.DestroyedEvents.Length > 64
+    // Pristine actors with alternate annihilation events use a different action list.
+    if ((!Destructible.bDamaged && Destructible.AnnihilatedEvents.Length > 0)
+        || Destructible.DestroyedEvents.Length > 64
         || (!bHasFuse && (Destructible.Toughness == none || !Destructible.IsReadyToExplode())))
         return none;
     return Destructible;

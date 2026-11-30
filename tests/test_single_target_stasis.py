@@ -142,8 +142,8 @@ class SingleTargetStasisTests(unittest.TestCase):
         control_start = body.index("else if (IsSupportedStasis(AbilityTemplate))",medical_end)
         control_end = body.index("else\n        {\n            SelfIndex = FindSelfTarget",control_start)
         scan = body[start:medical_end] + body[control_start:control_end]
-        scan = scan.replace("if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n                        VisibleEnemies, MeleePenalty))",
-                            "bPath,MeleePenalty = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
+        scan = scan.replace("if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n                        VisibleEnemies, MeleePenalty, AttackTile))",
+                            "bPath,MeleePenalty,AttackTile = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
         scan = scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                             "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
         scan = re.sub(r"KeepOrdinaryAction\((.*?)\);",
