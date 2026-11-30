@@ -182,6 +182,40 @@ class LaunchOnlyTests(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn('--launch-only requires a report ZIP', result.stderr)
 
+    def test_cli_nul_truncated_name_is_not_the_current_log(self):
+        """Real ZIP metadata with NUL cannot masquerade as the exact current path.
+
+        The stdlib writer truncates NUL itself, so patch an equal-length name
+        in both the local header and central directory after writing the ZIP.
+        Default all-log mode retains the existing normalized-name behavior.
+        """
+        placeholder = b'Logs/Launch.logXcopy.log'
+        original = b'Logs/Launch.log\x00copy.log'
+        payload = record(1, 'start')
+        self.write_zip([(placeholder.decode('ascii'), payload)])
+        raw = self.archive.read_bytes()
+        self.assertEqual(2, raw.count(placeholder))
+        self.archive.write_bytes(raw.replace(placeholder, original))
+        with zipfile.ZipFile(self.archive) as archive:
+            entry, = archive.infolist()
+            self.assertEqual(original.decode('ascii'), entry.orig_filename)
+            self.assertEqual('Logs/Launch.log', entry.filename)
+            self.assertFalse(LOG.is_current_launch_log(entry, PurePosixPath(entry.filename)))
+        selected = self.root / 'selected.json'
+        failed = self.cli(None, '--launch-only', '--json', str(selected))
+        self.assertEqual(2, failed.returncode, failed.stderr)
+        self.assertIn('no regular Logs/Launch.log', failed.stderr)
+        self.assertFalse(selected.exists())
+        default = self.root / 'default.json'
+        result = self.cli(None, '--json', str(default))
+        self.assertEqual(0, result.returncode, result.stderr)
+        report = json.loads(default.read_text(encoding='utf-8'))
+        self.assertEqual(['Logs/Launch.log'], report['input_logs'])
+        self.assertEqual(1, report['record_count'])
+        self.assertEqual('Logs/Launch.log', report['sessions'][0]['records'][0]['log_file'])
+        self.assertEqual(1, report['sessions'][0]['records'][0]['log_line'])
+        self.assertEqual({self.archive, default}, set(self.root.iterdir()))
+
     def test_cli_selection_preserves_all_sessions_and_provenance(self):
         """Real 100002 records across two logs exceed the limit before deduplication.
 
