@@ -16,6 +16,163 @@ static function bool FutureBlastStillPossible(int Health, bool bDestroyed,
     return Health > 0 && !bDestroyed && !bDead && !bDestructionStarted;
 }
 
+/** Return the destructible ID referenced by both ends of a current stock fuse.
+ * Zero means the effect supplies no evidence of a pending detonation.
+ */
+static function int ActiveDestructionFuseTarget(XComGameState_Effect EffectState)
+{
+    local int TargetID;
+
+    if (EffectState == none || EffectState.bRemoved || EffectState.iTurnsRemaining <= 0
+        || EffectState.ApplyEffectParameters.EffectRef.LookupType != TELT_PersistantEffect
+        || EffectState.ApplyEffectParameters.EffectRef.SourceTemplateName != 'X2Effect_DelayedDestruction')
+        return 0;
+    TargetID = EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID;
+    if (TargetID <= 0 || EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID != TargetID
+        || X2Effect_DelayedDestruction(EffectState.GetX2Effect()) == none)
+        return 0;
+    return TargetID;
+}
+
+/** Collect unique object IDs from at most 256 current effect states.
+ * The history iterator is not asked for removed or historical instances.
+ */
+static function CollectDestructionFuseIDs(XComGameStateHistory History, out array<int> FuseIDs)
+{
+    local XComGameState_Effect EffectState;
+    local int Checked, TargetID;
+
+    FuseIDs.Length = 0;
+    if (History == none)
+        return;
+    foreach History.IterateByClassType(class'XComGameState_Effect', EffectState)
+    {
+        if (Checked >= 256)
+            break;
+        ++Checked;
+        TargetID = ActiveDestructionFuseTarget(EffectState);
+        if (TargetID > 0 && FuseIDs.Find(TargetID) == INDEX_NONE)
+            FuseIDs.AddItem(TargetID);
+    }
+}
+
+/** Resolve positive detonation evidence for a currently observable destructible.
+ * Check the native visibility of its object or tile, since some scenery is not
+ * a unit target. The caller supplies the current object and its verified fuse.
+ */
+static function XComDestructibleActor ReadReadyExplosiveActor(
+    XComGameState_Destructible ObjectState, int PlayerID, bool bHasFuse)
+{
+    local XComDestructibleActor Destructible;
+    local TTile ObjectTile;
+
+    if (ObjectState == none || ObjectState.bRemoved || ObjectState.Health <= 0
+        || ObjectState.ObjectID <= 0 || PlayerID <= 0)
+        return none;
+    Destructible = XComDestructibleActor(ObjectState.GetVisualizer());
+    if (Destructible == none || Destructible.bDeleteMe || Destructible.ObjectID != ObjectState.ObjectID
+        || !FutureBlastStillPossible(Destructible.Health,
+            Destructible.IsInState('_Destroyed'), Destructible.IsInState('Dead'),
+            Destructible.IsInState('_DestructionStarted')))
+        return none;
+    ObjectTile = ObjectState.TileLocation;
+    if (!class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, ObjectState.ObjectID)
+        && (`XWORLD == none || `XWORLD.IsTileOutOfRange(ObjectTile)
+            || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(PlayerID, ObjectTile)))
+        return none;
+    // Pristine actors with alternate annihilation events use a different action list.
+    if ((!Destructible.bDamaged && Destructible.AnnihilatedEvents.Length > 0)
+        || Destructible.DestroyedEvents.Length > 64
+        || (!bHasFuse && (Destructible.Toughness == none || !Destructible.IsReadyToExplode())))
+        return none;
+    return Destructible;
+}
+
+/** Append native inclusive XYZ boxes, as min/max tile pairs, for enabled
+ * destruction actions that damage units. Charge the budget per inspected event.
+ */
+static function AppendReadyExplosionBounds(XComDestructibleActor Destructible,
+    out array<TTile> Bounds, out int RemainingEvents)
+{
+    local XComDestructibleActor_Action_RadialDamage RadialEvent;
+    local TTile MinTile, MaxTile;
+    local int Index;
+
+    if (Destructible == none)
+        return;
+    for (Index = 0; Index < Destructible.DestroyedEvents.Length && RemainingEvents > 0; ++Index)
+    {
+        --RemainingEvents;
+        RadialEvent = XComDestructibleActor_Action_RadialDamage(Destructible.DestroyedEvents[Index].Action);
+        if (RadialEvent == none || !RadialEvent.bEnabled || RadialEvent.UnitDamage <= 0.0)
+            continue;
+        RadialEvent.GetBlastExtents(MinTile, MaxTile);
+        if (MinTile.X > MaxTile.X || MinTile.Y > MaxTile.Y || MinTile.Z > MaxTile.Z)
+            continue;
+        Bounds.AddItem(MinTile);
+        Bounds.AddItem(MaxTile);
+    }
+}
+
+/** Snapshot observed ready explosions for the current local XCOM planner.
+ * Read at most 256 current destructible states and 64 destruction events.
+ * The output contains positive evidence only and expires with this decision.
+ */
+static function CollectReadyExplosionBounds(XComGameState_Unit Observer, out array<TTile> Bounds)
+{
+    local XComGameStateHistory History;
+    local XComGameState_Destructible ObjectState;
+    local XComDestructibleActor Destructible;
+    local array<int> FuseIDs;
+    local int HistoryIndex, PlayerID, Checked, RemainingEvents;
+
+    Bounds.Length = 0;
+    History = `XCOMHISTORY;
+    if (Observer == none || Observer.ObjectID <= 0 || Observer.bRemoved
+        || Observer.bRemovedFromPlay || Observer.GetTeam() != eTeam_XCom
+        || History == none || `XWORLD == none || `TACTICALRULES == none)
+        return;
+    PlayerID = Observer.GetAssociatedPlayerID();
+    if (PlayerID <= 0 || PlayerID != `TACTICALRULES.GetLocalClientPlayerObjectID()
+        || History.GetGameStateForObjectID(Observer.ObjectID) != Observer)
+        return;
+
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    CollectDestructionFuseIDs(History, FuseIDs);
+    RemainingEvents = 64;
+    foreach History.IterateByClassType(class'XComGameState_Destructible', ObjectState)
+    {
+        if (Checked >= 256 || RemainingEvents == 0)
+            break;
+        ++Checked;
+        if (ObjectState == none)
+            continue;
+        Destructible = ReadReadyExplosiveActor(ObjectState, PlayerID,
+            FuseIDs.Find(ObjectState.ObjectID) != INDEX_NONE);
+        if (Destructible != none)
+            AppendReadyExplosionBounds(Destructible, Bounds, RemainingEvents);
+    }
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
+        Bounds.Length = 0;
+}
+
+/** Test the exact proposed landing tile against the observed native boxes. */
+static function bool IsInReadyExplosionBounds(TTile Tile, const out array<TTile> Bounds)
+{
+    local TTile MinTile, MaxTile;
+    local int Index;
+
+    for (Index = 0; Index + 1 < Bounds.Length; Index += 2)
+    {
+        MinTile = Bounds[Index];
+        MaxTile = Bounds[Index + 1];
+        if (BlastExtentsContain(Tile.X, Tile.Y, Tile.Z,
+            MinTile.X, MinTile.Y, MinTile.Z, MaxTile.X, MaxTile.Y, MaxTile.Z))
+            return true;
+    }
+    return false;
+}
+
 static function int RemainingInspectionBudget(int RemainingChecks)
 {
     return Max(0, RemainingChecks - 1);

@@ -30,6 +30,7 @@ private static function KeepOrdinaryAction(AvailableAction Candidate, int Candid
 /** Rank legal actions once. In quiet travel also retain the full alternative
  * ranking without the conditional paid partial Reload premium. The caller
  * decides which winner to compare using its already planned own blue move.
+ * A moving melee candidate may not finish inside a known active blast area.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -48,11 +49,13 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local XComGameState_Destructible ObjectiveTarget;
     local X2AbilityTemplate AbilityTemplate;
     local array<StateObjectReference> VisibleEnemies;
+    local array<TTile> ReadyExplosionBounds;
+    local TTile AttackTile;
     local name AbilityName;
     local int Index, SelfIndex;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
-    local bool bFound;
+    local bool bFound, bReadReadyExplosionBounds;
     local int iConditionalCandidate;
 
     Action = EmptyAction;
@@ -134,8 +137,20 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         || !AdditionalTargetsAreSafe(UnitState, Candidate.AvailableTargets[Index], VisibleEnemies))
                         continue;
                     if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,
-                        VisibleEnemies, MeleePenalty))
+                        VisibleEnemies, MeleePenalty, AttackTile))
                         continue;
+                    if (AttackTile != UnitState.TileLocation)
+                    {
+                        if (!bReadReadyExplosionBounds)
+                        {
+                            class'APX_ExplosiveCoverKnowledge'.static.CollectReadyExplosionBounds(
+                                UnitState, ReadyExplosionBounds);
+                            bReadReadyExplosionBounds = true;
+                        }
+                        if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
+                            AttackTile, ReadyExplosionBounds))
+                            continue;
+                    }
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
@@ -434,9 +449,12 @@ private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
         / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)), 1);
 }
 
+/** Validate the native melee path and return its landing tile on success.
+ * An action with no movement yields the source tile. On failure ignore outputs.
+ */
 static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
     XComGameState_BaseObject TargetState, X2AbilityTemplate AbilityTemplate,
-    array<StateObjectReference> VisibleEnemies, out float RiskPenalty)
+    array<StateObjectReference> VisibleEnemies, out float RiskPenalty, optional out TTile AttackTile)
 {
     local array<TTile> Destinations, Path;
     local XGUnit UnitVisualizer;
@@ -449,6 +467,7 @@ static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
     RiskPenalty = 0.0;
     if (SourceUnit == none || TargetState == none || AbilityTemplate == none)
         return false;
+    AttackTile = SourceUnit.TileLocation;
     TargetUnit = XComGameState_Unit(TargetState);
     // The native counterattack conversion can also defeat a guaranteed melee
     // preview. Check the visible capability before stationary/path shortcuts;
@@ -503,6 +522,7 @@ static function bool HasRequiredMeleePath(XComGameState_Unit SourceUnit,
     // Account for all squad-visible threats at the actual native attack tile.
     RiskPenalty = class'APX_MissionPlanner'.static.ExposureRisk(
         SourceUnit, Destinations[0], VisibleEnemies) * 0.65;
+    AttackTile = Destinations[0];
     return true;
 }
 

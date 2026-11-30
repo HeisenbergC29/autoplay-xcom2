@@ -65,6 +65,7 @@ class BindReleaseTests(unittest.TestCase):
             unit.GetMyTemplateName=lambda:"RenamedUnit"
             unit.GetReference=lambda uid=oid:ref(uid)
             unit.ControllingPlayer=ref(owner)
+            unit.TileLocation=0
             unit.GetRupturedValue=lambda:0
             unit.GetArmorMitigationForUnitFlag=Mock(return_value=1)
             unit.IsBleedingOut=lambda:False
@@ -171,7 +172,8 @@ class BindReleaseTests(unittest.TestCase):
         body=function_body(self.source,"HasRequiredMeleePath")
         end=body.index("if (AbilityTemplate.AbilityTargetStyle == none")
         body=body[:end]+"return false;"
-        body=body.replace("return false;","return (false,RiskPenalty);").replace("return true;","return (true,RiskPenalty);")
+        body=body.replace("return false;","return (false,RiskPenalty,0);").replace(
+            "return true;","return (true,RiskPenalty,AttackTile);")
         self.bind("HasRequiredMeleePath","SourceUnit,TargetState,AbilityTemplate,VisibleEnemies",body)
 
     @staticmethod
@@ -225,15 +227,18 @@ class BindReleaseTests(unittest.TestCase):
         """
         body=function_body(self.source,"ChooseAction")
         prefix=body[:body.index("if (AbilityName == 'Faceoff')")]
-        prefix=prefix.replace("Action = EmptyAction;","EmptyAction = MakeAction(); bFound = false; Action = EmptyAction;",1)
+        prefix=prefix.replace("Action = EmptyAction;",
+                              "EmptyAction = MakeAction(); bFound = false; "
+                              "bReadReadyExplosionBounds = false; ReadyExplosionBounds = UCArray(); "
+                              "Action = EmptyAction;",1)
         prefix=prefix.replace("if (!\x60TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))",
                               "UnitCache = ReadCache(UnitState); if (UnitCache == none)")
         prefix=prefix.replace("class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(\n        UnitState.ControllingPlayer.ObjectID, VisibleEnemies);","VisibleEnemies = ReadVisible();")
         start=body.index("if (AbilityTemplate.AbilityMultiTargetStyle != none")
         end=body.index("else if (default.SupportAbilities.Find",start)
         scan=body[start:end]
-        scan=scan.replace("if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n                        VisibleEnemies, MeleePenalty))",
-                          "bPath,MeleePenalty = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
+        scan=scan.replace("if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n                        VisibleEnemies, MeleePenalty, AttackTile))",
+                          "bPath,MeleePenalty,AttackTile = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
         scan=scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                           "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
         # #166 may merge first; its conditional reload is disabled in this
