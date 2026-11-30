@@ -96,6 +96,10 @@ def compile_actual(name,args,body,env):
     body=re.sub(r"bPreContactChoice = Poison.ComparePreparation\((.*?)\);",
                 r"bPreContactChoice, PreContactComparedScore, PreContactReason = Poison.ComparePreparation(\1);",
                 body,flags=re.S)
+    # Adapt the one actual retry's native out arguments without changing its gate.
+    body=re.sub(r"if \(Mission.TryFinishBudgetPreparation\((.*?)\)\)",
+                r"bBudgetClear, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence = Mission.TryFinishBudgetPreparation(\1); if (bBudgetClear)",
+                body,flags=re.S)
     return previous.compile_fragment(name,args,body,env)
 
 
@@ -366,14 +370,17 @@ class PreContactPoisonTests(unittest.TestCase):
         return proposals,remaining,records
 
     def controller(self,proposals,visited=(),already=False,ready=False,patrol=False,threats=False,
-                   trace_enabled=True,endpoint_reads=None,reject_final=False):
+                   trace_enabled=True,endpoint_reads=None,reject_final=False,
+                   finish_budget=None,budget_remaining=None,priority_veto=False,run_rejected=True):
         """Execute the actual retention, ordinary comparison, final prep and accept guard."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
         make=function_body(source,"MakeDecision")
         start=make.index('if (bCandidateMove && MissionMovePlanner == "mission"')
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         ordinary=make[start:end]
-        merge_start=make.index("if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)")
+        retain_start=make.index("if (BudgetPreparationUnit == none && UnitBudgetPreparationPath.Length > 1)")
+        merge_start=make.index("if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)",retain_start)
+        retain=make[retain_start:merge_start]
         merge=make[merge_start:make.index("RemainingContactTiles -=",merge_start)]
         start=make.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"')
         end=make.index('bRoutineOverwatchContext = IsRoutineOverwatchContext(',start)
@@ -406,27 +413,37 @@ class PreContactPoisonTests(unittest.TestCase):
             'PreContactPath = UCArray(); PreContactEvidence = ""; PreContactReason = ""; PreContactComparedScore = 0;'
             'PreContactGoal = 0; bPreContactChoice = false; MissionMovePlanner = "mission";'
             "iCandidateEmergencyRoute = 0; CandidateRouteGoal = 0;"
+            "BudgetPreparationUnit = none; BudgetPreparationPath = UCArray(); BudgetPreparationScore = 0; BudgetPreparationGoal = 0;"
             'SquadPreparationRank = 0; SquadPreparationUnitID = 0; SquadPreparationStage = ""; SquadPreparationScore = 0;'
             "for Proposal in Proposals {UnitState = Proposal.unit; bCandidateMove = Proposal.found;"
             "CandidatePath = Proposal.path; Score = Proposal.score; iCandidateRoutine = Proposal.routine;"
             "iCandidateFirstBlue = Proposal.ticket; CandidateContactEvidence = Proposal.evidence;"
             "DeferredBudgetPrefix = Proposal.deferred; DeferredBudgetScore = Proposal.deferred_score;"
             "DeferredContactEvidence = Proposal.deferred_evidence;"
-            "UnitPreparationRank, UnitPreparationStage, UnitPreparationScore = ReadTrace(Proposal);"+merge+ordinary+"}"+compare
-            +"if (Accepted) {"+accept+"} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue,BestMissionContactEvidence,bPreContactPoisonPrepared);")
+            "UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal = ReadBudget(Proposal);"
+            +retain+"UnitPreparationRank, UnitPreparationStage, UnitPreparationScore = ReadTrace(Proposal);"+merge+ordinary+"}"+compare
+            +"if (Accepted) {"+accept+"} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue,BestMissionContactEvidence,bPreContactPoisonPrepared,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks);")
         helper=dict(self.helpers)
         if not trace_enabled:
             helper.update(NotePreparationTrace=lambda *args:args[:4],DescribePreparationTrace=lambda *_:"")
         env=dict(self.env,Poison=NS(**helper),TraceCandidateMove=trace,CanUseMove=endpoint_gate,
                  ReadTrace=lambda proposal:tuple(getattr(getattr(proposal,"prep_trace",previous.preparation_trace()),field)
                                                  for field in ("Rank","Stage","Score")),
+                 ReadBudget=lambda proposal:getattr(proposal,"budget_preparation",(UCArray(),0,0)),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:patrol),bSquadUrgentHealAvailable=False,
-                 bContactSnapshotComplete=True,ContactSnapshotUnits=self.refs,FocusHistoryIndex=self.history.index)
-        run=compile_actual("Controller","Proposals,bPreContactPoisonPrepared,bAnyReadyObjective,bPatrolActive,bCombatThreats,Accepted",body,env)
-        accepted=run(proposals,already,ready,patrol,threats,True)
+                 bContactSnapshotComplete=True,ContactSnapshotUnits=self.refs,
+                 ContactSnapshotInteractives=UCArray(),ContactSnapshotReason="snapshot",
+                 bSquadReloadPriorityVeto=priority_veto,FocusHistoryIndex=self.history.index)
+        env["Mission"]=NS(**self.env["Mission"].__dict__,
+                           TryFinishBudgetPreparation=finish_budget or Mock(side_effect=AssertionError("unexpected retry")))
+        run=compile_actual("Controller","Proposals,bPreContactPoisonPrepared,bAnyReadyObjective,bPatrolActive,bCombatThreats,Accepted,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks",body,env)
+        initial=tuple(budget_remaining) if budget_remaining is not None else (1024,128,512,64)
+        accepted=run(proposals,already,ready,patrol,threats,True,*initial)
+        if budget_remaining is not None:
+            budget_remaining[:]=accepted[6:]
         endpoint_counts.clear()
-        rejected=run(proposals,already,ready,patrol,threats,False)
-        return accepted,rejected
+        rejected=run(proposals,already,ready,patrol,threats,False,*initial) if run_rejected else None
+        return accepted[:6],rejected[:6] if rejected is not None else None
 
     def test_e2e_actual_contact_routes_and_native_endpoint_gate(self):
         """Before contact: ordinary opener wins without the pair benefit; clear preparation wins with it."""
@@ -518,7 +535,7 @@ class PreContactPoisonTests(unittest.TestCase):
             self.assertNotIn("APX_PreContactPoison.PreparationTrace",source)
             self.assertNotRegex(source,r"(?i)dependsOn\s*\(\s*APX_")
         self.assertNotIn("struct PreparationTrace",helper)
-        self.assertRegex(planner,r"optional out int PreparationRank,\s*optional out string PreparationStage,\s*optional out float PreparationScore\)")
+        self.assertRegex(planner,r"optional out int PreparationRank,\s*optional out string PreparationStage,\s*optional out float PreparationScore,")
         make=function_body(controller,"MakeDecision")
         self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore);",make)
         self.assertIn("UnitPreparationRank, UnitState.ObjectID, UnitPreparationStage, UnitPreparationScore);",make)
