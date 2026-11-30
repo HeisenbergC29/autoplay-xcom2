@@ -1469,7 +1469,11 @@ function MakeDecision(XComTacticalController PC)
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
+    local array<TTile> UnitBudgetPreparationPath, BudgetPreparationPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
+    local float UnitBudgetPreparationScore, BudgetPreparationScore;
+    local TTile UnitBudgetPreparationGoal, BudgetPreparationGoal;
+    local XComGameState_Unit BudgetPreparationUnit;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local int iConditionalPaidReload;
     local AvailableAction OrdinaryCombatAction, PendingCombatAction;
@@ -2008,7 +2012,20 @@ function MakeDecision(XComTacticalController PC)
                 RemainingTempoCoverChecks, iCandidateEmergencyRoute, MissionMoveDiagnostic,
                 bPatrolActive, DeferredBudgetPrefix, DeferredBudgetScore,
                 CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,
-                UnitPreparationRank, UnitPreparationStage, UnitPreparationScore);
+                UnitPreparationRank, UnitPreparationStage, UnitPreparationScore,
+                BudgetPreparationUnit == none && PreContactUnit == none
+                    && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
+                    && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
+                UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal);
+            // One saved path for the entire decision. Never compete with it
+            // until the final ordinary opener and MayPrepare are established.
+            if (BudgetPreparationUnit == none && UnitBudgetPreparationPath.Length > 1)
+            {
+                BudgetPreparationUnit = UnitState;
+                BudgetPreparationPath = UnitBudgetPreparationPath;
+                BudgetPreparationScore = UnitBudgetPreparationScore;
+                BudgetPreparationGoal = UnitBudgetPreparationGoal;
+            }
             if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)
                 class'APX_PreContactPoison'.static.NotePreparationTrace(
                     SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
@@ -2437,6 +2454,23 @@ function MakeDecision(XComTacticalController PC)
             bContactSnapshotComplete, BestMovePlanner, BestMissionContactEvidence))
         {
             PreContactReason = "no_clear_blue_alternative";
+            // Complete one zero-work, locally skipped blue only from the
+            // pool left after all ordinary and recovery candidates. No change
+            // to their allocation, scores or choices on a failed proof.
+            if (PreContactUnit == none && BudgetPreparationUnit != none
+                && !bSquadReloadPriorityVeto && BudgetPreparationScore > 2.0
+                && CanUseMove(BudgetPreparationUnit, BudgetPreparationPath)
+                && class'APX_MissionPlanner'.static.TryFinishBudgetPreparation(
+                    BudgetPreparationUnit, BudgetPreparationPath, ContactSnapshotUnits,
+                    ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
+                    FocusHistoryIndex, RemainingRoutineContactChecks, RemainingContactTiles,
+                    RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence))
+            {
+                PreContactUnit = BudgetPreparationUnit;
+                PreContactPath = BudgetPreparationPath;
+                PreContactScore = BudgetPreparationScore;
+                PreContactGoal = BudgetPreparationGoal;
+            }
             if (PreContactUnit != none)
             {
                 if (CanUseMove(PreContactUnit, PreContactPath))
