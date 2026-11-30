@@ -479,7 +479,7 @@ class ReloadReserveTests(unittest.TestCase):
         any path evaluation. No test may force bSecondBlue past these gates.
         """
         source=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseMove")
-        start=source.index("Path.Length = 0;")
+        start=source.index("PreparationRank = 0;")
         end=source.index("UnitVisualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();")
         body=source[start:end]
         body=re.sub(r"if \(!FindGoal\((.*?)\)\)","if (!ReadGoal(UnitState))",body,flags=re.S)
@@ -489,14 +489,13 @@ class ReloadReserveTests(unittest.TestCase):
                            ("class'XComGameState_EvacZone'.static.GetEvacZone","ReadEvac")):
             body=body.replace(uc,fixture)
         body=body.replace("return false;","return (false,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact,iEmergencyRoute);")
-        body=("EmptyPreparationTrace = MakePreparationTrace(); Path = UCArray(); DeferredBudgetPrefix = UCArray();"
+        body=("Path = UCArray(); DeferredBudgetPrefix = UCArray();"
               "bSecondBlue = false; bSingleBlue = false; bPrioritizeRoutineContact = false;"
               +body+"return (true,bSecondBlue,bSingleBlue,MoveDiagnostic,bPrioritizeRoutineContact,iEmergencyRoute);")
         goal=NS(Tile=5000,bCombat=False,bImmediateThreats=False,bFound=False,
                 bBerserkerSabotageGoal=False)
         has_evac_goal=self.evac_uc["EvacGoalBranch"](unit,self.zone,goal)
         env=dict(ReadGoal=lambda _:True,Goal=goal,VisibleEnemies=UCArray(),
-                 MakePreparationTrace=previous.preparation_trace,
                  GoalSource="evac" if has_evac_goal else "known_enemy_pursuit",
                  ReadEvac=lambda _:self.zone,eTeam_XCom="XCom",XGUnit=lambda x:x,
                  ShouldEvacuate=self.should_evacuate,
