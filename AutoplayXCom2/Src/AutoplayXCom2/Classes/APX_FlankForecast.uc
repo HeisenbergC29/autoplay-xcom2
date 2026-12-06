@@ -83,8 +83,8 @@ private static function int ReadCost(X2AbilityTemplate Template, X2WeaponTemplat
     return Supported;
 }
 
-/** Classify declared damage, control and support by effect metadata. */
-private static function int ReadEffectFlags(const out array<X2Effect> Effects, X2WeaponTemplate Weapon)
+/** Classify declared damage, control and support by effect metadata for a weapon ability. */
+static function int ReadEffectFlags(const out array<X2Effect> Effects, X2WeaponTemplate Weapon)
 {
     local X2Effect Effect;
     local X2Effect_ApplyWeaponDamage WeaponDamage;

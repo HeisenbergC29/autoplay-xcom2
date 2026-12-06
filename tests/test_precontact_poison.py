@@ -67,7 +67,8 @@ def compile_actual(name,args,body,env):
     body=re.sub(r"class'APX_UnitStats'\.const\.(\w+)",r"Facts['\1']",body)
     body=body.replace("class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER","WorldUnitsToMeters")
     for cls,alias in (("APX_UnitStats","Stats"),("APX_CombatPlanner","Combat"),
-                      ("APX_MissionPlanner","Mission"),("APX_PreContactPoison","Poison")):
+                      ("APX_MissionPlanner","Mission"),("APX_PreContactPoison","Poison"),
+                      ("APX_FlankForecast","Flank"),("APX_FullIntel","Intel")):
         body=body.replace("class'"+cls+"'.static.",alias+".")
     for variable,array,start in (("Index","AbilityIDs","0"),("FirstIndex","Positions","0"),
                                   ("SecondIndex","Positions","FirstIndex + 1")):
@@ -75,6 +76,9 @@ def compile_actual(name,args,body,env):
                           f"for {variable} in range({start},{array}.Length)")
     body=body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', FriendUnit)",
                       "for FriendUnit in Roster")
+    body=body.replace("class'APX_FlankForecast'.const.Damage", "Flank.Damage")
+    body=body.replace("class'X2Effect_ReserveOverwatchPoints'.default.ReserveType", "DefaultReservePoint")
+    body=re.sub(r"class'(X2\w+)'", r'"\1"', body)
     body=body.replace("local array<int> AbilityIDs, SourceIDs, Status;",
                       "local array<int> AbilityIDs; local array<int> SourceIDs; local array<int> Status;")
     body=body.replace("local PoisonEnvelope Envelope;", "")
@@ -94,8 +98,22 @@ def compile_actual(name,args,body,env):
     body=re.sub(r"((?:Reason|PreContactEvidence|BestMissionContactEvidence)\s*=\s*)([^;]*[@$][^;]*);",
                 concat,body)
     body=re.sub(r"bPreContactChoice = Poison.ComparePreparation\((.*?)\);",
-                r"bPreContactChoice, PreContactComparedScore, PreContactReason = Poison.ComparePreparation(\1);",
+                r"bPreContactChoice, PreContactComparedScore, PreContactReason, RemainingContactLOS, iUseAlternatePreContact = Poison.ComparePreparation(\1);",
                 body,flags=re.S)
+    if name == "HasPreparationWeaponLane":
+        body = "Visibility = MakeStruct();" + body
+        body = re.sub(r"return (true|false);", r"return (\1, RemainingLOS);", body)
+    if name == "ReadPreparationWeaponOptions":
+        body = "Cache = MakeStruct();" + body
+        body = body.replace("bHasLane = HasPreparationWeaponLane(", "bHasLane, RemainingLOS = HasPreparationWeaponLane(")
+        body = re.sub(r"return (-1|Options);", r"return (\1, RemainingLOS);", body)
+    if name == "PreservesPreparationAction":
+        body = re.sub(r"((?:First|Alternate)Options) = ReadPreparationWeaponOptions\(",
+                      r"\1, RemainingLOS = ReadPreparationWeaponOptions(", body)
+        body = re.sub(r"return ([^;]+);", r"return (\1, RemainingLOS);", body)
+    if name == "ComparePreparation":
+        body = re.sub(r"if \(PreservesPreparationAction\((.*?)\)\)",
+                      r"bPreserves, RemainingLOS = PreservesPreparationAction(\1); if (bPreserves)", body, flags=re.S)
     # Adapt the one actual retry's native out arguments without changing its gate.
     body=re.sub(r"if \(Mission.TryFinishBudgetPreparation\((.*?)\)\)",
                 r"bBudgetClear, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence, PreContactRetryStage = Mission.TryFinishBudgetPreparation(\1); if (bBudgetClear)",
@@ -141,6 +159,10 @@ class PreContactPoisonTests(unittest.TestCase):
         self.route.fixture.refs=self.refs
         self.world=NS(GetPositionFromTileCoordinates=lambda tile:Vector(float(tile),0,tile.Z*96),
                       IsTileOutOfRange=lambda _:False)
+        self.weapon_caches = {}
+        self.blocked_weapon_positions = set()
+        self.weapon_sight = Mock(side_effect=self.read_weapon_sight)
+        self.world.CanSeeTileToTile = self.weapon_sight
         self.legal_move=True
         self.urgent=False
         self.poison_escape=False
@@ -149,14 +171,28 @@ class PreContactPoisonTests(unittest.TestCase):
                       XCOMHISTORY=self.history,XWORLD=self.world,Roster=self.roster,
                       XComGameState_Unit=lambda x:x,XGUnit=lambda x:x,
                       Stats=NS(ReadUnitPoisonFields=self.read_fields),
-                      Combat=NS(IsReclaimableControlledSquadmate=lambda *_:False),
+                      Combat=NS(IsReclaimableControlledSquadmate=lambda *_:False,
+                                IsVisibleHostile=lambda own, foe, _: own.GetTeam()!=foe.GetTeam()),
                       Mission=NS(HasLegalMove=lambda _:self.legal_move,
                           HasActiveMissionDeadline=lambda:self.urgent,
-                          HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False),
+                          HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False,
+                          ActionPointsAfterBlueMove=self.read_blue_points,
+                          CanAttackWithActionPoints=lambda ability, _, points:
+                              len(points) >= ability.GetMyTemplate().AbilityCosts[0].GetPointCost()),
                       Hazard=NS(NeedsPoisonEscape=lambda _:self.poison_escape),
+                      TACTICALRULES=NS(GetGameRulesCache_Unit=self.read_weapon_cache),
+                      Intel=NS(CanPlanAtTile=lambda _, tile: not self.world.IsTileOutOfRange(tile)),
+                      Flank=NS(Damage=8, ReadEffectFlags=lambda effects, _:8 if effects else 0),
+                      LosesWeaponAction=1, RetainsWeaponAction=2, DefaultReservePoint="overwatch",
+                      eInvSlot_PrimaryWeapon="primary", INDEX_NONE=-1, METERSTOUNITS=lambda meters:meters,
+                      X2WeaponTemplate=lambda item:item, X2AbilityToHitCalc_StandardAim=lambda aim:aim,
+                      X2AbilityTarget_Single=lambda style:style, XComGameState_Ability=lambda ability:ability,
                       eTeam_XCom="XCom",InStr=lambda s,part:s.find(part),
                       Min=min,FMin=min,Square=lambda x:x*x,VSizeSq=lambda v:v.squared(),
                       MakeStruct=NS)
+        for fixture in ("X2Effect_ReserveOverwatchPoints", "X2AbilityCost_ReserveActionPoints",
+                        "X2AbilityCost_ActionPoints", "X2AbilityTrigger_EventListener"):
+            self.env[fixture] = self.class_cast(fixture)
         self.helpers={}
         self.bind("NotePreparationTrace","TraceRank,TraceUnitID,TraceStage,TraceScore,Rank,UnitID,Stage,Score=0")
         self.bind("NotePreparationBudget","TraceRank,TraceUnitID,TraceStage,TraceScore,UnitID,ContactStatus,ContactReason")
@@ -170,9 +206,18 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes")
         self.bind("CollectOwnPositions","Observer,Positions")
         self.bind("CountPotentialPairs","Positions,Envelopes,MovingID,Destination")
-        self.bind("ComparePreparation","Opener,OpeningPath,OpeningScore,Preparer,PreparationPath,OrdinaryScore,Enemies,HistoryIndex,Score,Reason",
-                  (("return false;","return (false,Score,Reason);"),
-                   ("return true;","return (true,Score,Reason);")))
+        self.bind("IsPreparationBlue", "Opener,Preparer,Path")
+        self.bind("IsPreparationShot", "Template,Weapon,bReaction")
+        self.bind("FindPreparationReaction", "Soldier,ArmTemplate,WeaponID,Weapon")
+        self.bind("HasPreparationWeaponLane", "Soldier,Position,Shot,Weapon,Enemies,RemainingLOS")
+        self.bind("HasPreparationPointCost", "Template")
+        self.bind("ReadPreparationWeaponOptions", "Soldier,Destination,Enemies,RemainingLOS")
+        self.bind("PreservesPreparationAction", "Preparer,Destination,Alternate,AlternateDestination,Enemies,RemainingLOS")
+        self.bind("ComparePreparation","Opener,OpeningPath,OpeningScore,Preparer,PreparationPath,OrdinaryScore,"
+                  "Enemies,HistoryIndex,Score,Reason,Alternate=None,AlternatePath=UCArray(),AlternateOrdinaryScore=0,"
+                  "RemainingLOS=0,iUseAlternate=0",
+                  (("return false;","return (false,Score,Reason,RemainingLOS,iUseAlternate);"),
+                   ("return true;","return (true,Score,Reason,RemainingLOS,iUseAlternate);")))
         self.opening=UCArray([Tile(x) for x in (0,96,192,288,384,480)])
         self.preparation=UCArray([Tile(x) for x in (96,0,-96,-192,-288,-384,-480,-576)])
         self.caution="status=1 reason=revealed_native_geometry_los tile_allowance_left=32"
@@ -185,15 +230,82 @@ class PreContactPoisonTests(unittest.TestCase):
         unit.GetMyTemplate.return_value.bCanTakeCover=False
         unit.IsFriendlyUnit=lambda other:unit.GetTeam()==other.GetTeam()
         unit.IsConcealed=lambda:False
+        unit.IsMindControlled=lambda:False
         unit.UnitBreaksConcealment=lambda _:True
         unit.GetConcealmentDetectionDistance=lambda _:300
         unit.DoesUnitBreaksConcealmentIgnoringDistance=lambda:False
         unit.GetVisibilityRadius=lambda:300
         unit.NumActionPoints=lambda kind=None:2
         unit.NumActionPointsForMoving=lambda:2
+        unit.ActionPoints=UCArray(["standard", "standard"])
         unit.IsAbleToAct=lambda:True
         unit.GetVisualizer=lambda:NS(GetMobility=lambda:10,
             m_kReachableTilesCache=NS(GetPathCostToTile=lambda tile:abs(tile-unit.TileLocation)/96))
+
+    @staticmethod
+    def class_cast(expected):
+        """Use explicit mock class metadata for the supported stock properties."""
+        return lambda obj: obj if getattr(obj, "Class", None) == expected else None
+
+    @staticmethod
+    def read_blue_points(soldier, output):
+        """Supply the ordinary one-AP native blue spend on the existing fixture path."""
+        output.extend(soldier.ActionPoints[:-1])
+        return True
+
+    def read_weapon_cache(self, ref, out):
+        """Return the controlled native available actions for one owner."""
+        actions = self.weapon_caches.get(ref.ObjectID)
+        out.AvailableActions = UCArray(actions or [])
+        return actions is not None
+
+    def read_weapon_sight(self, start, target, out):
+        """Record current default LOS for one tile pair without supplying future targets."""
+        out.DefaultTargetDist = 400.0
+        out.bVisibleFromDefault = start not in self.blocked_weapon_positions
+        return target == self.enemy.TileLocation and out.bVisibleFromDefault
+
+    def install_primary(self, unit, cost, reaction=False):
+        """Install a renamed firearm action, plus a weapon-linked reaction if requested."""
+        weapon = NS(iRange=-1, iTypicalActionCost=cost, OverwatchActionPoint="")
+        item = NS(ObjectID=unit.ObjectID*100+10, GetMyTemplate=lambda:weapon)
+        unit.GetItemInSlot = lambda _:item
+        unit.GetReference = lambda:NS(ObjectID=unit.ObjectID)
+        target = NS(Class="X2AbilityTarget_Single", OnlyIncludeTargetsInsideWeaponRange=True,
+                    GetHitRange=lambda _:128.0)
+        aim = NS(Class="X2AbilityToHitCalc_StandardAim", bMeleeAttack=False, bIndirectFire=False,
+                 bMultiTargetOnly=False, bReactionFire=reaction)
+        ap_cost = NS(Class="X2AbilityCost_ActionPoints", bMoveCost=False,
+                     GetPointCost=lambda:weapon.iTypicalActionCost)
+        shot = NS(AbilityTargetStyle=target, AbilityToHitCalc=aim, TargetingMethod=None,
+                  AbilityMultiTargetStyle=None, AbilityTargetEffects=UCArray([NS()]),
+                  AbilityCosts=UCArray([ap_cost]),
+                  AbilityTriggers=UCArray())
+        activation = shot
+        unit.Abilities = UCArray()
+        if reaction:
+            shot.AbilityCosts = UCArray([NS(Class="X2AbilityCost_ReserveActionPoints", iNumPoints=1,
+                                           AllowedTypes=UCArray(["overwatch"]))])
+            shot.AbilityTriggers = UCArray([NS(Class="X2AbilityTrigger_EventListener",
+                                               ListenerData=NS(EventID="ObjectMoved"))])
+            activation = NS(AbilityTargetStyle=NS(Class="X2AbilityTarget_Self"), AbilityMultiTargetStyle=None,
+                            AbilityCosts=UCArray([ap_cost]),
+                            AbilityTargetEffects=UCArray([NS(Class="X2Effect_ReserveOverwatchPoints",
+                                                             ReserveType="overwatch", NumPoints=1)]))
+            self.install_weapon_action(unit, item, shot, offset=12)
+        action = self.install_weapon_action(unit, item, activation, offset=11)
+        self.weapon_caches[unit.ObjectID] = [NS(bInputTriggered=True, bFreeAim=False, AvailableCode="AA_Success",
+                                               AbilityObjectRef=NS(ObjectID=action.ObjectID))]
+        return weapon, activation, shot, action
+
+    def install_weapon_action(self, unit, item, template, offset):
+        """Install metadata on one owner and its equipped weapon, independent of names."""
+        action = NS(ObjectID=unit.ObjectID*100+offset, bRemoved=False, OwnerStateObject=NS(ObjectID=unit.ObjectID),
+                    SourceWeapon=NS(ObjectID=item.ObjectID), GetMyTemplate=lambda:template,
+                    GetMyTemplateName=lambda:"RenamedWeaponAction")
+        self.history.objects[action.ObjectID] = action
+        unit.Abilities.AddItem(NS(ObjectID=action.ObjectID))
+        return action
 
     def bind(self,name,args,replacements=()):
         """Bind real code, sharing the previously compiled helper dependencies."""
@@ -208,7 +320,104 @@ class PreContactPoisonTests(unittest.TestCase):
         """Execute all actual comparison helpers and return the scalar result/evidence."""
         return self.helpers["ComparePreparation"](self.opener,self.opening,opening_score,
             self.preparer,self.preparation if preparation is None else preparation,score,self.refs,
-            self.history.index if history_index is None else history_index,0,"")
+            self.history.index if history_index is None else history_index,0,"")[:3]
+
+    def weapon_preparation_proposals(self):
+        """Use equal poison-pair reductions for two independently qualified native routes."""
+        ally = UnitFixture(13, "RenamedAlly")
+        self.prepare_unit(ally)
+        ally.TileLocation = Tile(96)
+        self.roster.append(ally)
+        self.history.objects[ally.ObjectID] = ally
+        self.opener.TileLocation = Tile(-840)
+        self.preparer.TileLocation = Tile(0)
+        paths = [[-840,-744], [0,-576], [96,672]]
+        return [NS(unit=unit, found=True, path=UCArray(map(Tile,path)), score=score, routine=1, ticket=ticket,
+                   evidence=evidence, deferred=UCArray(), deferred_score=0, deferred_evidence="")
+                for unit,path,score,ticket,evidence in zip((self.opener,self.preparer,ally),paths,(41,34,32),
+                                                          (0,1,1),(self.caution,self.clear,self.clear))]
+
+    def test_primary_shot_shape_and_post_blue_budget(self):
+        """Native AP costing reads the renamed weapon and its configured cost after one move."""
+        weapon, _, shot, action = self.install_primary(self.preparer, cost=2)
+        supports = self.helpers["IsPreparationShot"]
+        options = self.helpers["ReadPreparationWeaponOptions"]
+        endpoint = self.preparation[-1]
+        self.assertTrue(supports(shot, weapon, False))
+        self.assertFalse(supports(shot, weapon, True))
+        self.assertEqual((1, 15), options(self.preparer, endpoint, self.refs, 16))
+        weapon.iTypicalActionCost = 1
+        self.assertEqual((2, 15), options(self.preparer, endpoint, self.refs, 16))
+        action.OwnerStateObject.ObjectID = 999
+        self.assertEqual((0, 16), options(self.preparer, endpoint, self.refs, 16))
+
+    def test_native_movement_reaction_matches_reserve_and_source(self):
+        """Match a renamed arm/shot pair from the reserve type and ObjectMoved listener."""
+        weapon, arm, shot, action = self.install_primary(self.preparer, cost=2, reaction=True)
+        read = self.helpers["FindPreparationReaction"]
+        expected = read(self.preparer, arm, action.SourceWeapon.ObjectID, weapon)
+        self.assertIs(shot, expected.GetMyTemplate())
+        options = self.helpers["ReadPreparationWeaponOptions"]
+        self.assertEqual((1, 15), options(self.preparer, self.preparation[-1], self.refs, 16))
+        shot.AbilityTriggers[0].ListenerData.EventID = "OtherEvent"
+        self.assertIsNone(read(self.preparer, arm, action.SourceWeapon.ObjectID, weapon))
+        self.assertEqual((0, 16), options(self.preparer, self.preparation[-1], self.refs, 16))
+        shot.AbilityTriggers[0].ListenerData.EventID = "ObjectMoved"
+        shot.AbilityCosts[0].AllowedTypes[0] = "different_reserve"
+        self.assertIsNone(read(self.preparer, arm, action.SourceWeapon.ObjectID, weapon))
+
+    def test_primary_action_rejects_multiple_point_costs_and_unknown_components(self):
+        """The nominal AP comparison accepts one ordinary point-cost component."""
+        _, template, _, _ = self.install_primary(self.preparer, cost=2)
+        check = self.helpers["HasPreparationPointCost"]
+        self.assertTrue(check(template))
+        template.AbilityCosts.AddItem(NS(Class="X2AbilityCost_Ammo"))
+        self.assertTrue(check(template))
+        template.AbilityCosts[1] = template.AbilityCosts[0]
+        self.assertFalse(check(template))
+        template.AbilityCosts[1] = NS(Class="ModSpecialCost")
+        self.assertFalse(check(template))
+
+    def test_weapon_lane_requires_default_visibility_range_and_budget(self):
+        """Treat blocked or out-of-range tile pairs as unavailable geometric evidence."""
+        weapon, _, shot, action = self.install_primary(self.preparer, cost=1)
+        weapon.iRange = 1
+        args = (self.preparer, self.preparation[-1], action, weapon, self.refs)
+        lane = self.helpers["HasPreparationWeaponLane"]
+        self.assertEqual((True, 15), lane(*args, 16))
+        shot.AbilityTargetStyle.GetHitRange = lambda _:10.0
+        self.assertEqual((False, 8), lane(*args, 16))
+        self.assertEqual((False, 0), lane(*args, 0))
+
+    def test_e2e_preserve_action_with_two_equally_safe_routes(self):
+        """Two verified routes preserve the higher-cost stationary action and dispatch the ally's path."""
+        proposals = self.weapon_preparation_proposals()
+        _, sniper, ally = proposals
+        weapon, *_ = self.install_primary(sniper.unit, 2, reaction=True)
+        self.install_primary(ally.unit, 1)
+        accepted, rejected = self.controller([proposals[0], ally, sniper])
+        self.assertIs(ally.unit, accepted[0])
+        self.assertEqual(ally.path, accepted[1])
+        self.assertEqual(45, accepted[2])
+        self.assertIn("status=0 reason=clear_current_snapshot_only", accepted[4])
+        self.assertIn("primary_action_preserved=true", accepted[4].casefold())
+        self.assertTrue(accepted[5])
+        self.assertFalse(rejected[5])
+
+        # A weapon mod that makes the arming affordable after blue removes the preference.
+        weapon.iTypicalActionCost = 1
+        self.assertIs(sniper.unit, self.controller(proposals)[0][0])
+        weapon.iTypicalActionCost = 2
+        self.blocked_weapon_positions.add(ally.path[-1])
+        self.assertIs(sniper.unit, self.controller(proposals)[0][0])
+        self.blocked_weapon_positions.clear()
+        self.assertIs(sniper.unit, self.controller(proposals[:2])[0][0])
+        self.assertIs(sniper.unit, self.controller(proposals, budget_remaining=[1024,128,0,64])[0][0])
+        ally.path[-1] = Tile(288)
+        self.assertIs(sniper.unit, self.controller(proposals)[0][0])
+        self.assertIs(proposals[0].unit, self.controller(proposals, threats=True)[0][0])
+        self.poison_escape = True
+        self.assertIs(proposals[0].unit, self.controller(proposals)[0][0])
 
     def test_exact_contact_and_scope(self):
         """Only actual Caution opener and existing first-blue Clear qualify."""
@@ -376,8 +585,8 @@ class PreContactPoisonTests(unittest.TestCase):
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
         make=function_body(source,"MakeDecision")
         squad_loop = make.index("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)")
-        initializers = re.findall(r"(?m)^\s*((?:PreContactUnit|BudgetPreparationUnit) = none;)", make[:squad_loop])
-        self.assertCountEqual(initializers, ["PreContactUnit = none;", "BudgetPreparationUnit = none;"])
+        initializers = re.findall(r"(?m)^\s*((?:PreContactUnit|AlternatePreContactUnit|BudgetPreparationUnit) = none;)", make[:squad_loop])
+        self.assertCountEqual(initializers, ["PreContactUnit = none;", "AlternatePreContactUnit = none;", "BudgetPreparationUnit = none;"])
         start=make.index('if (bCandidateMove && MissionMovePlanner == "mission"')
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         ordinary=make[start:end]
@@ -414,6 +623,8 @@ class PreContactPoisonTests(unittest.TestCase):
             'BestMovePlanner = ""; BestMissionContactEvidence = ""; bHavePlan = false; bMove = false;'
             "bSelectedFirstBlue = false; bContactSearch = false; PreContactScore = 0;"
             'PreContactPath = UCArray(); PreContactEvidence = ""; PreContactReason = ""; PreContactComparedScore = 0;'
+            'AlternatePreContactPath = UCArray(); AlternatePreContactScore = 0; AlternatePreContactGoal = 0;'
+            'AlternatePreContactEvidence = ""; iUseAlternatePreContact = 0;'
             'PreContactGoal = 0; bPreContactChoice = false; MissionMovePlanner = "mission";'
             "iCandidateEmergencyRoute = 0; CandidateRouteGoal = 0;"
             "BudgetPreparationPath = UCArray(); BudgetPreparationScore = 0; BudgetPreparationGoal = 0;"
