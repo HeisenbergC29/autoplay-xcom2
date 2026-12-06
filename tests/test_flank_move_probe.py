@@ -31,7 +31,7 @@ def compile_probe(name, args, env):
                       r"bNominated, FiringTile = NominateFlankProbeTile(\1); if (!bNominated)", body)
         body = re.sub(r"if \(!Forecast.FindProbeActions\((.*?)\)\)",
                       r"bFound, Move, Shot = Forecast.FindProbeActions(\1); if (!bFound)", body, flags=re.S)
-        body = body.replace("RouteStatus = Route.Read(", "RouteStatus, Path, PathCost = Route.Read(")
+        body = body.replace("RouteStatus = Route.Read(", "RouteStatus, Path, PathCost, RouteReason = Route.Read(")
         body = body.replace("Assessment = Forecast.Assess(",
                             "Assessment, EffectFlags, ShotCoverLevel, PostMoveAP = Forecast.Assess(")
         body = "FiringTile = none; Move = none; Shot = none;\n" + body
@@ -65,7 +65,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.emit = Mock()
         self.snapshot = Mock(side_effect=lambda _, contacts: contacts.extend(self.contacts))
         self.find = Mock(return_value=(True, *self.selected))
-        self.route = Mock(return_value=(1, UCArray([self.enemy.TileLocation, NS(X=0, Y=1, Z=0)]), 6.0))
+        self.route = Mock(return_value=(1, UCArray([self.enemy.TileLocation, NS(X=0, Y=1, Z=0)]), 6.0, "supported"))
         self.shot = Mock(return_value=1)
         self.assess = Mock(return_value=(1, 8, 0, 1))
         self.env = dict(XCOMHISTORY=self.history, XWORLD=self.world, Abs=abs, CopyTile=copy,
@@ -117,7 +117,8 @@ class FlankMoveProbeTests(unittest.TestCase):
         firing = NS(X=0, Y=1, Z=0)
         self.snapshot.assert_called_once()
         self.find.assert_called_once_with(self.own, self.enemy, 7, contacts, None, None)
-        self.route.assert_called_once_with(self.own, self.enemy, 7, self.enemy.TileLocation, firing, [], 0.0, contacts)
+        self.route.assert_called_once_with(self.own, self.enemy, 7, self.enemy.TileLocation, firing, [], 0.0, contacts,
+                                           "snapshot_unconfirmed")
         self.shot.assert_called_once_with(self.own, self.enemy, self.selected[1], 7, firing, self.destination, contacts)
         self.assess.assert_called_once_with(self.own, self.enemy, *self.selected, 7, firing, self.destination,
                                            self.route.return_value[1], 6.0, 1, 1, 0, -1, contacts, -1)
@@ -128,7 +129,8 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.assertNotIn("flank_probe", second)
         self.assertEqual("nominal_adjacent", first["flank_probe"])
         expected = dict(flank_history=7, flank_x=0, flank_y=1, flank_z=0, flank_move_ability=20, flank_shot_ability=21,
-                        flank_route_status=1, flank_path_cost=6.0, flank_shot_status=1, flank_assessment=1,
+                        flank_route_status=1, flank_route_reason="supported", flank_path_cost=6.0,
+                        flank_shot_status=1, flank_assessment=1,
                         flank_ap_after_move=1, flank_shot_cover=0)
         self.assertEqual(expected, {key: first[key] for key in expected})
         native = LOG.parse_record(record(3, "chosen", "kind=move|accepted=true"))
@@ -140,13 +142,24 @@ class FlankMoveProbeTests(unittest.TestCase):
         for cost, shot_status, ap in ((7.0, 1, 0), (6.0, 0, -1)):
             with self.subTest(cost=cost, shot=shot_status):
                 self.emit.reset_mock()
-                self.route.return_value = (1, path, cost)
+                self.route.return_value = (1, path, cost, "supported")
                 self.shot.return_value = shot_status
                 self.assess.return_value = (0, 0, -1, ap)
                 fields, _ = self.parsed_probe()
                 self.assertEqual((1, cost, shot_status, 0, ap),
                                  tuple(fields[key] for key in ("flank_route_status", "flank_path_cost",
                                      "flank_shot_status", "flank_assessment", "flank_ap_after_move")))
+
+    def test_rejected_route_reason_survives_the_existing_record(self):
+        """Associate the failed route's reason with the accepted move in parsed output."""
+        self.route.return_value = (-1, UCArray(), 0.0, "cost_mismatch")
+        self.assess.return_value = (-1, 0, -1, -1)
+        first, second = self.parsed_probe()
+        chosen = LOG.parse_record(record(3, "chosen", "kind=move|accepted=true"))
+        self.assertEqual((chosen["session"], chosen["decision"]), (first["session"], first["decision"]))
+        self.assertEqual((-1, "cost_mismatch", 0.0),
+                         (first["flank_route_status"], first["flank_route_reason"], first["flank_path_cost"]))
+        self.assertNotIn("flank_route_reason", second)
 
     def test_culls_early_failures_before_reading_any_route(self):
         """Concealment, missing line and unsupported templates do not probe more contacts."""

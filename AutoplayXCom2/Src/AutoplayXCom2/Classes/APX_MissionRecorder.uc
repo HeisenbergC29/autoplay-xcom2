@@ -1682,6 +1682,7 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     local int HistoryIndex, Rebuilds, RouteStatus, ShotStatus, Assessment;
     local int EffectFlags, ShotCoverLevel, PostMoveAP;
     local float PathCost;
+    local name RouteReason;
 
     History = `XCOMHISTORY;
     World = `XWORLD;
@@ -1696,11 +1697,12 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
             UnitState, Enemy, HistoryIndex, VisibleEnemies, Move, Shot))
         return "|flank_probe=unsupported_actions";
     PathCost = 0.0;
+    RouteReason = 'snapshot_unconfirmed';
     EffectFlags = 0;
     ShotCoverLevel = class'APX_FlankForecast'.const.Unknown;
     PostMoveAP = class'APX_FlankForecast'.const.Unknown;
     RouteStatus = class'APX_FlankRoute'.static.Read(
-        UnitState, Enemy, HistoryIndex, Origin, FiringTile, Path, PathCost, VisibleEnemies);
+        UnitState, Enemy, HistoryIndex, Origin, FiringTile, Path, PathCost, VisibleEnemies, RouteReason);
     ShotStatus = class'APX_FlankForecast'.static.ReadDirectShot(
         UnitState, Enemy, Shot, HistoryIndex, FiringTile, Destination, VisibleEnemies);
     Assessment = class'APX_FlankForecast'.static.Assess(
@@ -1713,7 +1715,8 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     return "|flank_probe=nominal_adjacent|flank_history=" $ HistoryIndex
         $ "|flank_x=" $ FiringTile.X $ "|flank_y=" $ FiringTile.Y $ "|flank_z=" $ FiringTile.Z
         $ "|flank_move_ability=" $ Move.ObjectID $ "|flank_shot_ability=" $ Shot.ObjectID
-        $ "|flank_route_status=" $ RouteStatus $ "|flank_path_cost=" $ PathCost
+        $ "|flank_route_status=" $ RouteStatus $ "|flank_route_reason=" $ RouteReason
+        $ "|flank_path_cost=" $ PathCost
         $ "|flank_shot_status=" $ ShotStatus $ "|flank_assessment=" $ Assessment
         $ "|flank_ap_after_move=" $ PostMoveAP $ "|flank_shot_cover=" $ ShotCoverLevel;
 }

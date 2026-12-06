@@ -89,10 +89,10 @@ private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
     return 1.0;
 }
 
-/** Check all steps of the one native candidate and corroborate its cost. */
+/** Check the one native candidate and return the first gate that settles its result. */
 private static function int ReadCandidate(XComWorldData World, XComGameState_Unit OwnUnit,
     XComGameState_Unit Enemy, TTile Origin, TTile Destination, out array<TTile> Candidate,
-    out float NativeCost)
+    out float NativeCost, out name Reason)
 {
     local array<ETraversalType> Traversals;
     local TileData FromData, ToData, EndData;
@@ -100,9 +100,14 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     local int Index, TileStatus;
     local bool bFoundPath;
 
+    Reason = 'tile_unconfirmed';
     TileStatus = ReadTile(World, OwnUnit, Enemy, Destination, EndData);
     if (TileStatus != class'APX_FlankForecast'.const.Supported)
+    {
+        if (TileStatus == class'APX_FlankForecast'.const.Blocked)
+            Reason = 'tile_blocked';
         return TileStatus;
+    }
     if ((EndData.StaticFlags & CanEndMoveFlag) == 0)
         return class'APX_FlankForecast'.const.Unknown;
     World.GetTileData(Origin, FromData);
@@ -112,11 +117,18 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     NativeCost = -1.0;
     bFoundPath = class'X2PathSolver'.static.BuildNonUnitPath(Origin, Destination, Traversals,
         Candidate, MaxPathCost, NativeCost);
-    if (!bFoundPath
-        || Candidate.Length < 2 || Candidate.Length > MaxPathCost + 1
+    if (!bFoundPath)
+    {
+        Reason = 'native_path_missing';
+        return class'APX_FlankForecast'.const.Unknown;
+    }
+    if (Candidate.Length < 2 || Candidate.Length > MaxPathCost + 1
         || Candidate[0] != Origin || Candidate[Candidate.Length - 1] != Destination
         || !(NativeCost > 0.0 && NativeCost <= float(MaxPathCost)))
+    {
+        Reason = 'native_path_invalid';
         return class'APX_FlankForecast'.const.Unknown;
+    }
 
     PlainCost = 0.0;
     for (Index = 1; Index < Candidate.Length; ++Index)
@@ -127,21 +139,28 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
             return class'APX_FlankForecast'.const.Unknown; // This path alone does not disprove another route.
         EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData);
         if (EdgeCost <= 0.0)
+        {
+            Reason = 'unsupported_step';
             return class'APX_FlankForecast'.const.Unknown;
+        }
         PlainCost += EdgeCost;
         FromData = ToData;
     }
     // Stock pathing compares traversal cost directly to eStat_Mobility.
     // Verify that the non-unit solver's cost uses the same plain-tile scale.
     if (Abs(NativeCost - PlainCost) > 0.001)
+    {
+        Reason = 'cost_mismatch';
         return class'APX_FlankForecast'.const.Unknown;
+    }
+    Reason = 'supported';
     return class'APX_FlankForecast'.const.Supported;
 }
 
-/** Return a path and nominal movement cost only for the unchanged native snapshot. */
+/** Return the route status and its reason. Path and movement cost require unchanged evidence. */
 static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     int HistoryIndex, TTile Origin, TTile Destination, out array<TTile> Path, out float PathCost,
-    optional const out array<StateObjectReference> ObservedEnemies)
+    optional const out array<StateObjectReference> ObservedEnemies, optional out name Reason)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
@@ -151,21 +170,27 @@ static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
 
     Path.Length = 0;
     PathCost = 0.0;
+    Reason = 'snapshot_unconfirmed';
     History = `XCOMHISTORY;
     World = `XWORLD;
     if (History == none || World == none || `TACTICALRULES == none
         || HistoryIndex != History.GetCurrentHistoryIndex()
-        || !AuthorizedFootEnemy(OwnUnit, Enemy, HistoryIndex, ObservedEnemies)
-        || Origin != Enemy.TileLocation || Destination == Origin || Destination.Z != Origin.Z
+        || !AuthorizedFootEnemy(OwnUnit, Enemy, HistoryIndex, ObservedEnemies))
+        return class'APX_FlankForecast'.const.Unknown;
+    Reason = 'tile_unconfirmed';
+    if (Origin != Enemy.TileLocation || Destination == Origin || Destination.Z != Origin.Z
         || FMax(Abs(Destination.X - Origin.X), Abs(Destination.Y - Origin.Y)) > float(MaxPathCost)
         || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, Origin) || !World.IsFloorTile(Origin))
         return class'APX_FlankForecast'.const.Unknown;
     Rebuilds = World.NumRebuilds;
     NativeCost = 0.0;
-    Result = ReadCandidate(World, OwnUnit, Enemy, Origin, Destination, Candidate, NativeCost);
+    Result = ReadCandidate(World, OwnUnit, Enemy, Origin, Destination, Candidate, NativeCost, Reason);
     if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
+    {
+        Reason = 'snapshot_unconfirmed';
         return class'APX_FlankForecast'.const.Unknown;
+    }
     if (Result == class'APX_FlankForecast'.const.Supported)
     {
         Path = Candidate;
