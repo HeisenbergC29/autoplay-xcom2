@@ -120,12 +120,13 @@ private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
     return 1.0;
 }
 
-/** Read one solver path. Leave sums unset unless a modifier was the first rejection
- * and the whole candidate passes the other tile and edge gates.
+/** Read one solver path. Keep the modifier rejection as the route reason and
+ * return the measurement outcome separately. A failed measurement leaves both sums unset.
  */
 private static function int ReadCandidate(XComWorldData World, XComGameState_Unit OwnUnit,
     XComGameState_Unit Enemy, TTile Origin, TTile Destination, out array<TTile> Candidate,
-    out float NativeCost, out name Reason, out float MeasuredPlainCost, out float MeasuredModifierSum)
+    out float NativeCost, out name Reason, out float MeasuredPlainCost, out float MeasuredModifierSum,
+    out name MeasurementReason)
 {
     local array<ETraversalType> Traversals;
     local TileData FromData, ToData, EndData;
@@ -137,6 +138,7 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     Reason = 'tile_unconfirmed';
     MeasuredPlainCost = 0.0;
     MeasuredModifierSum = 0.0;
+    MeasurementReason = '';
     TileStatus = ReadTile(World, OwnUnit, Enemy, Destination, EndData);
     if (TileStatus != class'APX_FlankForecast'.const.Supported)
     {
@@ -175,14 +177,24 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     {
         if (Index == Candidate.Length - 1)
             ToData = EndData;
-        else if (ReadTile(World, OwnUnit, Enemy, Candidate[Index], ToData) != class'APX_FlankForecast'.const.Supported)
-            return class'APX_FlankForecast'.const.Unknown; // This path alone does not disprove another route.
+        else
+        {
+            TileStatus = ReadTile(World, OwnUnit, Enemy, Candidate[Index], ToData);
+            if (TileStatus != class'APX_FlankForecast'.const.Supported)
+            {
+                if (bMeasureModifiers)
+                {
+                    MeasurementReason = 'tile_unconfirmed';
+                    if (TileStatus == class'APX_FlankForecast'.const.Blocked)
+                        MeasurementReason = 'tile_blocked';
+                }
+                return class'APX_FlankForecast'.const.Unknown; // Another route may still exist.
+            }
+        }
         EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData,
             EdgeReason, bMeasureModifiers, EdgeModifier);
-        if (EdgeCost <= 0.0)
+        if (EdgeCost <= 0.0 && !bMeasureModifiers)
         {
-            if (bMeasureModifiers)
-                return class'APX_FlankForecast'.const.Unknown;
             Reason = EdgeReason;
             if (Reason != 'step_cost_modifier')
                 return class'APX_FlankForecast'.const.Unknown;
@@ -190,8 +202,11 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
             bMeasureModifiers = true;
             EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData,
                 EdgeReason, true, EdgeModifier);
-            if (EdgeCost <= 0.0)
-                return class'APX_FlankForecast'.const.Unknown;
+        }
+        if (EdgeCost <= 0.0)
+        {
+            MeasurementReason = EdgeReason;
+            return class'APX_FlankForecast'.const.Unknown;
         }
         PlainCost += EdgeCost;
         ModifierSum += EdgeModifier;
@@ -204,7 +219,10 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
         {
             MeasuredPlainCost = PlainCost;
             MeasuredModifierSum = ModifierSum;
+            MeasurementReason = 'complete';
         }
+        else
+            MeasurementReason = 'modifier_sum_nonfinite';
         return class'APX_FlankForecast'.const.Unknown;
     }
     // Stock pathing compares traversal cost directly to eStat_Mobility.
@@ -220,25 +238,28 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
 
 /** Return route status and reason. Only supported routes supply a movement cost.
  * The diagnostic solver cost is positive only after a stable modifier rejection.
- * A positive diagnostic plain cost means both sums describe the complete candidate.
+ * The diagnostic reason reports a complete measurement or the first rejected tile,
+ * edge or sum. A positive diagnostic plain cost means both sums cover the full candidate.
  */
 static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     int HistoryIndex, TTile Origin, TTile Destination, out array<TTile> Path, out float PathCost,
     optional const out array<StateObjectReference> ObservedEnemies, optional out name Reason,
     optional out float DiagnosticSolverCost, optional out float DiagnosticPlainCost,
-    optional out float DiagnosticModifierSum)
+    optional out float DiagnosticModifierSum, optional out name DiagnosticMeasurementReason)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
     local array<TTile> Candidate;
     local int Rebuilds, Result;
     local float NativeCost, MeasuredPlainCost, MeasuredModifierSum;
+    local name MeasurementReason;
 
     Path.Length = 0;
     PathCost = 0.0;
     DiagnosticSolverCost = 0.0;
     DiagnosticPlainCost = 0.0;
     DiagnosticModifierSum = 0.0;
+    DiagnosticMeasurementReason = '';
     Reason = 'snapshot_unconfirmed';
     History = `XCOMHISTORY;
     World = `XWORLD;
@@ -255,8 +276,9 @@ static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     NativeCost = 0.0;
     MeasuredPlainCost = 0.0;
     MeasuredModifierSum = 0.0;
+    MeasurementReason = '';
     Result = ReadCandidate(World, OwnUnit, Enemy, Origin, Destination, Candidate, NativeCost, Reason,
-        MeasuredPlainCost, MeasuredModifierSum);
+        MeasuredPlainCost, MeasuredModifierSum, MeasurementReason);
     if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
     {
@@ -273,6 +295,7 @@ static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
         DiagnosticSolverCost = NativeCost;
         DiagnosticPlainCost = MeasuredPlainCost;
         DiagnosticModifierSum = MeasuredModifierSum;
+        DiagnosticMeasurementReason = MeasurementReason;
     }
     return Result;
 }

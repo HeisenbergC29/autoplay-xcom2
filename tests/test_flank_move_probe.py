@@ -37,7 +37,7 @@ def compile_probe(name, args, env):
                       r"bFound, Move, Shot = Forecast.FindProbeActions(\1); if (!bFound)", body, flags=re.S)
         body = body.replace("RouteStatus = Route.Read(",
                             "RouteStatus, Path, PathCost, RouteReason, DiagnosticSolverCost, "
-                            "DiagnosticPlainCost, DiagnosticModifierSum = Route.Read(")
+                            "DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason = Route.Read(")
         body = body.replace("Assessment = Forecast.Assess(",
                             "Assessment, EffectFlags, ShotCoverLevel, PostMoveAP = Forecast.Assess(")
         body = "FiringTile = none; Move = none; Shot = none;\n" + body
@@ -72,7 +72,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.snapshot = Mock(side_effect=lambda _, contacts: contacts.extend(self.contacts))
         self.find = Mock(return_value=(True, *self.selected))
         self.route = Mock(return_value=(1, UCArray([self.enemy.TileLocation, NS(X=0, Y=1, Z=0)]),
-                                      6.0, "supported", 0.0, 0.0, 0.0))
+                                      6.0, "supported", 0.0, 0.0, 0.0, ""))
         self.shot = Mock(return_value=1)
         self.assess = Mock(return_value=(1, 8, 0, 1))
         self.env = dict(XCOMHISTORY=self.history, XWORLD=self.world, Abs=abs, CopyTile=copy,
@@ -89,7 +89,7 @@ class FlankMoveProbeTests(unittest.TestCase):
                         MakeVisibility=lambda: NS(bVisibleFromDefault=True),
                         Join=lambda *fields: "".join(map(str, fields)), Emit=self.emit)
         for name, args in (("NominateFlankProbeTile", "EnemyTile,TargetTile,FiringTile=None"),
-                           ("DescribeFlankModifierCosts", "SolverCost,PlainCost,ModifierSum"),
+                           ("DescribeFlankModifierCosts", "SolverCost,PlainCost,ModifierSum,MeasurementReason"),
                            ("DescribeFlankProbe", "UnitState,Enemy,Destination,VisibleEnemies"),
                            ("RecordMoveThreatPreviews", "UnitState,Path")):
             self.env[name] = compile_probe(name, args, self.env)
@@ -126,7 +126,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.snapshot.assert_called_once()
         self.find.assert_called_once_with(self.own, self.enemy, 7, contacts, None, None)
         self.route.assert_called_once_with(self.own, self.enemy, 7, self.enemy.TileLocation, firing, [], 0.0, contacts,
-                                           "snapshot_unconfirmed", 0.0, 0.0, 0.0)
+                                           "snapshot_unconfirmed", 0.0, 0.0, 0.0, "")
         self.shot.assert_called_once_with(self.own, self.enemy, self.selected[1], 7, firing, self.destination, contacts)
         self.assess.assert_called_once_with(self.own, self.enemy, *self.selected, 7, firing, self.destination,
                                            self.route.return_value[1], 6.0, 1, 1, 0, -1, contacts, -1)
@@ -151,7 +151,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         for cost, shot_status, ap in ((7.0, 1, 0), (6.0, 0, -1)):
             with self.subTest(cost=cost, shot=shot_status):
                 self.emit.reset_mock()
-                self.route.return_value = (1, path, cost, "supported", 0.0, 0.0, 0.0)
+                self.route.return_value = (1, path, cost, "supported", 0.0, 0.0, 0.0, "")
                 self.shot.return_value = shot_status
                 self.assess.return_value = (0, 0, -1, ap)
                 fields, _ = self.parsed_probe()
@@ -161,7 +161,7 @@ class FlankMoveProbeTests(unittest.TestCase):
 
     def test_rejected_route_reason_survives_the_existing_record(self):
         """Associate the failed route's reason with the accepted move in parsed output."""
-        self.route.return_value = (-1, UCArray(), 0.0, "cost_mismatch", 0.0, 0.0, 0.0)
+        self.route.return_value = (-1, UCArray(), 0.0, "cost_mismatch", 0.0, 0.0, 0.0, "")
         self.assess.return_value = (-1, 0, -1, -1)
         first, second = self.parsed_probe()
         chosen = LOG.parse_record(record(3, "chosen", "kind=move|accepted=true"))
@@ -170,15 +170,17 @@ class FlankMoveProbeTests(unittest.TestCase):
                          (first["flank_route_status"], first["flank_route_reason"], first["flank_path_cost"]))
         self.assertNotIn("flank_route_reason", second)
         self.assertNotIn("flank_modifier_solver_cost", first)
+        self.assertNotIn("flank_modifier_measurement_reason", first)
 
     def test_modifier_cost_fields_distinguish_unknown_from_measured_zero(self):
         """Only modifier candidates have diagnostic fields and zero can be a measured sum."""
         describe = self.env["DescribeFlankModifierCosts"]
-        self.assertEqual("", describe(0, 0, 0))
-        self.assertEqual("|flank_modifier_solver_cost=2|flank_modifier_plain_cost=unknown"
-                         "|flank_modifier_sum=unknown", describe(2, 0, 0))
-        self.assertEqual("|flank_modifier_solver_cost=2|flank_modifier_plain_cost=2"
-                         "|flank_modifier_sum=0", describe(2, 2, 0))
+        self.assertEqual("", describe(0, 0, 0, ""))
+        self.assertEqual("|flank_modifier_solver_cost=2|flank_modifier_measurement_reason=step_path_object"
+                         "|flank_modifier_plain_cost=unknown|flank_modifier_sum=unknown",
+                         describe(2, 0, 0, "step_path_object"))
+        self.assertEqual("|flank_modifier_solver_cost=2|flank_modifier_measurement_reason=complete"
+                         "|flank_modifier_plain_cost=2|flank_modifier_sum=0", describe(2, 2, 0, "complete"))
 
     def test_e2e_modifier_costs_reach_report_without_a_confirmed_move(self):
         """Deliver the real reader's measurements to the parsed selected-move record."""
@@ -198,9 +200,9 @@ class FlankMoveProbeTests(unittest.TestCase):
             return fixture.read(history=args[2], diagnostics=True)
 
         self.route.side_effect = read_route
-        for solver_cost, traversals, plain, modifier in (
-                (1.5, ["normal"], 1.0, 0.5), (1.0, ["normal"], 1.0, 0.5),
-                (1.5, ["climb"], "unknown", "unknown")):
+        for solver_cost, traversals, plain, modifier, reason in (
+                (1.5, ["normal"], 1.0, 0.5, "complete"), (1.0, ["normal"], 1.0, 0.5, "complete"),
+                (1.5, ["climb"], "unknown", "unknown", "step_traversal_type")):
             with self.subTest(solver_cost=solver_cost, traversals=traversals):
                 fixture.native_cost = solver_cost
                 edge.TraversalTypes = UCArray(traversals)
@@ -210,10 +212,12 @@ class FlankMoveProbeTests(unittest.TestCase):
                 self.assertEqual((-1, "step_cost_modifier", 0.0, -1),
                                  tuple(first[key] for key in ("flank_route_status", "flank_route_reason",
                                      "flank_path_cost", "flank_ap_after_move")))
-                self.assertEqual((solver_cost, plain, modifier),
+                self.assertEqual((solver_cost, plain, modifier, reason),
                                  tuple(first[key] for key in ("flank_modifier_solver_cost",
-                                     "flank_modifier_plain_cost", "flank_modifier_sum")))
+                                     "flank_modifier_plain_cost", "flank_modifier_sum",
+                                     "flank_modifier_measurement_reason")))
                 self.assertNotIn("flank_modifier_solver_cost", second)
+                self.assertNotIn("flank_modifier_measurement_reason", second)
                 self.assertEqual((0.0, -1), self.assess.call_args.args[8:10])
                 fixture.solver.assert_called_once()
 
