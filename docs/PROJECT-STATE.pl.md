@@ -6,6 +6,13 @@ poziom potwierdzenia działania.
 
 ## Baza kodu
 
+- **v65, wspólne źródła do prób Windows.** Rewizja `mission-report-v65` zapisuje
+  źródło wybranego marszu [#244](https://github.com/HeisenbergC29/autoplay-xcom2/pull/244)
+  i przyczynę przerwania pomiaru kosztu flanki [#245](https://github.com/HeisenbergC29/autoplay-xcom2/pull/245).
+  Test krótkiego rozstawienia sprawdza istniejący wybór ruchu po odrzuceniu dłuższej
+  trasy [#243](https://github.com/HeisenbergC29/autoplay-xcom2/pull/243).
+  Przypięte źródła i przebiegi prób na Dowódcy znajdują się w [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4).
+
 - **v64, wspólne źródła do prób Windows.** Rewizja `mission-report-v64` obejmuje
   wynik próby zachowania trasy rozstawienia przed kontaktem [#233](https://github.com/HeisenbergC29/autoplay-xcom2/pull/233),
   pomiar kosztu trasy flanki [#234](https://github.com/HeisenbergC29/autoplay-xcom2/pull/234),
