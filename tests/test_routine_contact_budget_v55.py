@@ -188,6 +188,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.describe = compile_fragment("DescribeRouteContact",
             "Status,Reason,RemainingDetectors,RemainingTiles,RemainingLOS",
             function_body(self.contact,"DescribeRouteContact"),{})
+        self.describe_route_source = compile_fragment("DescribeRouteSource", "Evidence,RouteSource",
+            function_body(MISSION.read_text(encoding="utf-8-sig"), "DescribeRouteSource"), {})
         self.has_destination = compile_fragment("HasRoutineLocalDestination",
             "Candidates,Destination",
             function_body(MISSION.read_text(encoding="utf-8-sig"),"HasRoutineLocalDestination"),{})
@@ -302,6 +304,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         env = dict(Poison=observer,
                    Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
                               DescribeRouteContact=self.describe),
+                   DescribeRouteSource=self.describe_route_source,
                    bCollectBudgetPreparation=budget_candidate is not None,
                    CanRetainBudgetPreparation=compile_fragment("CanRetainBudgetPreparation",
                        "bCollect,bSingleBlue,bPriority,PathLength,ContactStatus,ContactReason,RemainingTiles,RemainingPairs,RemainingLOS",
@@ -615,16 +618,20 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertEqual(28,tempo.PenaltyFor(1,5000,-600,1))
         self.assertEqual(0,tempo.PenaltyFor(1,6000,-600,1))
         for goal,gain in ((5000,40),(6000,12)):
-            deferred,records,traces=[],[],[]
+            deferred,records,traces,evidence,dispatch=[],[],[],[],[]
             found,path,score,routine,ticket=self.choose_route(unit,long,[short],
-                [64,128,512],records,local_gain=gain,tempo=tempo,goal=goal,deferred=deferred)
+                [64,128,512],records,local_gain=gain,tempo=tempo,goal=goal,deferred=deferred,evidence=evidence)
             self.assertEqual((True,-600,32,1),(found,path[-1],score,ticket))
             self.assertEqual((-1200,17),(deferred[0][-1],deferred[1]))
             proposal=NS(unit=unit,found=found,path=path,score=score,routine=routine,ticket=ticket,
-                        deferred=deferred[0],deferred_score=deferred[1])
-            selected=self.controller_selection([proposal],visited=[(1,-600)],traces=traces)
+                        deferred=deferred[0],deferred_score=deferred[1],
+                        evidence=evidence[0],deferred_evidence=evidence[1])
+            selected=self.controller_selection([proposal],visited=[(1,-600)],traces=traces,dispatch=dispatch)
             self.assertEqual((1,-1200,17,False),(selected[0].ObjectID,selected[1][-1],selected[2],selected[3]))
             self.assertEqual([(1,-600,32),(1,-1200,17)],traces)
+            self.assertEqual(1,len(dispatch))
+            self.assertIn("route_source=deferred_prefix",dispatch[0][1])
+            self.assertNotIn("route_source=local",dispatch[0][1])
             self.assertEqual(2,len(records)) # no additional path assessment
             selected=self.controller_selection([proposal],visited=[(1,-600),(1,-1200)])
             self.assertIsNone(selected[0])
@@ -639,6 +646,77 @@ class RoutineContactBudgetTests(unittest.TestCase):
         found,path,score,routine,ticket=self.choose_route(unit,long,[],[64,128,512],[],deferred=deferred)
         self.assertEqual((True,-1200,17,0),(found,path[-1],score,ticket))
         self.assertEqual((0,0),(len(deferred[0]),deferred[1]))
+
+    def test_route_source_keeps_contact_prefix_and_marks_unassessed_routes(self):
+        """The source survives even when the planner has no contact assessment."""
+        evidence = self.describe(0, "clear_current_snapshot_only", 50, 5, 25)
+        self.assertEqual(evidence + " route_source=local", self.describe_route_source(evidence, "local"))
+        self.assertEqual("route_source=prefix", self.describe_route_source("", "prefix"))
+
+    def test_e2e_dispatched_route_source_distinguishes_same_score_and_contact(self):
+        """Model D61's exposure and legal Overwatch through the real selection and dispatch gates."""
+        from test_reload_reserve_v58 import ReloadReserveTests
+
+        native = ReloadReserveTests()
+        native.setUp()
+        soldier = native.objects[1]
+        soldier.GetCurrentStat = lambda _: 1
+        soldier.GetMyTemplate = lambda: NS(bCanTakeCover=True, bIsCosmetic=False)
+        native.weapon().Ammo = native.weapon().GetClipSize()
+        legal, action, _, overwatch_score, *_ = native.choose()
+        self.assertTrue(legal)
+        self.assertEqual("Overwatch", native.objects[action.AbilityObjectRef.ObjectID].GetMyTemplateName())
+        self.assertEqual(2, overwatch_score)
+
+        path = list(range(0, -673, -96))
+        goal = -960
+        eligible, second, _, _, prioritize, emergency = native.route_entry(soldier, None)
+        self.assertTrue(eligible)
+        self.assertFalse(second)
+        self.assertEqual(0, emergency)
+        base_evidence = []
+        previously_visited = self.tempo_memory(goal, path[-1])
+        for source, destination_risk, current_support, cover_risk, prefix, tempo in (
+                ("local", 35.9310, -14.9964, 0, path, None),
+                ("prefix", 8.1109, -1.4263, 0, path, None),
+                ("local_fallback", 35.9310, -32.9964, 22, [], None),
+                ("local_memory_fallback", 35.9310, -42.9964, 0, [], previously_visited)):
+            with self.subTest(source=source):
+                def exposure(unit, tile, *_):
+                    """Hold the reported start risk and supply the endpoint risk for this route."""
+                    return 8.1109 if tile == unit.TileLocation else destination_risk
+
+                position = compile_fragment("PositionScore",
+                    "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
+                    function_body(MISSION.read_text(encoding="utf-8-sig"), "PositionScore"),
+                    dict(ExposureRisk=exposure, TileDistance=lambda a, b: abs(a - b) / 96,
+                         SquadPositionScore=lambda _, tile: current_support if tile == path[0] else 0))
+                gain = position(soldier, path[-1], goal, False, [], [], []) - position(
+                    soldier, path[0], goal, False, [], [], []) - (len(path) - 1) * 0.25
+                remaining, records, queries, evidence, diagnostic = [1024, 42, 512], [], [], [], []
+                found, selected, score, routine, ticket = self.choose_route(
+                    soldier, prefix, [path], remaining, records, local_gain=gain, goal=goal,
+                    prefix_risk_reader=exposure, local_risk=destination_risk, current_cohesion=current_support,
+                    cover_risk=cover_risk, single=False, prioritize=prioritize, evidence=evidence, tempo=tempo,
+                    path_checks=queries, diagnostic=diagnostic)
+                self.assertEqual([] if source == "prefix" else [path[-1]], queries)
+                self.assertEqual((1, 0, 56, "clear_current_snapshot_only", path[-1], 7, 0, 42), records[0])
+                self.assertEqual(1, len(records))
+                if source == "local":
+                    self.assertIn("prefix_outcome=exposure_rejected", diagnostic[0])
+                proposal = NS(unit=soldier, found=found, path=selected, score=score, routine=routine,
+                              ticket=ticket, evidence=evidence[0], deferred_evidence=evidence[1])
+                dispatch = []
+                winner = self.controller_selection([proposal], initial=overwatch_score,
+                                                   dispatch=dispatch, remaining=remaining)
+                self.assertEqual((soldier, path), winner[:2])
+                self.assertAlmostEqual(26.4263, winner[2], places=4)
+                self.assertEqual(1, len(dispatch))
+                self.assertEqual("route_contact_assessment", dispatch[0][0])
+                original, label = dispatch[0][1].split(" route_source=", 1)
+                self.assertTrue(label.startswith(source + " "))
+                base_evidence.append(original + label[len(source):])
+        self.assertEqual([base_evidence[0]] * 4, base_evidence)
 
     def test_early_contact_rank_boundary_is_explicit(self):
         """Unknown preflight and observed Caution differ at the exact rank boundary."""
