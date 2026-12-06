@@ -57,9 +57,27 @@ private static function int ReadTile(XComWorldData World, XComGameState_Unit Own
     return class'APX_FlankForecast'.const.Supported;
 }
 
-/** Read one adjacent, unbiased ordinary edge in movement tiles. */
+/** Return the first cached edge property that precludes a plain movement cost. */
+private static function name PlainEdgeRejection(const out PathingTraversalData Edge, bool bFound)
+{
+    if (bFound)
+        return 'step_duplicate_edge';
+    if (Edge.AStarG_Modifier != 0.0)
+        return 'step_cost_modifier';
+    if (Edge.bLargeUnitOnly || Edge.bPhasingUnitOnly)
+        return 'step_unit_restriction';
+    if (Edge.PathObject != none)
+        return 'step_path_object';
+    if (Edge.TraversalTypes.Length != 1)
+        return 'step_traversal_count';
+    if (Edge.TraversalTypes[0] != eTraversal_Normal)
+        return 'step_traversal_type';
+    return '';
+}
+
+/** Read the movement-tile cost of one adjacent plain edge, or report its first rejection. */
 private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
-    const out TileData FromData, const out TileData ToData)
+    const out TileData FromData, const out TileData ToData, out name Reason)
 {
     local float DeltaX, DeltaY;
     local PathingTraversalData Edge;
@@ -67,23 +85,30 @@ private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
 
     DeltaX = Abs(ToTile.X - FromTile.X);
     DeltaY = Abs(ToTile.Y - FromTile.Y);
-    if (FromTile.Z != ToTile.Z || DeltaX > 1 || DeltaY > 1 || DeltaX + DeltaY == 0
-        || Abs(FromData.FloorData.FloorLocation.Z - ToData.FloorData.FloorLocation.Z) > 0.01
-        || FromData.FloorData.Neighbors.Length > 32)
+    Reason = 'step_grid_geometry';
+    if (FromTile.Z != ToTile.Z || DeltaX > 1 || DeltaY > 1 || DeltaX + DeltaY == 0)
+        return -1.0;
+    Reason = 'step_floor_height';
+    if (Abs(FromData.FloorData.FloorLocation.Z - ToData.FloorData.FloorLocation.Z) > 0.01)
+        return -1.0;
+    Reason = 'step_neighbor_limit';
+    if (FromData.FloorData.Neighbors.Length > 32)
         return -1.0;
     bFound = false;
     foreach FromData.FloorData.Neighbors(Edge)
     {
         if (Edge.Tile != ToTile)
             continue;
-        if (bFound || Edge.AStarG_Modifier != 0.0 || Edge.bLargeUnitOnly || Edge.bPhasingUnitOnly
-            || Edge.PathObject != none || Edge.TraversalTypes.Length != 1
-            || Edge.TraversalTypes[0] != eTraversal_Normal)
+        Reason = PlainEdgeRejection(Edge, bFound);
+        if (Reason != '')
             return -1.0;
         bFound = true;
     }
     if (!bFound)
+    {
+        Reason = 'step_missing_edge';
         return -1.0;
+    }
     if (DeltaX + DeltaY == 2)
         return class'XComWorldData'.const.WORLD_StepSize_2D_Diagonal / class'XComWorldData'.const.WORLD_StepSize;
     return 1.0;
@@ -99,6 +124,7 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     local float EdgeCost, PlainCost;
     local int Index, TileStatus;
     local bool bFoundPath;
+    local name EdgeReason;
 
     Reason = 'tile_unconfirmed';
     TileStatus = ReadTile(World, OwnUnit, Enemy, Destination, EndData);
@@ -131,16 +157,17 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     }
 
     PlainCost = 0.0;
+    EdgeReason = '';
     for (Index = 1; Index < Candidate.Length; ++Index)
     {
         if (Index == Candidate.Length - 1)
             ToData = EndData;
         else if (ReadTile(World, OwnUnit, Enemy, Candidate[Index], ToData) != class'APX_FlankForecast'.const.Supported)
             return class'APX_FlankForecast'.const.Unknown; // This path alone does not disprove another route.
-        EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData);
+        EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData, EdgeReason);
         if (EdgeCost <= 0.0)
         {
-            Reason = 'unsupported_step';
+            Reason = EdgeReason;
             return class'APX_FlankForecast'.const.Unknown;
         }
         PlainCost += EdgeCost;

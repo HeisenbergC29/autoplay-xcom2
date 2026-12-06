@@ -43,12 +43,15 @@ def build_reader(name, args, source, env):
     if name == "ReadTile":
         body = body.replace("World.GetTileData(Tile, Data);", "Data = World.GetTileData(Tile, Data);")
         body = re.sub(r"return (Supported|Blocked|Unknown);", r"return (\1, Data);", body)
+    if name == "ReadPlainEdge":
+        body = re.sub(r"return ([^;]+);", r"return (\1, Reason);", body)
     if name == "ReadCandidate":
         body = "EndData = None; FromData = None; ToData = None;" + body
         body = body.replace("TileStatus = ReadTile(", "TileStatus, EndData = ReadTile(")
         body = body.replace("World.GetTileData(Origin, FromData);", "FromData = World.GetTileData(Origin, FromData);")
         body = body.replace("bFoundPath = PathSolver.BuildNonUnitPath(",
                             "bFoundPath, NativeCost = PathSolver.BuildNonUnitPath(")
+        body = body.replace("EdgeCost = ReadPlainEdge(", "EdgeCost, EdgeReason = ReadPlainEdge(")
         body = body.replace(
             "else if (ReadTile(World, OwnUnit, Enemy, Candidate[Index], ToData) != Supported)\n"
             "            return Unknown;",
@@ -123,7 +126,8 @@ class FlankRouteTests(unittest.TestCase):
         names = {
             "AuthorizedFootEnemy": "OwnUnit,Enemy,HistoryIndex,ObservedEnemies=UCArray()",
             "ReadTile": "World,OwnUnit,Enemy,Tile,Data",
-            "ReadPlainEdge": "FromTile,ToTile,FromData,ToData",
+            "PlainEdgeRejection": "Edge,bFound",
+            "ReadPlainEdge": "FromTile,ToTile,FromData,ToData,Reason=None",
             "ReadCandidate": "World,OwnUnit,Enemy,Origin,Destination,Candidate,NativeCost,Reason=None",
             "Read": "OwnUnit,Enemy,HistoryIndex,Origin,Destination,Path,PathCost,ObservedEnemies=UCArray(),Reason=None",
         }
@@ -167,20 +171,41 @@ class FlankRouteTests(unittest.TestCase):
         self.intel.FullIntel = False
         self.assertEqual(-1, read_tile(*args)[0])
 
-    def test_plain_edge_excludes_modifier_path_object_and_duplicate(self):
-        """A unique ordinary edge is required, even when geometry returns a path."""
+    def test_cached_edge_reports_the_first_unsupported_property(self):
+        """Distinguish a duplicate from each material restriction in the cached edge."""
+        classify = self.env["PlainEdgeRejection"]
+        edge = self.geometry[self.origin].FloorData.Neighbors[0]
+        cases = (
+            ({}, False, ""),
+            ({"AStarG_Modifier": 0.1}, True, "step_duplicate_edge"),
+            ({"AStarG_Modifier": 0.1}, False, "step_cost_modifier"),
+            ({"bLargeUnitOnly": True}, False, "step_unit_restriction"),
+            ({"bPhasingUnitOnly": True}, False, "step_unit_restriction"),
+            ({"PathObject": NS()}, False, "step_path_object"),
+            ({"TraversalTypes": UCArray()}, False, "step_traversal_count"),
+            ({"TraversalTypes": UCArray(["normal", "climb"])}, False, "step_traversal_count"),
+            ({"TraversalTypes": UCArray(["climb"])}, False, "step_traversal_type"),
+        )
+        for changes, found, reason in cases:
+            with self.subTest(changes=changes, found=found):
+                self.assertEqual(reason, classify(NS(**(vars(edge) | changes)), found))
+
+    def test_plain_edge_checks_geometry_and_neighbor_bounds(self):
+        """Report a grid mismatch, unequal floor height or unusable cached neighborhood."""
         read_edge = self.env["ReadPlainEdge"]
         start, end = self.geometry[self.origin], self.geometry[self.midpoint]
-        self.assertEqual(1.0, read_edge(self.origin, self.midpoint, start, end))
+        self.assertEqual((1.0, ""), read_edge(self.origin, self.midpoint, start, end))
+        for other in (Tile(1, Z=1), self.origin, Tile(2)):
+            with self.subTest(other=other):
+                self.assertEqual((-1.0, "step_grid_geometry"), read_edge(self.origin, other, start, end))
+        end.FloorData.FloorLocation.Z += 1.0
+        self.assertEqual((-1.0, "step_floor_height"), read_edge(self.origin, self.midpoint, start, end))
+        end.FloorData.FloorLocation.Z -= 1.0
         edge = start.FloorData.Neighbors[0]
-        edge.AStarG_Modifier = 0.1
-        self.assertEqual(-1.0, read_edge(self.origin, self.midpoint, start, end))
-        edge.AStarG_Modifier = 0.0
-        edge.PathObject = NS()
-        self.assertEqual(-1.0, read_edge(self.origin, self.midpoint, start, end))
-        edge.PathObject = None
-        start.FloorData.Neighbors.AddItem(edge)
-        self.assertEqual(-1.0, read_edge(self.origin, self.midpoint, start, end))
+        for count, reason in ((33, "step_neighbor_limit"), (2, "step_duplicate_edge"), (0, "step_missing_edge")):
+            with self.subTest(count=count):
+                start.FloorData.Neighbors = UCArray([edge]*count)
+                self.assertEqual((-1.0, reason), read_edge(self.origin, self.midpoint, start, end))
 
     def test_candidate_checks_native_cost_against_confirmed_edges(self):
         """The native path cannot claim a different movement scale."""
@@ -190,14 +215,30 @@ class FlankRouteTests(unittest.TestCase):
         self.native_cost = 3.0
         self.assertEqual((-1, 3.0, "cost_mismatch"), read_candidate(*args[:-2], UCArray(), 0.0))
 
-    def test_candidate_reports_invalid_native_path_and_unsupported_step(self):
+    def test_candidate_reports_invalid_native_path_and_edge_cost_modifier(self):
         """Different failures in a successful native query produce distinct reasons."""
         self.native_cost = 0.0
         self.assertEqual((-1, (), 0.0, "native_path_invalid"), self.read())
         self.native_cost = 2.0
         self.geometry[self.origin].FloorData.Neighbors[0].AStarG_Modifier = 0.1
-        self.assertEqual((-1, (), 0.0, "unsupported_step"), self.read())
+        self.assertEqual((-1, (), 0.0, "step_cost_modifier"), self.read())
         self.assertEqual(2, self.solver.call_count)
+
+    def test_e2e_first_failed_edge_wins_and_successful_edge_cannot_hide_unconfirmed_tile(self):
+        """Keep the cost unpublished and preserve the original tile gate after a good edge."""
+        self.destination = Tile(3)
+        second = Tile(2)
+        self.set_route([self.origin, self.midpoint, second, self.destination], cost=3.0)
+        start = self.geometry[self.origin]
+        edge = start.FloorData.Neighbors[0]
+        self.geometry[self.midpoint].FloorData.Neighbors[0].TraversalTypes = UCArray(["climb"])
+        start.FloorData.Neighbors.Length = 0
+        self.assertEqual((-1, (), 0.0, "step_missing_edge"), self.read())
+        start.FloorData.Neighbors.AddItem(edge)
+        self.assertEqual((-1, (), 0.0, "step_traversal_type"), self.read())
+        self.unseen.add(second)
+        self.assertEqual((-1, (), 0.0, "tile_unconfirmed"), self.read())
+        self.assertEqual(3, self.solver.call_count)
 
     def test_e2e_different_paths_to_same_tile_change_nominal_ap(self):
         """A direct path fits at the AP boundary and a detour can require a dash."""
