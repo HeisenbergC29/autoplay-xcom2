@@ -97,7 +97,10 @@ private static function int ReadEffectFlags(const out array<X2Effect> Effects, X
     {
         Flags = Flags | class'APX_EnemyKnowledge'.static.EffectCapabilities(Effect);
         WeaponDamage = X2Effect_ApplyWeaponDamage(Effect);
-        if (WeaponDamage != none && WeaponDamage.Class == class'X2Effect_ApplyWeaponDamage'
+        // The stock standard shot applies its base damage through Shredder,
+        // whether or not its owner has the bonus armor-shredding perk.
+        if (WeaponDamage != none && (WeaponDamage.Class == class'X2Effect_ApplyWeaponDamage'
+                || WeaponDamage.Class == class'X2Effect_Shredder')
             && (WeaponDamage.EffectDamageValue.Damage > 0
                 || (!WeaponDamage.bIgnoreBaseDamage && Weapon != none && Weapon.BaseDamage.Damage > 0)))
             Flags = Flags | Damage;
@@ -113,23 +116,31 @@ private static function bool IsInstalled(XComGameState_Unit Enemy, XComGameState
         && `XCOMHISTORY.GetGameStateForObjectID(Ability.ObjectID, eReturnType_Reference, HistoryIndex) == Ability;
 }
 
-/** Check the known enemy and both selected installed actions against the snapshot. */
-private static function bool AuthorizedCandidate(XComGameState_Unit OwnUnit,
-    XComGameState_Unit Enemy, XComGameState_Ability Move, XComGameState_Ability Action, int HistoryIndex)
+/** Check the own unit and known enemy against the current snapshot. */
+private static function bool AuthorizedPair(XComGameState_Unit OwnUnit,
+    XComGameState_Unit Enemy, int HistoryIndex)
 {
     local array<StateObjectReference> KnownEnemies;
 
-    if (!class'APX_SquadPlanner'.static.IsLocalSoldier(
+    if (OwnUnit == none || OwnUnit.GetMyTemplate() == none
+        || !class'APX_SquadPlanner'.static.IsLocalSoldier(
             OwnUnit, `TACTICALRULES.GetLocalClientPlayerObjectID())
         || Enemy == none || Enemy.GetMyTemplate() == none || Enemy.GetMyTemplate().UnitSize != 1
         || !Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.bRemovedFromPlay
         || Enemy.IsMeleeOnly() || !OwnUnit.IsEnemyUnit(Enemy)
-        || !IsInstalled(Enemy, Move, HistoryIndex) || !IsInstalled(Enemy, Action, HistoryIndex)
         || `XCOMHISTORY.GetGameStateForObjectID(OwnUnit.ObjectID, eReturnType_Reference, HistoryIndex) != OwnUnit
         || `XCOMHISTORY.GetGameStateForObjectID(Enemy.ObjectID, eReturnType_Reference, HistoryIndex) != Enemy)
         return false;
     class'APX_FullIntel'.static.GetKnownEnemies(OwnUnit, KnownEnemies);
     return KnownEnemies.Find('ObjectID', Enemy.ObjectID) != INDEX_NONE;
+}
+
+/** Require both actions to remain installed on the authorized attacker. */
+private static function bool AuthorizedCandidate(XComGameState_Unit OwnUnit,
+    XComGameState_Unit Enemy, XComGameState_Ability Move, XComGameState_Ability Action, int HistoryIndex)
+{
+    return AuthorizedPair(OwnUnit, Enemy, HistoryIndex)
+        && IsInstalled(Enemy, Move, HistoryIndex) && IsInstalled(Enemy, Action, HistoryIndex);
 }
 
 /** Calculate the nominal blue/dash price in the same units as native path cost. */
@@ -162,9 +173,246 @@ private static function bool IsDirectShot(X2AbilityTemplate Template, int Effect
     Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
     return (EffectFlags & Damage) != 0 && Aim != none
         && Aim.Class == class'X2AbilityToHitCalc_StandardAim'
-        && !Aim.bMeleeAttack && !Aim.bIndirectFire && !Aim.bReactionFire
+        && !Aim.bMeleeAttack && !Aim.bIndirectFire && !Aim.bReactionFire && !Aim.bMultiTargetOnly
         && Template.AbilityTargetStyle != none && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Single'
         && Template.AbilityMultiTargetStyle == none;
+}
+
+/** Evaluate only public stock exclusions without calling the condition's callbacks. */
+private static function int ReadShotEffectCondition(X2Condition_UnitEffects Condition,
+    XComGameState_Unit Subject)
+{
+    local name EffectName;
+    local int Index;
+
+    if (Condition.RequireEffects.Length != 0 || Condition.ExcludeEffects.Length > 16)
+        return Unknown;
+    for (Index = 0; Index < Condition.ExcludeEffects.Length; ++Index)
+    {
+        EffectName = Condition.ExcludeEffects[Index].EffectName;
+        if (EffectName != class'X2AbilityTemplateManager'.default.DisorientedName
+            && EffectName != class'X2StatusEffects'.default.BurningName
+            && EffectName != class'X2Ability_CarryUnit'.default.CarryUnitEffectName
+            && EffectName != class'X2AbilityTemplateManager'.default.BoundName
+            && EffectName != class'X2AbilityTemplateManager'.default.ConfusedName
+            && EffectName != class'X2Effect_PersistentVoidConduit'.default.EffectName
+            && EffectName != class'X2AbilityTemplateManager'.default.StunnedName
+            && EffectName != class'X2AbilityTemplateManager'.default.DazedName
+            && EffectName != 'Freeze')
+            return Unknown;
+        if (Subject.IsUnitAffectedByEffectName(EffectName))
+            return Blocked;
+    }
+    return Supported;
+}
+
+/** Read ordinary unit properties and explicit range bounds without current-position callbacks. */
+private static function int ReadShotUnitProperty(X2Condition_UnitProperty Condition,
+    XComGameState_Unit Subject, XComGameState_Unit Enemy, float DistanceSq, bool bShooter)
+{
+    local bool bHostile;
+
+    if (Condition.ExcludeOrganic || Condition.ExcludePsionic || Condition.ExcludeNonPsionic || Condition.IsAdvent
+        || Condition.ExcludeAdvent || Condition.ExcludeNoCover || Condition.ExcludeNoCoverToSource
+        || Condition.ExcludeFullHealth || Condition.IsBleedingOut || Condition.IsUnspotted
+        || Condition.CanBeCarried || Condition.IsOutdoors || Condition.IsConcealed
+        || Condition.ExcludeConcealed || Condition.IsSuperConcealed || Condition.IsImpaired
+        || Condition.HasClearanceToMaxZ || Condition.ExcludeAlien || Condition.ExcludeNonHumanoidAliens
+        || Condition.ExcludeUnableToAct || Condition.IsPlayerControlled || Condition.ExcludeUnrevealedAI
+        || Condition.IncludeWeakAgainstTechLikeRobot || Condition.ImpairedIgnoresStuns
+        || Condition.IsScampering || Condition.ExcludeDeadFromSpecialDeath
+        || Condition.ImpairedIgnoresImpairingMomentarily || Condition.ExcludeTurret
+        || Condition.MinRank != 0 || Condition.MaxRank != 100000
+        || Condition.ExcludeSoldierClasses.Length != 0 || Condition.RequireSoldierClasses.Length != 0
+        || Condition.BeingCarriedBySource || Condition.RequireUnitSelectedFromHQ)
+        return Unknown;
+    if (Condition.TreatMindControlledSquadmateAsHostile
+        && (Subject.IsMindControlled() || Enemy.IsMindControlled()))
+        return Unknown;
+    bHostile = !bShooter && Enemy.IsEnemyUnit(Subject);
+    if ((Condition.ExcludeAlive && Subject.IsAlive()) || (Condition.ExcludeDead && !Subject.IsAlive())
+        || (Condition.ExcludeRobotic && Subject.IsRobotic())
+        || (Condition.ExcludeCivilian && Subject.IsCivilian()) || (Condition.ExcludeNonCivilian && !Subject.IsCivilian())
+        || (Condition.ExcludeCosmetic && Subject.GetMyTemplate().bIsCosmetic)
+        || (Condition.ExcludeImpaired && Subject.IsImpaired()) || (Condition.ExcludePanicked && Subject.IsPanicked())
+        || (Condition.ExcludeInStasis && Subject.IsInStasis()) || (Condition.ExcludeStunned && Subject.IsStunned())
+        || (Condition.ExcludeDazed && Subject.IsDazed())
+        || (Condition.ExcludeLargeUnits && Subject.GetMyTemplate().UnitSize > 1)
+        || (Condition.ExcludeHostileToSource && bHostile) || (Condition.ExcludeFriendlyToSource && !bHostile)
+        || (Condition.ExcludeSquadmates && Subject.GetTeam() == Enemy.GetTeam())
+        || (Condition.RequireSquadmates && Subject.GetTeam() != Enemy.GetTeam()))
+        return Blocked;
+    if (Condition.RequireWithinRange || Condition.RequireWithinMinRange)
+    {
+        if (bShooter || !(DistanceSq >= 0.0 && DistanceSq < 1000000000.0)
+            || (Condition.RequireWithinRange && !(Condition.WithinRange > 0.0))
+            || (Condition.RequireWithinMinRange && !(Condition.WithinMinRange >= 0.0)))
+            return Unknown;
+        if ((Condition.RequireWithinRange && DistanceSq > Square(Condition.WithinRange))
+            || (Condition.RequireWithinMinRange && DistanceSq < Square(Condition.WithinMinRange)))
+            return Blocked;
+    }
+    return Supported;
+}
+
+/** A revealed target with only supported stock effect types has no unknown visibility hook. */
+private static function bool HasPlainGameplayTarget(XComGameState_Unit Target, int HistoryIndex)
+{
+    local StateObjectReference EffectRef;
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent Effect;
+
+    if (Target.IsConcealed() || Target.AffectedByEffects.Length > 32)
+        return false;
+    foreach Target.AffectedByEffects(EffectRef)
+    {
+        EffectState = XComGameState_Effect(`XCOMHISTORY.GetGameStateForObjectID(
+            EffectRef.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (EffectState == none)
+            return false;
+        Effect = EffectState.GetX2Effect();
+        if (Effect == none || (Effect.Class != class'X2Effect_Persistent'
+            && Effect.Class != class'X2Effect_PersistentStatChange'))
+            return false;
+    }
+    return true;
+}
+
+/** Prove ordinary personal sight and leave unsupported peeks and squad sight unresolved. */
+private static function int ReadShotVisibility(X2Condition_Visibility Condition,
+    XComGameState_Unit Enemy, XComGameState_Unit Target, int HistoryIndex,
+    bool bHasLOS, const out GameRulesCache_VisibilityInfo Visibility)
+{
+    local float Sight;
+
+    if (Condition.bNoEnemyViewers || Condition.bRequireMatchCoverType || Condition.bRequireNotMatchCoverType
+        || Condition.bActAsSquadsight || Condition.bVisibleToAnyAlly || Condition.bExcludeGameplayVisible
+        || Condition.RequireGameplayVisibleTags.Length != 0
+        || (!Condition.bRequireBasicVisibility && !Condition.bRequireGameplayVisible))
+        return Unknown;
+    if (!bHasLOS || (Condition.bCannotPeek && !Visibility.bVisibleFromDefault))
+        return Blocked;
+    if (!Visibility.bVisibleDefaultToDefault
+        || !(Visibility.DefaultTargetDist >= 0.0 && Visibility.DefaultTargetDist < 1000000000.0))
+        return Unknown;
+    Sight = `METERSTOUNITS(Enemy.GetVisibilityRadius());
+    if (!(Sight > 0.0))
+        return Unknown;
+    if (Visibility.DefaultTargetDist > Square(Sight))
+    {
+        if (Condition.bAllowSquadsight && Enemy.HasSquadsight())
+            return Unknown;
+        return Blocked;
+    }
+    if (Condition.bRequireGameplayVisible && (Visibility.bConcealedTrace
+        || !HasPlainGameplayTarget(Target, HistoryIndex)))
+        return Unknown;
+    return Supported;
+}
+
+/** Check exactly the supported condition classes on either side of one direct shot. */
+private static function int ReadShotConditions(const out array<X2Condition> Conditions,
+    XComGameState_Unit Subject, XComGameState_Unit Enemy, bool bShooter, int HistoryIndex,
+    bool bHasLOS, const out GameRulesCache_VisibilityInfo Visibility)
+{
+    local X2Condition Condition;
+    local int Result;
+    local bool bReadVisibility;
+
+    if (Conditions.Length > 16)
+        return Unknown;
+    bReadVisibility = false;
+    foreach Conditions(Condition)
+    {
+        if (Condition == none)
+            return Unknown;
+        if (Condition.Class == class'X2Condition_UnitProperty')
+            Result = ReadShotUnitProperty(X2Condition_UnitProperty(Condition),
+                Subject, Enemy, Visibility.DefaultTargetDist, bShooter);
+        else if (Condition.Class == class'X2Condition_UnitEffects')
+            Result = ReadShotEffectCondition(X2Condition_UnitEffects(Condition), Subject);
+        else if (!bShooter && Condition.Class == class'X2Condition_Visibility')
+        {
+            Result = ReadShotVisibility(X2Condition_Visibility(Condition), Enemy, Subject,
+                HistoryIndex, bHasLOS, Visibility);
+            bReadVisibility = true;
+        }
+        else
+            return Unknown;
+        if (Result != Supported)
+            return Result;
+    }
+    if (!bShooter && !bReadVisibility)
+        return Unknown;
+    return Supported;
+}
+
+/** Sample one pair of tiles and check the equipped weapon's explicit range gate, if present. */
+private static function int ReadDirectGeometry(XComWorldData World,
+    XComGameState_Unit OwnUnit, XComGameState_Unit Enemy, XComGameState_Ability Action,
+    int HistoryIndex, TTile FiringTile, TTile TargetTile)
+{
+    local X2AbilityTemplate Template;
+    local X2WeaponTemplate Weapon;
+    local X2AbilityTarget_Single SingleTarget;
+    local GameRulesCache_VisibilityInfo Visibility;
+    local float WeaponRange;
+    local int Result;
+    local bool bHasLOS;
+
+    Template = Action.GetMyTemplate();
+    Weapon = SourceTemplate(Enemy, Action, HistoryIndex);
+    if (Template == none || Weapon == none || Weapon.iRange < -1 || Weapon.iRange == 0
+        || Template.Hostility != eHostility_Offensive
+        || !class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Template)
+        || !IsDirectShot(Template, ReadEffectFlags(Template.AbilityTargetEffects, Weapon)))
+        return Unknown;
+    SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
+    if (Weapon.iRange > 0 && !SingleTarget.OnlyIncludeTargetsInsideWeaponRange)
+        return Unknown;
+    Visibility.DefaultTargetDist = -1.0;
+    bHasLOS = World.CanSeeTileToTile(FiringTile, TargetTile, Visibility);
+    Result = ReadShotConditions(Template.AbilityShooterConditions, Enemy, Enemy, true, HistoryIndex, bHasLOS, Visibility);
+    if (Result != Supported)
+        return Result;
+    Result = ReadShotConditions(Template.AbilityTargetConditions, OwnUnit, Enemy, false, HistoryIndex, bHasLOS, Visibility);
+    if (Result != Supported)
+        return Result;
+    if (SingleTarget.OnlyIncludeTargetsInsideWeaponRange && Weapon.iRange > 0)
+    {
+        // Stock GetValidWeaponRange uses the target style's hit range in world units.
+        WeaponRange = SingleTarget.GetHitRange(Action);
+        if (!(WeaponRange > 0.0 && WeaponRange < 100000.0))
+            return Unknown;
+        if (Visibility.DefaultTargetDist > Square(WeaponRange))
+            return Blocked;
+    }
+    return Supported;
+}
+
+/** Produce FollowUpEvidence for one ordinary direct shot without activating the ability. */
+static function int ReadDirectShot(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
+    XComGameState_Ability Action, int HistoryIndex, TTile FiringTile, TTile TargetTile)
+{
+    local XComGameStateHistory History;
+    local XComWorldData World;
+    local int Rebuilds, Result;
+
+    History = `XCOMHISTORY;
+    World = `XWORLD;
+    if (History == none || World == none || `TACTICALRULES == none
+        || HistoryIndex != History.GetCurrentHistoryIndex()
+        || !AuthorizedPair(OwnUnit, Enemy, HistoryIndex) || !IsInstalled(Enemy, Action, HistoryIndex)
+        || OwnUnit.GetMyTemplate().UnitSize != 1 || FiringTile == TargetTile
+        || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, FiringTile)
+        || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, TargetTile))
+        return Unknown;
+    Rebuilds = World.NumRebuilds;
+    Result = ReadDirectGeometry(World, OwnUnit, Enemy, Action, HistoryIndex, FiringTile, TargetTile);
+    if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
+        || World != `XWORLD || World.NumRebuilds != Rebuilds)
+        return Unknown;
+    return Result;
 }
 
 /**
