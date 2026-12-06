@@ -131,7 +131,8 @@ class BindReleaseTests(unittest.TestCase):
                           "X2AbilityToHitCalc_StandardAim")},
                       BoundStatusName="BoundStatus",default=self.defaults,
                       Max=max,Min=min,FMax=max,FMin=min,Clamp=self.clamp,FClamp=self.clamp,
-                      EnemyKnowledge=NS(TargetThreat=lambda _:1,HasMeleeCounter=lambda _:False),
+                      EnemyKnowledge=NS(TargetThreat=lambda _:1,AttackTargetThreat=lambda _:1,
+                                        HasMeleeCounter=lambda _:False),
                       GetKnownSourceBenefits=lambda *args:(0,0),
                       WasControlledByPlayerBeforeEffect=lambda *_:False,
                       ReadCache=lambda _:NS(AvailableActions=self.actions),
@@ -143,7 +144,7 @@ class BindReleaseTests(unittest.TestCase):
                       XComGameState_Destructible=lambda _:None,
                       Economy=NS(ScoreWithRetainedAttack=lambda unit,ability,score,*_:(score,0,0,0)),
                       Medical=NS(HasRemovableEffect=lambda *_:False,ScoreUsefulHealing=lambda score,*_:score))
-        for name in ("PreviewDamageAfterArmor","EstimatedKillChance","ScoreDamage",
+        for name in ("PreviewDamageAfterArmor","EstimatedKillChance","BoundedKillThreat","ScoreDamage",
                      "BurstKillChance","ScoreSourceBenefits"):
             self.env[name]=load_uc_function(COMBAT,name)
         for name,args in (
