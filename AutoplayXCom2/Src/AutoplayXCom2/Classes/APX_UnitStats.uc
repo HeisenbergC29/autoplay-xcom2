@@ -411,6 +411,36 @@ private static function name PoisonClockUnit(X2Effect_Persistent Effect, X2Chara
     return 'unknown';
 }
 
+/** Revalidate the current subject's reference to a confirmed, standard effect state. */
+private static function XComGameState_Effect ResolveOwnEffectState(XComGameStateHistory History, int HistoryIndex,
+    XComGameState_Unit Subject, int EffectID)
+{
+    local XComGameState_Effect EffectState;
+
+    if (Subject == none || !Subject.IsAlive() || EffectID <= 0 || Subject.AffectedByEffects.Length > 128
+        || Subject.AffectedByEffects.Find('ObjectID', EffectID) == INDEX_NONE)
+        return none;
+    EffectState = ResolveUnitEffectReference(History, HistoryIndex, Subject.ObjectID, EffectID);
+    if (EffectState == none || EffectState.Class != class'XComGameState_Effect' || EffectState.bRemoved)
+        return none;
+    return EffectState;
+}
+
+/** Resolve the supported poison template for a confirmed state that has not expired. */
+private static function X2Effect_Persistent CurrentPoisonTemplate(XComGameState_Effect EffectState)
+{
+    local X2Effect_Persistent Effect;
+
+    if (EffectState == none)
+        return none;
+    Effect = EffectState.GetX2Effect();
+    if (ClassifyPoisonTemplate(Effect) != FactKnown)
+        return none;
+    if (!Effect.bInfiniteDuration && EffectState.iTurnsRemaining <= 0)
+        return none;
+    return Effect;
+}
+
 /** Read the stored clock for an effect ID confirmed by ReadActivePoisonEffect in this snapshot.
  * A positive finite counter is returned verbatim even if its unit is unknown.
  * Infinite effects return zero with 'infinite'. A failed read returns zero with 'unknown'.
@@ -428,14 +458,9 @@ static function bool ReadActivePoisonClock(XComGameStateHistory History, int His
     Remaining = 0;
     ClockUnit = 'unknown';
     Subject = ResolveAuthorizedSubject(History, HistoryIndex, UnitID, UnitID);
-    if (Subject == none || !Subject.IsAlive() || EffectID <= 0 || Subject.AffectedByEffects.Length > 128
-        || Subject.AffectedByEffects.Find('ObjectID', EffectID) == INDEX_NONE)
-        return false;
-    EffectState = ResolveUnitEffectReference(History, HistoryIndex, UnitID, EffectID);
-    if (EffectState == none || EffectState.Class != class'XComGameState_Effect' || EffectState.bRemoved)
-        return false;
-    Effect = EffectState.GetX2Effect();
-    if (ClassifyPoisonTemplate(Effect) != FactKnown)
+    EffectState = ResolveOwnEffectState(History, HistoryIndex, Subject, EffectID);
+    Effect = CurrentPoisonTemplate(EffectState);
+    if (Effect == none)
         return false;
     ObservedClock = PoisonClockUnit(Effect, Subject.GetMyTemplate());
     ObservedRemaining = 0;
@@ -449,6 +474,52 @@ static function bool ReadActivePoisonClock(XComGameStateHistory History, int His
         return false;
     Remaining = ObservedRemaining;
     ClockUnit = ObservedClock;
+    return true;
+}
+
+/** Read the declared damage of a confirmed poison child. INDEX_NONE means it is not fixed.
+ * The parent was classified by CurrentPoisonTemplate, which verifies the single damage child.
+ */
+private static function int NominalPoisonTickDamage(X2Effect_Persistent Effect)
+{
+    local X2Effect_ApplyWeaponDamage TickDamage;
+    local WeaponDamageValue DamageValue;
+
+    TickDamage = X2Effect_ApplyWeaponDamage(Effect.ApplyOnTick[0]);
+    if (TickDamage.TargetConditions.Length != 0 || TickDamage.ApplyChanceFn != none || TickDamage.ApplyChance != 0
+        || TickDamage.MinStatContestResult != 0 || TickDamage.MaxStatContestResult != 0)
+        return INDEX_NONE;
+    if (TickDamage.DamageTag != '' || TickDamage.bAllowWeaponUpgrade || TickDamage.bAllowFreeKill
+        || TickDamage.bExplosiveDamage || TickDamage.bAlwaysKillsCivilians)
+        return INDEX_NONE;
+    DamageValue = TickDamage.EffectDamageValue;
+    if (DamageValue.Damage < 0 || DamageValue.Spread != 0 || DamageValue.PlusOne != 0 || DamageValue.Crit != 0)
+        return INDEX_NONE;
+    return DamageValue.Damage;
+}
+
+/** Read one nominal tick from an effect ID confirmed by ReadActivePoisonEffect in this snapshot.
+ * True with zero is a declared zero; false clears the output and signals an unknown value.
+ * Native resistance, applied damage modifiers and the future lifetime are separate facts.
+ */
+static function bool ReadActivePoisonTickDamage(XComGameStateHistory History, int HistoryIndex,
+    int UnitID, int EffectID, out int Damage)
+{
+    local XComGameState_Unit Subject;
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent Effect;
+    local int ObservedDamage;
+
+    Damage = 0;
+    Subject = ResolveAuthorizedSubject(History, HistoryIndex, UnitID, UnitID);
+    EffectState = ResolveOwnEffectState(History, HistoryIndex, Subject, EffectID);
+    Effect = CurrentPoisonTemplate(EffectState);
+    if (Effect == none)
+        return false;
+    ObservedDamage = NominalPoisonTickDamage(Effect);
+    if (ObservedDamage == INDEX_NONE || !IsCurrentSnapshot(History, HistoryIndex))
+        return false;
+    Damage = ObservedDamage;
     return true;
 }
 
