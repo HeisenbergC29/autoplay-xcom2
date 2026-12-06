@@ -2807,13 +2807,13 @@ function MakeDecision(XComTacticalController PC)
         }
         RecordMove(BestUnit, BestPath, bLeftWhileConcealed);
     }
-    ++ActionsThisTurn;
-    if (BestScore > 2.0)
-        ++MeaningfulActionsThisTurn;
     if (bPostOpeningCheck && MissionRecorder != none)
         MissionRecorder.Marker("patrol_post_opening_cover",
             "unit=" $ BestUnit.ObjectID @ "move_selected=" $ string(bMove)
             @ "qualifies=" $ string(bPostOpeningCoverMove) @ "history=" $ FocusHistoryIndex);
+    ++ActionsThisTurn;
+    if (BestScore > 2.0)
+        ++MeaningfulActionsThisTurn;
 }
 
 // Always return true: tracing must never change which legal action is chosen.
