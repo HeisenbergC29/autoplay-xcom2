@@ -62,7 +62,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int Index, SelfIndex;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
-    local bool bFound, bReadReadyExplosionBounds;
+    local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
 
     Action = EmptyAction;
@@ -248,12 +248,15 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     && TargetUnit.GetTeam() == eTeam_XCom
                     && UnitState.GetAssociatedPlayerID() == TargetUnit.GetAssociatedPlayerID()
                     && UnitState.IsFriendlyUnit(TargetUnit))
+                {
+                    bRemovesPoison = class'APX_MedicalApproach'.static.HasConfirmedPoisonRemoval(
+                        History, Ability, TargetUnit);
                     CandidateScore = class'APX_MedicalApproach'.static.ScoreUsefulHealing(
-                        CandidateScore,
-                        class'APX_MedicalApproach'.static.HasRemovableEffect(
-                            Ability, TargetUnit),
-                        TargetUnit.IsPoisoned(), TargetUnit.IsBleedingOut(),
+                        CandidateScore, bRemovesPoison
+                            || class'APX_MedicalApproach'.static.HasRemovableEffect(Ability, TargetUnit, 'Poison'),
+                        bRemovesPoison, TargetUnit.IsBleedingOut(),
                         TargetUnit.bRemoved || TargetUnit.bRemovedFromPlay);
+                }
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
