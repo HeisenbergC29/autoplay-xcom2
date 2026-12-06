@@ -54,11 +54,11 @@ def build_reader(name, args, source, env):
             "            return Unknown;",
             "else { TileStatus, ToData = ReadTile(World, OwnUnit, Enemy, Candidate[Index], ToData);"
             " if (TileStatus != Supported) return Unknown; }")
-        body = re.sub(r"return (Supported|Blocked|Unknown|TileStatus);", r"return (\1, NativeCost);", body)
+        body = re.sub(r"return (Supported|Blocked|Unknown|TileStatus);", r"return (\1, NativeCost, Reason);", body)
     if name == "Read":
-        body = body.replace("Result = ReadCandidate(", "Result, NativeCost = ReadCandidate(")
+        body = body.replace("Result = ReadCandidate(", "Result, NativeCost, Reason = ReadCandidate(")
         body = body.replace("Path = Candidate;", "Path = UCArray(Candidate);")
-        body = re.sub(r"return (Unknown|Result);", r"return (\1, tuple(Path), PathCost);", body)
+        body = re.sub(r"return (Unknown|Result);", r"return (\1, tuple(Path), PathCost, Reason);", body)
     return compile_fragment(name, args, body, env)
 
 
@@ -124,8 +124,8 @@ class FlankRouteTests(unittest.TestCase):
             "AuthorizedFootEnemy": "OwnUnit,Enemy,HistoryIndex,ObservedEnemies=UCArray()",
             "ReadTile": "World,OwnUnit,Enemy,Tile,Data",
             "ReadPlainEdge": "FromTile,ToTile,FromData,ToData",
-            "ReadCandidate": "World,OwnUnit,Enemy,Origin,Destination,Candidate,NativeCost",
-            "Read": "OwnUnit,Enemy,HistoryIndex,Origin,Destination,Path,PathCost,ObservedEnemies=UCArray()",
+            "ReadCandidate": "World,OwnUnit,Enemy,Origin,Destination,Candidate,NativeCost,Reason=None",
+            "Read": "OwnUnit,Enemy,HistoryIndex,Origin,Destination,Path,PathCost,ObservedEnemies=UCArray(),Reason=None",
         }
         env = dict(Supported=1, Blocked=0, Unknown=-1, MaxPathCost=32, CanEndMoveFlag=CAN_END_MOVE,
                    XCOMHISTORY=self.history, XWORLD=self.world, TACTICALRULES=NS(GetLocalClientPlayerObjectID=lambda:77),
@@ -186,17 +186,26 @@ class FlankRouteTests(unittest.TestCase):
         """The native path cannot claim a different movement scale."""
         read_candidate = self.env["ReadCandidate"]
         args = (self.world, self.own, self.enemy, self.origin, self.destination, UCArray(), 0.0)
-        self.assertEqual((1, 2.0), read_candidate(*args))
+        self.assertEqual((1, 2.0, "supported"), read_candidate(*args))
         self.native_cost = 3.0
-        self.assertEqual(-1, read_candidate(*args[:-2], UCArray(), 0.0)[0])
+        self.assertEqual((-1, 3.0, "cost_mismatch"), read_candidate(*args[:-2], UCArray(), 0.0))
+
+    def test_candidate_reports_invalid_native_path_and_unsupported_step(self):
+        """Different failures in a successful native query produce distinct reasons."""
+        self.native_cost = 0.0
+        self.assertEqual((-1, (), 0.0, "native_path_invalid"), self.read())
+        self.native_cost = 2.0
+        self.geometry[self.origin].FloorData.Neighbors[0].AStarG_Modifier = 0.1
+        self.assertEqual((-1, (), 0.0, "unsupported_step"), self.read())
+        self.assertEqual(2, self.solver.call_count)
 
     def test_e2e_different_paths_to_same_tile_change_nominal_ap(self):
         """A direct path fits at the AP boundary and a detour can require a dash."""
         first = self.read()
-        self.assertEqual((1, tuple(self.tiles), 2.0), first)
+        self.assertEqual((1, tuple(self.tiles), 2.0, "supported"), first)
         self.set_route([self.origin, Tile(0, 1), Tile(1, 1), Tile(2, 1), self.destination], cost=4.0)
         second = self.read()
-        self.assertEqual((1, tuple(self.tiles), 4.0), second)
+        self.assertEqual((1, tuple(self.tiles), 4.0, "supported"), second)
         self.assertEqual(2, self.solver.call_count)
         fixture = forecast.FlankForecastTests()
         fixture.setUp()
@@ -209,39 +218,51 @@ class FlankRouteTests(unittest.TestCase):
         """A flat diagonal is supported when the exact graph edge and cost agree."""
         self.destination = Tile(1, 1)
         self.set_route([self.origin, self.destination], cost=135.7645 / 96.0)
-        self.assertEqual((1, tuple(self.tiles), self.native_cost), self.read())
+        self.assertEqual((1, tuple(self.tiles), self.native_cost, "supported"), self.read())
 
     def test_e2e_blocked_tile_differs_from_search_limit_and_path_blocker(self):
         """Only terminal physical evidence proves this endpoint is blocked."""
         self.impassable.add(self.destination)
-        self.assertEqual((0, (), 0.0), self.read())
+        self.assertEqual((0, (), 0.0, "tile_blocked"), self.read())
         self.solver.assert_not_called()
         self.impassable.clear()
         self.solver.side_effect = lambda *args: (False, -1.0)
-        self.assertEqual((-1, (), 0.0), self.read())
+        self.assertEqual((-1, (), 0.0, "native_path_missing"), self.read())
         self.solver.side_effect = self.build_path
         self.impassable.add(self.midpoint)
-        self.assertEqual((-1, (), 0.0), self.read())
+        self.assertEqual((-1, (), 0.0, "tile_unconfirmed"), self.read())
+
+    def test_e2e_unconfirmed_tile_does_not_disclose_occupancy(self):
+        """Under fog, the recorded reason is the same for occupancy and unconfirmed terrain."""
+        self.intel.FullIntel = False
+        self.unseen.add(self.destination)
+        expected = (-1, (), 0.0, "tile_unconfirmed")
+        self.assertEqual(expected, self.read())
+        self.unseen.clear()
+        self.blocked_flag.add(self.destination)
+        self.occupied.add(self.destination)
+        self.assertEqual(expected, self.read())
+        self.solver.assert_not_called()
 
     def test_e2e_transit_floor_does_not_confirm_a_landing(self):
         """Only the endpoint needs the native permission to end a move there."""
         self.geometry[self.midpoint].StaticFlags = 0
-        self.assertEqual((1, tuple(self.tiles), 2.0), self.read())
+        self.assertEqual((1, tuple(self.tiles), 2.0, "supported"), self.read())
         self.geometry[self.destination].StaticFlags = 0
-        self.assertEqual((-1, (), 0.0), self.read())
+        self.assertEqual((-1, (), 0.0, "tile_unconfirmed"), self.read())
         self.assertEqual(1, self.solver.call_count)
 
     def test_e2e_unknown_tile_path_or_snapshot_never_leaks_cost(self):
         """Unseen tiles and epoch changes invalidate the whole result."""
         self.unseen.add(self.midpoint)
-        self.assertEqual((-1, (), 0.0), self.read())
+        self.assertEqual((-1, (), 0.0, "tile_unconfirmed"), self.read())
         self.unseen.clear()
-        self.assertEqual((-1, (), 0.0), self.read(origin=Tile(-1)))
-        self.assertEqual((-1, (), 0.0), self.read(history=7))
+        self.assertEqual((-1, (), 0.0, "tile_unconfirmed"), self.read(origin=Tile(-1)))
+        self.assertEqual((-1, (), 0.0, "snapshot_unconfirmed"), self.read(history=7))
         self.solver.side_effect = self.rebuild
-        self.assertEqual((-1, (), 0.0), self.read())
+        self.assertEqual((-1, (), 0.0, "snapshot_unconfirmed"), self.read())
         self.solver.side_effect = self.advance_history
-        self.assertEqual((-1, (), 0.0), self.read())
+        self.assertEqual((-1, (), 0.0, "snapshot_unconfirmed"), self.read())
 
     def rebuild(self, *args):
         """Change only the terrain generation while the path is being read."""
