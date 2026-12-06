@@ -126,7 +126,7 @@ class BindReleaseTests(unittest.TestCase):
         self.actions=UCArray([NS(AbilityObjectRef=ref(120),AvailableTargets=self.targets,
                                   AvailableCode="AA_Success",bInputTriggered=True,bFreeAim=False)])
         self.preview={10:(2,2,0,70,10),11:(4,4,0,70,10)}
-        self.env=dict(XCOMHISTORY=self.history,TACTICALRULES=self.rules,
+        self.env=dict(XCOMHISTORY=self.history,TACTICALRULES=self.rules,ExplosionSnapshot=None,
                       XComGameState_Unit=lambda x:x,XComGameState_Effect=lambda x:x,
                       XComGameState_Ability=lambda x:x,X2Effect_PersistentStatChange=lambda x:x,
                       X2Effect_ViperBindSustained=lambda x:x,

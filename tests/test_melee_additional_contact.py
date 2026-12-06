@@ -12,6 +12,7 @@ import unittest
 from test_live_unit_stats import UCArray, UnitFixture
 import test_ready_explosion_attack_selection as attacks
 from test_ready_explosion_melee import Tile, ref
+from test_ready_explosion_move import new_snapshot
 from test_routine_contact_budget_v55 import CLASSES, compile_fragment
 from test_ui_gating import function_body
 from uc_math import load_uc_function
@@ -286,6 +287,22 @@ class MeleeContactSelectionTests(unittest.TestCase):
         self.assertEqual((120, 10), self.winner()[:2])
         self.find.assert_not_called()
 
+    def test_decision_snapshot_veto_precedes_new_group_assessment(self):
+        """A blocked landing spends no contact probe; fresh clear evidence permits one."""
+        reader = self.attack.native
+        _, actor = reader.destructible(
+            40, reader.radial(self.attack.landing, self.attack.landing), ready=True)
+        snapshot = new_snapshot()
+        self.combat.env["ExplosionSnapshot"] = snapshot
+        self.assertEqual((120, 10), self.winner()[:2])
+        self.assertEqual(2, snapshot.SnapshotBounds.Length)
+        self.find.assert_not_called()
+
+        actor.IsReadyToExplode.return_value = False
+        self.combat.env["ExplosionSnapshot"] = new_snapshot()
+        self.assertEqual((120, 10), self.winner()[:2])
+        self.find.assert_called_once()
+
     def test_penalty_is_bounded_and_the_probe_is_spent_once(self):
         """Keep a strong legal kill and share a single assessment across competing blades."""
         self.combat.preview[10] = (2, 2, 0, 70, 0)
@@ -304,14 +321,28 @@ class MeleeContactSelectionTests(unittest.TestCase):
         self.find.assert_not_called()
 
     def test_controller_reuses_one_snapshot_and_three_shared_limits(self):
-        """The controller wires one optional probe into its normal action path."""
+        """The controller wires both inputs and the three limits in declaration order."""
         controller = (CLASSES / "APX_Controller.uc").read_text(encoding="utf-8-sig")
         make_decision = function_body(controller, "MakeDecision")
         self.assertEqual(1, make_decision.count("MeleeContactChecks = 1;"))
         self.assertIn("if (bContactSnapshotComplete && !bSquadUrgentHealAvailable)", make_decision)
         self.assertIn("MeleeObservedUnits.AddItem(ObservedContact.UnitID);", make_decision)
-        self.assertIn("MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,\n"
-                      "            RemainingContactLOS, AdditionalMeleeGroupID)", make_decision)
+        call = make_decision.split(".ChooseAction(", 1)[1].split(") && iConditionalPaidReload", 1)[0]
+        tail = [part.strip() for part in call.split(",")[-10:]]
+        self.assertEqual([
+            "iConditionalPaidReload", "ExplosionSnapshot", "ContactSnapshotUnits",
+            "MeleeObservedUnits", "FocusHistoryIndex", "MeleeContactChecks",
+            "RemainingRoutineContactChecks", "RemainingContactTiles", "RemainingContactLOS",
+            "AdditionalMeleeGroupID",
+        ], tail)
+        planner = (CLASSES / "APX_CombatPlanner.uc").read_text(encoding="utf-8-sig")
+        signature = planner.split("static function bool ChooseAction(", 1)[1].split(")", 1)[0]
+        self.assertEqual([
+            "iConditionalPaidReload", "ExplosionSnapshot", "ContactUnits",
+            "ObservedContactUnits", "ContactHistoryIndex", "MeleeContactChecks",
+            "RemainingContactDetectors", "RemainingContactTiles", "RemainingContactLOS",
+            "AdditionalMeleeGroupID",
+        ], [part.split()[-1] for part in signature.split(",")[-10:]])
         self.assertLess(make_decision.index("BuildSnapshot("), make_decision.index("MeleeContactChecks = 1;"))
         self.assertLess(make_decision.index("MeleeContactChecks = 1;"), make_decision.index(".ChooseAction("))
         self.assertIn('MissionRecorder.Marker("melee_route_contact"', make_decision)

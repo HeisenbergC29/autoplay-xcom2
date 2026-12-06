@@ -41,6 +41,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional bool bNativeBerserkerStrikeOnly, optional bool bRoutineReloadPolicy,
     optional out AvailableAction OrdinaryAction, optional out int OrdinaryTarget,
     optional out float OrdinaryScore, optional out int iConditionalPaidReload,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     optional const out array<StateObjectReference> ContactUnits,
     optional const out array<int> ObservedContactUnits, optional int ContactHistoryIndex,
     optional out int MeleeContactChecks, optional out int RemainingContactDetectors,
@@ -150,8 +151,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     {
                         if (!bReadReadyExplosionBounds)
                         {
-                            class'APX_ExplosiveCoverKnowledge'.static.CollectReadyExplosionBounds(
-                                UnitState, ReadyExplosionBounds);
+                            class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
+                                UnitState, ReadyExplosionBounds, ExplosionSnapshot);
                             bReadReadyExplosionBounds = true;
                         }
                         if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(

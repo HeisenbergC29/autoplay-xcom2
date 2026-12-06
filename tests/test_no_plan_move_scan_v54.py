@@ -29,6 +29,7 @@ def compile_fragment(name, args, body, env):
     # Native log is observational; this fixture tests recorder markers separately.
     body = re.sub(r"\x60log\(.*?\);", "Log();", body, flags=re.S)
     body = body.replace("class'APX_CombatPlanner'.static.", "Combat.")
+    body = body.replace("class'APX_ExplosiveCoverKnowledge'.static.", "Cover.")
     body = body.replace("class'XComGameState_BattleData'", "'battle'")
     body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
     body = body.replace("class'APX_MissionPlanner'.default.", "MissionDefaults.")
