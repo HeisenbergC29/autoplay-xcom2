@@ -862,8 +862,9 @@ class PreContactPoisonTests(unittest.TestCase):
         checks,_,_,_=self.actual_blue_checks()
         shared=[64,1024,27,512]
         proposals,records,path_calls=[],[],[]
-        prep_prefix=UCArray() if mode=="local" else path
-        prep_candidates=[path] if mode=="local" else []
+        local_preparation=mode in ("local","local_penalty")
+        prep_prefix=UCArray() if local_preparation else path
+        prep_candidates=[path] if local_preparation else []
         prep_gain=20 if mode=="local" else 12
         for soldier,prefix,candidates,gain,cohesion,later in (
                 (self.opener,self.opening[:-1],[self.opening],45,0,2),
@@ -877,6 +878,7 @@ class PreContactPoisonTests(unittest.TestCase):
                     local_gain=gain,cohesion_gain=cohesion,tempo=tempo,
                     evidence=evidence,deferred=deferred,prep_trace=trace,path_checks=path_calls,
                     prioritize=priority,single=single,blue_checks=checks,
+                    concealment_urgent=False if mode=="local_penalty" else None,
                     budget_candidate=captured if enabled else None)
                 proposals.append(NS(unit=soldier,found=found,path=selected,score=score,
                     routine=routine,ticket=ticket,evidence=evidence[0],deferred=deferred[0],
@@ -968,12 +970,57 @@ class PreContactPoisonTests(unittest.TestCase):
         finish.assert_called_once()
         self.assertEqual(10,cover.call_count)
 
+    def test_e2e_unknown_penalty_leaves_one_local_preparation_for_shared_retry(self):
+        """Ordinary ranking keeps the Unknown penalty, while the verified retry uses a Clear score."""
+        ordinary = []
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                self.setUp()
+                proposals,records,paths,remaining,path=self.budget_proposals(mode="local_penalty",enabled=enabled)
+                local=proposals[1]
+                self.assertEqual((-1,0,"decision_budget"),records[-1][1:4])
+                self.assertEqual(0,records[-1][5])
+                self.assertEqual([self.opening[-1],path[-1]],paths)
+                ordinary.append((local.found,list(local.path),local.score,local.ticket,local.evidence,
+                                 list(records),remaining[:]))
+                finish,_,_=self.finish_budget_reader()
+                before=remaining[:]
+                chosen,_=self.controller(proposals,finish_budget=finish,budget_remaining=remaining,run_rejected=False)
+                if enabled:
+                    self.assertEqual((list(path),32,5000),
+                                     (list(local.budget_preparation[0]),*local.budget_preparation[1:]))
+                    self.assertEqual((12,path[-1],45,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
+                    self.assertEqual([0],[sample[0] for sample in finish.observations])
+                    self.assertEqual(10,before[1]-remaining[1])
+                    self.assertIn("aoe_retry_stage=clear",chosen[4])
+                else:
+                    self.assertEqual([],local.budget_preparation[0])
+                    self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
+                    self.assertEqual(before,remaining)
+                    finish.assert_not_called()
+        self.assertEqual(ordinary[0],ordinary[1])
+
+    def test_e2e_local_preparation_leaves_ordinary_choice_when_shared_tiles_run_out(self):
+        """A captured route exceeding the remaining shared quota cannot start contact work."""
+        proposals,_,_,remaining,path=self.budget_proposals(mode="local_penalty")
+        self.assertEqual(path,proposals[1].budget_preparation[0])
+        remaining[1]=path.Length-2
+        before=remaining[:]
+        finish,risk,cover=self.finish_budget_reader()
+        chosen,_=self.controller(proposals,finish_budget=finish,budget_remaining=remaining,run_rejected=False)
+        self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
+        self.assertEqual(before,remaining)
+        self.assertEqual([],finish.observations)
+        risk.assert_not_called()
+        cover.assert_not_called()
+        self.assertIn("aoe_retry_stage=budget",chosen[4])
+
     def test_local_capture_requires_existing_path_and_risk_gates(self):
         """Rejected native path/endpoint/hazard/cover or low gain cannot be rescued."""
         unit=self.preparer
         path=UCArray([Tile(96-i*96) for i in range(11)])
         for kwargs in (dict(rejected=(path[-1],)),dict(visited=((unit.ObjectID,path[-1]),)),
-                       dict(hazards=(path[2],)),dict(cover_risk=2),dict(local_gain=12),
+                       dict(hazards=(path[2],)),dict(cover_risk=2),dict(local_gain=4),
                        dict(single=False),dict(prioritize=False)):
             with self.subTest(kwargs=kwargs):
                 captured=[]
