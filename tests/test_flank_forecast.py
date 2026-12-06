@@ -86,7 +86,7 @@ class FlankForecastTests(unittest.TestCase):
         """Declare a player-triggered, normally direct action with configurable effects."""
         defaults = dict(Hostility="offensive", AbilityCosts=UCArray([cost]),
                         AbilityToHitCalc=NS(Class="X2AbilityToHitCalc_StandardAim", bMeleeAttack=False,
-                                           bIndirectFire=False, bReactionFire=False),
+                                           bIndirectFire=False, bReactionFire=False, bMultiTargetOnly=False),
                         AbilityTargetStyle=NS(Class="X2AbilityTarget_Single"), AbilityMultiTargetStyle=None,
                         AbilityTargetEffects=UCArray(), AbilityShooterEffects=UCArray(),
                         AbilityMultiTargetEffects=UCArray())
@@ -99,6 +99,7 @@ class FlankForecastTests(unittest.TestCase):
             "ReadCost": "Template,Weapon,MovePoints,Points",
             "ReadEffectFlags": "Effects,Weapon",
             "IsInstalled": "Enemy,Ability,HistoryIndex",
+            "AuthorizedPair": "OwnUnit,Enemy,HistoryIndex",
             "AuthorizedCandidate": "OwnUnit,Enemy,Move,Action,HistoryIndex",
             "ReadMovementCost": "Enemy,Move,PathCost,StandardPoints,Points",
             "IsDirectShot": "Template,EffectFlags",
@@ -122,7 +123,7 @@ class FlankForecastTests(unittest.TestCase):
                    XComGameState_Item=lambda item:item, X2WeaponTemplate=lambda tpl:tpl,
                    X2AbilityCost_ActionPoints=lambda cost:cost,
                    X2Effect_ApplyWeaponDamage=lambda effect:effect
-                       if getattr(effect, "Class", "") == "X2Effect_ApplyWeaponDamage" else None,
+                       if getattr(effect, "Class", "") in ("X2Effect_ApplyWeaponDamage", "X2Effect_Shredder") else None,
                    X2AbilityToHitCalc_StandardAim=lambda aim:aim
                        if getattr(aim, "Class", "") == "X2AbilityToHitCalc_StandardAim" else None)
         for name, args in names.items():
