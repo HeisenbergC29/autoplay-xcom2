@@ -48,6 +48,19 @@ def ability_template(effects):
               AbilityTargetEffects=UCArray(effects),TargetingMethod=None)
 
 
+def adapt_attack_contact_outputs(scan):
+    """Translate the stock path and shared budget out parameters in action fixtures."""
+    scan=scan.replace(
+        "if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n"
+        "                        VisibleEnemies, MeleePenalty, AttackTile, MeleePath))",
+        "bPath,MeleePenalty,AttackTile,MeleePath = HasRequiredMeleePath("
+        "UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
+    scan=scan.replace("--MeleeContactChecks;", "MeleeContactChecks -= 1;")
+    return scan.replace("AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(",
+        "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS = "
+        "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
+
+
 class BindReleaseTests(unittest.TestCase):
     """Current native effect states and one actual attack scan."""
 
@@ -172,8 +185,9 @@ class BindReleaseTests(unittest.TestCase):
         body=function_body(self.source,"HasRequiredMeleePath")
         end=body.index("if (AbilityTemplate.AbilityTargetStyle == none")
         body=body[:end]+"return false;"
-        body=body.replace("return false;","return (false,RiskPenalty,0);").replace(
-            "return true;","return (true,RiskPenalty,AttackTile);")
+        body=body.replace("return false;","return (false,RiskPenalty,0,ValidatedMeleePath);").replace(
+            "return true;","return (true,RiskPenalty,AttackTile,ValidatedMeleePath);")
+        body="ValidatedMeleePath = UCArray();"+body
         self.bind("HasRequiredMeleePath","SourceUnit,TargetState,AbilityTemplate,VisibleEnemies",body)
 
     @staticmethod
@@ -193,7 +207,8 @@ class BindReleaseTests(unittest.TestCase):
                     "X2Effect_Persistent","X2AbilityToHitCalc_StandardAim"):
             body=body.replace("class'"+cls+"'","NativeClasses['"+cls+"']")
         for cls,alias in (("APX_RevealedFocus","Focus"),("APX_BerserkerFocus","Focus"),
-                          ("APX_MedicalApproach","Medical"),("APX_ActionEconomy","Economy")):
+                          ("APX_MedicalApproach","Medical"),("APX_ActionEconomy","Economy"),
+                          ("APX_MissionPlanner","Mission")):
             body=body.replace("class'"+cls+"'.static.",alias+".")
         self.env[name]=compile_fragment(name,args,body,self.env)
         return self.env[name]
@@ -219,7 +234,7 @@ class BindReleaseTests(unittest.TestCase):
         return self.env["ScoreBindReleaseAttack"](self.attacker,self.enemy,self.ability,
                 self.targets[0],table,hit,low,self.enemy.GetArmorMitigationForUnitFlag())
 
-    def choose(self):
+    def choose(self, **contact):
         """Actual ChooseAction native scan, attack and medical branches.
 
         Only the fixture's attack/medical entries are installed. The self,
@@ -237,8 +252,7 @@ class BindReleaseTests(unittest.TestCase):
         start=body.index("if (AbilityTemplate.AbilityMultiTargetStyle != none")
         end=body.index("else if (default.SupportAbilities.Find",start)
         scan=body[start:end]
-        scan=scan.replace("if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,\n                        VisibleEnemies, MeleePenalty, AttackTile))",
-                          "bPath,MeleePenalty,AttackTile = HasRequiredMeleePath(UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
+        scan=adapt_attack_contact_outputs(scan)
         scan=scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                           "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
         # #166 may merge first; its conditional reload is disabled in this
@@ -246,11 +260,12 @@ class BindReleaseTests(unittest.TestCase):
         run=self.bind("ChooseActionFixture",
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
-            "bNativeBerserkerStrikeOnly=False",
+            "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
+            "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score);").replace(
                 "return false;","return (false,Action,TargetIndex,Score);"))
-        return run(self.attacker)
+        return run(self.attacker, **contact)
 
     def test_numeric_threshold_hit_chance_and_shield(self):
         """A nonlethal full hit earns at most 40, never a guaranteed release."""
