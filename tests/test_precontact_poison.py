@@ -375,6 +375,9 @@ class PreContactPoisonTests(unittest.TestCase):
         """Execute the actual retention, ordinary comparison, final prep and accept guard."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
         make=function_body(source,"MakeDecision")
+        squad_loop = make.index("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)")
+        initializers = re.findall(r"(?m)^\s*((?:PreContactUnit|BudgetPreparationUnit) = none;)", make[:squad_loop])
+        self.assertCountEqual(initializers, ["PreContactUnit = none;", "BudgetPreparationUnit = none;"])
         start=make.index('if (bCandidateMove && MissionMovePlanner == "mission"')
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         ordinary=make[start:end]
@@ -406,14 +409,14 @@ class PreContactPoisonTests(unittest.TestCase):
             return can_use(unit,path,*args)
         trace=previous.compile_fragment("TraceCandidateMove","UnitState,Path,Score",
             function_body(source,"TraceCandidateMove"),dict(MissionRecorder=None,RecordCandidateScores=False))
-        body=(
+        body=("".join(initializers) +
             "BestScore = 2; BestUnit = none; BestPath = UCArray(); BestLocations = UCArray();"
             'BestMovePlanner = ""; BestMissionContactEvidence = ""; bHavePlan = false; bMove = false;'
-            "bSelectedFirstBlue = false; bContactSearch = false; PreContactUnit = none; PreContactScore = 0;"
+            "bSelectedFirstBlue = false; bContactSearch = false; PreContactScore = 0;"
             'PreContactPath = UCArray(); PreContactEvidence = ""; PreContactReason = ""; PreContactComparedScore = 0;'
             'PreContactGoal = 0; bPreContactChoice = false; MissionMovePlanner = "mission";'
             "iCandidateEmergencyRoute = 0; CandidateRouteGoal = 0;"
-            "BudgetPreparationUnit = none; BudgetPreparationPath = UCArray(); BudgetPreparationScore = 0; BudgetPreparationGoal = 0;"
+            "BudgetPreparationPath = UCArray(); BudgetPreparationScore = 0; BudgetPreparationGoal = 0;"
             'SquadPreparationRank = 0; SquadPreparationUnitID = 0; SquadPreparationStage = ""; SquadPreparationScore = 0;'
             "for Proposal in Proposals {UnitState = Proposal.unit; bCandidateMove = Proposal.found;"
             "CandidatePath = Proposal.path; Score = Proposal.score; iCandidateRoutine = Proposal.routine;"

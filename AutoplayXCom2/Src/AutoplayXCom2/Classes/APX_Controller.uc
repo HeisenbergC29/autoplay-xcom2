@@ -1760,6 +1760,9 @@ function MakeDecision(XComTacticalController PC)
 
     ExplosionSnapshot = new(self) class'APX_ExplosiveCoverKnowledge';
     BestScore = -10000.0;
+    // Start the squad decision with empty immediate and deferred preparation candidates.
+    PreContactUnit = none;
+    BudgetPreparationUnit = none;
     if (!bVisibleThreats && !bContactSearch)
         RoutineUnitsRemaining = CountRoutineContactUnits(PlayerRef.ObjectID);
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)
