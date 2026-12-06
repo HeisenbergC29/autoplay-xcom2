@@ -404,6 +404,117 @@ function NoteSubmitted(bool bMove, bool bReaction, bool bOpener, bool bArmedOver
         NoteWaitRequested(LastTurn);
 }
 
+/** Recognize the last accepted opener once its state belongs to this ready local turn. */
+function bool HasResolvedOpening(XComGameStateContext_Ability Opener,
+    XComGameState_BattleData Battle, int PlayerID, int Turn, int HistoryIndex)
+{
+    local int OpeningIndex;
+
+    // Called at the controller's existing local action/visualizer gate,
+    // before Refresh can replace the opening phase with another patrol.
+    if (Phase != 'open' || Opener == none || Opener.AssociatedState == none
+        || Battle == none || `XCOMHISTORY == none || OwnedHistory != `XCOMHISTORY
+        || OwnedBattleID != Battle.ObjectID || OwnedStartIndex != `XCOMHISTORY.FindStartStateIndex()
+        || OwnedPlayerID != PlayerID || LastTurn != Turn
+        || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
+        || (Opener.InterruptionStatus != eInterruptionStatus_None
+            && Opener.InterruptionStatus != eInterruptionStatus_Resume))
+        return false;
+    OpeningIndex = Opener.AssociatedState.HistoryIndex;
+    return OpeningIndex > LastHistory && OpeningIndex <= HistoryIndex
+        && `XCOMHISTORY.GetGameStateFromHistory(OpeningIndex) == Opener.AssociatedState;
+}
+
+/** Rebuild the proposed four-step-or-shorter blue route in the current native cache. */
+private static function bool IsNativeShortCoverPath(XComGameState_Unit Soldier, const out array<TTile> Path)
+{
+    local XGUnit Visualizer;
+    local array<TTile> NativePath;
+    local float Cost;
+    local int Step;
+
+    if (Path.Length < 2 || Path.Length > 5 || Path[0] != Soldier.TileLocation
+        || Path[Path.Length - 1] == Soldier.TileLocation)
+        return false;
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Path[Path.Length - 1]);
+    if (Cost < 0.0 || Cost > Visualizer.GetMobility()
+        || !Visualizer.m_kReachableTilesCache.BuildPathToTile(Path[Path.Length - 1], NativePath)
+        || NativePath.Length != Path.Length)
+        return false;
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        if (NativePath[Step] != Path[Step])
+            return false;
+    }
+    return NativePath[0] == Path[0];
+}
+
+/** Require a cover improvement relative to a current ranged contact's actual tile. */
+private static function bool GainsDirectionalCover(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local StateObjectReference EnemyRef;
+    local XComGameState_Unit Enemy;
+
+    foreach VisibleEnemies(EnemyRef)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
+        if (Enemy != none && !Enemy.IsMeleeOnly()
+            && class'APX_MissionPlanner'.static.AdvanceCoverLevel(Soldier, Destination, Enemy.TileLocation)
+                > class'APX_MissionPlanner'.static.AdvanceCoverLevel(Soldier, Soldier.TileLocation, Enemy.TileLocation))
+            return true;
+    }
+    return false;
+}
+
+/** Qualify the normal planner's chosen endpoint against the post-reaction snapshot. */
+static function bool QualifiesPostOpeningCoverMove(XComGameState_Unit Soldier,
+    const out array<TTile> Path, int PlayerID, int HistoryIndex,
+    out int RemainingLOS, out int RemainingCoverChecks, out int RemainingConcealmentChecks)
+{
+    local array<StateObjectReference> VisibleEnemies;
+    local array<float> MeleeThreatReaches, ThreatWeights;
+    local TTile Destination;
+    local float CurrentRisk;
+    local int RequiredLOS;
+
+    if (`XCOMHISTORY == none || `XWORLD == none || `TACTICALRULES == none
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || !class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID)
+        || !Soldier.IsAbleToAct() || Soldier.IsConcealed() || Soldier.NumActionPoints() <= 0
+        || Soldier.GetMyTemplate().UnitSize != 1
+        || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
+        || !IsNativeShortCoverPath(Soldier, Path))
+        return false;
+    Destination = Path[Path.Length - 1];
+    class'APX_MissionPlanner'.static.GetImmediateThreats(Soldier, VisibleEnemies);
+    if (VisibleEnemies.Length == 0 || VisibleEnemies.Length > 8)
+        return false;
+    // Charge for origin, endpoint and every checked path step before using
+    // the existing exposure policy. A failed budget cannot confirm cover.
+    RequiredLOS = (Path.Length + 1) * VisibleEnemies.Length;
+    if (RemainingLOS < RequiredLOS || RemainingCoverChecks < Path.Length - 1
+        || !GainsDirectionalCover(Soldier, Destination, VisibleEnemies)
+        || !class'APX_SquadPlanner'.static.PreparationPathIsSafe(Soldier, Path, RemainingConcealmentChecks))
+        return false;
+    RemainingLOS -= RequiredLOS;
+    class'APX_MissionPlanner'.static.GetMeleeThreatReaches(Soldier, VisibleEnemies, MeleeThreatReaches);
+    class'APX_MissionPlanner'.static.GetThreatWeights(Soldier, VisibleEnemies, ThreatWeights);
+    CurrentRisk = class'APX_MissionPlanner'.static.ExposureRisk(
+        Soldier, Soldier.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    return class'APX_MissionPlanner'.static.ExposureRisk(
+        Soldier, Destination, VisibleEnemies, MeleeThreatReaches, ThreatWeights) < CurrentRisk
+        && class'APX_MissionPlanner'.static.BlueRouteExposureSafe(
+            Soldier, Path, VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk)
+        && class'APX_MissionPlanner'.static.BlueRouteExplosiveSafe(
+            Soldier, Path, VisibleEnemies, RemainingCoverChecks)
+        && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
+}
+
 // A directional LOS check to one possible approach tile gives one geometric
 // lane, not a selected enemy path, native reaction trigger or legal attack.
 // Shared budget is depleted for ALL candidate locations and all own soldiers.
