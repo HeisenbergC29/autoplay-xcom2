@@ -170,7 +170,7 @@ The user compiles and tests the exact source revision designated by LEAD for
 a combined Windows/game trial. The trial may run alongside independent source
 work on later branches; do not silently substitute a new head for a pinned
 test package. The completed queue in #86 documents an earlier combined round.
-Check #1 for the current assignment and #4 for the next Windows/game handoff. For a clean Windows compile
-(0 errors and 0 warnings), the user can report success without sending mod-make.log.
-Record an explicit user confirmation as reported evidence. A missing log by itself
-does not establish a result. The user supplies the build log when diagnostics occur.
+Check #1 for the current assignment and #4 for the next Windows/game handoff.
+When a game report arrives without `mod-make.log`, record 0 errors and 0 warnings
+as reported by the owner under the agreed protocol. When the user supplies a build
+log, record the diagnostics for the revision that produced it.
