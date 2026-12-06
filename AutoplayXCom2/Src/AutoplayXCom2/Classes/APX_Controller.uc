@@ -1524,6 +1524,7 @@ function MakeDecision(XComTacticalController PC)
     local bool bOpeningContact, bFocusedGoal, bRangedFocusGoal, bRangedConcealed;
     local bool bPatrolRefreshed, bPatrolActive, bSelectedPatrolMove, bSelectedPatrolReaction;
     local bool bPatrolOpener, bPatrolArm;
+    local bool bPostOpeningCheck, bPostOpeningCoverMove;
     local bool bSquadUrgentHealAvailable, bCompareTimedObjective, bTimedMoveFound;
     local int TimedNativeTimer;
     local string TimedMoveReason;
@@ -1606,6 +1607,9 @@ function MakeDecision(XComTacticalController PC)
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
+    bPostOpeningCheck = MissionRecorder != none && PatrolAmbushPlanner.HasResolvedOpening(
+        OwnedActionContext, FocusBattle, PlayerRef.ObjectID, PlayerState.PlayerTurnCount, FocusHistoryIndex);
+    bPostOpeningCoverMove = false;
     // Once per decision, report the squad policy, not one event per path or
     // per soldier. VIP/civilian exceptions can still evacuate independently.
     if (MissionRecorder != none && FocusBattle != none
@@ -2655,6 +2659,12 @@ function MakeDecision(XComTacticalController PC)
     }
     if (bMove)
     {
+        // Inspect one already selected route using leftover work, before the
+        // native move replaces the action context and the threat snapshot.
+        if (bPostOpeningCheck && CanUseMove(BestUnit, BestPath))
+            bPostOpeningCoverMove = class'APX_PatrolAmbushPlanner'.static.QualifiesPostOpeningCoverMove(
+                BestUnit, BestPath, PlayerRef.ObjectID, FocusHistoryIndex,
+                RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks);
         OwnedAbilityID = 0;
         OwnedSourceID = 0;
         OwnedActionContext = none;
@@ -2800,6 +2810,10 @@ function MakeDecision(XComTacticalController PC)
     ++ActionsThisTurn;
     if (BestScore > 2.0)
         ++MeaningfulActionsThisTurn;
+    if (bPostOpeningCheck && MissionRecorder != none)
+        MissionRecorder.Marker("patrol_post_opening_cover",
+            "unit=" $ BestUnit.ObjectID @ "move_selected=" $ string(bMove)
+            @ "qualifies=" $ string(bPostOpeningCoverMove) @ "history=" $ FocusHistoryIndex);
 }
 
 // Always return true: tracing must never change which legal action is chosen.
