@@ -723,7 +723,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertEqual((3,0),good)
         self.assertEqual((0,0),exhausted)
         score=load_uc_function(PATROL,"VariantPositionScore")
-        self.assertEqual(66,score(4,good[0],True,0,0,-1,8))
+        self.assertEqual(58,score(4,good[0],False,0,0,-1,8))
+        self.assertEqual(62,score(4,good[0],True,0,0,-1,8))
         self.assertEqual(-10000,score(4,exhausted[0],True,0,0,-1,8))
 
     def test_scope_and_shared_budget_are_wired_to_real_controller(self):

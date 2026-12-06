@@ -49,6 +49,7 @@ static function bool CanDeferOpener(bool bNativeOpener, bool bUrgent,
     return DirectShotScore <= WeakRevealedThreshold;
 }
 
+/** Rank a legal staging tile by sampled lines, cover and independent safety costs. */
 static function float VariantPositionScore(float Progress, int CoveredLanes,
     bool bDirectionalCover, float PositionBenefit, float ExposureIncrease,
     int ContactStatus, float UnknownPenalty, optional float ExplosiveCoverRisk)
@@ -61,8 +62,9 @@ static function float VariantPositionScore(float Progress, int CoveredLanes,
         + float(Clamp(CoveredLanes, 0, 3)) * 8.0
         + FClamp(PositionBenefit, -16.0, 12.0)
         - FMax(0.0, ExposureIncrease) * 1.5;
+    // Cover breaks otherwise equal positions, but is worth less than one additional lane.
     if (bDirectionalCover)
-        Value += 8.0;
+        Value += 4.0;
     if (ContactStatus < 0)
         Value -= FClamp(UnknownPenalty, 0.0, 30.0);
     // A useful firing lane does not remove independent scenery danger.
@@ -562,6 +564,7 @@ function bool ChooseApproach(XComGameState_Unit Soldier,
         Path = CandidatePath;
         Score = CandidateScore;
         Reason = ContactStatus < 0 ? "setup_variant_unknown" : "setup_current_clear";
+        Reason = Reason @ "lanes=" $ Lanes @ "directional_cover=" $ string(bCovered);
     }
     return Path.Length > 1;
 }

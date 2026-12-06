@@ -16,7 +16,7 @@ from test_mission_log import TOOL, record
 from test_ui_gating import CHECKS, function_body
 
 CLASSES = Path(__file__).resolve().parents[1] / 'AutoplayXCom2/Src/AutoplayXCom2/Classes'
-REVISION = 'mission-report-v60'
+REVISION = 'mission-report-v61'
 
 
 class RecordingRevisionTests(unittest.TestCase):
@@ -66,13 +66,14 @@ class RecordingRevisionTests(unittest.TestCase):
                 self.assertEqual(len(tokens), body.count('revision=' + REVISION))
 
     def test_cli_preserves_historical_and_current_recordings(self):
-        """Analyze a real ZIP with separate synthetic v58, v59 and v60 sessions.
+        """Analyze a real ZIP with synthetic v58 through v61 sessions.
 
         Every recording retains its exact revision within the APXREC v=1 schema.
         """
         expected_logs = {
             'mission-report-v58': 'Logs/Launch-backup-58.log',
             'mission-report-v59': 'Logs/Launch-backup-59.log',
+            'mission-report-v60': 'Logs/Launch-backup-60.log',
             REVISION: 'Logs/Launch.log',
         }
         with tempfile.TemporaryDirectory() as temporary:
