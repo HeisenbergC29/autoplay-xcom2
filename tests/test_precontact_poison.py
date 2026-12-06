@@ -585,8 +585,11 @@ class PreContactPoisonTests(unittest.TestCase):
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
         make=function_body(source,"MakeDecision")
         squad_loop = make.index("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)")
-        initializers = re.findall(r"(?m)^\s*((?:PreContactUnit|AlternatePreContactUnit|BudgetPreparationUnit) = none;)", make[:squad_loop])
-        self.assertCountEqual(initializers, ["PreContactUnit = none;", "AlternatePreContactUnit = none;", "BudgetPreparationUnit = none;"])
+        fields = r"PreContact(?:Unit|Path\.Length|Score|Evidence)|AlternatePreContactUnit|BudgetPreparationUnit"
+        initializers = re.findall(r"(?m)^\s*((?:" + fields + r") = [^;\n]+;)", make[:squad_loop])
+        self.assertCountEqual(initializers, ["PreContactUnit = none;", "PreContactPath.Length = 0;",
+                              "PreContactScore = 0.0;", 'PreContactEvidence = "";',
+                              "AlternatePreContactUnit = none;", "BudgetPreparationUnit = none;"])
         start=make.index('if (bCandidateMove && MissionMovePlanner == "mission"')
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         ordinary=make[start:end]
@@ -618,11 +621,11 @@ class PreContactPoisonTests(unittest.TestCase):
             return can_use(unit,path,*args)
         trace=previous.compile_fragment("TraceCandidateMove","UnitState,Path,Score",
             function_body(source,"TraceCandidateMove"),dict(MissionRecorder=None,RecordCandidateScores=False))
-        body=("".join(initializers) +
+        body=("PreContactPath = UCArray();" + "".join(initializers) +
             "BestScore = 2; BestUnit = none; BestPath = UCArray(); BestLocations = UCArray();"
             'BestMovePlanner = ""; BestMissionContactEvidence = ""; bHavePlan = false; bMove = false;'
-            "bSelectedFirstBlue = false; bContactSearch = false; PreContactScore = 0;"
-            'PreContactPath = UCArray(); PreContactEvidence = ""; PreContactReason = ""; PreContactComparedScore = 0;'
+            "bSelectedFirstBlue = false; bContactSearch = false;"
+            'PreContactReason = ""; PreContactComparedScore = 0;'
             'AlternatePreContactPath = UCArray(); AlternatePreContactScore = 0; AlternatePreContactGoal = 0;'
             'AlternatePreContactEvidence = ""; iUseAlternatePreContact = 0;'
             'PreContactGoal = 0; bPreContactChoice = false; MissionMovePlanner = "mission";'
