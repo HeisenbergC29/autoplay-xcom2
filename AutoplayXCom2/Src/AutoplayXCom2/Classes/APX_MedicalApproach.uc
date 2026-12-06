@@ -20,30 +20,90 @@ static function bool IsLiveSquadPatient(XComGameState_Unit Medic,
         && Patient.GetCurrentStat(eStat_HP) > 0.0;
 }
 
-// Use the ACTUAL configured damage types installed on THIS ability, not
-// IsPoisoned() alone. A modified/different medikit may cure another status,
-// and an unrelated poison effect may not be curable by this source.
+/** Read the matching declared damage types for the general removal bonus.
+ * Direct healing scores poison separately, using the confirmed effect and removal declaration.
+ */
 static function bool HasRemovableEffect(XComGameState_Ability Ability,
-    XComGameState_Unit Patient)
+    XComGameState_Unit Patient, optional name ExcludedType)
 {
+    local X2AbilityTemplate Template;
     local X2Effect Effect;
     local X2Effect_RemoveEffectsByDamageType Removal;
     local name DamageType;
 
-    if (Ability == none || Ability.GetMyTemplate() == none || Patient == none)
+    if (Ability == none || Patient == none)
         return false;
-    foreach Ability.GetMyTemplate().AbilityTargetEffects(Effect)
+    Template = Ability.GetMyTemplate();
+    if (Template == none)
+        return false;
+    foreach Template.AbilityTargetEffects(Effect)
     {
         Removal = X2Effect_RemoveEffectsByDamageType(Effect);
         if (Removal == none)
             continue;
         foreach Removal.DamageTypesToRemove(DamageType)
         {
+            if (ExcludedType != '' && DamageType == ExcludedType)
+                continue;
             if (Patient.IsUnitAffectedByDamageType(DamageType))
                 return true;
         }
     }
     return false;
+}
+
+/** Read a standard target-side poison removal declaration without invoking any delegate.
+ * The stock relevance check succeeds when the confirmed poison type affects the patient.
+ */
+private static function bool DeclaresPoisonRemoval(X2AbilityTemplate Template)
+{
+    local X2Effect Effect;
+    local X2Effect_RemoveEffectsByDamageType Removal;
+    local delegate<X2Effect.ApplyChanceCheck> StandardRelevance;
+
+    if (Template == none || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return false;
+    foreach Template.AbilityTargetEffects(Effect)
+    {
+        Removal = X2Effect_RemoveEffectsByDamageType(Effect);
+        if (Removal == none || Removal.Class != class'X2Effect_RemoveEffectsByDamageType'
+            || Removal.bCheckSource || !Removal.bCleanse || !Removal.bApplyOnHit
+            || Removal.TargetConditions.Length > 0 || Removal.DamageTypes.Length > 0
+            || Removal.ApplyChance != 0 || Removal.MinStatContestResult != 0 || Removal.MaxStatContestResult != 0
+            || Removal.DamageTypesToRemove.Find('Poison') == INDEX_NONE)
+            continue;
+        StandardRelevance = Removal.DamageTypesRelevant;
+        if (Removal.ApplyChanceFn == none || Removal.ApplyChanceFn == StandardRelevance)
+            return true;
+    }
+    return false;
+}
+
+/** Match a certain removal declaration to one current, active poison effect on the patient.
+ * The clock reader revalidates liveness in the same frame; neither clock nor damage enters the score.
+ */
+static function bool HasConfirmedPoisonRemoval(XComGameStateHistory History,
+    XComGameState_Ability Ability, XComGameState_Unit Patient)
+{
+    local int HistoryIndex, PoisonID, Remaining;
+    local name ClockUnit;
+
+    if (History == none || Ability == none || Patient == none)
+        return false;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (!DeclaresPoisonRemoval(Ability.GetMyTemplate())
+        || History.GetGameStateForObjectID(Ability.ObjectID, eReturnType_Reference, HistoryIndex) != Ability
+        || History.GetGameStateForObjectID(Patient.ObjectID, eReturnType_Reference, HistoryIndex) != Patient)
+        return false;
+    PoisonID = 0;
+    if (!class'APX_UnitStats'.static.ReadActivePoisonEffect(History, HistoryIndex, Patient.ObjectID, PoisonID)
+        || PoisonID <= 0)
+        return false;
+    Remaining = 0;
+    ClockUnit = 'unknown';
+    return class'APX_UnitStats'.static.ReadActivePoisonClock(
+        History, HistoryIndex, Patient.ObjectID, PoisonID, Remaining, ClockUnit);
 }
 
 static function bool HasUsefulNeed(XComGameState_Ability Ability,
@@ -258,11 +318,11 @@ static function bool CanTreatFromTile(XComGameState_Unit Medic,
             Medic, Tile, Patient);
 }
 
-// Already-legal patient status is beneficial even at max HP IF (and only if)
-// an actual removal effect installed on this ability matches the actual
-// persistent damage type. Native AA_Success was checked by CombatPlanner.
+/** Score legal healing and removal for this patient, including status-only treatment at full HP.
+ * The poison premium requires a confirmed match to the ability's removal declaration.
+ */
 static function float ScoreUsefulHealing(float BaseHealthScore, bool bRelevantEffect,
-    bool bPoisoned, bool bBleeding, optional bool bInvalidPatient)
+    bool bRemovesPoison, bool bBleeding, optional bool bInvalidPatient)
 {
     // Effect removal must never revive ScoreMedical's hard patient vetoes.
     if (bBleeding || bInvalidPatient)
@@ -271,11 +331,11 @@ static function float ScoreUsefulHealing(float BaseHealthScore, bool bRelevantEf
         return BaseHealthScore;
     if (BaseHealthScore <= -1000.0)
     {
-        if (bPoisoned)
+        if (bRemovesPoison)
             return 170.0;
         return 105.0;
     }
-    if (bPoisoned)
+    if (bRemovesPoison)
         return BaseHealthScore + 55.0;
     return BaseHealthScore + 25.0;
 }
