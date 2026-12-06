@@ -897,6 +897,128 @@ class PreContactPoisonTests(unittest.TestCase):
                                        False,*shared,later_units=0)
         return proposals,records,path_calls,[shared[1],shared[2],shared[3],64],path
 
+    def short_preparation_scan(self, clear_contact, opening_gain):
+        """Run the ordinary scan with a risky seven-step path and a later five-step path."""
+        from test_reload_reserve_v58 import ReloadReserveTests
+
+        central = UnitFixture(14, "Central")
+        partner = UnitFixture(13, "PairPartner")
+        for soldier, position in ((central, -864), (partner, -96)):
+            self.prepare_unit(soldier)
+            soldier.TileLocation = Tile(position)
+            self.roster.append(soldier)
+            self.history.objects[soldier.ObjectID] = soldier
+        central.GetMyTemplate.return_value.bCanTakeCover = True
+        self.enemy.TileLocation = Tile(384)
+        if not clear_contact:
+            # Near the short destination, native LOS cannot certify absence of peek LOS.
+            self.reader.other.TileLocation = Tile(-1104)
+        self.preparer.TileLocation = Tile(-192)
+
+        paths = [[Tile(0), Tile(96)], list(map(Tile, range(-864, -1537, -96))),
+                 list(map(Tile, range(-192, -673, -96)))]
+        routes = ((self.opener, [paths[0]], opening_gain, 0), (central, [paths[1]], 16, 2),
+                  (self.preparer, [paths[2]], 12, 0), (partner, [], 0, 0))
+        entry = ReloadReserveTests()
+        entry.setUp()
+        checks, _, _, _ = self.actual_blue_checks()
+        shared = [64, 1024, 6, 512]
+        proposals, records, native_paths, observation = [], [], [], []
+        for index, (soldier, candidates, gain, cover_risk) in enumerate(routes):
+            unit, _, _ = entry.install(soldier.ObjectID)
+            unit.TileLocation = soldier.TileLocation
+            tempo = entry.tempo_fixture(unit.ObjectID)
+            single, priority = self.normal_entry(unit, tempo, entry)
+
+            def choose(pairs, tiles, los, preserve):
+                """Execute the source route gates with the real local share and carry out values."""
+                local = [pairs, tiles, los]
+                evidence, deferred, captured = [], [], []
+                found, path, score, routine, ticket = self.route.choose_route(
+                    soldier, UCArray(), candidates, local, records, preserve=preserve,
+                    local_gain=gain, tempo=tempo, single=single, prioritize=priority,
+                    cover_risk=cover_risk, blue_checks=checks, path_checks=native_paths,
+                    evidence=evidence, deferred=deferred, budget_candidate=captured,
+                    budget_observation=observation)
+                proposals.append(NS(unit=soldier, found=found, path=path, score=score,
+                    routine=routine, ticket=ticket, evidence=evidence[0], deferred=deferred[0],
+                    deferred_score=deferred[1], deferred_evidence=evidence[1],
+                    budget_preparation=captured))
+                return tuple(local)
+
+            shared[:] = self.route.budget_flow(choose, False, *shared, later_units=len(routes) - index - 1)
+        self.assertEqual([path[-1] for path in paths], native_paths)
+        return proposals, records, [*shared[1:], 64], observation[0], paths[2]
+
+    def test_e2e_short_preparation_after_risky_first_capture(self):
+        """A later route can reach actual comparison within five shared tiles given Clear proof."""
+        for final_tiles, clear_contact, opening_gain, opening_score in (
+                (5, True, 45, 41), (5, True, 84, 80), (0, True, 45, 41), (5, False, 45, 41)):
+            with self.subTest(final_tiles=final_tiles, clear_contact=clear_contact,
+                              opening_score=opening_score):
+                self.setUp()
+                proposals, records, remaining, observation, short_path = self.short_preparation_scan(
+                    clear_contact, opening_gain)
+                opener, central, preparer, partner = proposals
+                self.assertEqual((opening_score, 0), (opener.score, opener.ticket))
+                self.assertEqual((14, -1, 0, "decision_budget"), records[1][:4])
+                self.assertEqual([], central.budget_preparation[0])
+                self.assertEqual((12, -1, 0, "decision_budget"), records[2][:4])
+                self.assertEqual((short_path, 32, 5000), tuple(preparer.budget_preparation))
+                self.assertFalse(partner.found)
+                self.assertEqual("source=local unit=14 steps=7 outcome=risk_rejected", observation)
+                self.assertEqual(5, remaining[1])
+                # Model an exhausted shared allowance at the final retry boundary.
+                remaining[1] = final_tiles
+                before = remaining[:]
+                finish, risk, cover = self.finish_budget_reader()
+                compare = Mock(wraps=self.helpers["ComparePreparation"])
+                self.helpers["ComparePreparation"] = compare
+                markers = []
+                chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
+                    run_rejected=False, budget_observation=observation, capture_markers=markers)
+                self.assertEqual([("aoe_retry_capture", observation)], markers)
+                finish.assert_called_once()
+                self.assertEqual(0, remaining[1])
+                if final_tiles and clear_contact:
+                    self.assertEqual([0], [result[0] for result in finish.observations])
+                    compare.assert_called_once()
+                    args = compare.call_args.args
+                    self.assertEqual((self.opener, opener.path, opening_score,
+                                      self.preparer, short_path, 32), args[:6])
+                    self.assertEqual(5 * len(self.refs), before[0] - remaining[0])
+                    self.assertEqual(5, cover.call_count)
+                    if opening_score == 80:
+                        self.assertEqual((self.opener, opener.path, 80, False), chosen[:4])
+                        self.assertIn("aoe_preparation=no_competitive_reduction", chosen[4])
+                    else:
+                        self.assertEqual((self.preparer, short_path, 45, False), chosen[:4])
+                    self.assertIn("pairs_current=3 pairs_opening=3 pairs_prepared=2", chosen[4])
+                    self.assertIn("aoe_retry_stage=clear aoe_retry_steps=5 aoe_retry_tiles_before=5", chosen[4])
+                    envelopes = UCArray()
+                    self.assertTrue(self.helpers["CollectPoisonEnvelopes"](
+                        self.opener, self.history.index, self.refs, envelopes))
+                    pair = UCArray([NS(UnitID=unit.ObjectID, Tile=unit.TileLocation)
+                                    for unit in (self.preparer, partner.unit)])
+                    count_pairs = self.helpers["CountPotentialPairs"]
+                    self.assertEqual(1, count_pairs(pair, envelopes, 0, self.preparer.TileLocation))
+                    self.assertEqual(0, count_pairs(pair, envelopes, self.preparer.ObjectID, short_path[-1]))
+                    blue_points = UCArray()
+                    self.assertTrue(self.read_blue_points(self.preparer, blue_points))
+                    self.assertEqual(["standard"], blue_points)
+                    self.assertEqual(2, self.preparer.NumActionPoints())
+                else:
+                    compare.assert_not_called()
+                    cover.assert_not_called()
+                    risk.assert_not_called()
+                    self.assertEqual((self.opener, opener.path, opening_score, False), chosen[:4])
+                    stage = "contact_rejected" if final_tiles else "budget"
+                    self.assertIn(f"aoe_retry_stage={stage}", chosen[4])
+                    self.assertEqual([(-1, "native_peek_unverified")] if final_tiles else [],
+                                     [(result[0], result[-1]) for result in finish.observations])
+                    if not final_tiles:
+                        self.assertEqual(before, remaining)
+
     def test_budget_retry_capture_contract(self):
         """Retain solely a zero-work, locally skipped, eligible first blue."""
         source=previous.MISSION.read_text(encoding="utf-8-sig")
