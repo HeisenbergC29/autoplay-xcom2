@@ -16,7 +16,7 @@ from test_mission_log import TOOL, record
 from test_ui_gating import CHECKS, function_body
 
 CLASSES = Path(__file__).resolve().parents[1] / 'AutoplayXCom2/Src/AutoplayXCom2/Classes'
-REVISION = 'mission-report-v61'
+REVISION = 'mission-report-v62'
 
 
 class RecordingRevisionTests(unittest.TestCase):

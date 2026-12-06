@@ -4,6 +4,9 @@
  */
 class APX_PreContactPoison extends Object;
 
+const LosesWeaponAction = 1;
+const RetainsWeaponAction = 2;
+
 /** Supported installed, persistent poison cylinder and its current caster. */
 struct PoisonEnvelope
 {
@@ -295,31 +298,15 @@ private static function int CountPotentialPairs(const out array<OwnPosition> Pos
     return Count;
 }
 
-/** Compare one already-qualified alternative with the final ordinary opener.
- * All paths are native proposals from the same decision. Return only an
- * improved competing score and explanation; caller retains final move gate.
- */
-static function bool ComparePreparation(XComGameState_Unit Opener,
-    const out array<TTile> OpeningPath, float OpeningScore,
-    XComGameState_Unit Preparer, const out array<TTile> PreparationPath,
-    float OrdinaryScore, const out array<StateObjectReference> Enemies,
-    int HistoryIndex, out float Score, out string Reason)
+/** Confirm ordinary blue cost, ownership and emergency exclusion on an existing path. */
+private static function bool IsPreparationBlue(XComGameState_Unit Opener,
+    XComGameState_Unit Preparer, const out array<TTile> Path)
 {
-    local array<PoisonEnvelope> Envelopes;
-    local array<OwnPosition> Positions;
-    local int CurrentPairs, OpeningPairs, PreparedPairs;
     local XGUnit Visualizer;
     local float Cost;
 
-    Score = -10000.0;
-    Reason = "no_clear_blue_alternative";
-    if (Opener == none || Preparer == none || `XCOMHISTORY == none || `XWORLD == none
-        || OpeningPath.Length < 2 || PreparationPath.Length < 2 || PreparationPath.Length > 64
-        || OpeningPath[0] != Opener.TileLocation || PreparationPath[0] != Preparer.TileLocation
-        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
-        return false;
-    Reason = "native_blue_unavailable";
-    if (!Preparer.IsAlive() || Preparer.bRemovedFromPlay || !Preparer.IsAbleToAct()
+    if (Preparer == none || Path.Length < 2 || Path.Length > 64 || Path[0] != Preparer.TileLocation
+        || !Preparer.IsAlive() || Preparer.bRemovedFromPlay || !Preparer.IsAbleToAct()
         || Preparer.GetAssociatedPlayerID() != Opener.GetAssociatedPlayerID()
         || (Preparer.ObjectID != Opener.ObjectID && !Opener.IsFriendlyUnit(Preparer))
         || Preparer.NumActionPoints() < 2
@@ -330,9 +317,269 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
     Visualizer = XGUnit(Preparer.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
         return false;
-    Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(
-        PreparationPath[PreparationPath.Length - 1]);
-    if (Cost < 0.0 || Cost > Visualizer.GetMobility())
+    Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Path[Path.Length - 1]);
+    return Cost >= 0.0 && Cost <= Visualizer.GetMobility();
+}
+
+/** Match one plain damaging shot from a weapon, including renamed templates. */
+private static function bool IsPreparationShot(X2AbilityTemplate Template,
+    X2WeaponTemplate Weapon, bool bReaction)
+{
+    local X2AbilityToHitCalc_StandardAim Aim;
+
+    if (Template == none || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || Template.AbilityMultiTargetStyle != none || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_StandardAim'
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
+        return false;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    return !Aim.bMeleeAttack && !Aim.bIndirectFire && !Aim.bMultiTargetOnly
+        && Aim.bReactionFire == bReaction
+        && (class'APX_FlankForecast'.static.ReadEffectFlags(Template.AbilityTargetEffects, Weapon)
+            & class'APX_FlankForecast'.const.Damage) != 0;
+}
+
+/** Resolve the installed movement reaction for a standard weapon-point reserve. */
+private static function XComGameState_Ability FindPreparationReaction(XComGameState_Unit Soldier,
+    X2AbilityTemplate ArmTemplate, int WeaponID, X2WeaponTemplate Weapon)
+{
+    local X2Effect Effect;
+    local X2Effect_ReserveOverwatchPoints Reserve;
+    local name ReservePoint;
+    local StateObjectReference Ref;
+    local XComGameState_Ability Shot;
+    local X2AbilityTemplate Template;
+    local X2AbilityTrigger Trigger;
+    local X2AbilityTrigger_EventListener Listener;
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ReserveActionPoints ReservedCost;
+    local bool bSpendsReservedPoint;
+
+    if (ArmTemplate.AbilityTargetStyle == none
+        || ArmTemplate.AbilityTargetStyle.Class != class'X2AbilityTarget_Self'
+        || ArmTemplate.AbilityMultiTargetStyle != none || ArmTemplate.AbilityTargetEffects.Length > 16)
+        return none;
+    ReservePoint = '';
+    foreach ArmTemplate.AbilityTargetEffects(Effect)
+    {
+        Reserve = X2Effect_ReserveOverwatchPoints(Effect);
+        if (Reserve == none || Reserve.Class != class'X2Effect_ReserveOverwatchPoints' || Reserve.NumPoints <= 0)
+            continue;
+        ReservePoint = Reserve.ReserveType;
+        if (ReservePoint == class'X2Effect_ReserveOverwatchPoints'.default.ReserveType && Weapon.OverwatchActionPoint != '')
+            ReservePoint = Weapon.OverwatchActionPoint;
+        break;
+    }
+    if (ReservePoint == '')
+        return none;
+    foreach Soldier.Abilities(Ref)
+    {
+        Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Shot == none || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID
+            || Shot.SourceWeapon.ObjectID != WeaponID)
+            continue;
+        Template = Shot.GetMyTemplate();
+        if (!IsPreparationShot(Template, Weapon, true)
+            || Template.AbilityCosts.Length > 8 || Template.AbilityTriggers.Length > 16)
+            continue;
+        bSpendsReservedPoint = false;
+        foreach Template.AbilityCosts(Cost)
+        {
+            ReservedCost = X2AbilityCost_ReserveActionPoints(Cost);
+            if (ReservedCost != none && ReservedCost.iNumPoints == 1
+                && ReservedCost.AllowedTypes.Find(ReservePoint) != INDEX_NONE)
+                bSpendsReservedPoint = true;
+        }
+        if (!bSpendsReservedPoint)
+            continue;
+        foreach Template.AbilityTriggers(Trigger)
+        {
+            Listener = X2AbilityTrigger_EventListener(Trigger);
+            if (Listener != none && Listener.ListenerData.EventID == 'ObjectMoved')
+                return Shot;
+        }
+    }
+    return none;
+}
+
+/** Prove one current-position line in the known snapshot using leftover LOS checks.
+ * A clear default line and sight/range only certify a nominal opportunity.
+ */
+private static function bool HasPreparationWeaponLane(XComGameState_Unit Soldier, TTile Position,
+    XComGameState_Ability Shot, X2WeaponTemplate Weapon, const out array<StateObjectReference> Enemies,
+    out int RemainingLOS)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local X2AbilityTarget_Single TargetStyle;
+    local GameRulesCache_VisibilityInfo Visibility;
+    local float SightRange, WeaponRange;
+
+    if (!class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Position))
+        return false;
+    SightRange = `METERSTOUNITS(Soldier.GetVisibilityRadius());
+    if (SightRange <= 0.0)
+        return false;
+    if (Weapon.iRange > 0)
+    {
+        TargetStyle = X2AbilityTarget_Single(Shot.GetMyTemplate().AbilityTargetStyle);
+        if (!TargetStyle.OnlyIncludeTargetsInsideWeaponRange)
+            return false;
+        WeaponRange = TargetStyle.GetHitRange(Shot);
+        if (WeaponRange <= 0.0)
+            return false;
+        SightRange = FMin(SightRange, WeaponRange);
+    }
+    foreach Enemies(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || Enemy.GetMyTemplate() == none || Enemy.IsMindControlled()
+            || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Enemies)
+            || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Enemy.TileLocation))
+            continue;
+        if (RemainingLOS <= 0)
+            return false;
+        --RemainingLOS;
+        Visibility.DefaultTargetDist = -1.0;
+        if (`XWORLD.CanSeeTileToTile(Position, Enemy.TileLocation, Visibility)
+            && Visibility.bVisibleFromDefault && Visibility.DefaultTargetDist >= 0.0
+            && Visibility.DefaultTargetDist <= Square(SightRange))
+            return true;
+    }
+    return false;
+}
+
+/** Use the native available action and one ordinary AP cost for the post-blue comparison. */
+private static function bool HasPreparationPointCost(X2AbilityTemplate Template)
+{
+    local X2AbilityCost Cost;
+    local bool bHasCost;
+
+    if (Template == none || Template.AbilityCosts.Length > 8)
+        return false;
+    bHasCost = false;
+    foreach Template.AbilityCosts(Cost)
+    {
+        if (Cost == none)
+            return false;
+        if (Cost.Class == class'X2AbilityCost_ActionPoints')
+        {
+            if (bHasCost || X2AbilityCost_ActionPoints(Cost).bMoveCost)
+                return false;
+            bHasCost = true;
+        }
+        else if (Cost.Class != class'X2AbilityCost_Ammo' && Cost.Class != class'X2AbilityCost_Charges')
+            return false;
+    }
+    return bHasCost;
+}
+
+/** Return lost/retained primary-action flags, or -1 for incomplete evidence. */
+private static function int ReadPreparationWeaponOptions(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> Enemies, out int RemainingLOS)
+{
+    local XComGameState_Item Primary;
+    local X2WeaponTemplate Weapon;
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local XComGameState_Ability Ability, Shot;
+    local X2AbilityTemplate Template;
+    local array<name> PointsAfterBlue;
+    local int Options, Option;
+    local TTile Position;
+    local bool bFits, bHasLane;
+
+    Options = 0;
+    Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
+    Weapon = none;
+    if (Primary != none)
+        Weapon = X2WeaponTemplate(Primary.GetMyTemplate());
+    if (Weapon == none || Weapon.iRange < -1 || Weapon.iRange == 0 || `TACTICALRULES == none
+        || Soldier.Abilities.Length > 64 || RemainingLOS <= 0
+        || !class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterBlue)
+        || PointsAfterBlue.Length == 0
+        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.AvailableActions.Length > 64)
+        return -1;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (!Candidate.bInputTriggered || Candidate.bFreeAim
+            || (Candidate.AvailableCode != 'AA_Success' && Candidate.AvailableCode != 'AA_NoTargets'))
+            continue;
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
+            || Ability.SourceWeapon.ObjectID != Primary.ObjectID)
+            continue;
+        Template = Ability.GetMyTemplate();
+        if (!HasPreparationPointCost(Template)
+            || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, Soldier.ActionPoints))
+            continue;
+        bFits = class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, PointsAfterBlue);
+        Option = LosesWeaponAction;
+        Position = Soldier.TileLocation;
+        if (bFits)
+        {
+            Option = RetainsWeaponAction;
+            Position = Destination;
+        }
+        if ((Options & Option) != 0)
+            continue;
+        Shot = none;
+        if (IsPreparationShot(Template, Weapon, false))
+            Shot = Ability;
+        else if (Candidate.AvailableCode == 'AA_Success')
+            Shot = FindPreparationReaction(Soldier, Template, Primary.ObjectID, Weapon);
+        if (Shot == none)
+            continue;
+        bHasLane = HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Enemies, RemainingLOS);
+        if (bHasLane)
+            Options = Options | Option;
+        if (RemainingLOS <= 0)
+            return -1;
+    }
+    return Options;
+}
+
+/** Prefer preserving a useful stationary option when the moving ally retains its own. */
+private static function bool PreservesPreparationAction(XComGameState_Unit Preparer, TTile Destination,
+    XComGameState_Unit Alternate, TTile AlternateDestination, const out array<StateObjectReference> Enemies,
+    out int RemainingLOS)
+{
+    local int FirstOptions, AlternateOptions;
+
+    FirstOptions = ReadPreparationWeaponOptions(Preparer, Destination, Enemies, RemainingLOS);
+    if (FirstOptions < 0 || (FirstOptions & LosesWeaponAction) == 0)
+        return false;
+    AlternateOptions = ReadPreparationWeaponOptions(Alternate, AlternateDestination, Enemies, RemainingLOS);
+    return AlternateOptions == RetainsWeaponAction;
+}
+
+/** Compare two existing routes only when the ordinary preparation has a verified rival. */
+static function bool ComparePreparation(XComGameState_Unit Opener,
+    const out array<TTile> OpeningPath, float OpeningScore,
+    XComGameState_Unit Preparer, const out array<TTile> PreparationPath,
+    float OrdinaryScore, const out array<StateObjectReference> Enemies,
+    int HistoryIndex, out float Score, out string Reason,
+    optional XComGameState_Unit Alternate, optional const out array<TTile> AlternatePath,
+    optional float AlternateOrdinaryScore, optional out int RemainingLOS, optional out int iUseAlternate)
+{
+    local array<PoisonEnvelope> Envelopes;
+    local array<OwnPosition> Positions;
+    local int CurrentPairs, OpeningPairs, PreparedPairs;
+    local TTile Destination, AlternateDestination;
+    local float AlternateScore;
+
+    Score = -10000.0;
+    iUseAlternate = 0;
+    Reason = "no_clear_blue_alternative";
+    if (Opener == none || Preparer == none || `XCOMHISTORY == none || `XWORLD == none
+        || OpeningPath.Length < 2 || PreparationPath.Length < 2 || PreparationPath.Length > 64
+        || OpeningPath[0] != Opener.TileLocation || PreparationPath[0] != Preparer.TileLocation
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Reason = "native_blue_unavailable";
+    if (!IsPreparationBlue(Opener, Preparer, PreparationPath))
         return false;
     Reason = "no_confirmed_persistent_poison";
     if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes))
@@ -343,8 +590,8 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
     CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, Opener.TileLocation);
     OpeningPairs = CountPotentialPairs(Positions, Envelopes, Opener.ObjectID,
         OpeningPath[OpeningPath.Length - 1]);
-    PreparedPairs = CountPotentialPairs(Positions, Envelopes, Preparer.ObjectID,
-        PreparationPath[PreparationPath.Length - 1]);
+    Destination = PreparationPath[PreparationPath.Length - 1];
+    PreparedPairs = CountPotentialPairs(Positions, Envelopes, Preparer.ObjectID, Destination);
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
     {
         Reason = "history_changed";
@@ -358,6 +605,30 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
     {
         Reason = "no_competitive_reduction " $ Reason;
         return false;
+    }
+    if (Alternate != none && Alternate.ObjectID != Preparer.ObjectID && RemainingLOS > 0
+        && IsPreparationBlue(Opener, Alternate, AlternatePath))
+    {
+        AlternateDestination = AlternatePath[AlternatePath.Length - 1];
+        AlternateScore = ScorePreparation(CurrentPairs, OpeningPairs, PreparedPairs, AlternateOrdinaryScore, OpeningScore);
+        if (AlternateScore > OpeningScore
+            && CountPotentialPairs(Positions, Envelopes, Alternate.ObjectID, AlternateDestination) == PreparedPairs)
+        {
+            if (PreservesPreparationAction(Preparer, Destination, Alternate, AlternateDestination, Enemies, RemainingLOS))
+            {
+                iUseAlternate = 1;
+                Score = AlternateScore;
+                Reason = Reason @ "primary_action_preserved=true"
+                    @ "ordinary_losing_unit=" $ Preparer.ObjectID @ "alternate_ordinary_score=" $ AlternateOrdinaryScore;
+            }
+        }
+        if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        {
+            iUseAlternate = 0;
+            Score = -10000.0;
+            Reason = "history_changed";
+            return false;
+        }
     }
     Reason = "prepared " $ Reason @ "preparation_score=" $ Score;
     return true;

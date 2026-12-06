@@ -1460,7 +1460,7 @@ function RecordRoutineOverwatchDecision(int Turn, bool bHavePlan, float BestScor
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
-    local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit;
+    local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit, AlternatePreContactUnit;
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
     local APX_ExplosiveCoverKnowledge ExplosionSnapshot;
@@ -1469,9 +1469,9 @@ function MakeDecision(XComTacticalController PC)
     local StateObjectReference PlayerRef, AmbushPatrolRef;
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
-    local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath;
+    local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath, AlternatePreContactPath;
     local array<TTile> UnitBudgetPreparationPath, BudgetPreparationPath;
-    local float DeferredBudgetScore, PreContactScore, PreContactComparedScore;
+    local float DeferredBudgetScore, PreContactScore, PreContactComparedScore, AlternatePreContactScore;
     local float UnitBudgetPreparationScore, BudgetPreparationScore;
     local TTile UnitBudgetPreparationGoal, BudgetPreparationGoal;
     local XComGameState_Unit BudgetPreparationUnit;
@@ -1487,7 +1487,7 @@ function MakeDecision(XComTacticalController PC)
     local int PatrolReactionIndex, PatrolApproachUnitID;
     local int PatrolReactionUnitID, PatrolReactionAbilityID, PatrolOrderHistory;
     local TTile PatrolApproachDestination, CandidateRouteGoal, BestRouteGoal;
-    local TTile SelectedRouteDestination, PreContactGoal;
+    local TTile SelectedRouteDestination, PreContactGoal, AlternatePreContactGoal;
     local int SelectedRouteUnitID;
     local int iCandidateRoutine, iCandidateFirstBlue, iCandidateEmergencyRoute;
     local bool bSelectedRoute, bSelectedFirstBlue;
@@ -1500,7 +1500,7 @@ function MakeDecision(XComTacticalController PC)
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
-    local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
+    local string DispatchedContactEvidence, PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
     local string PreContactRetryStage;
     local int PreContactRetrySteps, PreContactRetryTilesBefore;
     // One unit's scalar outputs and one retained squad witness; no foreign struct.
@@ -1508,6 +1508,7 @@ function MakeDecision(XComTacticalController PC)
     local string UnitPreparationStage, SquadPreparationStage;
     local float UnitPreparationScore, SquadPreparationScore;
     local bool bReadyObjectiveCandidate, bAnyReadyObjective, bPreContactChoice;
+    local int iUseAlternatePreContact;
     local int RemainingTempoCoverChecks, RemainingMedicalSamples;
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
     local string ContactSnapshotReason, PatrolSelectionEvidence;
@@ -1768,6 +1769,9 @@ function MakeDecision(XComTacticalController PC)
     BestScore = -10000.0;
     // Start the squad decision with empty immediate and deferred preparation candidates.
     PreContactUnit = none;
+    AlternatePreContactUnit = none;
+    AlternatePreContactScore = 0.0;
+    iUseAlternatePreContact = 0;
     BudgetPreparationUnit = none;
     if (!bVisibleThreats && !bContactSearch)
         RoutineUnitsRemaining = CountRoutineContactUnits(PlayerRef.ObjectID);
@@ -2102,23 +2106,42 @@ function MakeDecision(XComTacticalController PC)
                 }
             }
         }
-        // Retain one already qualified alternative, even when it loses the
-        // ordinary squad comparison. Never run another movement search here.
+        // Keep the two best already-qualified blue routes. The second can only
+        // compete in the final preparation check, without another search.
         if (bCandidateMove && MissionMovePlanner == "mission" && !bPreContactPoisonPrepared
             && !bCombatThreats && !bPatrolActive && iCandidateRoutine > 0
-            && Score > 2.0 && (PreContactUnit == none || Score > PreContactScore)
+            && Score > 2.0 && (AlternatePreContactUnit == none || Score > AlternatePreContactScore)
             && class'APX_PreContactPoison'.static.IsClearPreparationEvidence(
                 CandidateContactEvidence, iCandidateFirstBlue, iCandidateEmergencyRoute))
         {
             if (CanUseMove(UnitState, CandidatePath))
             {
-                PreContactUnit = UnitState;
-                PreContactPath = CandidatePath;
-                PreContactScore = Score;
-                PreContactGoal = CandidateRouteGoal;
-                PreContactEvidence = CandidateContactEvidence;
+                if (PreContactUnit == none || Score > PreContactScore)
+                {
+                    if (PreContactUnit != none)
+                    {
+                        AlternatePreContactUnit = PreContactUnit;
+                        AlternatePreContactPath = PreContactPath;
+                        AlternatePreContactScore = PreContactScore;
+                        AlternatePreContactGoal = PreContactGoal;
+                        AlternatePreContactEvidence = PreContactEvidence;
+                    }
+                    PreContactUnit = UnitState;
+                    PreContactPath = CandidatePath;
+                    PreContactScore = Score;
+                    PreContactGoal = CandidateRouteGoal;
+                    PreContactEvidence = CandidateContactEvidence;
+                }
+                else
+                {
+                    AlternatePreContactUnit = UnitState;
+                    AlternatePreContactPath = CandidatePath;
+                    AlternatePreContactScore = Score;
+                    AlternatePreContactGoal = CandidateRouteGoal;
+                    AlternatePreContactEvidence = CandidateContactEvidence;
+                }
             }
-            else
+            else if (PreContactUnit == none || Score > PreContactScore)
                 class'APX_PreContactPoison'.static.NotePreparationTrace(
                     SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
                     4, UnitState.ObjectID, "controller_endpoint_rejected", Score);
@@ -2517,9 +2540,21 @@ function MakeDecision(XComTacticalController PC)
             {
                 if (CanUseMove(PreContactUnit, PreContactPath))
                 {
+                    if (AlternatePreContactUnit != none
+                        && !CanUseMove(AlternatePreContactUnit, AlternatePreContactPath))
+                        AlternatePreContactUnit = none;
                     bPreContactChoice = class'APX_PreContactPoison'.static.ComparePreparation(
                         BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
-                        ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason);
+                        ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason,
+                        AlternatePreContactUnit, AlternatePreContactPath, AlternatePreContactScore,
+                        RemainingContactLOS, iUseAlternatePreContact);
+                    if (bPreContactChoice && iUseAlternatePreContact > 0)
+                    {
+                        PreContactUnit = AlternatePreContactUnit;
+                        PreContactPath = AlternatePreContactPath;
+                        PreContactGoal = AlternatePreContactGoal;
+                        PreContactEvidence = AlternatePreContactEvidence;
+                    }
                     if (!bPreContactChoice)
                         class'APX_PreContactPoison'.static.NotePreparationTrace(
                             SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
