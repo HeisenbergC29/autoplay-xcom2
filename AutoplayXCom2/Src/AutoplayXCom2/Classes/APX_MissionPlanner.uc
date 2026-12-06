@@ -3057,6 +3057,16 @@ private static function string DescribeBudgetPreparationCapture(name Source, int
         @ "outcome=" $ Outcome;
 }
 
+/** Carry the selected route's source through the existing dispatch evidence.
+ * Keep the contact status and reason at the beginning for the preparation gates.
+ */
+private static function string DescribeRouteSource(string Evidence, name RouteSource)
+{
+    if (Evidence == "")
+        return "route_source=" $ RouteSource;
+    return Evidence @ "route_source=" $ RouteSource;
+}
+
 /** Finish one retained native path in the same decision using ONLY unspent
  * shared work. The original search already checked hazards, support, endpoint
  * and soft cover/concealment gates. No path search or score adjustment here.
@@ -3115,6 +3125,7 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
         return false;
     Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
         ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS);
+    Evidence = DescribeRouteSource(Evidence, 'budget_preparation');
     RetryStage = "clear";
     return true;
 }
@@ -3682,6 +3693,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             else
             {
                 MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=accepted prefix_exposure=not_checked";
+                SelectedContactEvidence = DescribeRouteSource("", 'sabotage_prefix');
                 return true;
             }
         }
@@ -3821,7 +3833,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         // shorter finishable route. Keep its original fallback score.
                         DeferredBudgetPrefix = Path;
                         DeferredBudgetScore = Score;
-                        DeferredContactEvidence = CurrentContactEvidence;
+                        DeferredContactEvidence = DescribeRouteSource(CurrentContactEvidence, 'deferred_prefix');
                         if (MemoryPenalty > 0.0)
                             DeferredBudgetScore = FMax(8.0, Score - MemoryPenalty);
                         // This path has passed the original prefix, support,
@@ -3841,7 +3853,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     else if (MemoryPenalty > 0.0 && !bSecondBlue)
                     {
                         MemoryFallbackPath = Path;
-                        MemoryContactEvidence = CurrentContactEvidence;
+                        MemoryContactEvidence = DescribeRouteSource(CurrentContactEvidence, 'prefix_memory_fallback');
                         // It remains useful when this is the *only* legal
                         // return; a soft penalty must not induce StatusNoPlan.
                         MemoryFallbackRank = Score - MemoryPenalty;
@@ -3861,7 +3873,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                                 $ "|goal_x=" $ GoalTile.X
                                 $ "|goal_y=" $ GoalTile.Y
                                 $ "|source=native_blue_clear", true, 'AutoplayXCom2');
-                        SelectedContactEvidence = CurrentContactEvidence;
+                        SelectedContactEvidence = DescribeRouteSource(CurrentContactEvidence, 'prefix');
                         MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=accepted";
                         if (bSingleBlue && bInspectContact)
                             class'APX_PreContactPoison'.static.NotePreparationTrace(
@@ -4166,7 +4178,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                             PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
                             3, UnitState.ObjectID, "memory_rank_replaced", MemoryFallbackScore);
                     MemoryFallbackPath = CandidatePath;
-                    MemoryContactEvidence = CurrentContactEvidence;
+                    MemoryContactEvidence = DescribeRouteSource(CurrentContactEvidence, 'local_memory_fallback');
                     MemoryFallbackRank = MemoryCandidateScore;
                     MemoryFallbackScore = ScoreOrdinaryRouteCandidate(
                         CandidateScore - CurrentScore, true);
@@ -4221,7 +4233,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 UnitState.IsConcealed(), true, true,
                 class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty)
             + FMin(18.0, RiskyRouteCoverRisk));
-        SelectedContactEvidence = RiskyContactEvidence;
+        SelectedContactEvidence = DescribeRouteSource(RiskyContactEvidence, 'risk_prefix_fallback');
         return true;
     }
     if (!bSecondBlue && Path.Length < 2 && LocalFallbackPath.Length > 1)
@@ -4254,6 +4266,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic,
             ReadyExplosionBounds))
         {
+            SelectedContactEvidence = DescribeRouteSource(SelectedContactEvidence, 'sweep_fallback');
             iAcceptedRoutine = 1;
             iFirstBlueClear = 0; // Do not spend the reserved AP on a new goal.
             return true;
@@ -4319,8 +4332,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 UnitState.IsConcealed(), true, true,
                 class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty)
             + FMin(18.0, LocalFallbackCoverRisk));
+        SelectedContactEvidence = DescribeRouteSource(BestContactEvidence, 'local_fallback');
     }
-    SelectedContactEvidence = BestContactEvidence;
+    else
+        SelectedContactEvidence = DescribeRouteSource(BestContactEvidence, 'local');
     iAcceptedRoutine = (bInspectContact && !bUsedLocalFallback) ? 1 : 0;
     iFirstBlueClear = (iAcceptedRoutine > 0 && bSingleBlue && bBestBlueFullyClear) ? 1 : 0;
     return true;

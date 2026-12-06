@@ -830,6 +830,7 @@ class PreContactPoisonTests(unittest.TestCase):
         env=dict(XCOMHISTORY=self.history,UCArray=UCArray,
                  Contact=NS(HasRoutinePairBudget=self.route.preflight,
                             AssessRoute=assess,DescribeRouteContact=self.route.describe),
+                 DescribeRouteSource=self.route.describe_route_source,
                  FilterLiveThreats=lambda *_:None,GetMeleeThreatReaches=lambda *_:None,
                  GetThreatWeights=lambda *_:None,ExposureRisk=risk,
                  BlueRouteExposureSafe=checks[0],CoverWithBudget=cover_with_budget)
@@ -1142,6 +1143,7 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual(11,risk.call_count)
                     self.assertEqual(10,cover.call_count)
                     self.assertIn("aoe_preparation=prepared",chosen[4])
+                    self.assertIn("route_source=budget_preparation",logs[0])
                     self.assertIn("aoe_retry_stage=clear aoe_retry_steps=10 aoe_retry_tiles_before=19",logs[0])
                     self.assertIn("global_tiles_left=9",logs[0])
                 else:
