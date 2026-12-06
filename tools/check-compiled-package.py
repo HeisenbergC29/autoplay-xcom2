@@ -46,6 +46,7 @@ OPTIONAL_CLASSES = {
     "APX_ContactEnvelope": "Object",
     "APX_EnemyKnowledge": "Object",
     "APX_ExplosiveCoverKnowledge": "Object",
+    "APX_FlankForecast": "Object",
     "APX_FullIntel": "Object",
     "APX_HazardKnowledge": "Object",
     "APX_LegacyObservedV3": "Object",
