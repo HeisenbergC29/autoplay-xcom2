@@ -85,8 +85,9 @@ class ReadyExplosionAttackSelectionTests(unittest.TestCase):
                             "for Index in range(1, Path.Length)")
         body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
         body = body.replace("class'X2TacticalVisibilityHelpers'.static.", "Visibility.")
-        body = body.replace("return false;", "return (false, RiskPenalty, 0);")
-        body = body.replace("return true;", "return (true, RiskPenalty, AttackTile);")
+        body = body.replace("return false;", "return (false, RiskPenalty, 0, ValidatedMeleePath);")
+        body = body.replace("return true;", "return (true, RiskPenalty, AttackTile, ValidatedMeleePath);")
+        body = "ValidatedMeleePath = UCArray();" + body
         self.combat.bind("HasRequiredMeleePath", "SourceUnit,TargetState,AbilityTemplate,VisibleEnemies", body)
 
     def winner(self):

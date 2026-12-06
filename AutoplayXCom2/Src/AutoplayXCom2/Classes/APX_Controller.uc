@@ -1495,6 +1495,9 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactGroups, RemainingContactMembers;
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
+    local int MeleeContactChecks, AdditionalMeleeGroupID;
+    local array<int> MeleeObservedUnits;
+    local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
@@ -1785,6 +1788,15 @@ function MakeDecision(XComTacticalController PC)
                 UnitState, ContactSnapshotUnits, ContactSnapshotInteractives,
                 ContactSnapshotReason, RemainingContactGroups, RemainingContactMembers,
                 AmbushPatrolRef, AmbushPatrolWaypoint, PatrolSelectionEvidence);
+            // One probe across the whole decision, charged to the same
+            // routine pair, tile and LOS pools as ordinary route assessment.
+            if (bContactSnapshotComplete && !bSquadUrgentHealAvailable)
+            {
+                MeleeContactChecks = 1;
+                // RefreshContacts already discarded expired observations.
+                foreach RecentContacts(ObservedContact)
+                    MeleeObservedUnits.AddItem(ObservedContact.UnitID);
+            }
             if (MissionRecorder != none)
                 MissionRecorder.Marker("contact_snapshot",
                     "complete=" $ string(bContactSnapshotComplete)
@@ -1832,7 +1844,10 @@ function MakeDecision(XComTacticalController PC)
             bOpeningContact, (bRangedFocusGoal ? RangedTargetID : 0),
             bNativeStrikeOnly && UnitState.ObjectID == NativeStrikeAttackerID,
             bRoutineReloadPolicy, OrdinaryCombatAction, OrdinaryCombatTarget,
-            OrdinaryCombatScore, iConditionalPaidReload, ExplosionSnapshot) && iConditionalPaidReload == 0)
+            OrdinaryCombatScore, iConditionalPaidReload, ExplosionSnapshot,
+            ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
+            MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
+            RemainingContactLOS, AdditionalMeleeGroupID) && iConditionalPaidReload == 0)
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -1854,6 +1869,10 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             }
         }
+        if (AdditionalMeleeGroupID > 0 && MissionRecorder != none)
+            MissionRecorder.Marker("melee_route_contact",
+                "unit=" $ UnitState.ObjectID @ "group=" $ AdditionalMeleeGroupID
+                @ "history=" $ FocusHistoryIndex);
         if (iConditionalPaidReload > 0)
         {
             // Preserve the original winner and the independent ordinary
