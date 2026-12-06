@@ -67,7 +67,7 @@ def expression(source):
                 "X2Effect_ApplyDirectionalWorldDamage", "X2Effect_GrantActionPoints",
                 "X2Effect_Knockback", "X2Condition_UnitProperty", "X2Condition_Visibility",
                 "X2Condition_UnitEffects", "X2Condition_UnblockedNeighborTile",
-                "X2AbilityTarget_Single"):
+                "X2AbilityTarget_Single", "XComGameState_Effect"):
         source = source.replace("class'" + cls + "'", "NativeClasses['" + cls + "']")
     source = source.replace("class'APX_EnemyKnowledge'.static.", "EnemyKnowledge.")
     source = source.replace("class'X2ItemTemplateManager'.static.GetItemTemplateManager()",

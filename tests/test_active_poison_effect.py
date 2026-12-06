@@ -18,6 +18,9 @@ def stock_poison():
               DamageTypes=stats.UCArray(['Poison']), ApplyOnTick=stats.UCArray([
                   NS(Class='X2Effect_ApplyWeaponDamage', bIgnoreBaseDamage=True,
                      EffectDamageValue=NS(DamageType='Poison', Damage=1))]),
+              WatchRule='turn_begin', bInfiniteDuration=False, bCanTickEveryAction=True,
+              bConvertTurnsToActions=True, iNumTurns=9,
+              IsTickEveryAction=Mock(side_effect=AssertionError('clock callback ran')),
               EffectTickedFn=Mock(side_effect=AssertionError('tick callback ran')))
 
 
@@ -32,17 +35,25 @@ class ActivePoisonEffectTests(unittest.TestCase):
         self.uc['X2Effect_ApplyWeaponDamage'] = (
             lambda effect: effect if effect and effect.Class == 'X2Effect_ApplyWeaponDamage' else None)
         self.uc['NativeClasses'] = {kind: kind for kind in (
-            'X2Effect_PersistentStatChange', 'X2Effect_ApplyWeaponDamage')}
+            'X2Effect_PersistentStatChange', 'X2Effect_ApplyWeaponDamage', 'XComGameState_Effect')}
+        self.uc.update(eGameRule_PlayerTurnBegin='turn_begin', eGameRule_PlayerTurnEnd='turn_end')
+        self.fx.own.GetMyTemplate.return_value.bCanTickEffectsEveryAction = False
         body = function_body(self.fx.source, 'ReadActivePoisonEffect')
         body = re.sub(r'return (true|false);', r'return (\1, EffectID);', body)
         self.read = compile_fragment('ReadActivePoisonEffect', 'History,HistoryIndex,UnitID,EffectID',
                                      body, self.uc)
+        body = function_body(self.fx.source, 'ReadActivePoisonClock')
+        body = re.sub(r'return (true|false);', r'return (\1, Remaining, ClockUnit);', body)
+        self.read_clock = compile_fragment('ReadActivePoisonClock',
+            'History,HistoryIndex,UnitID,EffectID,Remaining,ClockUnit', body, self.uc)
 
     def install(self, oid, template, unit=None):
         """Attach an effect state with reciprocal native target identity."""
         subject = self.fx.own if unit is None else unit
         effect = stats.EffectFixture()
         effect.ObjectID = oid
+        effect.Class = 'XComGameState_Effect'
+        effect.iTurnsRemaining = 3
         effect.ApplyEffectParameters = NS(TargetStateObjectRef=NS(ObjectID=subject.ObjectID))
         effect.GetX2Effect = Mock(return_value=template)
         self.fx.history.objects[oid] = effect
@@ -52,6 +63,10 @@ class ActivePoisonEffectTests(unittest.TestCase):
     def inspect(self, oid=11, index=42):
         """Run the public reader with stale output so reset behavior is observable."""
         return self.read(self.fx.history, index, oid, 999)
+
+    def clock(self, effect=65, oid=11, index=42):
+        """Run the timer reader with stale outputs to verify its reset contract."""
+        return self.read_clock(self.fx.history, index, oid, effect, 999, 'actions')
 
     def test_tick_child_recognition(self):
         """Use effect types and damage configuration rather than display names."""
@@ -160,6 +175,108 @@ class ActivePoisonEffectTests(unittest.TestCase):
         self.assertEqual((False, 0), self.inspect())
         next_effect.GetX2Effect.assert_not_called()
 
+    def test_effect_reference_and_template_classification(self):
+        """Reuse a single reference-only lookup and preserve unknown vs unrelated identity."""
+        template = stock_poison()
+        effect = self.install(65, template)
+        resolve = self.uc['ResolveUnitEffectReference']
+        self.assertIs(effect, resolve(self.fx.history, 42, 11, 65))
+        self.assertIsNone(resolve(self.fx.history, 42, 21, 65))
+        self.assertIsNone(resolve(self.fx.history, 41, 11, 65))
+        classify = self.uc['ClassifyPoisonTemplate']
+        self.assertEqual(1, classify(template))
+        self.assertEqual(-1, classify(None))
+        template.DamageTypes[:] = ['Fire']
+        self.assertEqual(0, classify(template))
+
+    def test_clock_unit_matches_both_action_flags_and_supported_turn_rules(self):
+        """A per-action template needs an opted-in target; group ticks remain unknown."""
+        poison = stock_poison()
+        target = self.fx.own.GetMyTemplate.return_value
+        unit = self.uc['PoisonClockUnit']
+        for rule, effect_flag, target_flag, expected in (
+                ('turn_begin', True, False, 'turns'), ('turn_end', False, True, 'turns'),
+                ('turn_begin', True, True, 'actions'), ('group', True, True, 'actions'),
+                ('group', False, True, 'unknown'), ('custom', True, False, 'unknown')):
+            with self.subTest(rule=rule, effect_flag=effect_flag, target_flag=target_flag):
+                poison.WatchRule = rule
+                poison.bCanTickEveryAction = effect_flag
+                target.bCanTickEffectsEveryAction = target_flag
+                self.assertEqual(expected, unit(poison, target))
+        self.assertEqual('unknown', unit(poison, None))
+        poison.bInfiniteDuration = True
+        self.assertEqual('infinite', unit(poison, target))
+
+    def test_e2e_clock_reads_same_effect_on_turn_and_action_targets(self):
+        """The active reader supplies one ID, and the clock keeps the stored remaining counter."""
+        poison = stock_poison()
+        effect = self.install(65, poison)
+        other = stats.UnitFixture(12, 'RenamedActionTarget')
+        other.GetMyTemplate.return_value.bCanTickEffectsEveryAction = True
+        self.fx.history.objects[12] = other
+        action_effect = self.install(66, poison, other)
+        effect.iTurnsRemaining = 2
+        action_effect.iTurnsRemaining = 5
+        self.assertEqual((True, 65), self.inspect())
+        self.assertEqual((True, 66), self.inspect(oid=12))
+        self.assertEqual((True, 2, 'turns'), self.clock(effect=65))
+        self.assertEqual((True, 5, 'actions'), self.clock(effect=66, oid=12))
+        poison.bConvertTurnsToActions = False
+        self.assertEqual((True, 5, 'actions'), self.clock(effect=66, oid=12))
+        poison.IsTickEveryAction.assert_not_called()
+        poison.EffectTickedFn.assert_not_called()
+
+    def test_e2e_clock_distinguishes_infinite_unknown_and_expired(self):
+        """A stock infinite sentinel is not a one-tick duration; finite zero has expired."""
+        poison = stock_poison()
+        effect = self.install(65, poison)
+        poison.WatchRule = 'group'
+        effect.iTurnsRemaining = 1
+        self.assertEqual((True, 1, 'unknown'), self.clock())
+        poison.bInfiniteDuration = True
+        self.assertEqual((True, 0, 'infinite'), self.clock())
+        poison.bInfiniteDuration = False
+        for raw in (0, -1):
+            effect.iTurnsRemaining = raw
+            self.assertEqual((False, 0, 'unknown'), self.clock())
+
+    def test_e2e_clock_requires_current_owned_membership_and_stock_state(self):
+        """Early removal, unlisted IDs, state overrides and enemies do not supply a clock."""
+        poison = stock_poison()
+        effect = self.install(65, poison)
+        effect.Class = 'CustomEffectState'
+        self.assertEqual((False, 0, 'unknown'), self.clock())
+        effect.Class = 'XComGameState_Effect'
+        effect.bRemoved = True
+        self.fx.history.index = 43
+        self.assertEqual((False, 0, 'unknown'), self.clock(index=43))
+        effect.bRemoved = False
+        self.fx.own.AffectedByEffects.clear()
+        self.fx.history.GetGameStateForObjectID.reset_mock()
+        self.assertEqual((False, 0, 'unknown'), self.clock(index=43))
+        self.assertNotIn((65, 'reference', 43), [call.args for call in self.fx.history.GetGameStateForObjectID.call_args_list])
+        enemy = self.install(66, poison, self.fx.enemy)
+        self.assertEqual((False, 0, 'unknown'), self.clock(effect=66, oid=21, index=43))
+        enemy.GetX2Effect.assert_not_called()
+
+    def test_e2e_clock_invalidates_snapshot_during_read(self):
+        """A resolved template cannot publish its value after the history advances."""
+        poison = stock_poison()
+        effect = self.install(65, poison)
+        self.assertEqual((False, 0, 'unknown'), self.clock(index=41))
+        self.assertEqual((True, 65), self.inspect())
+
+        def advance_history():
+            """Imitate a native state change while resolving the active template."""
+            self.fx.history.index = 43
+            return poison
+
+        effect.GetX2Effect.side_effect = advance_history
+        self.assertEqual((False, 0, 'unknown'), self.clock())
+        effect.GetX2Effect.side_effect = None
+        effect.iTurnsRemaining = 2
+        self.assertEqual((True, 2, 'turns'), self.clock(index=43))
+
 
 @unittest.skipUnless(os.environ.get('APX_SDK_SOURCE_ROOT'), 'private SDK required')
 class ActivePoisonEffectSDKTests(unittest.TestCase):
@@ -178,6 +295,27 @@ class ActivePoisonEffectSDKTests(unittest.TestCase):
         self.assertIn('TargetStateObjectRef', effect)
         self.assertIn("class'X2Effect'.static.GetX2Effect(EffectTemplateRef)",
                       function_body(effect, 'GetX2Effect'))
+
+    def test_stock_clock_uses_target_capability_before_turn_watch_rule(self):
+        """Pin native registration, conversion and decrement to their distinct contracts."""
+        root = CHECKS.find_sdk_root(Path(os.environ['APX_SDK_SOURCE_ROOT'])) / 'XComGame/Classes'
+        persistent = (root / 'X2Effect_Persistent.uc').read_text(encoding='utf-8-sig', errors='replace')
+        state = (root / 'XComGameState_Effect.uc').read_text(encoding='utf-8-sig', errors='replace')
+        status = (root / 'X2StatusEffects.uc').read_text(encoding='utf-8-sig', errors='replace')
+        poison = function_body(status, 'CreatePoisonedStatusEffect')
+        self.assertIn('eGameRule_PlayerTurnBegin', poison)
+        self.assertIn('bCanTickEveryAction = true', poison)
+        self.assertIn('bCanTickEveryAction && TargetUnitState.GetMyTemplate().bCanTickEffectsEveryAction',
+                      function_body(persistent, 'IsTickEveryAction'))
+        self.assertIn('PostCreateInit( ApplyEffectParameters, WatchRule, NewGameState )', persistent)
+        registration = function_body(state, 'PostCreateInit')
+        self.assertLess(registration.index('IsTickEveryAction(TargetUnitState)'),
+                        registration.index('WatchRule == eGameRule_PlayerTurnBegin'))
+        self.assertIn("'AbilityActivated', OnAbilityActivated", registration)
+        self.assertIn('bTickPerActionEffects', function_body(state, 'OnAbilityActivated'))
+        self.assertIn('bConvertTurnsToActions && IsTickEveryAction(TargetState)',
+                      function_body(persistent, 'GetStartingNumTurns'))
+        self.assertIn('kNewEffectState.iTurnsRemaining -= 1', function_body(persistent, 'OnEffectTicked'))
 
 
 if __name__ == '__main__':
