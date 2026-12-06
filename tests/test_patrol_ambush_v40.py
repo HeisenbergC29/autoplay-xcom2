@@ -3,10 +3,16 @@
 Numeric policy tests execute helper bodies from REAL UnrealScript via uc_math.
 Source contracts check dispatch wiring. These are not Windows/game tests.
 """
-from pathlib import Path
+from copy import copy
 import os
+from pathlib import Path
+import re
+from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import Mock
 
+from test_live_unit_stats import UCArray
+from test_routine_contact_budget_v55 import compile_fragment
 from uc_math import load_uc_function
 from test_ui_gating import CHECKS, function_body
 
@@ -69,10 +75,10 @@ class PatrolAmbushNumericPolicy(unittest.TestCase):
         safe_one = self.rank(6.0, 1, False, 12.0, 0.0, 0, 8.0)
         unknown_three = self.rank(6.0, 3, True, 12.0, 0.0, -1, 8.0)
         exposed_three = self.rank(6.0, 3, True, 12.0, 10.0, 0, 8.0)
-        self.assertEqual(safe_three, 88.0)
+        self.assertEqual(safe_three, 84.0)
         self.assertEqual(safe_one, 64.0)
-        self.assertEqual(unknown_three, 80.0)
-        self.assertEqual(exposed_three, 73.0)
+        self.assertEqual(unknown_three, 76.0)
+        self.assertEqual(exposed_three, 69.0)
         self.assertGreater(safe_three, unknown_three)
         self.assertGreater(unknown_three, safe_one)
         self.assertLess(self.rank(6, 3, True, 12, 0, 1, 8), -1000)
@@ -101,6 +107,151 @@ class PatrolAmbushNumericPolicy(unittest.TestCase):
         self.assertGreater(dangerous_three, uninspected_three)
         self.assertEqual(self.rank(6, 3, True, 12, 0, 0, 8, -10),
                          self.rank(6, 3, True, 12, 0, 0, 8, 0))
+
+    def test_one_extra_lane_beats_cover_and_cover_still_breaks_equal_lanes(self):
+        """Only the lane and directional cover differ between these positions."""
+        covered = self.rank(6, 1, True, 0, 0, 0, 8)
+        self.assertGreater(self.rank(6, 2, False, 0, 0, 0, 8), covered)
+        self.assertGreater(covered, self.rank(6, 1, False, 0, 0, 0, 8))
+
+
+class PatrolApproachSelection(unittest.TestCase):
+    """Run the actual approach and lane scan with controlled paths and visibility."""
+
+    def compile_lane_scan(self, source, world):
+        """Adapt stock tile value copies and the LOS out parameter to the fixture."""
+        body = function_body(source, "CountVariantLanes")
+        body = body.replace("local int Index, Lanes;",
+                            "Lanes = 0; Visibility = NS(DefaultTargetDist=0);")
+        body = body.replace("for (Index = 0; Index < 3; ++Index)", "for Index in range(3)")
+        body = body.replace("Variant = Target;", "Variant = copy(Target);")
+        body = re.sub(r"return (0|Lanes);", r"return (\1, RemainingLOS);", body)
+        return compile_fragment("CountVariantLanes", "Soldier,Position,Target,RemainingLOS", body,
+                                dict(XWORLD=world, METERSTOUNITS=lambda x:x,
+                                     Square=lambda x:x*x, NS=NS, copy=copy))
+
+    def compile_approach(self, source, env):
+        """Adapt the normal entry and its stock out parameters to Python."""
+        body = function_body(source, "ChooseApproach")
+        body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
+        body = body.replace("class'APX_SquadPlanner'.static.", "Squad.")
+        body = body.replace("for (Index = 0; Index < Sample; ++Index)", "for Index in range(Sample)")
+        body = body.replace("/ Max(1, Sample - 1)", "// Max(1, Sample - 1)")
+        body = body.replace("local array<TTile> Tiles, CandidatePath;",
+                            "local array<TTile> Tiles; local array<TTile> CandidatePath;")
+        body = body.replace("local array<float> MeleeThreatReaches, ThreatWeights;",
+                            "local array<float> MeleeThreatReaches; local array<float> ThreatWeights;")
+        body = body.replace("local AvailableAction OW;",
+                            "OW = NS(AbilityObjectRef=NS(ObjectID=1)); OWTargetIndex = 0; OWCost = 1;"
+                            "Angle = 0; ContactReason = '';")
+        body = body.replace("Lanes = CountVariantLanes(", "Lanes, RemainingLOS = CountVariantLanes(")
+        body = body.replace(
+            'ContactStatus < 0 ? "setup_variant_unknown" : "setup_current_clear"',
+            'SelectReason(ContactStatus < 0, "setup_variant_unknown", "setup_current_clear")')
+        body = body.replace('Reason @ "lanes=" $ Lanes @ "directional_cover=" $ string(bCovered)',
+                            'Reason + " lanes=" + str(Lanes) + " directional_cover=" + str(bCovered)')
+        body = body.replace("return Path.Length > 1;", "return (Path, Score, Reason, RemainingLOS);")
+        return compile_fragment(
+            "ChooseApproach",
+            "Soldier,KnownUnits,KnownInteractives,bSnapshotComplete,SnapshotReason,"
+            "RemainingDetectors,RemainingTiles,RemainingLOS,Path,Score,Reason,"
+            "RemainingConcealmentChecks,RemainingCoverChecks", body,
+            dict(env, SelectReason=lambda condition, left, right: left if condition else right))
+
+    def approach(self, *, exposed_lanes=2, exposed_first=False, exposed_risk=0,
+                 exposed_path_safe=True, can_arm=True):
+        """Execute the UC entry point against comparable endpoints near one waypoint."""
+        start = NS(X=0, Y=0, Z=0)
+        waypoint = NS(X=12, Y=0, Z=0)
+        covered = NS(X=6, Y=1, Z=0)
+        exposed = NS(X=6, Y=-1, Z=0)
+        tiles = [exposed, covered] if exposed_first else [covered, exposed]
+        exposed_samples = [(12, 0), (14, 0), (12, 2)][:exposed_lanes]
+
+        def see(source, target, info):
+            """Set native visibility for the waypoint and both lateral samples."""
+            info.DefaultTargetDist = 1
+            if source == covered:
+                return target == waypoint
+            return (target.X, target.Y) in exposed_samples
+
+        world = NS(IsTileOutOfRange=lambda _: False, CanSeeTileToTile=Mock(side_effect=see),
+                   GetPositionFromTileCoordinates=lambda tile: tile,
+                   GetCoverTypeForTarget=lambda _, tile, angle: int(tile == covered))
+
+        def build(tile, path):
+            """Return the native two-tile path for the requested endpoint."""
+            path.extend((start, tile))
+            return True
+
+        cache = NS(UpdateTileCacheIfNeeded=lambda: None,
+                   GetAllPathableTiles=lambda found, _: found.extend(tiles),
+                   GetPathCostToTile=lambda _: 4, BuildPathToTile=build)
+        visualizer = NS(m_kReachableTilesCache=cache, GetMobility=lambda: 8)
+        soldier = NS(TileLocation=start, GetMyTemplate=lambda: NS(UnitSize=1),
+                     IsAbleToAct=lambda: True, NumActionPoints=lambda: 2,
+                     NumAllReserveActionPoints=lambda: 0, GetVisibilityRadius=lambda: 20,
+                     GetVisualizer=lambda: visualizer)
+        source = CHECKS.without_comments(AMBUSH.read_text(encoding="utf-8-sig"))
+        lane_count = self.compile_lane_scan(source, world)
+        mission = NS(
+            HasLegalMove=lambda _: True, ActionPointsAfterBlueMove=lambda *_: True,
+            CanAttackWithActionPoints=lambda *_: can_arm,
+            TileDistance=lambda a, b: abs(a.X - b.X),
+            GetImmediateThreats=lambda *_: None, GetVisibleThreats=lambda *_: None,
+            GetMeleeThreatReaches=lambda *_: None, GetThreatWeights=lambda *_: None,
+            ExposureRisk=lambda _, tile, *args: exposed_risk if tile == exposed else 0,
+            SquadPositionScore=lambda *_: 0,
+        )
+        squad = NS(
+            IsLocalSoldier=lambda *_: True, FindOverwatch=lambda *_: True,
+            CanStageMove=load_uc_function(SQUAD, "CanStageMove"),
+            PreparationRiskAllowed=load_uc_function(SQUAD, "PreparationRiskAllowed"),
+            PreparationPathIsSafe=lambda _, path, checks: exposed_path_safe or path[-1] != exposed,
+        )
+
+        def assess(_, path, units, interactives, complete, reason, mode, pairs, visited, los, result):
+            """Give both paths the same completed contact status and cost."""
+            return (0, pairs-1, visited-1, los, "clear")
+
+        run = self.compile_approach(source,
+            dict(NS=NS, CT_None=0, XWORLD=world,
+                 XCOMHISTORY=NS(GetGameStateForObjectID=lambda _: NS()),
+                 XGUnit=lambda x: x, XComGameState_Ability=lambda x: x, Mission=mission, Squad=squad,
+                 Cover=NS(InspectRiskAtTile=lambda *_: 0),
+                 Contact=NS(AssessRoute=assess, PathStatusPenalty=lambda _: 8),
+                 CanStage=load_uc_function(AMBUSH, "CanStage"), CountVariantLanes=lane_count,
+                 VariantPositionScore=load_uc_function(AMBUSH, "VariantPositionScore"),
+                 Min=min, Max=max, FMax=max, Clamp=lambda val, low, high: min(high, max(low, val)),
+                 Phase="approach", OwnedPlayerID=1, EnablePatrolAmbush=True,
+                 PreparedMoves=0, MaxSetupActions=3, ConfirmedWaits=0, MaxSetupTurns=2,
+                 MaxPatrolDistanceTiles=20, MaxPositionSamples=12, MinimumApproachGainTiles=1,
+                 Waypoint=waypoint))
+        result = run(soldier, UCArray(), UCArray(), True, "current", 2, 2, 6,
+                     UCArray(), 0, "", 8, 8)
+        return result, world.CanSeeTileToTile.call_count
+
+    def test_e2e_two_lanes_win_regardless_of_sample_order(self):
+        """The normal path selector returns and describes the unobstructed endpoint."""
+        for exposed_first in (False, True):
+            with self.subTest(exposed_first=exposed_first):
+                (path, _, reason, los), reads = self.approach(exposed_first=exposed_first)
+                self.assertEqual(-1, path[-1].Y)
+                self.assertEqual("setup_current_clear lanes=2 directional_cover=False", reason)
+                self.assertEqual((0, 6), (los, reads))
+
+    def test_e2e_equal_lanes_exposure_or_unsafe_path_keep_covered_tile(self):
+        """The usual pressure and route gates still dominate the lane bonus."""
+        for options in (dict(exposed_lanes=1), dict(exposed_risk=3), dict(exposed_risk=7),
+                        dict(exposed_path_safe=False)):
+            with self.subTest(options=options):
+                (path, _, reason, _), _ = self.approach(exposed_first=True, **options)
+                self.assertEqual(1, path[-1].Y)
+                self.assertEqual("setup_current_clear lanes=1 directional_cover=True", reason)
+
+    def test_e2e_no_preparation_without_affordable_overwatch_after_move(self):
+        """The entry point rejects staging before reading any firing lanes."""
+        self.assertEqual((False, 0), self.approach(can_arm=False))
 
 
 class PatrolAmbushSourceContracts(unittest.TestCase):
@@ -237,7 +388,7 @@ class PatrolAmbushSourceContracts(unittest.TestCase):
         self.assertIn("PatrolScout = UnitState", decision)
         self.assertIn("MaxSetupTurns=3", INI.read_text(encoding="utf-8-sig"))
         self.assertIn("MaxReactionSupport=3", INI.read_text(encoding="utf-8-sig"))
-        self.assertIn("mission-report-v60",
+        self.assertIn("mission-report-v61",
                       (SRC / "APX_MissionRecorder.uc").read_text(encoding="utf-8-sig"))
 
 
