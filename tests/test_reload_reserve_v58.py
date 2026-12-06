@@ -1019,10 +1019,11 @@ class ReloadReserveTests(unittest.TestCase):
         end=source.index("UnitVisualizer.m_kReachableTilesCache.GetAllPathableTiles",start)
         body=source[start:end].rstrip()
         body=body[:body.rfind("}")].rstrip()
-        body=body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear);")
+        body=body.replace("return true;","return (true,Path,Score,iAcceptedRoutine,iFirstBlueClear,SelectedContactEvidence);")
         endpoint=self.bind("RoutineEndpointBlocked","Destination,BlockedEndpoints,bPriority,EmergencyRoute",
             function_body(MISSION.read_text(encoding="utf-8-sig"),"RoutineEndpointBlocked"))
         env=dict(SquadPositionScore=lambda *_:0,ExposureRisk=lambda *_:0,
+                 DescribeRouteSource=self.route.describe_route_source,
                  RoutineEndpointBlocked=endpoint,RoutineBlockedEndpoints=UCArray(),
                  Cover=NS(IsInReadyExplosionBounds=self.route.ready_explosion_at), ReadyExplosionBounds=UCArray(),
                  bPrioritizeRoutineContact=False,iEmergencyRoute=proposal.emergency,
@@ -1035,8 +1036,8 @@ class ReloadReserveTests(unittest.TestCase):
                  **{name:load_uc_function(MISSION,name) for name in
                     ("ScoreRouteAdvance","RoutineRouteExposureAllowed","ApplyConstructiveSoftPenalty")})
         run=previous.compile_fragment("EvacPrefix","UnitState,Path",
-            'CurrentContactEvidence = ""; MoveDiagnostic = ""; '+body+"return (false,Path,0,0,0);",env)
-        proposal.found,proposal.path,proposal.score,proposal.routine,proposal.ticket=run(unit,path)
+            'CurrentContactEvidence = ""; MoveDiagnostic = ""; '+body+'return (false,Path,0,0,0,"");',env)
+        proposal.found,proposal.path,proposal.score,proposal.routine,proposal.ticket,proposal.evidence=run(unit,path)
         return proposal
 
     def test_rescue_context_uses_existing_exception_and_zone(self):
@@ -1084,6 +1085,7 @@ class ReloadReserveTests(unittest.TestCase):
             reload=self.route_proposal(mode="none")
             rescue=self.rescue_route_proposal(2)
             self.assertEqual((True,25,1,-100),(rescue.found,rescue.score,rescue.emergency,rescue.path[-1]))
+            self.assertEqual("route_source=prefix",rescue.evidence)
             self.assertEqual(81,self.choose()[3])
             for proposals in ([reload,rescue],[rescue,reload]):
                 self.zone_reads=0
