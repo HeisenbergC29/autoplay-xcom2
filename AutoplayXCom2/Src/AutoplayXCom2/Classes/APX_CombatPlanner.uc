@@ -595,8 +595,20 @@ static function float EstimatedKillChance(float MinDamage, float MaxDamage,
         * FClamp((MaxDamage - Health + 1.0) / (MaxDamage - MinDamage + 1.0), 0.0, 1.0);
 }
 
+/** Use the extended threat budget only for the direct single-target ranker. */
+private static function float BoundedKillThreat(float Threat, bool bDirectTarget)
+{
+    if (bDirectTarget)
+        return FClamp(Threat, 0.6, 1.925);
+    return FClamp(Threat, 0.6, 1.5);
+}
+
+/** Rank damage and possible elimination using the supplied native preview.
+ * Threat changes elimination utility only, in proportion to its probability.
+ */
 static function float ScoreDamage(float MinDamage, float MaxDamage,
-    float Health, float HitChance, float Threat, float WoundFraction)
+    float Health, float HitChance, float Threat, float WoundFraction,
+    optional bool bDirectTarget)
 {
     local float Chance, ExpectedDamage, KillChance;
 
@@ -607,7 +619,7 @@ static function float ScoreDamage(float MinDamage, float MaxDamage,
     // should not lose to a high-damage attack wasting most of its damage.
     ExpectedDamage = (FMin(Health, MinDamage) + FMin(Health, MaxDamage)) * 0.5 * Chance;
     KillChance = EstimatedKillChance(MinDamage, MaxDamage, Health, HitChance);
-    return 5.0 + ExpectedDamage * 8.0 + KillChance * 65.0 * FClamp(Threat, 0.6, 1.5)
+    return 5.0 + ExpectedDamage * 8.0 + KillChance * 65.0 * BoundedKillThreat(Threat, bDirectTarget)
         + Chance * (4.0 + FClamp(WoundFraction, 0.0, 1.0) * 8.0);
 }
 
@@ -1023,8 +1035,9 @@ private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker
         Shield, FullHitChance);
 }
 
-/** Rank an attack with optional release utility only for the current native
- * legal single-target scan, not speculative movement or other consumers.
+/** Rank an already qualified attack from its native preview. Direct targets
+ * use installed threat potential, and the legal action scan may also request
+ * the separate release utility for an active bind.
  */
 static function float ScoreAttack(XComGameState_Ability Ability,
     AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease)
@@ -1035,6 +1048,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     local XComGameState_Unit SourceUnit;
     local int HitChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies;
     local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result, KillChance;
+    local bool bDirectTarget;
 
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
         return -10000.0;
@@ -1063,14 +1077,24 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     // Remove dangerous weapons first when kill probabilities are comparable.
     // Do not reserve a target optimistically: the controller recomputes after
     // every actual result, so a missed kill naturally leaves a follow-up shot.
-    Threat = class'APX_EnemyKnowledge'.static.TargetThreat(TargetUnit);
-    Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
-        1.0 - TargetUnit.GetCurrentStat(eStat_HP) / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)));
+    bDirectTarget = Target.AdditionalTargets.Length == 0
+        && Ability.GetMyTemplate().AbilityMultiTargetStyle == none;
     KillChance = EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, HitChance);
+    Threat = 1.0;
+    if (KillChance > 0.0)
+    {
+        if (bDirectTarget)
+            Threat = class'APX_EnemyKnowledge'.static.AttackTargetThreat(TargetUnit);
+        else
+            Threat = class'APX_EnemyKnowledge'.static.TargetThreat(TargetUnit);
+    }
+    Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
+        1.0 - TargetUnit.GetCurrentStat(eStat_HP) / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)),
+        bDirectTarget);
     if (Shots > 1)
     {
         Result += (BurstKillChance(MinHPDamage, MaxHPDamage, Health, HitChance, Shots)
-            - KillChance) * 65.0 * FClamp(Threat, 0.6, 1.5);
+            - KillChance) * 65.0 * BoundedKillThreat(Threat, bDirectTarget);
         KillChance = BurstKillChance(MinHPDamage, MaxHPDamage, Health, HitChance, Shots);
     }
     // Multi-target actions need their own accounting so an affected linked

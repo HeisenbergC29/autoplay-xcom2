@@ -53,31 +53,56 @@ static function float TargetStatusWeight(XComGameState_Unit UnitState)
     return MarkedRiskScale(float(KnownMarkedAimBonus(UnitState)));
 }
 
-static function float TargetThreatValue(float WeaponWeight, bool bControl,
-    bool bArea, bool bSupport, bool bLost)
+/** Value one confirmed mechanism per category, regardless of template names or duplicates. */
+private static function float CapabilityThreatBonus(bool bControl, bool bArea, bool bSupport)
 {
     local float Value;
 
-    if (bLost)
-        return 0.6;
-    Value = WeaponWeight;
+    Value = 0.0;
     if (bControl)
         Value += 0.15;
     if (bArea)
         Value += 0.10;
     if (bSupport)
         Value += 0.10;
-    // Existing kill-probability weighting remains bounded. A remote or
-    // unavailable special attack is not a guarantee of next-turn damage.
-    return FClamp(Value, 0.75, 1.5);
+    return Value;
 }
 
-static function float PrimaryWeaponMeanDamage(XComGameState_Unit Enemy)
+/** Existing threat scale for exposure, telemetry and multi-target attacks. */
+static function float TargetThreatValue(float WeaponWeight, bool bControl,
+    bool bArea, bool bSupport, bool bLost)
+{
+    if (bLost)
+        return 0.6;
+    return FClamp(WeaponWeight + CapabilityThreatBonus(bControl, bArea, bSupport), 0.75, 1.5);
+}
+
+/** Bound gun pressure separately so a strong gun cannot hide a special capability.
+ * One turn already earns the ordinary control bonus. Three additional declared
+ * turns can add at most 0.075, since actual success and uptime are unknown.
+ */
+static function float AttackTargetThreatValue(float WeaponWeight, bool bControl,
+    bool bArea, bool bSupport, int MindControlTurns)
+{
+    local float DurationBonus;
+
+    DurationBonus = 0.0;
+    if (bControl)
+        DurationBonus = 0.025 * float(Max(0, Clamp(MindControlTurns, 0, 4) - 1));
+    return FClamp(WeaponWeight, 0.75, 1.5)
+        + CapabilityThreatBonus(bControl, bArea, bSupport) + DurationBonus;
+}
+
+/** Read loaded primary damage and its flat aim modifier. The negative damage
+ * sentinel distinguishes missing/unsupported damage from the aim field.
+ */
+static function float PrimaryWeaponMeanDamage(XComGameState_Unit Enemy, optional out int WeaponAim)
 {
     local XComGameState_Item Weapon;
     local X2WeaponTemplate WeaponTemplate;
     local WeaponDamageValue Damage;
 
+    WeaponAim = 0;
     if (Enemy == none)
         return -1.0;
     Weapon = Enemy.GetPrimaryWeapon();
@@ -89,6 +114,7 @@ static function float PrimaryWeaponMeanDamage(XComGameState_Unit Enemy)
     // Read the installed template, including its loaded game configuration.
     // This does not roll damage or inspect current ammunition/upgrades.
     Damage = WeaponTemplate.BaseDamage;
+    WeaponAim = WeaponTemplate.Aim;
     return MeanWeaponDamage(Damage.Damage, Damage.PlusOne);
 }
 
@@ -143,34 +169,118 @@ static function int AreaStyleCapability(X2AbilityMultiTargetStyle Style)
     return 0;
 }
 
-// Potential capabilities only. Do not call CanActivateAbility/CanAfford or
-// read charges/cooldowns to determine the enemy's hidden current availability.
-static function int CapabilityFlags(XComGameState_Unit Enemy)
+/** Return the declared finite duration of stock mind control in turn ticks.
+ * A declaration can select a separate AI base. Target-state extensions and
+ * early removal require an actual application, so neither is projected here.
+ * Unsupported tick clocks, child effects and custom callbacks earn no duration.
+ */
+private static function int MindControlNominalTurns(X2Effect Effect, bool bAICaster)
 {
-    local StateObjectReference AbilityRef;
-    local XComGameState_Ability Ability;
-    local X2AbilityTemplate Template;
+    local X2Effect_MindControl Control;
+
+    if (Effect == none || Effect.Class != class'X2Effect_MindControl')
+        return 0;
+    Control = X2Effect_MindControl(Effect);
+    if (!Control.bApplyOnHit || Control.bInfiniteDuration || Control.bCanTickEveryAction
+        || Control.bTickWhenApplied || Control.bIgnorePlayerCheckOnTick
+        || Control.WatchRule != eGameRule_PlayerTurnBegin
+        || Control.TickTriggers.Length != 0 || Control.ApplyOnTick.Length != 0
+        || Control.EffectAddedFn != none || Control.EffectTickedFn != none)
+        return 0;
+    if (bAICaster && Control.iNumTurnsForAI > 0)
+        return Control.iNumTurnsForAI;
+    return Max(0, Control.iNumTurns);
+}
+
+/** Collect known target effects and, on request, the longest supported control
+ * declaration. Alternative abilities and duplicate effects are never summed.
+ */
+private static function int TargetEffectCapabilities(const out array<X2Effect> Effects,
+    bool bReadDuration, bool bAICaster, out int MindControlTurns)
+{
     local X2Effect Effect;
     local int Flags;
 
-    if (Enemy == none || Enemy.Abilities.Length > 128)
+    bReadDuration = bReadDuration && Effects.Length <= 32;
+    foreach Effects(Effect)
+    {
+        Flags = Flags | EffectCapabilities(Effect);
+        if (bReadDuration)
+            MindControlTurns = Max(MindControlTurns, MindControlNominalTurns(Effect, bAICaster));
+    }
+    return Flags;
+}
+
+/** Potential capabilities from current installed offensive input templates.
+ * Duration is optional, uses public controller type and reads no readiness.
+ */
+static function int CapabilityFlags(XComGameState_Unit Enemy, optional bool bReadDuration,
+    optional out int MindControlTurns)
+{
+    local XComGameStateHistory History;
+    local StateObjectReference AbilityRef;
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+    local XComGameState_Player Caster;
+    local int Flags, HistoryIndex;
+    local bool bAICaster;
+
+    MindControlTurns = 0;
+    History = `XCOMHISTORY;
+    if (History == none || Enemy == none || Enemy.Abilities.Length > 128)
         return 0;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (bReadDuration)
+    {
+        Caster = XComGameState_Player(History.GetGameStateForObjectID(
+            Enemy.ControllingPlayer.ObjectID, eReturnType_Reference, HistoryIndex));
+        bReadDuration = Caster != none && !Caster.bRemoved;
+        if (bReadDuration)
+            bAICaster = Caster.IsAIPlayer();
+    }
     foreach Enemy.Abilities(AbilityRef)
     {
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
-        if (Ability == none || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
+        Ability = XComGameState_Ability(History.GetGameStateForObjectID(
+            AbilityRef.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
             continue;
         Template = Ability.GetMyTemplate();
         if (Template == none || Template.Hostility != eHostility_Offensive
             || !HasPlayerInputTrigger(Template))
             continue;
         Flags = Flags | AreaStyleCapability(Template.AbilityMultiTargetStyle);
-        foreach Template.AbilityTargetEffects(Effect)
-            Flags = Flags | EffectCapabilities(Effect);
-        foreach Template.AbilityMultiTargetEffects(Effect)
-            Flags = Flags | EffectCapabilities(Effect);
+        Flags = Flags | TargetEffectCapabilities(Template.AbilityTargetEffects,
+            bReadDuration, bAICaster, MindControlTurns);
+        Flags = Flags | TargetEffectCapabilities(Template.AbilityMultiTargetEffects,
+            bReadDuration, bAICaster, MindControlTurns);
+    }
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
+    {
+        MindControlTurns = 0;
+        return 0;
     }
     return Flags;
+}
+
+/** Evaluate an already qualified single target from loaded declarations.
+ * Current offense is combined with the equipped primary weapon's flat aim.
+ * Ability potential only changes the value of an estimated elimination.
+ */
+static function float AttackTargetThreat(XComGameState_Unit Enemy)
+{
+    local float MeanDamage, Aim;
+    local int Flags, WeaponAim, MindControlTurns;
+
+    if (Enemy == none)
+        return 1.0;
+    if (Enemy.GetTeam() == eTeam_TheLost)
+        return 0.6;
+    MeanDamage = PrimaryWeaponMeanDamage(Enemy, WeaponAim);
+    Aim = FMax(1.0, Enemy.GetCurrentStat(eStat_Offense) + float(WeaponAim));
+    Flags = CapabilityFlags(Enemy, true, MindControlTurns);
+    return AttackTargetThreatValue(WeaponThreatWeight(MeanDamage, Aim),
+        (Flags & Capability_Control) != 0, (Flags & Capability_Area) != 0,
+        (Flags & Capability_Support) != 0, MindControlTurns);
 }
 
 static function float TargetThreat(XComGameState_Unit Enemy)
