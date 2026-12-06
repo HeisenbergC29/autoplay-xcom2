@@ -297,6 +297,83 @@ private static function XComGameState_Unit ResolveAuthorizedSubject(
     return Subject;
 }
 
+/** Identify the stock-shaped damage child of a poison-tagged persistent effect.
+ * Read the declared type and shape without invoking callbacks or using names.
+ */
+private static function bool HasSupportedPoisonTick(X2Effect_Persistent Effect)
+{
+    local X2Effect_ApplyWeaponDamage TickDamage;
+
+    if (Effect == none || Effect.Class != class'X2Effect_PersistentStatChange'
+        || Effect.ApplyOnTick.Length != 1)
+        return false;
+    TickDamage = X2Effect_ApplyWeaponDamage(Effect.ApplyOnTick[0]);
+    return TickDamage != none && TickDamage.Class == class'X2Effect_ApplyWeaponDamage'
+        && TickDamage.bIgnoreBaseDamage && TickDamage.EffectDamageValue.DamageType == 'Poison';
+}
+
+/** Read one current reference. A positive return is the matching effect ID.
+ * Zero means unrelated or removed. INDEX_NONE means the evidence is incomplete.
+ */
+private static function int ReadPoisonEffectReference(XComGameStateHistory History, int HistoryIndex,
+    int UnitID, int RefID)
+{
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent Effect;
+
+    if (RefID <= 0 || !IsCurrentSnapshot(History, HistoryIndex))
+        return INDEX_NONE;
+    EffectState = XComGameState_Effect(History.GetGameStateForObjectID(
+        RefID, eReturnType_Reference, HistoryIndex));
+    if (EffectState == none || EffectState.ObjectID != RefID
+        || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != UnitID)
+        return INDEX_NONE;
+    if (EffectState.bRemoved)
+        return 0;
+    Effect = EffectState.GetX2Effect();
+    if (Effect == none || Effect.DamageTypes.Length > 32)
+        return INDEX_NONE;
+    if (Effect.DamageTypes.Find('Poison') == INDEX_NONE)
+        return 0;
+    if (!HasSupportedPoisonTick(Effect))
+        return INDEX_NONE;
+    return RefID;
+}
+
+/** Resolve a unique active poison effect on a current local XCOM unit.
+ * True with zero ID means complete absence; false always clears the output.
+ * This reads active membership only. Tick damage, clock and uptime are separate.
+ */
+static function bool ReadActivePoisonEffect(XComGameStateHistory History, int HistoryIndex,
+    int UnitID, out int EffectID)
+{
+    local XComGameState_Unit Subject;
+    local StateObjectReference EffectRef;
+    local int FoundID, CandidateID;
+
+    EffectID = 0;
+    FoundID = 0;
+    Subject = ResolveAuthorizedSubject(History, HistoryIndex, UnitID, UnitID);
+    if (Subject == none || !Subject.IsAlive() || Subject.AffectedByEffects.Length > 128)
+        return false;
+    foreach Subject.AffectedByEffects(EffectRef)
+    {
+        CandidateID = ReadPoisonEffectReference(History, HistoryIndex, UnitID, EffectRef.ObjectID);
+        if (CandidateID == INDEX_NONE)
+            return false;
+        if (CandidateID > 0)
+        {
+            if (FoundID > 0)
+                return false;
+            FoundID = CandidateID;
+        }
+    }
+    if (!IsCurrentSnapshot(History, HistoryIndex))
+        return false;
+    EffectID = FoundID;
+    return true;
+}
+
 /** Clear all parallel row arrays and flattened numeric arrays. */
 private static function ResetEquipment(out array<int> ItemIDs, out array<EInventorySlot> Slots,
     out array<int> Presence, out array<name> Categories,
