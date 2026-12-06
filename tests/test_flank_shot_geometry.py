@@ -124,7 +124,7 @@ class FlankShotGeometryTests(unittest.TestCase):
             "ReadShotVisibility": "Condition,Enemy,Target,HistoryIndex,bHasLOS,Visibility",
             "ReadShotConditions": "Conditions,Subject,Enemy,bShooter,HistoryIndex,bHasLOS,Visibility",
             "ReadDirectGeometry": "World,OwnUnit,Enemy,Action,HistoryIndex,FiringTile,TargetTile",
-            "ReadDirectShot": "OwnUnit,Enemy,Action,HistoryIndex,FiringTile,TargetTile",
+            "ReadDirectShot": "OwnUnit,Enemy,Action,HistoryIndex,FiringTile,TargetTile,ObservedEnemies=UCArray()",
         }
         env = dict(self.fixture.env, METERSTOUNITS=lambda x:x*64.0, Square=lambda x:x*x,
                    AbilityDefaults=NS(DisorientedName="Disoriented", BoundName="Bound", ConfusedName="Confused",

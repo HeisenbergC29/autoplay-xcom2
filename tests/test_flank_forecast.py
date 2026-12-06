@@ -28,12 +28,15 @@ def compile_reader(source, name, args, env):
         body = re.sub(r"return (Unknown|Blocked|Supported);", r"return (\1, Points);", body)
     if name == "ReadMovementCost":
         body = re.sub(r"return (Unknown|Blocked);", r"return (\1, Points);", body)
+    if name == "FindProbeActions":
+        body = body.replace("CostStatus = ReadCost(", "CostStatus, Points = ReadCost(")
+        body = re.sub(r"return (true|false);", r"return (\1, Move, Shot);", body)
     if name == "Assess":
         body = body.replace("EffectFlags = 0;", "EffectFlags = 0; Visibility = MakeVisibility();")
         body = body.replace("CostStatus = ReadMovementCost(", "CostStatus, MovePoints = ReadMovementCost(")
         body = body.replace("CostStatus = ReadCost(", "CostStatus, ActionPointsNeeded = ReadCost(")
         body = re.sub(r"return (Unknown|Blocked|Supported|CostStatus);",
-                      r"return (\1, EffectFlags, ShotCoverLevel);", body)
+                      r"return (\1, EffectFlags, ShotCoverLevel, PostMoveAP);", body)
     return compile_fragment(name, args, body, env)
 
 
@@ -99,12 +102,14 @@ class FlankForecastTests(unittest.TestCase):
             "ReadCost": "Template,Weapon,MovePoints,Points",
             "ReadEffectFlags": "Effects,Weapon",
             "IsInstalled": "Enemy,Ability,HistoryIndex",
-            "AuthorizedPair": "OwnUnit,Enemy,HistoryIndex",
-            "AuthorizedCandidate": "OwnUnit,Enemy,Move,Action,HistoryIndex",
+            "AuthorizedPair": "OwnUnit,Enemy,HistoryIndex,ObservedEnemies=UCArray()",
+            "AuthorizedCandidate": "OwnUnit,Enemy,Move,Action,HistoryIndex,ObservedEnemies=UCArray()",
+            "SupportsPlainMove": "Template",
             "ReadMovementCost": "Enemy,Move,PathCost,StandardPoints,Points",
             "IsDirectShot": "Template,EffectFlags",
+            "FindProbeActions": "OwnUnit,Enemy,HistoryIndex,ObservedEnemies,Move,Shot",
             "Assess": "OwnUnit,Enemy,Move,Action,HistoryIndex,FiringTile,TargetTile,Path,PathCost,"
-                      "PathEvidence,FollowUpEvidence,EffectFlags,ShotCoverLevel",
+                      "PathEvidence,FollowUpEvidence,EffectFlags,ShotCoverLevel,ObservedEnemies=UCArray(),PostMoveAP=-1",
         }
         env = dict(Unknown=-1, Blocked=0, Supported=1, Damage=8, Character=self.standard_ap,
                    FCeil=math.ceil, Max=max, MakeVisibility=NS,
@@ -120,6 +125,7 @@ class FlankForecastTests(unittest.TestCase):
                    eReturnType_Reference="reference", eStat_Mobility="mobility",
                    eHostility_Movement="move", eHostility_Offensive="offensive", eHostility_Defensive="defensive",
                    INDEX_NONE=-1,
+                   XComGameState_Ability=lambda ability:ability,
                    XComGameState_Item=lambda item:item, X2WeaponTemplate=lambda tpl:tpl,
                    X2AbilityCost_ActionPoints=lambda cost:cost,
                    X2Effect_ApplyWeaponDamage=lambda effect:effect
@@ -133,7 +139,7 @@ class FlankForecastTests(unittest.TestCase):
     def assess(self, *, path_cost=6, path_evidence=1, action_evidence=1, history=7):
         """Use the public reader entry with geometry evidence from the selected snapshot."""
         return self.env["Assess"](self.own, self.enemy, self.movement, self.action, history, self.firing,
-                                  self.target, self.path, path_cost, path_evidence, action_evidence, 0, -1)
+                                  self.target, self.path, path_cost, path_evidence, action_evidence, 0, -1)[:3]
 
     def test_reads_installed_weapon_only_from_owned_inventory(self):
         """A missing reference or wrong owner cannot supply weapon AP or damage."""
@@ -185,6 +191,40 @@ class FlankForecastTests(unittest.TestCase):
         self.assertEqual((1, 8, 0), self.assess())
         del self.enemy.Abilities[0]
         self.assertFalse(check(self.enemy, self.movement, 7))
+
+    def test_find_probe_actions_uses_installed_shapes_and_existing_contacts(self):
+        """Find renamed actions among authorized references without refreshing known enemies."""
+        select = self.env["FindProbeActions"]
+        refresh = Mock(side_effect=AssertionError("Unexpected contact scan"))
+        self.env["Intel"].GetKnownEnemies = refresh
+        self.move_template.DataName = "RenamedTraversal"
+        self.action_template.DataName = "RenamedWeaponShot"
+        self.assertEqual((True, self.movement, self.action),
+                         select(self.own, self.enemy, 7, self.known, None, None))
+        self.assertEqual((False, None, None),
+                         select(self.own, self.enemy, 7, UCArray([NS(ObjectID=99)]), None, None))
+        self.assertEqual((False, None, None),
+                         select(self.own, self.enemy, 6, self.known, None, None))
+        self.action.OwnerStateObject.ObjectID = 99
+        self.assertEqual((False, None, None),
+                         select(self.own, self.enemy, 7, self.known, None, None))
+        refresh.assert_not_called()
+
+    def test_plain_move_shape_rejects_added_effects(self):
+        """A movement template that also applies an effect needs a separate model."""
+        supports = self.env["SupportsPlainMove"]
+        self.assertTrue(supports(self.move_template))
+        self.move_template.AbilityShooterEffects.AddItem(NS(Flags=1))
+        self.assertFalse(supports(self.move_template))
+
+    def test_assess_exposes_only_the_computed_nominal_remaining_ap(self):
+        """Expose a blue or dash price only after the nominal movement calculation."""
+        read = self.env["Assess"]
+        endpoints = (self.own, self.enemy, self.movement, self.action, 7,
+                     self.firing, self.target, self.path)
+        self.assertEqual((1, 8, 0, 1), read(*endpoints, 6, 1, 1, 0, -1, self.known))
+        self.assertEqual((0, 0, -1, 0), read(*endpoints, 7, 1, 1, 0, -1, self.known))
+        self.assertEqual((0, 0, -1, -1), read(*endpoints, 6, 1, 0, 0, -1, self.known))
 
     def test_blue_dash_and_unsupported_move_prices(self):
         """Use the full native path cost rather than endpoint distance."""
