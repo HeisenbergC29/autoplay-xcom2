@@ -271,7 +271,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      sweep_recovery=None, diagnostic=None, visualizer=None,
                      prefix_risk_reader=None,prefix_attempted=True,prep_trace=None,
                      trace_enabled=True,single=None,blue_checks=None,budget_candidate=None,
-                     ready_bounds=()):
+                     ready_bounds=(), concealment_urgent=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -388,7 +388,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
                       True,"snapshot",*remaining,preserve,
                       {p[-1]:local_gain for p in candidates} if gains is None else gains,
-                      second,not stealth_risk,not preserve if prioritize is None else prioritize,
+                      second,not stealth_risk if concealment_urgent is None else concealment_urgent,
+                      not preserve if prioritize is None else prioritize,
                       self.blocked_endpoints(unit.ObjectID,visited),emergency)
         if deferred is not None:
             deferred[:] = result[5:7]

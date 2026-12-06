@@ -3490,7 +3490,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local int EndpointRejected, GainRejected, NativePathRejected, UnsafePathRejected, LaterRejected;
     local bool bPrefixFound, bPrefixAttempted;
     local int PreparationUnitID;
-    local float PrefixClearScore;
+    local float PrefixClearScore, LocalContactPenalty, LocalPreparationValue;
     local TTile EmptyPreparationGoal;
 
     BudgetPreparationPath.Length = 0;
@@ -3963,6 +3963,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             if (RouteTempo != none && bInspectContact)
                 MemoryPenalty = RouteTempo.PenaltyFor(
                     UnitState.ObjectID, GoalTile, Tile, CurrentTurn);
+            LocalContactPenalty = 0.0;
             if (bInspectContact)
             {
                 ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(
@@ -3977,8 +3978,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     class'APX_PreContactPoison'.static.NotePreparationBudget(
                         PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
                         UnitState.ObjectID, ContactStatus, ContactReason);
-                CandidateScore -= class'APX_ContactEnvelope'.static.PathStatusPenalty(
-                    ContactStatus);
+                LocalContactPenalty = class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus);
+                CandidateScore -= LocalContactPenalty;
                 if (bSecondBlue && ContactStatus != 0)
                     continue;
             }
@@ -4031,9 +4032,23 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 CandidateScore -= class'APX_ConcealmentPlanner'.static.RouteConcealmentPenalty(
                     UnitState.IsConcealed(), bStealthRisk, false,
                     class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty);
-                if (MemoryPenalty <= 0.0 && CandidateScore <= BestScore)
-                    continue;
             }
+            // A locally skipped path can compete for the single retry at its
+            // rank after the known costs. Ordinary movement still pays Unknown.
+            // An earlier retained prefix or local path keeps the retry slot.
+            LocalPreparationValue = CandidateScore + LocalContactPenalty - CoverRisk;
+            if (bInspectContact && BudgetPreparationPath.Length == 0
+                && LocalPreparationValue > BestScore && CoverRisk <= 0.0 && !bStealthRisk
+                && CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
+                    bPrioritizeRoutineContact, CandidatePath.Length, ContactStatus, ContactReason,
+                    RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS))
+            {
+                BudgetPreparationPath = CandidatePath;
+                BudgetPreparationScore = ScoreOrdinaryRouteCandidate(LocalPreparationValue - CurrentScore);
+                BudgetPreparationGoal = GoalTile;
+            }
+            if (!bConcealmentUrgent && MemoryPenalty <= 0.0 && CandidateScore <= BestScore)
+                continue;
             // Explosive scenery remains dangerous AFTER concealment is lost.
             // Rescue, deadlines and Berserker sabotage remain exceptions.
             if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
@@ -4044,20 +4059,6 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             }
             if (bSecondBlue && CoverRisk > 0.0)
                 continue;
-            // A local route may be retained only after the existing native,
-            // gain, hazard, support and soft-risk gates. Do not recover a
-            // prefiltered or partially checked route. One prefix takes priority.
-            if (BudgetPreparationPath.Length == 0 && CandidateScore > BestScore
-                && CoverRisk <= 0.0 && !bStealthRisk
-                && CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
-                    bPrioritizeRoutineContact, CandidatePath.Length, ContactStatus, ContactReason,
-                    RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS))
-            {
-                BudgetPreparationPath = CandidatePath;
-                BudgetPreparationScore = ScoreOrdinaryRouteCandidate(CandidateScore - CurrentScore
-                    + class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus));
-                BudgetPreparationGoal = GoalTile;
-            }
             // Compare only qualified, fully assessed alternatives against a
             // budget-skipped prefix; uncertain or weaker local routes cannot
             // displace its original legal fallback.
