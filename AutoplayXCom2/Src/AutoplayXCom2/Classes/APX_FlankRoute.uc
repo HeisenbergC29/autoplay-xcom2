@@ -7,7 +7,8 @@ const CanEndMoveFlag = 2097152; // XComWorldData.TileDataCanEndMoveOnTile (1 << 
 
 /** Reuse the local player's existing knowledge policy for one current foot unit. */
 private static function bool AuthorizedFootEnemy(XComGameState_Unit OwnUnit,
-    XComGameState_Unit Enemy, int HistoryIndex)
+    XComGameState_Unit Enemy, int HistoryIndex,
+    optional const out array<StateObjectReference> ObservedEnemies)
 {
     local X2CharacterTemplate Template;
     local array<StateObjectReference> KnownEnemies;
@@ -23,6 +24,9 @@ private static function bool AuthorizedFootEnemy(XComGameState_Unit OwnUnit,
     if (Template == none || Template.UnitSize != 1
         || !Template.bCanUse_eTraversal_Normal || Template.bCanUse_eTraversal_Flying)
         return false;
+    // Reuse a current authoritative list when called from the move observer.
+    if (ObservedEnemies.Length > 0)
+        return ObservedEnemies.Find('ObjectID', Enemy.ObjectID) != INDEX_NONE;
     class'APX_FullIntel'.static.GetKnownEnemies(OwnUnit, KnownEnemies);
     return KnownEnemies.Find('ObjectID', Enemy.ObjectID) != INDEX_NONE;
 }
@@ -136,7 +140,8 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
 
 /** Return a path and nominal movement cost only for the unchanged native snapshot. */
 static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
-    int HistoryIndex, TTile Origin, TTile Destination, out array<TTile> Path, out float PathCost)
+    int HistoryIndex, TTile Origin, TTile Destination, out array<TTile> Path, out float PathCost,
+    optional const out array<StateObjectReference> ObservedEnemies)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
@@ -150,7 +155,7 @@ static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     World = `XWORLD;
     if (History == none || World == none || `TACTICALRULES == none
         || HistoryIndex != History.GetCurrentHistoryIndex()
-        || !AuthorizedFootEnemy(OwnUnit, Enemy, HistoryIndex)
+        || !AuthorizedFootEnemy(OwnUnit, Enemy, HistoryIndex, ObservedEnemies)
         || Origin != Enemy.TileLocation || Destination == Origin || Destination.Z != Origin.Z
         || FMax(Abs(Destination.X - Origin.X), Abs(Destination.Y - Origin.Y)) > float(MaxPathCost)
         || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, Origin) || !World.IsFloorTile(Origin))

@@ -118,7 +118,8 @@ private static function bool IsInstalled(XComGameState_Unit Enemy, XComGameState
 
 /** Check the own unit and known enemy against the current snapshot. */
 private static function bool AuthorizedPair(XComGameState_Unit OwnUnit,
-    XComGameState_Unit Enemy, int HistoryIndex)
+    XComGameState_Unit Enemy, int HistoryIndex,
+    optional const out array<StateObjectReference> ObservedEnemies)
 {
     local array<StateObjectReference> KnownEnemies;
 
@@ -131,16 +132,29 @@ private static function bool AuthorizedPair(XComGameState_Unit OwnUnit,
         || `XCOMHISTORY.GetGameStateForObjectID(OwnUnit.ObjectID, eReturnType_Reference, HistoryIndex) != OwnUnit
         || `XCOMHISTORY.GetGameStateForObjectID(Enemy.ObjectID, eReturnType_Reference, HistoryIndex) != Enemy)
         return false;
+    // An in-decision caller may reuse the observer's current threat snapshot.
+    if (ObservedEnemies.Length > 0)
+        return ObservedEnemies.Find('ObjectID', Enemy.ObjectID) != INDEX_NONE;
     class'APX_FullIntel'.static.GetKnownEnemies(OwnUnit, KnownEnemies);
     return KnownEnemies.Find('ObjectID', Enemy.ObjectID) != INDEX_NONE;
 }
 
 /** Require both actions to remain installed on the authorized attacker. */
 private static function bool AuthorizedCandidate(XComGameState_Unit OwnUnit,
-    XComGameState_Unit Enemy, XComGameState_Ability Move, XComGameState_Ability Action, int HistoryIndex)
+    XComGameState_Unit Enemy, XComGameState_Ability Move, XComGameState_Ability Action, int HistoryIndex,
+    optional const out array<StateObjectReference> ObservedEnemies)
 {
-    return AuthorizedPair(OwnUnit, Enemy, HistoryIndex)
+    return AuthorizedPair(OwnUnit, Enemy, HistoryIndex, ObservedEnemies)
         && IsInstalled(Enemy, Move, HistoryIndex) && IsInstalled(Enemy, Action, HistoryIndex);
+}
+
+/** Match the ordinary path template by its declared movement and target shape. */
+private static function bool SupportsPlainMove(X2AbilityTemplate Template)
+{
+    return Template != none && Template.Hostility == eHostility_Movement
+        && Template.AbilityTargetStyle != none && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Path'
+        && Template.AbilityShooterEffects.Length == 0 && Template.AbilityTargetEffects.Length == 0
+        && Template.AbilityMultiTargetEffects.Length == 0 && Template.AbilityMultiTargetStyle == none;
 }
 
 /** Calculate the nominal blue/dash price in the same units as native path cost. */
@@ -155,10 +169,7 @@ private static function int ReadMovementCost(XComGameState_Unit Enemy, XComGameS
     if (!(Mobility > 0.0 && PathCost > 0.0))
         return Unknown;
     Template = Move.GetMyTemplate();
-    if (Template == none || Template.Hostility != eHostility_Movement
-        || Template.AbilityTargetStyle == none || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Path'
-        || Template.AbilityShooterEffects.Length != 0 || Template.AbilityTargetEffects.Length != 0
-        || Template.AbilityMultiTargetEffects.Length != 0 || Template.AbilityMultiTargetStyle != none)
+    if (!SupportsPlainMove(Template))
         return Unknown;
     if (PathCost > Mobility * StandardPoints)
         return Blocked;
@@ -176,6 +187,53 @@ private static function bool IsDirectShot(X2AbilityTemplate Template, int Effect
         && !Aim.bMeleeAttack && !Aim.bIndirectFire && !Aim.bReactionFire && !Aim.bMultiTargetOnly
         && Template.AbilityTargetStyle != none && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Single'
         && Template.AbilityMultiTargetStyle == none;
+}
+
+/** Find one installed ordinary move and damage shot, without querying availability. */
+static function bool FindProbeActions(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
+    int HistoryIndex, const out array<StateObjectReference> ObservedEnemies,
+    out XComGameState_Ability Move, out XComGameState_Ability Shot)
+{
+    local StateObjectReference AbilityRef;
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+    local X2WeaponTemplate Weapon;
+    local int Points, CostStatus;
+
+    Move = none;
+    Shot = none;
+    Points = 0;
+    if (`XCOMHISTORY == none || `TACTICALRULES == none || ObservedEnemies.Length == 0
+        || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
+        || !AuthorizedPair(OwnUnit, Enemy, HistoryIndex, ObservedEnemies) || Enemy.Abilities.Length > 64)
+        return false;
+    foreach Enemy.Abilities(AbilityRef)
+    {
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+            AbilityRef.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
+            continue;
+        Template = Ability.GetMyTemplate();
+        if (Template == none || !class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Template))
+            continue;
+        if (Move == none && SupportsPlainMove(Template))
+        {
+            CostStatus = ReadCost(Template, none, 1, Points);
+            if (CostStatus == Supported)
+                Move = Ability;
+        }
+        if (Shot == none && Template.Hostility == eHostility_Offensive && IsDirectShot(Template, Damage))
+        {
+            Weapon = SourceTemplate(Enemy, Ability, HistoryIndex);
+            if (Weapon != none && (ReadEffectFlags(Template.AbilityTargetEffects, Weapon) & Damage) != 0)
+                Shot = Ability;
+        }
+        if (Move != none && Shot != none && HistoryIndex == `XCOMHISTORY.GetCurrentHistoryIndex())
+            return true;
+    }
+    Move = none;
+    Shot = none;
+    return false;
 }
 
 /** Evaluate only public stock exclusions without calling the condition's callbacks. */
@@ -392,7 +450,8 @@ private static function int ReadDirectGeometry(XComWorldData World,
 
 /** Produce FollowUpEvidence for one ordinary direct shot without activating the ability. */
 static function int ReadDirectShot(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
-    XComGameState_Ability Action, int HistoryIndex, TTile FiringTile, TTile TargetTile)
+    XComGameState_Ability Action, int HistoryIndex, TTile FiringTile, TTile TargetTile,
+    optional const out array<StateObjectReference> ObservedEnemies)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
@@ -402,7 +461,8 @@ static function int ReadDirectShot(XComGameState_Unit OwnUnit, XComGameState_Uni
     World = `XWORLD;
     if (History == none || World == none || `TACTICALRULES == none
         || HistoryIndex != History.GetCurrentHistoryIndex()
-        || !AuthorizedPair(OwnUnit, Enemy, HistoryIndex) || !IsInstalled(Enemy, Action, HistoryIndex)
+        || !AuthorizedPair(OwnUnit, Enemy, HistoryIndex, ObservedEnemies)
+        || !IsInstalled(Enemy, Action, HistoryIndex)
         || OwnUnit.GetMyTemplate().UnitSize != 1 || FiringTile == TargetTile
         || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, FiringTile)
         || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, TargetTile))
@@ -429,7 +489,9 @@ static function int Assess(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     XComGameState_Ability Move, XComGameState_Ability Action,
     int HistoryIndex, TTile FiringTile, TTile TargetTile,
     const out array<TTile> Path, float PathCost, int PathEvidence, int FollowUpEvidence,
-    out int EffectFlags, out int ShotCoverLevel)
+    out int EffectFlags, out int ShotCoverLevel,
+    optional const out array<StateObjectReference> ObservedEnemies,
+    optional out int PostMoveAP)
 {
     local X2AbilityTemplate Template;
     local X2WeaponTemplate Weapon;
@@ -439,11 +501,12 @@ static function int Assess(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
 
     EffectFlags = 0;
     ShotCoverLevel = Unknown;
+    PostMoveAP = Unknown;
     MovePoints = 0;
     ActionPointsNeeded = 0;
     if (`XCOMHISTORY == none || `TACTICALRULES == none || `XWORLD == none
         || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
-        || !AuthorizedCandidate(OwnUnit, Enemy, Move, Action, HistoryIndex)
+        || !AuthorizedCandidate(OwnUnit, Enemy, Move, Action, HistoryIndex, ObservedEnemies)
         || FiringTile == Enemy.TileLocation || FiringTile == TargetTile
         || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, FiringTile)
         || !class'APX_FullIntel'.static.CanPlanAtTile(OwnUnit, TargetTile))
@@ -460,6 +523,7 @@ static function int Assess(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     CostStatus = ReadMovementCost(Enemy, Move, PathCost, StandardPoints, MovePoints);
     if (CostStatus != Supported)
         return CostStatus;
+    PostMoveAP = StandardPoints - MovePoints;
     // A unit needs a turn with some AP left to initiate an independent follow-up.
     if (MovePoints >= StandardPoints)
         return Blocked;
@@ -490,6 +554,7 @@ static function int Assess(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
     {
         ShotCoverLevel = Unknown;
+        PostMoveAP = Unknown;
         return Unknown;
     }
     EffectFlags = Flags | class'APX_EnemyKnowledge'.static.AreaStyleCapability(Template.AbilityMultiTargetStyle);

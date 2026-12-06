@@ -1653,6 +1653,71 @@ function PrepareChosenMove(XComGameState_Unit UnitState, const out array<TTile> 
     RecordMoveThreatPreviews(UnitState, Path);
 }
 
+/** Nominate one same-height side step relative to the main approach axis. */
+static function bool NominateFlankProbeTile(TTile EnemyTile, TTile TargetTile, out TTile FiringTile)
+{
+    local int DeltaX, DeltaY;
+
+    FiringTile = EnemyTile;
+    DeltaX = TargetTile.X - EnemyTile.X;
+    DeltaY = TargetTile.Y - EnemyTile.Y;
+    if (EnemyTile.Z != TargetTile.Z || (DeltaX == 0 && DeltaY == 0))
+        return false;
+    if (Abs(DeltaX) >= Abs(DeltaY))
+        FiringTile.Y += (DeltaY < 0 ? -1 : 1);
+    else
+        FiringTile.X += (DeltaX < 0 ? -1 : 1);
+    return true;
+}
+
+/** Freeze one speculative enemy move and shot as fields on the existing threat record. */
+private function string DescribeFlankProbe(XComGameState_Unit UnitState,
+    XComGameState_Unit Enemy, TTile Destination, const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameStateHistory History;
+    local XComWorldData World;
+    local XComGameState_Ability Move, Shot;
+    local TTile FiringTile, Origin;
+    local array<TTile> Path;
+    local int HistoryIndex, Rebuilds, RouteStatus, ShotStatus, Assessment;
+    local int EffectFlags, ShotCoverLevel, PostMoveAP;
+    local float PathCost;
+
+    History = `XCOMHISTORY;
+    World = `XWORLD;
+    if (History == none || World == none)
+        return "";
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    Rebuilds = World.NumRebuilds;
+    Origin = Enemy.TileLocation;
+    if (!NominateFlankProbeTile(Origin, Destination, FiringTile))
+        return "|flank_probe=unsupported_geometry";
+    if (!class'APX_FlankForecast'.static.FindProbeActions(
+            UnitState, Enemy, HistoryIndex, VisibleEnemies, Move, Shot))
+        return "|flank_probe=unsupported_actions";
+    PathCost = 0.0;
+    EffectFlags = 0;
+    ShotCoverLevel = class'APX_FlankForecast'.const.Unknown;
+    PostMoveAP = class'APX_FlankForecast'.const.Unknown;
+    RouteStatus = class'APX_FlankRoute'.static.Read(
+        UnitState, Enemy, HistoryIndex, Origin, FiringTile, Path, PathCost, VisibleEnemies);
+    ShotStatus = class'APX_FlankForecast'.static.ReadDirectShot(
+        UnitState, Enemy, Shot, HistoryIndex, FiringTile, Destination, VisibleEnemies);
+    Assessment = class'APX_FlankForecast'.static.Assess(
+        UnitState, Enemy, Move, Shot, HistoryIndex, FiringTile, Destination,
+        Path, PathCost, RouteStatus, ShotStatus, EffectFlags, ShotCoverLevel, VisibleEnemies, PostMoveAP);
+    if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
+        || World != `XWORLD || World.NumRebuilds != Rebuilds)
+        return "|flank_probe=stale";
+
+    return "|flank_probe=nominal_adjacent|flank_history=" $ HistoryIndex
+        $ "|flank_x=" $ FiringTile.X $ "|flank_y=" $ FiringTile.Y $ "|flank_z=" $ FiringTile.Z
+        $ "|flank_move_ability=" $ Move.ObjectID $ "|flank_shot_ability=" $ Shot.ObjectID
+        $ "|flank_route_status=" $ RouteStatus $ "|flank_path_cost=" $ PathCost
+        $ "|flank_shot_status=" $ ShotStatus $ "|flank_assessment=" $ Assessment
+        $ "|flank_ap_after_move=" $ PostMoveAP $ "|flank_shot_cover=" $ ShotCoverLevel;
+}
+
 // Selected moves only: candidate scans do not multiply the per-enemy traces.
 // These previews use the same currently visible enemy list as movement scoring.
 function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<TTile> Path)
@@ -1664,8 +1729,9 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
     local vector CurrentLocation, DestinationLocation, EnemyLocation;
     local GameRulesCache_VisibilityInfo CurrentVisibility, DestinationVisibility;
     local float Angle, MeleeReach, Weight, TargetWeight;
-    local string CurrentCover, DestinationCover;
+    local string CurrentCover, DestinationCover, FlankFields;
     local bool bCurrentLOS, bDestinationLOS, bCurrentDefaultView, bDestinationDefaultView;
+    local bool bMayProbeFlank;
     local int Count, MarkedAimBonus;
 
     if (UnitState == none || UnitState.GetAssociatedPlayerID() != OwnerPlayerID || Path.Length < 2)
@@ -1676,6 +1742,7 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
     DestinationTile = Path[Path.Length - 1];
     CurrentLocation = `XWORLD.GetPositionFromTileCoordinates(CurrentTile);
     DestinationLocation = `XWORLD.GetPositionFromTileCoordinates(DestinationTile);
+    bMayProbeFlank = !UnitState.IsConcealed() && IsRecordingMission();
     class'APX_MissionPlanner'.static.GetVisibleThreats(UnitState, VisibleEnemies);
     foreach VisibleEnemies(EnemyRef)
     {
@@ -1696,6 +1763,15 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
         bDestinationDefaultView = bDestinationLOS && DestinationVisibility.bVisibleFromDefault;
         MeleeReach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy);
         Weight = class'APX_EnemyKnowledge'.static.ThreatWeight(Enemy);
+        FlankFields = "";
+        if (bMayProbeFlank && (bCurrentLOS || bDestinationLOS)
+            && Sequence < Clamp(MaxRecords, 100, 100000) && !Enemy.IsMeleeOnly()
+            && Enemy.GetMyTemplate().UnitSize == 1 && Enemy.GetMyTemplate().bCanUse_eTraversal_Normal
+            && !Enemy.GetMyTemplate().bCanUse_eTraversal_Flying)
+        {
+            bMayProbeFlank = false;
+            FlankFields = DescribeFlankProbe(UnitState, Enemy, DestinationTile, VisibleEnemies);
+        }
         Emit("move_threat_preview", "|source=" $ UnitState.ObjectID $ "|enemy=" $ Enemy.ObjectID
             $ "|enemy_template=" $ Enemy.GetMyTemplateName() $ "|melee_only=" $ Enemy.IsMeleeOnly()
             $ "|melee_threat_reach=" $ MeleeReach $ "|threat_weight=" $ Weight
@@ -1707,7 +1783,7 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
             $ "|current_cover=" $ CurrentCover $ "|destination_cover=" $ DestinationCover
             $ "|current_los=" $ bCurrentLOS $ "|destination_los=" $ bDestinationLOS
             $ "|current_default_view=" $ bCurrentDefaultView
-            $ "|destination_default_view=" $ bDestinationDefaultView);
+            $ "|destination_default_view=" $ bDestinationDefaultView $ FlankFields);
         ++Count;
     }
 }

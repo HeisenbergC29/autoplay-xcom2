@@ -121,11 +121,11 @@ class FlankRouteTests(unittest.TestCase):
     def readers(self):
         """Compile every reader method with explicit world and history boundaries."""
         names = {
-            "AuthorizedFootEnemy": "OwnUnit,Enemy,HistoryIndex",
+            "AuthorizedFootEnemy": "OwnUnit,Enemy,HistoryIndex,ObservedEnemies=UCArray()",
             "ReadTile": "World,OwnUnit,Enemy,Tile,Data",
             "ReadPlainEdge": "FromTile,ToTile,FromData,ToData",
             "ReadCandidate": "World,OwnUnit,Enemy,Origin,Destination,Candidate,NativeCost",
-            "Read": "OwnUnit,Enemy,HistoryIndex,Origin,Destination,Path,PathCost",
+            "Read": "OwnUnit,Enemy,HistoryIndex,Origin,Destination,Path,PathCost,ObservedEnemies=UCArray()",
         }
         env = dict(Supported=1, Blocked=0, Unknown=-1, MaxPathCost=32, CanEndMoveFlag=CAN_END_MOVE,
                    XCOMHISTORY=self.history, XWORLD=self.world, TACTICALRULES=NS(GetLocalClientPlayerObjectID=lambda:77),
