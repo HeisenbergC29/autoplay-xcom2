@@ -3030,13 +3030,14 @@ static function bool CanRetainBudgetPreparation(bool bCollect, bool bSingleBlue,
  * and soft cover/concealment gates. No path search or score adjustment here.
  * Reuse the complete contact snapshot and the normal full-blue safety gates;
  * no proof (including exhausted budget) is never permission to prepare.
+ * RetryStage reports the first failed gate, or Clear after all checks pass.
  */
 static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     const out array<TTile> Path, const out array<StateObjectReference> ContactUnits,
     const out array<StateObjectReference> ContactInteractives, bool bSnapshotComplete,
     string SnapshotReason, int HistoryIndex, out int RemainingContactDetectors,
     out int RemainingContactTiles, out int RemainingContactLOS, out int RemainingTempoCoverChecks,
-    out string Evidence)
+    out string Evidence, out string RetryStage)
 {
     local array<StateObjectReference> VisibleEnemies;
     local array<float> MeleeThreatReaches, ThreatWeights;
@@ -3045,14 +3046,18 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     local string ContactReason;
 
     Evidence = "";
+    RetryStage = "invalid_context";
     if (UnitState == none || !bSnapshotComplete || `XCOMHISTORY == none
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
-        || Path.Length < 2 || Path.Length > 64 || Path[0] != UnitState.TileLocation
-        || RemainingContactTiles < Path.Length - 1 || RemainingContactLOS <= 0
+        || Path.Length < 2 || Path.Length > 64 || Path[0] != UnitState.TileLocation)
+        return false;
+    RetryStage = "budget";
+    if (RemainingContactTiles < Path.Length - 1 || RemainingContactLOS <= 0
         || RemainingTempoCoverChecks < Path.Length - 1
         || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(Path.Length - 1,
             ContactUnits.Length + ContactInteractives.Length, RemainingContactDetectors))
         return false;
+    RetryStage = "contact_rejected";
     ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(
         UnitState, Path, ContactUnits, ContactInteractives, bSnapshotComplete,
         SnapshotReason, 0, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason, true);
@@ -3066,14 +3071,19 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     GetThreatWeights(UnitState, VisibleEnemies, ThreatWeights);
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation,
         VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    RetryStage = "exposure_rejected";
     if (!BlueRouteExposureSafe(UnitState, Path, VisibleEnemies, MeleeThreatReaches,
         ThreatWeights, CurrentRisk))
         return false;
-    if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks)
-        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+    RetryStage = "explosive_rejected";
+    if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks))
+        return false;
+    RetryStage = "history_changed";
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
     Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
         ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS);
+    RetryStage = "clear";
     return true;
 }
 

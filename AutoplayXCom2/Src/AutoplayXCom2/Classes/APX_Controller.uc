@@ -1501,6 +1501,8 @@ function MakeDecision(XComTacticalController PC)
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string DispatchedContactEvidence, PreContactEvidence, PreContactReason;
+    local string PreContactRetryStage;
+    local int PreContactRetrySteps, PreContactRetryTilesBefore;
     // One unit's scalar outputs and one retained squad witness; no foreign struct.
     local int UnitPreparationRank, SquadPreparationRank, SquadPreparationUnitID;
     local string UnitPreparationStage, SquadPreparationStage;
@@ -2469,6 +2471,10 @@ function MakeDecision(XComTacticalController PC)
         && class'APX_PreContactPoison'.static.IsContactOpeningEvidence(BestMissionContactEvidence))
     {
         PreContactReason = "context_not_qualified";
+        PreContactRetryStage = "";
+        // Freeze the retry allowance before assessment can consume it.
+        PreContactRetryTilesBefore = RemainingContactTiles;
+        PreContactRetrySteps = 0;
         if (class'APX_PreContactPoison'.static.MayPrepare(bPreContactPoisonPrepared,
             bCombatThreats, bPatrolActive || PatrolAmbushPlanner.HasActiveStaging(),
             bSquadUrgentHealAvailable || bAnyReadyObjective
@@ -2478,6 +2484,12 @@ function MakeDecision(XComTacticalController PC)
             bContactSnapshotComplete, BestMovePlanner, BestMissionContactEvidence))
         {
             PreContactReason = "no_clear_blue_alternative";
+            PreContactRetryStage = "not_retained";
+            if (BudgetPreparationUnit != none)
+            {
+                PreContactRetrySteps = BudgetPreparationPath.Length - 1;
+                PreContactRetryStage = "not_attempted";
+            }
             // Complete one zero-work, locally skipped blue only from the
             // pool left after all ordinary and recovery candidates. No change
             // to their allocation, scores or choices on a failed proof.
@@ -2489,7 +2501,7 @@ function MakeDecision(XComTacticalController PC)
                     BudgetPreparationUnit, BudgetPreparationPath, ContactSnapshotUnits,
                     ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
                     FocusHistoryIndex, RemainingRoutineContactChecks, RemainingContactTiles,
-                    RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence))
+                    RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence, PreContactRetryStage))
                 {
                     PreContactUnit = BudgetPreparationUnit;
                     PreContactPath = BudgetPreparationPath;
@@ -2538,6 +2550,11 @@ function MakeDecision(XComTacticalController PC)
         }
         if (!bPreContactChoice)
             BestMissionContactEvidence = BestMissionContactEvidence @ "aoe_preparation=" $ PreContactReason;
+        // Attach the same retry observation to either of the competing moves.
+        if (PreContactRetryStage != "")
+            BestMissionContactEvidence = BestMissionContactEvidence
+                @ "aoe_retry_stage=" $ PreContactRetryStage @ "aoe_retry_steps=" $ PreContactRetrySteps
+                @ "aoe_retry_tiles_before=" $ PreContactRetryTilesBefore;
     }
 
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
