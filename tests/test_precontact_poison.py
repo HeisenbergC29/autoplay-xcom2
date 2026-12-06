@@ -580,7 +580,8 @@ class PreContactPoisonTests(unittest.TestCase):
 
     def controller(self,proposals,visited=(),already=False,ready=False,patrol=False,threats=False,
                    trace_enabled=True,endpoint_reads=None,reject_final=False,
-                   finish_budget=None,budget_remaining=None,priority_veto=False,run_rejected=True):
+                   finish_budget=None,budget_remaining=None,priority_veto=False,run_rejected=True,
+                   budget_observation="",capture_markers=None):
         """Execute the actual retention, ordinary comparison, final prep and accept guard."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
         make=function_body(source,"MakeDecision")
@@ -597,7 +598,7 @@ class PreContactPoisonTests(unittest.TestCase):
         merge_start=make.index("if (!bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive)",retain_start)
         retain=make[retain_start:merge_start]
         merge=make[merge_start:make.index("RemainingContactTiles -=",merge_start)]
-        start=make.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"')
+        start=make.index('if (MissionRecorder != none && BudgetPreparationObservation != "")')
         end=make.index('bRoutineOverwatchContext = IsRoutineOverwatchContext(',start)
         compare=make[start:end]
         accept=make[make.index("if (bMove && bPreContactChoice)"):
@@ -650,7 +651,10 @@ class PreContactPoisonTests(unittest.TestCase):
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:patrol),bSquadUrgentHealAvailable=False,
                  bContactSnapshotComplete=True,ContactSnapshotUnits=self.refs,
                  ContactSnapshotInteractives=UCArray(),ContactSnapshotReason="snapshot",
-                 bSquadReloadPriorityVeto=priority_veto,FocusHistoryIndex=self.history.index)
+                 bSquadReloadPriorityVeto=priority_veto,FocusHistoryIndex=self.history.index,
+                 BudgetPreparationObservation=budget_observation,
+                 MissionRecorder=NS(Marker=lambda kind,detail:capture_markers.append((kind,detail)))
+                    if capture_markers is not None else None)
         env["Mission"]=NS(**self.env["Mission"].__dict__,
                            TryFinishBudgetPreparation=finish_budget or Mock(side_effect=AssertionError("unexpected retry")))
         run=compile_actual("Controller","Proposals,bPreContactPoisonPrepared,bAnyReadyObjective,bPatrolActive,bCombatThreats,Accepted,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks",body,env)
@@ -836,7 +840,8 @@ class PreContactPoisonTests(unittest.TestCase):
         finish.observations=observed
         return finish,risk,cover
 
-    def budget_proposals(self,mode="clear",enabled=True):
+    def budget_proposals(self,mode="clear",enabled=True,cover_risk=0,budget_observation=None,
+                         observe_budget=True):
         """Real planner entry and ordinary loop with a fair local share, then unused shared work.
 
         A third acting unit is represented by a no-work allocation. The retained
@@ -879,7 +884,9 @@ class PreContactPoisonTests(unittest.TestCase):
                     evidence=evidence,deferred=deferred,prep_trace=trace,path_checks=path_calls,
                     prioritize=priority,single=single,blue_checks=checks,
                     concealment_urgent=False if mode=="local_penalty" else None,
-                    budget_candidate=captured if enabled else None)
+                    budget_candidate=captured if enabled else None,
+                    cover_risk=cover_risk if soldier is self.preparer else 0,
+                    budget_observation=budget_observation,observe_budget=observe_budget)
                 proposals.append(NS(unit=soldier,found=found,path=selected,score=score,
                     routine=routine,ticket=ticket,evidence=evidence[0],deferred=deferred[0],
                     deferred_score=deferred[1],deferred_evidence=evidence[1],
@@ -905,6 +912,77 @@ class PreContactPoisonTests(unittest.TestCase):
                 changed=base[:]
                 changed[index]=value
                 self.assertFalse(run(*changed))
+
+    def test_budget_preparation_observation_requires_first_actual_skip(self):
+        """Only one genuine first-blue decision-budget result can supply a capture record."""
+        source = previous.MISSION.read_text(encoding="utf-8-sig")
+        observe = previous.compile_fragment("ShouldObserveBudgetPreparation",
+            "Previous,bSingleBlue,ContactStatus,ContactReason",
+            function_body(source, "ShouldObserveBudgetPreparation"), {})
+        self.assertTrue(observe("", True, -1, "decision_budget"))
+        for args in (("saved", True, -1, "decision_budget"), ("", False, -1, "decision_budget"),
+                     ("", True, 0, "decision_budget"), ("", True, -1, "detector_pair_budget")):
+            with self.subTest(args=args):
+                self.assertFalse(observe(*args))
+
+    def test_budget_preparation_capture_outcomes_and_format(self):
+        """Names follow the observed gate order and report the path's actual step count."""
+        source = previous.MISSION.read_text(encoding="utf-8-sig")
+        outcome = previous.compile_fragment("BudgetPreparationCaptureOutcome",
+            "bSlotTaken,bRiskRejected,bCollect,bEligible,bRetained",
+            function_body(source, "BudgetPreparationCaptureOutcome"), {})
+        format_capture = previous.compile_fragment("DescribeBudgetPreparationCapture",
+            "Source,UnitID,PathLength,Outcome", function_body(source, "DescribeBudgetPreparationCapture"), {})
+        for flags, reason in (
+                ((True, True, False, False, True), "slot_taken"),
+                ((False, True, False, False, False), "risk_rejected"),
+                ((False, False, False, False, False), "collection_disabled"),
+                ((False, False, True, False, False), "budget_ineligible"),
+                ((False, False, True, True, False), "score_rejected"),
+                ((False, False, True, True, True), "retained"),
+        ):
+            with self.subTest(reason=reason):
+                self.assertEqual(reason, outcome(*flags))
+                self.assertEqual(f"source=prefix unit=42 steps=5 outcome={reason}",
+                                 format_capture("prefix", 42, 6, reason))
+
+    def test_e2e_capture_marker_reports_first_budget_gate_without_changing_decision(self):
+        """Actual route, retry and controller paths agree with observation disabled or enabled."""
+        for enabled, cover, expected in ((False, 0, "collection_disabled"),
+                                         (True, 2, "risk_rejected"), (True, 0, "retained")):
+            with self.subTest(expected=expected):
+                runs = []
+                for observe in (False, True):
+                    self.setUp()
+                    self.preparer.GetMyTemplate.return_value.bCanTakeCover = True
+                    observation, markers = [], []
+                    proposals, records, native_paths, remaining, _ = self.budget_proposals(
+                        mode="local_penalty", enabled=enabled, cover_risk=cover,
+                        budget_observation=observation, observe_budget=observe)
+                    self.assertEqual((-1, 0, "decision_budget"), records[-1][1:4])
+                    self.assertEqual(0, records[-1][5])
+                    finish, _, _ = self.finish_budget_reader()
+                    chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
+                        run_rejected=False, budget_observation=observation[0], capture_markers=markers)
+                    self.assertEqual(1 if expected == "retained" else 0, finish.call_count)
+                    self.assertEqual([("aoe_retry_capture", f"source=local unit=12 steps=10 outcome={expected}")]
+                                     if observe else [], markers)
+                    runs.append((chosen[0].ObjectID, list(chosen[1]), chosen[2:],
+                                 remaining, records, native_paths, list(finish.observations)))
+                self.assertEqual(runs[0], runs[1])
+
+    def test_e2e_first_prefix_capture_record_survives_later_saved_path(self):
+        """The same decision can keep its first witness while a later capture succeeds."""
+        observation = []
+        proposals, records, _, _, _ = self.budget_proposals(enabled=False, budget_observation=observation)
+        first = "source=prefix unit=12 steps=10 outcome=collection_disabled"
+        self.assertEqual([first], observation)
+        self.assertEqual((-1, 0, "decision_budget"), records[-1][1:4])
+        self.assertEqual([], proposals[1].budget_preparation[0])
+        self.setUp()
+        proposals, _, _, _, path = self.budget_proposals(mode="local_penalty", budget_observation=observation)
+        self.assertEqual(path, proposals[1].budget_preparation[0])
+        self.assertEqual([first], observation)
 
     def test_e2e_finish_one_budget_skipped_blue_only_after_ordinary_competition(self):
         """Normal proposals, real assessor, remaining shared work, actual comparison and recorder."""

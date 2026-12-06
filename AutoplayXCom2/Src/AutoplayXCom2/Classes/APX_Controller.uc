@@ -1501,7 +1501,7 @@ function MakeDecision(XComTacticalController PC)
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string DispatchedContactEvidence, PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
-    local string PreContactRetryStage;
+    local string PreContactRetryStage, BudgetPreparationObservation;
     local int PreContactRetrySteps, PreContactRetryTilesBefore;
     // One unit's scalar outputs and one retained squad witness; no foreign struct.
     local int UnitPreparationRank, SquadPreparationRank, SquadPreparationUnitID;
@@ -1776,6 +1776,7 @@ function MakeDecision(XComTacticalController PC)
     AlternatePreContactScore = 0.0;
     iUseAlternatePreContact = 0;
     BudgetPreparationUnit = none;
+    BudgetPreparationObservation = "";
     if (!bVisibleThreats && !bContactSearch)
         RoutineUnitsRemaining = CountRoutineContactUnits(PlayerRef.ObjectID);
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)
@@ -2053,7 +2054,8 @@ function MakeDecision(XComTacticalController PC)
                 BudgetPreparationUnit == none && PreContactUnit == none
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
-                UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ExplosionSnapshot);
+                UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
+                ExplosionSnapshot, BudgetPreparationObservation);
             // One saved path for the entire decision. Never compete with it
             // until the final ordinary opener and MayPrepare are established.
             if (BudgetPreparationUnit == none && UnitBudgetPreparationPath.Length > 1)
@@ -2493,6 +2495,10 @@ function MakeDecision(XComTacticalController PC)
         bSelectedPatrolMove = false;
         bSelectedPatrolReaction = false;
     }
+
+    // Report the first observed local skip once, even when no retry is attempted.
+    if (MissionRecorder != none && BudgetPreparationObservation != "")
+        MissionRecorder.Marker("aoe_retry_capture", BudgetPreparationObservation);
 
     // Compare just the retained legal blue against the final ordinary opener.
     // Other planners and the native action competition have already won or lost.
