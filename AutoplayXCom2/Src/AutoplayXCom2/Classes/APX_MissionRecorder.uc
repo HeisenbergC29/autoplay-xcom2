@@ -1670,16 +1670,18 @@ static function bool NominateFlankProbeTile(TTile EnemyTile, TTile TargetTile, o
     return true;
 }
 
-/** Record diagnostic costs only when the solver returned a candidate with a modifier.
- * Without a complete ordinary-edge scan, both measured sums are unknown.
+/** Record diagnostic costs and the measurement outcome for a modifier candidate.
+ * An incomplete ordinary-edge scan leaves both measured sums unknown.
  */
-private static function string DescribeFlankModifierCosts(float SolverCost, float PlainCost, float ModifierSum)
+private static function string DescribeFlankModifierCosts(float SolverCost, float PlainCost,
+    float ModifierSum, name MeasurementReason)
 {
     local string Fields;
 
     if (SolverCost <= 0.0)
         return "";
-    Fields = "|flank_modifier_solver_cost=" $ SolverCost;
+    Fields = "|flank_modifier_solver_cost=" $ SolverCost
+        $ "|flank_modifier_measurement_reason=" $ MeasurementReason;
     if (PlainCost <= 0.0)
         return Fields $ "|flank_modifier_plain_cost=unknown|flank_modifier_sum=unknown";
     return Fields $ "|flank_modifier_plain_cost=" $ PlainCost $ "|flank_modifier_sum=" $ ModifierSum;
@@ -1697,7 +1699,7 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     local int HistoryIndex, Rebuilds, RouteStatus, ShotStatus, Assessment;
     local int EffectFlags, ShotCoverLevel, PostMoveAP;
     local float PathCost, DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum;
-    local name RouteReason;
+    local name RouteReason, DiagnosticMeasurementReason;
 
     History = `XCOMHISTORY;
     World = `XWORLD;
@@ -1715,13 +1717,14 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     DiagnosticSolverCost = 0.0;
     DiagnosticPlainCost = 0.0;
     DiagnosticModifierSum = 0.0;
+    DiagnosticMeasurementReason = '';
     RouteReason = 'snapshot_unconfirmed';
     EffectFlags = 0;
     ShotCoverLevel = class'APX_FlankForecast'.const.Unknown;
     PostMoveAP = class'APX_FlankForecast'.const.Unknown;
     RouteStatus = class'APX_FlankRoute'.static.Read(
         UnitState, Enemy, HistoryIndex, Origin, FiringTile, Path, PathCost, VisibleEnemies, RouteReason,
-        DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum);
+        DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason);
     ShotStatus = class'APX_FlankForecast'.static.ReadDirectShot(
         UnitState, Enemy, Shot, HistoryIndex, FiringTile, Destination, VisibleEnemies);
     Assessment = class'APX_FlankForecast'.static.Assess(
@@ -1738,7 +1741,8 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
         $ "|flank_path_cost=" $ PathCost
         $ "|flank_shot_status=" $ ShotStatus $ "|flank_assessment=" $ Assessment
         $ "|flank_ap_after_move=" $ PostMoveAP $ "|flank_shot_cover=" $ ShotCoverLevel
-        $ DescribeFlankModifierCosts(DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum);
+        $ DescribeFlankModifierCosts(DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum,
+            DiagnosticMeasurementReason);
 }
 
 // Selected moves only: candidate scans do not multiply the per-enemy traces.
