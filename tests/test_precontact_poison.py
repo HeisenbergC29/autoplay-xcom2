@@ -98,7 +98,7 @@ def compile_actual(name,args,body,env):
                 body,flags=re.S)
     # Adapt the one actual retry's native out arguments without changing its gate.
     body=re.sub(r"if \(Mission.TryFinishBudgetPreparation\((.*?)\)\)",
-                r"bBudgetClear, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence = Mission.TryFinishBudgetPreparation(\1); if (bBudgetClear)",
+                r"bBudgetClear, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence, PreContactRetryStage = Mission.TryFinishBudgetPreparation(\1); if (bBudgetClear)",
                 body,flags=re.S)
     return previous.compile_fragment(name,args,body,env)
 
@@ -598,7 +598,7 @@ class PreContactPoisonTests(unittest.TestCase):
                           "bCoverSafe, RemainingTempoCoverChecks = CoverWithBudget(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks); if (!bCoverSafe")
         for value in ("true","false"):
             body=body.replace("return "+value+";",
-                "return ("+value+",RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence);")
+                "return ("+value+",RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence,RetryStage);")
         def cover_with_budget(unit,path,enemies,remaining):
             """Expose the actual full-blue cover check's decremented out parameter."""
             cover_left[0]=remaining
@@ -616,7 +616,7 @@ class PreContactPoisonTests(unittest.TestCase):
                  GetThreatWeights=lambda *_:None,ExposureRisk=risk,
                  BlueRouteExposureSafe=checks[0],CoverWithBudget=cover_with_budget)
         run=previous.compile_fragment("FinishBudget",
-            "UnitState,Path,ContactUnits,ContactInteractives,bSnapshotComplete,SnapshotReason,HistoryIndex,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence",
+            "UnitState,Path,ContactUnits,ContactInteractives,bSnapshotComplete,SnapshotReason,HistoryIndex,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,Evidence,RetryStage",
             body,env)
         finish=Mock(side_effect=run)
         finish.observations=observed
@@ -713,6 +713,8 @@ class PreContactPoisonTests(unittest.TestCase):
                 pair_before=self.route.fixture.pair_reads
                 los_before=self.route.fixture.los_reads
                 chosen,_=self.controller(proposals,finish_budget=finish,budget_remaining=remaining,run_rejected=False)
+                logs=self.chosen_record(chosen,remaining)
+                self.assertEqual(1,len(logs))
                 if enabled:
                     self.assertEqual((12,path[-1],46,False),(chosen[0].ObjectID,chosen[1][-1],chosen[2],chosen[3]))
                     self.assertTrue(chosen[-1])
@@ -724,14 +726,16 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual(11,risk.call_count)
                     self.assertEqual(10,cover.call_count)
                     self.assertIn("aoe_preparation=prepared",chosen[4])
+                    self.assertIn("aoe_retry_stage=clear aoe_retry_steps=10 aoe_retry_tiles_before=19",logs[0])
+                    self.assertIn("global_tiles_left=9",logs[0])
                 else:
                     self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
                     self.assertFalse(chosen[-1])
                     finish.assert_not_called()
                     self.assertEqual(before,remaining)
+                    self.assertIn("aoe_retry_stage=not_retained aoe_retry_steps=0 aoe_retry_tiles_before=19",logs[0])
                 self.assertEqual(before[0]-remaining[0],self.route.fixture.pair_reads-pair_before)
                 self.assertEqual(before[2]-remaining[2],self.route.fixture.los_reads-los_before)
-                self.assertEqual(1,len(self.chosen_record(chosen,remaining)))
                 self.assertEqual(2,self.preparer.NumActionPoints())
 
     def test_e2e_local_budget_skipped_blue_keeps_original_ordinary_score(self):
@@ -768,8 +772,26 @@ class PreContactPoisonTests(unittest.TestCase):
 
     def test_retry_failure_and_final_context_vetoes_leave_ordinary_opener(self):
         """No proof or improvement cannot change the selected ordinary action."""
-        for mode in ("caution","unknown","no_gain","no_poison","cover","exposure","tiles","pairs","los",
-                     "tempo_cover","combat","patrol","urgent","ready","already","priority_veto"):
+        expected_stages = {
+            "caution": "contact_rejected",
+            "unknown": "contact_rejected",
+            "no_gain": "clear",
+            "no_poison": "clear",
+            "cover": "explosive_rejected",
+            "exposure": "exposure_rejected",
+            "history_changed": "history_changed",
+            "tiles": "budget",
+            "pairs": "budget",
+            "los": "budget",
+            "tempo_cover": "budget",
+            "combat": None,
+            "patrol": None,
+            "urgent": None,
+            "ready": None,
+            "already": None,
+            "priority_veto": "not_attempted",
+        }
+        for mode, stage in expected_stages.items():
             with self.subTest(mode=mode):
                 self.setUp()
                 proposals,_,_,remaining,path=self.budget_proposals(
@@ -784,6 +806,12 @@ class PreContactPoisonTests(unittest.TestCase):
                     cover.return_value=1
                 elif mode=="exposure":
                     risk.side_effect=lambda _,tile,*__:0 if tile==self.preparer.TileLocation else 4
+                elif mode=="history_changed":
+                    def advance_history(*_):
+                        """Simulate a newer frame during the final full-route check."""
+                        self.history.index+=1
+                        return 0
+                    cover.side_effect=advance_history
                 elif mode=="tiles":
                     remaining[1]=9
                 elif mode=="pairs":
@@ -801,6 +829,15 @@ class PreContactPoisonTests(unittest.TestCase):
                 self.assertEqual((11,480,41),(chosen[0].ObjectID,chosen[1][-1],chosen[2]))
                 self.assertEqual(mode=="already",chosen[-1])
                 self.assertTrue(all(0<=left<=old for left,old in zip(remaining,before)))
+                logs=self.chosen_record(chosen,remaining)
+                self.assertEqual(1,len(logs))
+                if stage is None:
+                    self.assertNotIn("aoe_retry_stage=",logs[0])
+                else:
+                    self.assertIn(
+                        f"aoe_retry_stage={stage} aoe_retry_steps=10 aoe_retry_tiles_before={before[1]}",
+                        logs[0],
+                    )
                 if mode in ("combat","patrol","urgent","ready","already","priority_veto"):
                     finish.assert_not_called()
                     self.assertEqual(before,remaining)
@@ -818,6 +855,17 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual(before,remaining)
                     risk.assert_not_called()
                     cover.assert_not_called()
+
+    def test_retry_reports_invalid_context_before_reading_exposure(self):
+        """A stale snapshot leaves all allowances intact and returns its own stage."""
+        _,_,_,remaining,path=self.budget_proposals()
+        finish,risk,cover=self.finish_budget_reader()
+        result=finish(self.preparer,path,self.refs,UCArray(),True,"snapshot",
+                      self.history.index-1,*remaining,"old evidence","old stage")
+        self.assertEqual((False,*remaining,"","invalid_context"),result)
+        self.assertEqual([],finish.observations)
+        risk.assert_not_called()
+        cover.assert_not_called()
 
     def observed_route(self,unit,prefix,candidates,gains,remaining,tempo,single,priority,enabled,checks):
         """Join real prefix/local flow to the existing one-candidate controller input."""
