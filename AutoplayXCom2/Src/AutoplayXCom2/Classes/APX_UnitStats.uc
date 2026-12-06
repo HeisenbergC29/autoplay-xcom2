@@ -312,6 +312,34 @@ private static function bool HasSupportedPoisonTick(X2Effect_Persistent Effect)
         && TickDamage.bIgnoreBaseDamage && TickDamage.EffectDamageValue.DamageType == 'Poison';
 }
 
+/** Resolve a current effect reference and verify its reciprocal unit identity. */
+private static function XComGameState_Effect ResolveUnitEffectReference(XComGameStateHistory History, int HistoryIndex,
+    int UnitID, int RefID)
+{
+    local XComGameState_Effect EffectState;
+
+    if (RefID <= 0 || !IsCurrentSnapshot(History, HistoryIndex))
+        return none;
+    EffectState = XComGameState_Effect(History.GetGameStateForObjectID(
+        RefID, eReturnType_Reference, HistoryIndex));
+    if (EffectState == none || EffectState.ObjectID != RefID
+        || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != UnitID)
+        return none;
+    return EffectState;
+}
+
+/** Return FactKnown for the supported poison shape, zero for unrelated, INDEX_NONE for unresolved. */
+private static function int ClassifyPoisonTemplate(X2Effect_Persistent Effect)
+{
+    if (Effect == none || Effect.DamageTypes.Length > 32)
+        return INDEX_NONE;
+    if (Effect.DamageTypes.Find('Poison') == INDEX_NONE)
+        return 0;
+    if (!HasSupportedPoisonTick(Effect))
+        return INDEX_NONE;
+    return FactKnown;
+}
+
 /** Read one current reference. A positive return is the matching effect ID.
  * Zero means unrelated or removed. INDEX_NONE means the evidence is incomplete.
  */
@@ -319,24 +347,16 @@ private static function int ReadPoisonEffectReference(XComGameStateHistory Histo
     int UnitID, int RefID)
 {
     local XComGameState_Effect EffectState;
-    local X2Effect_Persistent Effect;
+    local int Status;
 
-    if (RefID <= 0 || !IsCurrentSnapshot(History, HistoryIndex))
-        return INDEX_NONE;
-    EffectState = XComGameState_Effect(History.GetGameStateForObjectID(
-        RefID, eReturnType_Reference, HistoryIndex));
-    if (EffectState == none || EffectState.ObjectID != RefID
-        || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != UnitID)
+    EffectState = ResolveUnitEffectReference(History, HistoryIndex, UnitID, RefID);
+    if (EffectState == none)
         return INDEX_NONE;
     if (EffectState.bRemoved)
         return 0;
-    Effect = EffectState.GetX2Effect();
-    if (Effect == none || Effect.DamageTypes.Length > 32)
-        return INDEX_NONE;
-    if (Effect.DamageTypes.Find('Poison') == INDEX_NONE)
-        return 0;
-    if (!HasSupportedPoisonTick(Effect))
-        return INDEX_NONE;
+    Status = ClassifyPoisonTemplate(EffectState.GetX2Effect());
+    if (Status != FactKnown)
+        return Status;
     return RefID;
 }
 
@@ -371,6 +391,64 @@ static function bool ReadActivePoisonEffect(XComGameStateHistory History, int Hi
     if (!IsCurrentSnapshot(History, HistoryIndex))
         return false;
     EffectID = FoundID;
+    return true;
+}
+
+/** Mirror the stock listener selection using the persistent and character templates.
+ * 'turns' counts watched player-turn events. 'actions' counts qualifying activations.
+ * A group or unrecognized watch rule supplies no player-turn unit.
+ */
+private static function name PoisonClockUnit(X2Effect_Persistent Effect, X2CharacterTemplate TargetTemplate)
+{
+    if (Effect == none || TargetTemplate == none)
+        return 'unknown';
+    if (Effect.bInfiniteDuration)
+        return 'infinite';
+    if (Effect.bCanTickEveryAction && TargetTemplate.bCanTickEffectsEveryAction)
+        return 'actions';
+    if (Effect.WatchRule == eGameRule_PlayerTurnBegin || Effect.WatchRule == eGameRule_PlayerTurnEnd)
+        return 'turns';
+    return 'unknown';
+}
+
+/** Read the stored clock for an effect ID confirmed by ReadActivePoisonEffect in this snapshot.
+ * A positive finite counter is returned verbatim even if its unit is unknown.
+ * Infinite effects return zero with 'infinite'. A failed read returns zero with 'unknown'.
+ * The counter describes the current state; cleansing, shedding and refresh can change it.
+ */
+static function bool ReadActivePoisonClock(XComGameStateHistory History, int HistoryIndex,
+    int UnitID, int EffectID, out int Remaining, out name ClockUnit)
+{
+    local XComGameState_Unit Subject;
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent Effect;
+    local name ObservedClock;
+    local int ObservedRemaining;
+
+    Remaining = 0;
+    ClockUnit = 'unknown';
+    Subject = ResolveAuthorizedSubject(History, HistoryIndex, UnitID, UnitID);
+    if (Subject == none || !Subject.IsAlive() || EffectID <= 0 || Subject.AffectedByEffects.Length > 128
+        || Subject.AffectedByEffects.Find('ObjectID', EffectID) == INDEX_NONE)
+        return false;
+    EffectState = ResolveUnitEffectReference(History, HistoryIndex, UnitID, EffectID);
+    if (EffectState == none || EffectState.Class != class'XComGameState_Effect' || EffectState.bRemoved)
+        return false;
+    Effect = EffectState.GetX2Effect();
+    if (ClassifyPoisonTemplate(Effect) != FactKnown)
+        return false;
+    ObservedClock = PoisonClockUnit(Effect, Subject.GetMyTemplate());
+    ObservedRemaining = 0;
+    if (ObservedClock != 'infinite')
+    {
+        ObservedRemaining = EffectState.iTurnsRemaining;
+        if (ObservedRemaining <= 0)
+            return false;
+    }
+    if (!IsCurrentSnapshot(History, HistoryIndex))
+        return false;
+    Remaining = ObservedRemaining;
+    ClockUnit = ObservedClock;
     return true;
 }
 
