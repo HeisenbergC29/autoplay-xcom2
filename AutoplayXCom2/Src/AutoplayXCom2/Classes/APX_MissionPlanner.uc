@@ -3025,6 +3025,38 @@ static function bool CanRetainBudgetPreparation(bool bCollect, bool bSingleBlue,
         && RemainingTiles < PathLength - 1 && RemainingPairs > 0 && RemainingLOS > 0;
 }
 
+/** Observe only the first actual decision-budget preflight skip on a first-blue path. */
+private static function bool ShouldObserveBudgetPreparation(string Previous,
+    bool bSingleBlue, int ContactStatus, string ContactReason)
+{
+    return Previous == "" && bSingleBlue && ContactStatus < 0 && ContactReason == "decision_budget";
+}
+
+/** Describe the first capture gate, with score rejection possible only after eligibility. */
+private static function name BudgetPreparationCaptureOutcome(bool bSlotTaken, bool bRiskRejected,
+    bool bCollect, bool bEligible, bool bRetained)
+{
+    if (bSlotTaken)
+        return 'slot_taken';
+    if (bRiskRejected)
+        return 'risk_rejected';
+    if (!bCollect)
+        return 'collection_disabled';
+    if (!bEligible)
+        return 'budget_ineligible';
+    if (!bRetained)
+        return 'score_rejected';
+    return 'retained';
+}
+
+/** Format the source, actor, length and capture outcome of a single observed route. */
+private static function string DescribeBudgetPreparationCapture(name Source, int UnitID,
+    int PathLength, name Outcome)
+{
+    return "source=" $ Source @ "unit=" $ UnitID @ "steps=" $ (PathLength - 1)
+        @ "outcome=" $ Outcome;
+}
+
 /** Finish one retained native path in the same decision using ONLY unspent
  * shared work. The original search already checked hazards, support, endpoint
  * and soft cover/concealment gates. No path search or score adjustment here.
@@ -3428,7 +3460,8 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
  * to move. The witness belongs to this UnitState; callers supply its ID.
  * BudgetPreparation outputs retain at most one already-built, locally skipped
  * first-blue path for the controller's optional final preparation comparison.
- * They never enter this method's ordinary ranking. */
+ * They never enter this method's ordinary ranking. BudgetPreparationObservation
+ * is initialized by the caller once per decision and kept across soldiers. */
 static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingConcealmentChecks,
@@ -3455,7 +3488,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out float PreparationScore,
     optional bool bCollectBudgetPreparation, optional out array<TTile> BudgetPreparationPath,
     optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional out string BudgetPreparationObservation)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -3475,6 +3509,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local bool bConcealmentUrgent, bCoverUrgent, bUsedLocalFallback;
     local bool bTempoCandidate, bSecondBlue, bSingleBlue, bStealthRisk;
     local bool bBestBlueFullyClear, bTempoCurrentPathSafe, bMemoryFallbackFirstClear;
+    local bool bObserveBudgetPreparation, bDeferBudgetPrefix, bBudgetCaptureEligible, bBudgetSlotTaken;
+    local name BudgetCaptureOutcome;
     local string ConcealmentRiskReason, ContactReason;
     local int ContactStatus;
     local bool bInspectContact, bPrioritizeRoutineContact;
@@ -3675,6 +3711,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
                     CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
                         UnitState, Path[Path.Length - 1], VisibleEnemies, RemainingCoverChecks);
+                bObserveBudgetPreparation = false;
                 if (bInspectContact)
                 {
                     ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(
@@ -3689,6 +3726,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         class'APX_PreContactPoison'.static.NotePreparationBudget(
                             PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
                             UnitState.ObjectID, ContactStatus, ContactReason);
+                    bObserveBudgetPreparation = ShouldObserveBudgetPreparation(
+                        BudgetPreparationObservation, bSingleBlue, ContactStatus, ContactReason);
                     PrefixClearScore = Score;
                     Score = ApplyConstructiveSoftPenalty(Score,
                         class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus));
@@ -3727,6 +3766,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 }
                 else if (CoverRisk > 0.0)
                 {
+                    if (bObserveBudgetPreparation)
+                        BudgetPreparationObservation = DescribeBudgetPreparationCapture(
+                            'prefix', UnitState.ObjectID, Path.Length, 'risk_rejected');
                     // Reconsider a car-side exposed endpoint; keep a bounded
                     // fallback if every legal approach runs through this cover.
                     RiskyRoute = Path;
@@ -3740,6 +3782,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     && class'APX_ConcealmentPlanner'.static.InspectPathRisk(
                         UnitState, Path, ConcealmentRiskReason, RemainingConcealmentChecks))
                 {
+                    if (bObserveBudgetPreparation)
+                        BudgetPreparationObservation = DescribeBudgetPreparationCapture(
+                            'prefix', UnitState.ObjectID, Path.Length, 'risk_rejected');
                     RiskyRoute = Path;
                     RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
@@ -3753,11 +3798,23 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         MemoryPenalty = RouteTempo.PenaltyFor(
                             UnitState.ObjectID, GoalTile,
                             Path[Path.Length - 1], CurrentTurn);
-                    if (bInspectContact && ContactStatus < 0
+                    bDeferBudgetPrefix = bInspectContact && ContactStatus < 0
                         && (ContactReason == "detector_pair_budget"
                             || (bPrioritizeRoutineContact && ContactReason == "decision_budget"
                                 && RemainingContactTiles < Path.Length - 1))
-                        && !bSecondBlue)
+                        && !bSecondBlue;
+                    bBudgetCaptureEligible = bDeferBudgetPrefix
+                        && CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
+                            bPrioritizeRoutineContact, Path.Length, ContactStatus, ContactReason,
+                            RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS);
+                    if (bObserveBudgetPreparation)
+                    {
+                        BudgetCaptureOutcome = BudgetPreparationCaptureOutcome(false, false,
+                            bCollectBudgetPreparation, bBudgetCaptureEligible, bBudgetCaptureEligible);
+                        BudgetPreparationObservation = DescribeBudgetPreparationCapture(
+                            'prefix', UnitState.ObjectID, Path.Length, BudgetCaptureOutcome);
+                    }
+                    if (bDeferBudgetPrefix)
                     {
                         // A skipped but otherwise qualified prefix must not hide a
                         // shorter finishable route. Keep its original fallback score.
@@ -3769,9 +3826,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         // This path has passed the original prefix, support,
                         // exposure, endpoint and concealment gates. Save the
                         // ordinary Clear score, not the Unknown penalty.
-                        if (CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
-                            bPrioritizeRoutineContact, Path.Length, ContactStatus, ContactReason,
-                            RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS))
+                        if (bBudgetCaptureEligible)
                         {
                             BudgetPreparationPath = Path;
                             BudgetPreparationScore = PrefixClearScore;
@@ -4035,11 +4090,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             // A locally skipped path can compete for the single retry at its
             // rank after the known costs. Ordinary movement still pays Unknown.
             // An earlier retained prefix or local path keeps the retry slot.
-            if (bInspectContact && BudgetPreparationPath.Length == 0
+            bBudgetSlotTaken = BudgetPreparationPath.Length > 0;
+            bBudgetCaptureEligible = bInspectContact && !bBudgetSlotTaken
                 && CoverRisk <= 0.0 && !bStealthRisk
                 && CanRetainBudgetPreparation(bCollectBudgetPreparation, bSingleBlue,
                     bPrioritizeRoutineContact, CandidatePath.Length, ContactStatus, ContactReason,
-                    RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS))
+                    RemainingContactTiles, RemainingContactDetectors, RemainingContactLOS);
+            if (bBudgetCaptureEligible)
             {
                 LocalPreparationValue = CandidateScore - CoverRisk
                     + class'APX_ContactEnvelope'.static.PathStatusPenalty(ContactStatus);
@@ -4049,6 +4106,15 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     BudgetPreparationScore = ScoreOrdinaryRouteCandidate(LocalPreparationValue - CurrentScore);
                     BudgetPreparationGoal = GoalTile;
                 }
+            }
+            if (bInspectContact && ShouldObserveBudgetPreparation(
+                BudgetPreparationObservation, bSingleBlue, ContactStatus, ContactReason))
+            {
+                BudgetCaptureOutcome = BudgetPreparationCaptureOutcome(bBudgetSlotTaken,
+                    CoverRisk > 0.0 || bStealthRisk, bCollectBudgetPreparation,
+                    bBudgetCaptureEligible, BudgetPreparationPath.Length > 0);
+                BudgetPreparationObservation = DescribeBudgetPreparationCapture(
+                    'local', UnitState.ObjectID, CandidatePath.Length, BudgetCaptureOutcome);
             }
             if (!bConcealmentUrgent && MemoryPenalty <= 0.0 && CandidateScore <= BestScore)
                 continue;
