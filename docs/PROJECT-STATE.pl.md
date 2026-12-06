@@ -6,6 +6,14 @@ poziom potwierdzenia działania.
 
 ## Baza kodu
 
+- **v64, wspólne źródła do prób Windows.** Rewizja `mission-report-v64` obejmuje
+  wynik próby zachowania trasy rozstawienia przed kontaktem [#233](https://github.com/HeisenbergC29/autoplay-xcom2/pull/233),
+  pomiar kosztu trasy flanki [#234](https://github.com/HeisenbergC29/autoplay-xcom2/pull/234),
+  premię detoksu za potwierdzone usunięcie aktywnej trucizny [#235](https://github.com/HeisenbergC29/autoplay-xcom2/pull/235)
+  i próg ekspozycji zwykłego marszu przy krwawiącym członku oddziału [#237](https://github.com/HeisenbergC29/autoplay-xcom2/pull/237).
+  Przypięty ZIP, wyniki kontroli oraz przebieg prób Gas Station i Trainyard
+  na Dowódcy znajdują się w [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4).
+
 - **v50, wspólna próba Windows.** Pakiet obejmuje ocenę Hunker Down z #117, ruch ograniczający wspólne trafienie przez Poison Spit z #119 oraz dodatkową propozycję dojścia do X4 w Blood Killer z #118. Wyniki kompilacji i próby w grze dostarcza użytkownik. [Paczka i próba #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4) · [GasStation](experiment-115-area-spacing-v50.pl.md) · [Blood Killer](experiment-116-bloodkiller-last-ap-v50.pl.md)
 
 - **Po próbie v48.** SabotageCC wygrana po ręcznych ruchach, +2200 częściowo. GasStation przegrana za −16 900 i Blood Killer przegrana za +7100. Przejście po przegranej GasStation i normalne zamknięcie procesu potwierdzone. W 215 ocenach nie wybrano patrolu do zasadzki. Obserwacje stanowią punkt odniesienia dla wspólnej próby v50. [Raport](report-v48-2026-11-22.pl.md) · [Zadania #115](https://github.com/HeisenbergC29/autoplay-xcom2/issues/115) i [#116](https://github.com/HeisenbergC29/autoplay-xcom2/issues/116)
