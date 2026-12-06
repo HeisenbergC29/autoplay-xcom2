@@ -420,6 +420,116 @@ class ControllerWindowTests(unittest.TestCase):
         self.diagnostics=UCArray([f"unit={uid} branch=mission outcome={outcome} {p.entry_reason}"])
         return chosen
 
+    def install_bleeding_context(self, soldier, active_deadline):
+        """Read an owned casualty and timer from the modeled current native state."""
+        mission = routes.MISSION.read_text(encoding="utf-8-sig")
+        casualty = NS(ObjectID=3, IsAlive=lambda: True, bRemoved=False, bRemovedFromPlay=False,
+                      GetTeam=lambda: "XCom", GetMyTemplate=lambda: NS(bIsCosmetic=False),
+                      GetAssociatedPlayerID=lambda: 1, IsBleedingOut=lambda: True,
+                      IsBeingCarried=lambda: False)
+        timer = NS(bRemoved=False, IsTimer=True, ShouldShow=True,
+                   IsSuspended=lambda: not active_deadline)
+        bleeding = function_body(mission, "HasBleedingSquadmate").replace(
+            "`XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Friendly)", "BoardUnits(Friendly)")
+        deadline = function_body(mission, "HasActiveMissionDeadline").replace(
+            "`XCOMHISTORY.IterateByClassType(class'XComGameState_UITimer', TimerState)", "BoardTimers(TimerState)")
+        self.selection.context.bleeding = routes.compile_fragment(
+            "HasBleedingSquadmate", "UnitState", bleeding, dict(BoardUnits=[casualty], eTeam_XCom="XCom"))(soldier)
+        self.selection.context.deadline = routes.compile_fragment(
+            "HasActiveMissionDeadline", "", deadline, dict(BoardTimers=[timer]))()
+        self.assertTrue(self.selection.context.bleeding)
+        self.assertEqual(active_deadline, self.selection.context.deadline)
+
+        # The installed medikit has no charges, so neither direct treatment
+        # nor an advance toward the casualty can draw on a ready stabilize.
+        stabilize_ref = NS(ObjectID=127)
+        soldier.IsFriendlyUnit = lambda other: other is casualty
+        soldier.Abilities = UCArray([stabilize_ref])
+        self.selection.objects[127] = NS(
+            OwnerStateObject=NS(ObjectID=soldier.ObjectID), GetMyTemplateName=lambda: "Stabilize",
+            IsAbilityInputTriggered=lambda: True, IsAbilityFreeAiming=lambda: False,
+            GetMyTemplate=lambda: NS(Hostility="Defensive", AbilityTargetStyle=NS(Class="Single"),
+                                     AbilityMultiTargetStyle=None),
+            CanActivateAbility=lambda _: "AA_CannotAfford_Charges")
+        self.selection.caches[soldier.ObjectID].AddItem(NS(
+            AbilityObjectRef=stabilize_ref, AvailableCode="AA_CannotAfford_Charges",
+            bInputTriggered=False, AvailableTargets=UCArray()))
+        self.selection.bind("IsRescuePatient", "SourceUnit,TargetUnit")
+        stabilize = function_body(self.selection.source, "GetReadyStabilizeAbility").replace(
+            "class'X2AbilityTarget_Single'", '"Single"')
+        ready = self.selection.bind("GetReadyStabilizeAbility", "SourceUnit,TargetUnit", stabilize,
+                                    dict(eHostility_Defensive="Defensive"))
+        self.assertIsNone(ready(soldier, casualty))
+
+    def choose_bleeding_route(self, destination_risk, active_deadline=False, current_cohesion=0):
+        """Compete a native map prefix and the same sampled tile against actual Overwatch."""
+        soldier = self.selection.objects[1]
+        route = self.selection.route
+        self.install_bleeding_context(soldier, active_deadline)
+        self.selection.context.combat = True
+        path = [0, -96, -192, -288, -384, -480, -576]
+        goal = -960
+
+        def exposure(unit, tile, *_):
+            """Reuse the two threat estimates for prefix and local scoring."""
+            return 16.5942 if tile == unit.TileLocation else destination_risk
+
+        mission = routes.MISSION.read_text(encoding="utf-8-sig")
+        position = routes.compile_fragment(
+            "PositionScore", "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
+            function_body(mission, "PositionScore"), dict(ExposureRisk=exposure,
+                TileDistance=lambda a, b: abs(a - b) / 96,
+                SquadPositionScore=lambda _, tile: current_cohesion if tile == path[0] else -7.3197))
+        # Position values are relative to the origin in the route fixture.
+        position_gain = position(soldier, path[-1], goal, False, [], [], []) - position(
+            soldier, path[0], goal, False, [], [], [])
+        position_gain -= (len(path) - 1) * 0.25
+        tempo = self.selection.tempo_fixture(soldier.ObjectID)
+        legal, second, single, _, prioritize, emergency = self.selection.route_entry(soldier, tempo)
+        self.assertTrue(legal)
+        self.assertEqual((False, False, False), (second, single, prioritize))
+        diagnostics, local_queries = [], []
+        found, chosen_path, score, routine, ticket = route.choose_route(
+            soldier, path, [path], [1024, 128, 512], [], local_gain=position_gain, goal=goal,
+            goal_source="map_objective", diagnostic=diagnostics, path_checks=local_queries,
+            prefix_risk_reader=exposure, local_risk=destination_risk, cohesion_gain=-7.3197,
+            current_cohesion=current_cohesion, single=single, second=second, prioritize=prioritize,
+            bleeding=self.selection.context.bleeding, deadline=self.selection.context.deadline)
+        proposal = NS(unit=soldier, found=found, path=chosen_path, score=score, routine=routine,
+                      ticket=ticket, emergency=emergency, deferred=UCArray(), deferred_score=0,
+                      evidence="", deferred_evidence="", poison_path=UCArray(), poison_score=0)
+        return self.selection.controller_selection([proposal]), diagnostics[0], local_queries
+
+    def test_bleeding_prefix_rejection_keeps_native_overwatch(self):
+        """D35-like high exposure loses to an owned, available reaction at dispatch."""
+        chosen, diagnostic, local_queries = self.choose_bleeding_route(51.6591)
+        self.assertIn("prefix_outcome=exposure_rejected", diagnostic)
+        self.assertIn("gain_risk_rejected=1", diagnostic)
+        self.assertEqual([], local_queries)
+        self.assertEqual((2.0, False, True), chosen[3:])
+        self.assertEqual("Overwatch", self.selection.objects[chosen[1].AbilityObjectRef.ObjectID].GetMyTemplateName())
+        allowed, routine = self.final_gate(chosen, meaningful=1, combat=True)
+        self.assertTrue(allowed)
+        self.assertTrue(self.dispatch(chosen, routine))
+
+    def test_bleeding_prefix_allows_moderate_exposure_and_active_deadline(self):
+        """A tolerable delta and a visible unsuspended timer keep their existing routes."""
+        for risk, deadline, expected in ((26.5942, False, 13.0), (51.6591, True, 3.0)):
+            with self.subTest(risk=risk, deadline=deadline):
+                self.setUp()
+                chosen, diagnostic, local_queries = self.choose_bleeding_route(risk, deadline)
+                self.assertIn("prefix_outcome=accepted", diagnostic)
+                self.assertEqual((expected, True, True), chosen[3:])
+                self.assertEqual([], local_queries)
+
+    def test_bleeding_prefix_rejection_keeps_independent_local_ranking(self):
+        """Sufficient measured formation gain can qualify the same legal local endpoint."""
+        chosen, diagnostic, local_queries = self.choose_bleeding_route(51.6591, current_cohesion=-42.0)
+        self.assertIn("prefix_outcome=exposure_rejected", diagnostic)
+        self.assertEqual([-576], local_queries)
+        self.assertEqual((-576, True, True), (chosen[2][-1], chosen[4], chosen[5]))
+        self.assertAlmostEqual(36.1154, chosen[3])
+
     def reason(self):
         """Compile real pure decision-description function, including string returns."""
         return routes.compile_fragment("RoutineOverwatchDecisionReason",
