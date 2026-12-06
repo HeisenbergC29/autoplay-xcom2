@@ -1527,7 +1527,7 @@ static function bool IsSupportedAdvanceDestination(float StartDistance, float Di
 
 // Native route-to-goal may bypass local candidate risk ranking. A sudden
 // exposure increase must be reconsidered before dispatch, particularly with
-// several known enemy groups. Urgent rescue/evac and deadlines remain legal.
+// several known enemy groups. Evacuation and active deadlines can bypass it.
 static function bool RoutineRouteExposureAllowed(float CurrentRisk,
     float DestinationRisk, bool bUrgent)
 {
@@ -3695,9 +3695,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 VisibleEnemies, MeleeThreatReaches, ThreatWeights);
             MoveDiagnostic = MoveDiagnostic @ "prefix_exposure=checked"
                 @ "prefix_risk_before=" $ CurrentRisk @ "prefix_risk_after=" $ CandidateRisk;
+            // ChooseRescueMove scores advances for a specific patient separately.
+            // A bleeding squadmate alone does not make this objective route urgent.
             if (!RoutineRouteExposureAllowed(CurrentRisk, CandidateRisk,
-                ShouldEvacuate(UnitState) || HasBleedingSquadmate(UnitState)
-                || HasActiveMissionDeadline()))
+                ShouldEvacuate(UnitState) || HasActiveMissionDeadline()))
             {
                 // Never retain a dangerous early route as a fallback.
                 MoveDiagnostic = MoveDiagnostic @ "prefix_outcome=exposure_rejected";

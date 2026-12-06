@@ -272,7 +272,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      prefix_risk_reader=None,prefix_attempted=True,prep_trace=None,
                      trace_enabled=True,single=None,blue_checks=None,budget_candidate=None,
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
-                     observe_budget=True):
+                     observe_budget=True, bleeding=False, deadline=False,
+                     current_cohesion=0, local_risk=0):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -330,10 +331,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    ScoreRouteAdvance=load_uc_function(MISSION,"ScoreRouteAdvance"),
                    RoutineRouteExposureAllowed=load_uc_function(MISSION,"RoutineRouteExposureAllowed"),
                    ExposureRisk=prefix_risk_reader or (lambda *_:0),
-                   ShouldEvacuate=lambda _:False,HasBleedingSquadmate=lambda _:False,
-                   HasActiveMissionDeadline=lambda:False,bSabotageRush=False,
+                   ShouldEvacuate=lambda _:False,HasBleedingSquadmate=lambda _:bleeding,
+                   HasActiveMissionDeadline=lambda:deadline,bSabotageRush=False,
+                   Goal=NS(bBerserkerSabotageGoal=False,bImmediateThreats=False),
                    bPrefixAttempted=prefix_attempted,
-                   SquadPositionScore=lambda _,tile:cohesion_gain if tile!=unit.TileLocation else 0,
+                   SquadPositionScore=lambda _,tile:cohesion_gain if tile!=unit.TileLocation else current_cohesion,
                    FMin=min,FMax=max,Log=lambda:None,
                    BlueRouteExposureSafe=blue_checks[0] if blue_checks else lambda *_:True,
                    BlueRouteExplosiveSafe=blue_checks[1] if blue_checks else lambda *_:True,
@@ -354,6 +356,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
         end = self.choose.index("UnitVisualizer.m_kReachableTilesCache.GetAllPathableTiles",start)
         prefix = self.choose[start:end].rstrip()
         prefix = prefix[:prefix.rfind("}")].rstrip()
+        # Carry the actual ordinary-goal urgency into prefix and local ranking.
+        urgency = self.choose[self.choose.index("bCoverUrgent ="):
+                              self.choose.index("bPrioritizeRoutineContact =")]
         # Reuse actual sampled-endpoint storage/order and the native path/hazard
         # gates; pre-contact position values are fixture inputs, not recalculated.
         sample_start=self.choose.index("if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,")
@@ -377,13 +382,13 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "LocalContactEvidence = \"\"; MemoryContactEvidence = \"\"; SelectedContactEvidence = \"\"; DeferredContactEvidence = \"\";"
             "DeferredBudgetPrefix = UCArray(); DeferredBudgetScore = 0;"
             "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0; bMemoryFallbackFirstClear = false;"
-            "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bInspectContact = true; bSingleBlue = FirstBlue;"
-            "CoverRisk = 0.0; bCoverUrgent = false;"
+            "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bSingleBlue = FirstBlue;"
+            "CoverRisk = 0.0;"
             "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
             "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; SweepQueryDiagnostic = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
-            "bPrefixFound = Path.Length > 1;"
+            + urgency + "bPrefixFound = Path.Length > 1;"
             + "if (Path.Length > 1) {" + prefix + "}"
             + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = 0;"
             "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
@@ -392,7 +397,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "NativePathRejected = 0; UnsafePathRejected = 0;"
             "LocalCandidates = MakeCandidateArray(); bRequireSupport = false;"
             "for CandidatePath in Candidates {"
-            "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = 0;"
+            "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = LocalRisk;"
             "LocalCandidate = MakeSample();"
             + sample_store + "}" + rank_call + local + fallback)
         outputs = ("Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,"
@@ -402,11 +407,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
         body = body.replace("return true;",f"return (true,{outputs});")
         body = body.replace("return false;",f"return (false,{outputs});")
         result = compile_fragment("Choose",
-            "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
+            "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,LocalRisk,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
                       True,"snapshot",*remaining,preserve,
                       {p[-1]:local_gain for p in candidates} if gains is None else gains,
-                      second,not stealth_risk if concealment_urgent is None else concealment_urgent,
+                      local_risk,second,not stealth_risk if concealment_urgent is None else concealment_urgent,
                       not preserve if prioritize is None else prioritize,
                       self.blocked_endpoints(unit.ObjectID,visited),emergency)
         if deferred is not None:

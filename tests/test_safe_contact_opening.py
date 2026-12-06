@@ -38,6 +38,14 @@ class SafeContactOpeningTests(unittest.TestCase):
         self.assertTrue(self.risk(0.0, 12.0, False))
         self.assertFalse(self.risk(0.0, 12.01, False))
 
+    def test_exposure_limit_for_gas_station_prefix(self):
+        """Use the current risk to test the ordinary boundary and the urgency exception."""
+        current = 16.5942
+        self.assertTrue(self.risk(current, current + 12.0, False))
+        self.assertFalse(self.risk(current, current + 12.0001, False))
+        self.assertFalse(self.risk(current, 51.6591, False))
+        self.assertTrue(self.risk(current, 51.6591, True))
+
     def test_opening_penalty_for_isolated_uncovered_shooter(self):
         self.assertEqual(self.opening_penalty(0, True, False, True), 46.0)
         self.assertEqual(self.opening_penalty(0, True, False, False), 36.0)
@@ -114,15 +122,16 @@ class SafeContactOpeningTests(unittest.TestCase):
             self.assertLess(choose.index(guard), save)
 
     def test_route_guards_reuse_threat_samples_and_fallback_local(self):
+        """Use one decision snapshot and preserve the separate urgency for cover checks."""
         choose = function_body(self.mission, 'ChooseMove')
-        self.assertIn('RoutineRouteExposureAllowed(CurrentRisk, CandidateRisk,', choose)
+        self.assertRegex(choose, r'RoutineRouteExposureAllowed\(CurrentRisk, CandidateRisk,\s*'
+                         r'ShouldEvacuate\(UnitState\) \|\| HasActiveMissionDeadline\(\)\)')
         self.assertIn('Path.Length = 0;', choose)
         self.assertEqual(choose.count('GetThreatWeights(UnitState, VisibleEnemies, ThreatWeights);'), 1)
         self.assertEqual(choose.count('GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);'), 1)
         self.assertIn('GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);', choose)
         self.assertIn('GetThreatWeights(UnitState, VisibleEnemies, ThreatWeights);', choose)
-        self.assertIn('ShouldEvacuate(UnitState) || HasBleedingSquadmate(UnitState)', choose)
-        self.assertIn('HasActiveMissionDeadline()', choose)
+        self.assertIn('bCoverUrgent = ShouldEvacuate(UnitState) || HasBleedingSquadmate(UnitState)', choose)
         self.assertIn('BuildPathToTile(Tile, CandidatePath)', choose)
         self.assertIn('HasBlockingHazard(UnitState, CandidatePath[PathIndex])', choose)
         self.assertIn('IsSupportedAdvanceStep(', choose)
