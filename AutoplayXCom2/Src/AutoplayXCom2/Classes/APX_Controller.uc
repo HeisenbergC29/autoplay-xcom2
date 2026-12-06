@@ -1769,6 +1769,9 @@ function MakeDecision(XComTacticalController PC)
     BestScore = -10000.0;
     // Start the squad decision with empty immediate and deferred preparation candidates.
     PreContactUnit = none;
+    PreContactPath.Length = 0;
+    PreContactScore = 0.0;
+    PreContactEvidence = "";
     AlternatePreContactUnit = none;
     AlternatePreContactScore = 0.0;
     iUseAlternatePreContact = 0;
