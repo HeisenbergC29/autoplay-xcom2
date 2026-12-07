@@ -3570,12 +3570,13 @@ static function bool CanTryMapSweepFallback(string GoalSource, bool bPriority,
         && PathLength < 2 && DeferredLength < 2;
 }
 
-/** Select one current, authorized hostile goal from the already gathered
- * bounded enemy list, excluding a reclaimable controlled squadmate.
+/** Select one current, authorized hostile goal from the bounded enemy list.
+ * Omit a reclaimable controlled squadmate and, on retry, the one tried tile.
  * No enemy action state, future position or new whole-map scan.
  */
 private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitState,
-    const out array<StateObjectReference> Enemies, out TTile Destination)
+    const out array<StateObjectReference> Enemies, out TTile Destination,
+    optional const out array<TTile> ExcludedSweepGoal)
 {
     local XComGameState_Unit Enemy;
     local StateObjectReference Ref;
@@ -3590,6 +3591,7 @@ private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitS
             || Enemy.bRemovedFromPlay || Enemy.IsCivilian()
             || Enemy.GetMyTemplate() == none || Enemy.GetMyTemplate().bIsCosmetic
             || !UnitState.IsEnemyUnit(Enemy) || Enemy.GetMyTemplateName() == 'HostileVIPCivilian'
+            || (ExcludedSweepGoal.Length == 1 && Enemy.TileLocation == ExcludedSweepGoal[0])
             || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(UnitState, Enemy)
             || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Enemy.TileLocation))
             continue;
@@ -3701,8 +3703,8 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
  * Outputs are published only on success; no second-blue ticket is awarded.
  * The original marker remains the route-memory key. The actual pursuit goal
  * is recorded independently so a temporary recovery cannot reset that memory.
- * QueryDiagnostic is not_checked until the one existing A* is reached, and
- * keeps its result even when a subsequent qualification fails.
+ * QueryDiagnostic preserves the native query result after later qualification.
+ * AttemptedSweepGoal contains one tile only if the native query was reached.
  */
 private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     XGUnit UnitVisualizer, const out array<StateObjectReference> VisibleEnemies,
@@ -3715,7 +3717,8 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     out int RemainingContactLOS, out int RemainingTempoCoverChecks,
     out int RemainingConcealmentChecks, out array<TTile> Path,
     out float Score, TTile SelectedRouteGoal, out string Evidence, out string Reason,
-    out string QueryDiagnostic, optional const out array<TTile> ReadyExplosionBounds)
+    out string QueryDiagnostic, optional const out array<TTile> ReadyExplosionBounds,
+    optional out array<TTile> AttemptedSweepGoal, optional const out array<TTile> ExcludedSweepGoal)
 {
     local XComGameState_BattleData BattleData;
     local TTile AlternativeGoal, Destination;
@@ -3724,6 +3727,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     local int ContactStatus;
     local string ContactReason, ConcealmentReason;
 
+    AttemptedSweepGoal.Length = 0;
     QueryDiagnostic = "sweep_query=not_checked";
     Reason = "sweep_context_unavailable";
     if (UnitState == none || UnitVisualizer == none || UnitVisualizer.m_kReachableTilesCache == none
@@ -3735,8 +3739,11 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     if (!HasSolePendingSweep(BattleData))
         return false;
     Reason = "sweep_no_authorized_enemy";
-    if (!SelectMapSweepFallbackGoal(UnitState, VisibleEnemies, AlternativeGoal))
+    if (!SelectMapSweepFallbackGoal(UnitState, VisibleEnemies, AlternativeGoal, ExcludedSweepGoal))
         return false;
+    if (ExcludedSweepGoal.Length == 1)
+        QueryDiagnostic = QueryDiagnostic @ "sweep_goal_x=" $ AlternativeGoal.X
+            @ "sweep_goal_y=" $ AlternativeGoal.Y @ "sweep_goal_z=" $ AlternativeGoal.Z;
     // Do not start another path query with already exhausted shared work.
     Reason = "sweep_inspection_budget";
     if (RemainingContactTiles <= 0 || RemainingContactDetectors <= 0
@@ -3744,10 +3751,15 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
         || (UnitState.IsConcealed() && RemainingConcealmentChecks <= 0))
         return false;
     StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
+    AttemptedSweepGoal.AddItem(AlternativeGoal);
     if (!BuildMapSweepFallbackPath(UnitState, UnitVisualizer, AlternativeGoal,
         BlockedEndpoints, StartSupport, CandidatePath, Reason, QueryDiagnostic, ReadyExplosionBounds))
         return false;
     Destination = CandidatePath[CandidatePath.Length - 1];
+    if (ExcludedSweepGoal.Length == 1)
+        QueryDiagnostic = QueryDiagnostic @ "sweep_blue_length=" $ CandidatePath.Length
+            @ "sweep_blue_end_x=" $ Destination.X @ "sweep_blue_end_y=" $ Destination.Y
+            @ "sweep_blue_end_z=" $ Destination.Z;
     Reason = "sweep_native_blue_cost_changed";
     PathCost = UnitVisualizer.m_kReachableTilesCache.GetPathCostToTile(Destination);
     if (PathCost < 0.0 || PathCost > UnitVisualizer.GetMobility())
@@ -3802,11 +3814,65 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     return true;
 }
 
+/** Inspect one distinct Sweep goal for a soldier whose first blue pursuit
+ * reached a native query but failed. The controller provides the unchanged
+ * history and shared allowances. Reuse the primary pursuit's safety gates
+ * and memory key without running another map-marker or local tile search.
+ */
+static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile MarkerGoal,
+    const out array<TTile> FailedSweepGoal, const out array<TTile> BlockedEndpoints,
+    const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
+    bool bContactSnapshotComplete, string ContactSnapshotReason, APX_RouteTempo RouteTempo,
+    int CurrentTurn, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
+    out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
+    out array<TTile> Path, out float Score, out string Evidence, out string Reason, out string QueryDiagnostic)
+{
+    local XGUnit UnitVisualizer;
+    local array<StateObjectReference> Enemies;
+    local array<float> MeleeThreatReaches, ThreatWeights;
+    local array<TTile> ReadyExplosionBounds, AttemptedSweepGoal;
+
+    Path.Length = 0;
+    Score = 0.0;
+    Evidence = "";
+    QueryDiagnostic = "sweep_query=not_checked";
+    Reason = "sweep_retry_not_qualified";
+    if (FailedSweepGoal.Length != 1 || UnitState == none || !bContactSnapshotComplete
+        || !UnitState.IsAbleToAct() || UnitState.NumActionPoints('standard') < 2
+        || UnitState.NumActionPointsForMoving() < 2 || !HasLegalMove(UnitState))
+        return false;
+    UnitVisualizer = XGUnit(UnitState.GetVisualizer());
+    if (UnitVisualizer == none || UnitVisualizer.m_kReachableTilesCache == none)
+        return false;
+
+    GetVisibleThreats(UnitState, Enemies);
+    Reason = "sweep_no_authorized_enemy";
+    if (Enemies.Length == 0 || Enemies.Length > 64)
+        return false;
+    UnitVisualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
+        UnitState, ReadyExplosionBounds, ExplosionSnapshot);
+    GetMeleeThreatReaches(UnitState, Enemies, MeleeThreatReaches);
+    GetThreatWeights(UnitState, Enemies, ThreatWeights);
+    if (!TryMapSweepFallback(UnitState, UnitVisualizer, Enemies,
+        MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
+        BlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn,
+        RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
+        RemainingConcealmentChecks, Path, Score, MarkerGoal, Evidence, Reason, QueryDiagnostic,
+        ReadyExplosionBounds, AttemptedSweepGoal, FailedSweepGoal))
+        return false;
+    Evidence = DescribeRouteSource(Evidence, 'sweep_stop_alternative');
+    return true;
+}
+
 /** Existing bounded movement search. Optional deferred prefix outputs retain a qualified
  * Unknown alternative for the controller's endpoint-specific veto; score is its original
  * adjusted value, never a second-blue ticket. Outputs are cleared at entry and when
  * the prefix itself is returned. Evidence follows the exact path through each
- * fallback, not the most recently evaluated path. The optional blocked endpoints
+ * fallback, not the most recently evaluated path. FailedSweepGoal and its
+ * reason identify a rejected native pursuit for the controller's stop check.
+ * The optional blocked endpoints
  * are the current unit's ordinary turn visits, not soft route memory. No new
  * searches on controller rejection. MoveDiagnostic records only checks that
  * actually ran, and distinguishes discarded prefixes from retained fallbacks.
@@ -3845,7 +3911,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional bool bCollectBudgetPreparation, optional out array<TTile> BudgetPreparationPath,
     optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
-    optional out string BudgetPreparationObservation)
+    optional out string BudgetPreparationObservation, optional out array<TTile> FailedSweepGoal,
+    optional out string FailedSweepReason)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -3885,6 +3952,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local float PrefixClearScore, LocalPreparationValue;
     local TTile EmptyPreparationGoal;
 
+    FailedSweepGoal.Length = 0;
+    FailedSweepReason = "";
     BudgetPreparationPath.Length = 0;
     BudgetPreparationScore = 0.0;
     BudgetPreparationGoal = EmptyPreparationGoal;
@@ -4620,13 +4689,16 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             RouteTempo, CurrentTurn, RemainingContactDetectors, RemainingContactTiles,
             RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
             Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic,
-            ReadyExplosionBounds))
+            ReadyExplosionBounds, FailedSweepGoal))
         {
+            FailedSweepGoal.Length = 0;
             SelectedContactEvidence = DescribeRouteSource(SelectedContactEvidence, 'sweep_fallback');
             iAcceptedRoutine = 1;
             iFirstBlueClear = 0; // Do not spend the reserved AP on a new goal.
             return true;
         }
+        if (FailedSweepGoal.Length == 1)
+            FailedSweepReason = SweepFallbackReason;
         MoveDiagnostic = MoveDiagnostic @ "sweep_fallback=" $ SweepFallbackReason @ SweepQueryDiagnostic;
     }
     else if (GoalSource == "map_objective" && Path.Length < 2)
