@@ -3903,9 +3903,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     HealthFraction = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     // Apply the low-health band used by the objective risk policy to routine travel.
-    // A unit escaping a harmful cloud still needs its legal exit options.
+    // Keep legal exits from a hazardous origin, including a harmful poison cloud.
     bLimitLocalExposure = bInspectContact && HealthFraction < 0.35
-        && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState);
+        && !class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, UnitState.TileLocation);
     BestRisk = CurrentRisk;
 
     // Include the closest goal tile and distribute the remaining samples over
