@@ -1203,7 +1203,10 @@ class ReloadReserveTests(unittest.TestCase):
         self.assertIn("CanUseAction(UnitState, Candidate, TargetIndex)",make)
         self.assertNotIn("DeferredReload",make)
         self.assertNotIn("iDeferReload",self.source)
-        self.assertEqual(5,function_body(self.source,"ChooseAction").count("if (bRoutineReloadPolicy"))
+        choose = function_body(self.source, "ChooseAction")
+        # A paid-reload bonus still keeps the ordinary reload score for comparison.
+        self.assertRegex(choose, r"if \(iConditionalCandidate > 0\)\s+"
+                                 r"KeepOrdinaryAction\(Candidate, SelfIndex, ScorePartialReload\(false, false\)")
         self.assertIn("OrdinaryCombatScore, iConditionalPaidReload",make)
         self.assertEqual(1,make.count("HasQualifiedReloadBlue("))
         self.assertNotIn("ChooseMove(",function_body(self.controller,"HasQualifiedReloadBlue"))
