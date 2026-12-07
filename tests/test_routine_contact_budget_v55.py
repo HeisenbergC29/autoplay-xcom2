@@ -165,6 +165,7 @@ class DetectorFixture:
                   UnitBreaksConcealment=lambda _:True,
                   GetConcealmentDetectionDistance=lambda _:300,
                   GetMyTemplate=lambda:NS(bCanTakeCover=False),
+                  GetCurrentStat=lambda _:5, GetMaxStat=lambda _:5,
                   NumActionPoints=lambda:2)
 
 
@@ -275,7 +276,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      trace_enabled=True,single=None,blue_checks=None,budget_candidate=None,
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
-                     current_cohesion=0, local_risk=0):
+                     current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -334,9 +335,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    ScoreRouteAdvance=load_uc_function(MISSION,"ScoreRouteAdvance"),
                    RoutineRouteExposureAllowed=load_uc_function(MISSION,"RoutineRouteExposureAllowed"),
                    ExposureRisk=prefix_risk_reader or (lambda *_:0),
-                   ShouldEvacuate=lambda _:False,HasBleedingSquadmate=lambda _:bleeding,
+                   ShouldEvacuate=lambda _:evacuating,HasBleedingSquadmate=lambda _:bleeding,
                    HasActiveMissionDeadline=lambda:deadline,bSabotageRush=False,
-                   Goal=NS(bBerserkerSabotageGoal=False,bImmediateThreats=False),
+                   eStat_HP="eStat_HP", OriginRisk=origin_risk,
+                   Goal=NS(bBerserkerSabotageGoal=False,bImmediateThreats=immediate_threats),
                    bPrefixAttempted=prefix_attempted,
                    SquadPositionScore=lambda _,tile:cohesion_gain if tile!=unit.TileLocation else current_cohesion,
                    FMin=min,FMax=max,Log=lambda:None,
@@ -362,6 +364,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         # Carry the actual ordinary-goal urgency into prefix and local ranking.
         urgency = self.choose[self.choose.index("bCoverUrgent ="):
                               self.choose.index("bPrioritizeRoutineContact =")]
+        local_origin = self.choose[self.choose.index("HealthFraction = UnitState.GetCurrentStat", end):
+                                   self.choose.index("BestRisk = CurrentRisk;", end)]
         # Reuse actual sampled-endpoint storage/order and the native path/hazard
         # gates; pre-contact position values are fixture inputs, not recalculated.
         sample_start=self.choose.index("if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,")
@@ -393,14 +397,15 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; SweepQueryDiagnostic = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
             + urgency + "bPrefixFound = Path.Length > 1;"
             + "if (Path.Length > 1) {" + prefix + "}"
-            + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = 0;"
+            + "CurrentRisk = OriginRisk;" + local_origin
+            + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = CurrentRisk;"
             "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
             "bBestBlueFullyClear = false; bUsedLocalFallback = false;"
             "SampleCount = len(Candidates); EndpointRejected = 0; GainRejected = 0;"
             "NativePathRejected = 0; UnsafePathRejected = 0;"
             "LocalCandidates = MakeCandidateArray(); bRequireSupport = false;"
             "for CandidatePath in Candidates {"
-            "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = LocalRisk;"
+            "Tile = CandidatePath[CandidatePath.Length - 1]; CandidateScore = LocalGains[Tile]; CandidateRisk = LocalRisks[Tile];"
             "LocalCandidate = MakeSample();"
             + sample_store + "}" + rank_call + local + fallback)
         outputs = ("Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,"
@@ -409,12 +414,13 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    "BudgetPreparationPath,BudgetPreparationScore,BudgetPreparationGoal,BudgetPreparationObservation")
         body = body.replace("return true;",f"return (true,{outputs});")
         body = body.replace("return false;",f"return (false,{outputs});")
+        endpoint_risks = local_risk if isinstance(local_risk, dict) else dict.fromkeys(by_destination, local_risk)
         result = compile_fragment("Choose",
-            "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,LocalRisk,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
+            "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,LocalRisks,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
                       True,"snapshot",*remaining,preserve,
                       {p[-1]:local_gain for p in candidates} if gains is None else gains,
-                      local_risk,second,not stealth_risk if concealment_urgent is None else concealment_urgent,
+                      endpoint_risks,second,not stealth_risk if concealment_urgent is None else concealment_urgent,
                       not preserve if prioritize is None else prioritize,
                       self.blocked_endpoints(unit.ObjectID,visited),emergency)
         if deferred is not None:
@@ -653,14 +659,88 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertEqual(evidence + " route_source=local", self.describe_route_source(evidence, "local"))
         self.assertEqual("route_source=prefix", self.describe_route_source("", "prefix"))
 
+    def test_e2e_d61_wounded_medic_keeps_overwatch_or_selects_safer_route(self):
+        """Compete the reported local march and an optional safe alternative against legal Overwatch."""
+        from test_reload_reserve_v58 import ReloadReserveTests
+
+        native = ReloadReserveTests()
+        native.setUp()
+        medic = native.objects[1]
+        medic.GetCurrentStat = lambda _: 1
+        native.weapon().Ammo = native.weapon().GetClipSize()
+        exposed = list(range(0, -673, -96))
+        safe = [0, -96, -192]
+        risks = {0: 8.1109, exposed[-1]: 35.9310, safe[-1]: 9.0}
+        remaining_ap = list(medic.ActionPoints)
+        for alternatives in ([exposed], [exposed, safe]):
+            with self.subTest(alternatives=alternatives):
+                queries = []
+                budget = [1024, 42, 512]
+                found, path, score, routine, ticket = self.choose_route(
+                    medic, exposed, alternatives, budget, [], single=False, path_checks=queries,
+                    prefix_risk_reader=lambda _, tile, *args: risks[tile], local_risk=risks, origin_risk=risks[0],
+                    gains={exposed[-1]: 6.4263, safe[-1]: 5})
+                proposal = NS(unit=medic, found=found, path=path, score=score,
+                              routine=routine, ticket=ticket, emergency=0,
+                              deferred=UCArray(), deferred_score=0, evidence="", deferred_evidence="",
+                              poison_path=UCArray(), poison_score=0)
+                winner = native.controller_selection([proposal])
+                if safe in alternatives:
+                    self.assertEqual([safe[-1]], queries)
+                    self.assertTrue(winner[4])
+                    self.assertEqual(safe, winner[2])
+                else:
+                    self.assertEqual([], queries)
+                    self.assertEqual([1024, 42, 512], budget)
+                    self.assertFalse(winner[4])
+                    ability = native.objects[winner[1].AbilityObjectRef.ObjectID]
+                    self.assertEqual(("Overwatch", 2), (ability.GetMyTemplateName(), winner[3]))
+                self.assertEqual(remaining_ap, medic.ActionPoints)
+
+    def test_local_wounded_travel_risk_boundary_and_exceptions(self):
+        """Exercise the existing exposure allowance at its boundary and the scope of the new filter."""
+        unit = self.fixture.soldier()
+        unit.GetMaxStat = lambda _: 100
+        path = [0, -96, -192]
+        for hp, extra_risk, context, allowed in (
+                (34, 12, {}, True), (34, 12.01, {}, False), (35, 40, {}, True),
+                (20, 40, {"hazards": [0]}, True), (20, 40, {"deadline": True}, True),
+                (20, 40, {"evacuating": True}, True), (20, 40, {"bleeding": True}, True),
+                (20, 40, {"immediate_threats": True}, True)):
+            with self.subTest(hp=hp, extra_risk=extra_risk, context=context):
+                unit.GetCurrentStat = lambda _: hp
+                queries = []
+                result = self.choose_route(unit, [], [path], [1024, 42, 512], [], single=False,
+                    origin_risk=8, local_risk=8 + extra_risk,
+                    path_checks=queries, **context)
+                self.assertEqual(allowed, result[0])
+                self.assertEqual([path[-1]] if allowed else [], queries)
+
+    def test_wounded_traveler_rejects_unassessed_native_endpoint(self):
+        """A different endpoint from the native path builder has no qualified risk value."""
+        unit = self.fixture.soldier()
+        unit.GetCurrentStat = lambda _: 1
+
+        def redirected_path(tile, output):
+            """Model a successful native lookup ending one tile beyond the requested sample."""
+            output[:] = [0, tile, tile - 96]
+            return True
+
+        visualizer = NS(m_kReachableTilesCache=NS(BuildPathToTile=redirected_path))
+        records = []
+        found, *_ = self.choose_route(unit, [], [[0, -96]], [1024, 42, 512], records,
+                                      single=False, visualizer=visualizer)
+        self.assertFalse(found)
+        self.assertEqual([], records)
+
     def test_e2e_dispatched_route_source_distinguishes_same_score_and_contact(self):
-        """Model D61's exposure and legal Overwatch through the real selection and dispatch gates."""
+        """A traveler above the low-health band can still select all four route sources."""
         from test_reload_reserve_v58 import ReloadReserveTests
 
         native = ReloadReserveTests()
         native.setUp()
         soldier = native.objects[1]
-        soldier.GetCurrentStat = lambda _: 1
+        soldier.GetCurrentStat = lambda _: 2
         soldier.GetMyTemplate = lambda: NS(bCanTakeCover=True, bIsCosmetic=False)
         native.weapon().Ammo = native.weapon().GetClipSize()
         legal, action, _, overwatch_score, *_ = native.choose()

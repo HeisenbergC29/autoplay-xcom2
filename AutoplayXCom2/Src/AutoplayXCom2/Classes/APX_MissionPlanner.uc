@@ -1525,9 +1525,10 @@ static function bool IsSupportedAdvanceDestination(float StartDistance, float Di
     return Distance <= 10.0 || Distance < StartDistance - 0.5;
 }
 
-// Native route-to-goal may bypass local candidate risk ranking. A sudden
-// exposure increase must be reconsidered before dispatch, particularly with
-// several known enemy groups. Evacuation and active deadlines can bypass it.
+/** Bound the increase in exposure from the current tile to an ordinary destination.
+ * The native prefix and vulnerable local travelers use the same risk scale.
+ * Urgent callers may allow an increase above the ordinary limit.
+ */
 static function bool RoutineRouteExposureAllowed(float CurrentRisk,
     float DestinationRisk, bool bUrgent)
 {
@@ -3524,7 +3525,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local name BudgetCaptureOutcome;
     local string ConcealmentRiskReason, ContactReason;
     local int ContactStatus;
-    local bool bInspectContact, bPrioritizeRoutineContact;
+    local bool bInspectContact, bPrioritizeRoutineContact, bLimitLocalExposure;
     local string CurrentContactEvidence, RiskyContactEvidence, BestContactEvidence;
     local string LocalContactEvidence, MemoryContactEvidence;
     local int Index, PathIndex, SampleIndex, SampleCount;
@@ -3901,6 +3902,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     LocalFallbackScore = BestScore;
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     HealthFraction = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
+    // Apply the low-health band used by the objective risk policy to routine travel.
+    // Keep legal exits from a hazardous origin, including a harmful poison cloud.
+    bLimitLocalExposure = bInspectContact && HealthFraction < 0.35
+        && !class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, UnitState.TileLocation);
     BestRisk = CurrentRisk;
 
     // Include the closest goal tile and distribute the remaining samples over
@@ -3959,6 +3964,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             ++EndpointRejected;
             continue;
         }
+        // All local fallback slots draw from these qualified samples.
+        if (bLimitLocalExposure && !RoutineRouteExposureAllowed(CurrentRisk, CandidateRisk, false))
+        {
+            ++GainRejected;
+            continue;
+        }
         // ClosestTile was inserted first and can also occur in the native list.
         // Deduplicate only the prioritized sample list, before either copy
         // could spend the shared route work; keep original sampling and order.
@@ -3991,7 +4002,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
 
         CandidatePath.Length = 0;
         if (!UnitVisualizer.m_kReachableTilesCache.BuildPathToTile(Tile, CandidatePath)
-            || CandidatePath.Length < 2)
+            || CandidatePath.Length < 2
+            || (bLimitLocalExposure && CandidatePath[CandidatePath.Length - 1] != Tile))
         {
             ++NativePathRejected;
             continue;
