@@ -57,7 +57,10 @@ private static function int ReadTile(XComWorldData World, XComGameState_Unit Own
     return class'APX_FlankForecast'.const.Supported;
 }
 
-/** Return the first unsupported edge property. Measurement may skip only the modifier veto. */
+/** Return the first unsupported edge property. Measurement may skip only the modifier veto.
+ * The SDK non-unit solver returns tiles and cost. It exposes no selected edge
+ * traversal and documents no interpretation of empty or composite cached lists.
+ */
 private static function name PlainEdgeRejection(const out PathingTraversalData Edge, bool bFound,
     bool bMeasureModifiers)
 {
@@ -76,10 +79,13 @@ private static function name PlainEdgeRejection(const out PathingTraversalData E
     return '';
 }
 
-/** Read the base tile cost and the cached modifier, or report the first edge rejection. */
+/** Read the base tile cost and cached modifier, or report the first edge rejection.
+ * On a traversal veto, return the rejected edge's exact list length. A value
+ * of -1 means the edge was not rejected by either traversal check.
+ */
 private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
     const out TileData FromData, const out TileData ToData, out name Reason,
-    bool bMeasureModifiers, out float Modifier)
+    bool bMeasureModifiers, out float Modifier, out int RejectedTraversalCount)
 {
     local float DeltaX, DeltaY, EdgeModifier;
     local PathingTraversalData Edge;
@@ -88,6 +94,7 @@ private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
     DeltaX = Abs(ToTile.X - FromTile.X);
     DeltaY = Abs(ToTile.Y - FromTile.Y);
     Modifier = 0.0;
+    RejectedTraversalCount = -1;
     EdgeModifier = 0.0;
     Reason = 'step_grid_geometry';
     if (FromTile.Z != ToTile.Z || DeltaX > 1 || DeltaY > 1 || DeltaX + DeltaY == 0)
@@ -105,7 +112,11 @@ private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
             continue;
         Reason = PlainEdgeRejection(Edge, bFound, bMeasureModifiers);
         if (Reason != '')
+        {
+            if (Reason == 'step_traversal_count' || Reason == 'step_traversal_type')
+                RejectedTraversalCount = Edge.TraversalTypes.Length;
             return -1.0;
+        }
         bFound = true;
         EdgeModifier = Edge.AStarG_Modifier;
     }
@@ -122,11 +133,12 @@ private static function float ReadPlainEdge(TTile FromTile, TTile ToTile,
 
 /** Read one solver path. Keep the modifier rejection as the route reason and
  * return the measurement outcome separately. A failed measurement leaves both sums unset.
+ * A traversal veto in either pass retains the count from the edge that stopped it.
  */
 private static function int ReadCandidate(XComWorldData World, XComGameState_Unit OwnUnit,
     XComGameState_Unit Enemy, TTile Origin, TTile Destination, out array<TTile> Candidate,
     out float NativeCost, out name Reason, out float MeasuredPlainCost, out float MeasuredModifierSum,
-    out name MeasurementReason)
+    out name MeasurementReason, out int RejectedTraversalCount)
 {
     local array<ETraversalType> Traversals;
     local TileData FromData, ToData, EndData;
@@ -139,6 +151,7 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
     MeasuredPlainCost = 0.0;
     MeasuredModifierSum = 0.0;
     MeasurementReason = '';
+    RejectedTraversalCount = -1;
     TileStatus = ReadTile(World, OwnUnit, Enemy, Destination, EndData);
     if (TileStatus != class'APX_FlankForecast'.const.Supported)
     {
@@ -192,7 +205,7 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
             }
         }
         EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData,
-            EdgeReason, bMeasureModifiers, EdgeModifier);
+            EdgeReason, bMeasureModifiers, EdgeModifier, RejectedTraversalCount);
         if (EdgeCost <= 0.0 && !bMeasureModifiers)
         {
             Reason = EdgeReason;
@@ -201,7 +214,7 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
             // Reuse the cached tiles at this step, then finish the same solver path.
             bMeasureModifiers = true;
             EdgeCost = ReadPlainEdge(Candidate[Index - 1], Candidate[Index], FromData, ToData,
-                EdgeReason, true, EdgeModifier);
+                EdgeReason, true, EdgeModifier, RejectedTraversalCount);
         }
         if (EdgeCost <= 0.0)
         {
@@ -240,17 +253,20 @@ private static function int ReadCandidate(XComWorldData World, XComGameState_Uni
  * The diagnostic solver cost is positive only after a stable modifier rejection.
  * The diagnostic reason reports a complete measurement or the first rejected tile,
  * edge or sum. A positive diagnostic plain cost means both sums cover the full candidate.
+ * The diagnostic traversal count is -1 without a stable traversal veto. Zero means
+ * the rejected edge had an empty list.
  */
 static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     int HistoryIndex, TTile Origin, TTile Destination, out array<TTile> Path, out float PathCost,
     optional const out array<StateObjectReference> ObservedEnemies, optional out name Reason,
     optional out float DiagnosticSolverCost, optional out float DiagnosticPlainCost,
-    optional out float DiagnosticModifierSum, optional out name DiagnosticMeasurementReason)
+    optional out float DiagnosticModifierSum, optional out name DiagnosticMeasurementReason,
+    optional out int DiagnosticRejectedTraversalCount)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
     local array<TTile> Candidate;
-    local int Rebuilds, Result;
+    local int Rebuilds, Result, RejectedTraversalCount;
     local float NativeCost, MeasuredPlainCost, MeasuredModifierSum;
     local name MeasurementReason;
 
@@ -260,6 +276,7 @@ static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     DiagnosticPlainCost = 0.0;
     DiagnosticModifierSum = 0.0;
     DiagnosticMeasurementReason = '';
+    DiagnosticRejectedTraversalCount = -1;
     Reason = 'snapshot_unconfirmed';
     History = `XCOMHISTORY;
     World = `XWORLD;
@@ -278,13 +295,14 @@ static function int Read(XComGameState_Unit OwnUnit, XComGameState_Unit Enemy,
     MeasuredModifierSum = 0.0;
     MeasurementReason = '';
     Result = ReadCandidate(World, OwnUnit, Enemy, Origin, Destination, Candidate, NativeCost, Reason,
-        MeasuredPlainCost, MeasuredModifierSum, MeasurementReason);
+        MeasuredPlainCost, MeasuredModifierSum, MeasurementReason, RejectedTraversalCount);
     if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
     {
         Reason = 'snapshot_unconfirmed';
         return class'APX_FlankForecast'.const.Unknown;
     }
+    DiagnosticRejectedTraversalCount = RejectedTraversalCount;
     if (Result == class'APX_FlankForecast'.const.Supported)
     {
         Path = Candidate;

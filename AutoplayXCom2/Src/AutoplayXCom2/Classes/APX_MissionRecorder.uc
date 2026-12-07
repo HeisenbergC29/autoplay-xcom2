@@ -1687,7 +1687,9 @@ private static function string DescribeFlankModifierCosts(float SolverCost, floa
     return Fields $ "|flank_modifier_plain_cost=" $ PlainCost $ "|flank_modifier_sum=" $ ModifierSum;
 }
 
-/** Freeze one speculative enemy move and shot as fields on the existing threat record. */
+/** Freeze one speculative enemy move and shot as fields on the existing threat record.
+ * Include a cached traversal count only when a stable route read rejected that list.
+ */
 private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     XComGameState_Unit Enemy, TTile Destination, const out array<StateObjectReference> VisibleEnemies)
 {
@@ -1697,9 +1699,10 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     local TTile FiringTile, Origin;
     local array<TTile> Path;
     local int HistoryIndex, Rebuilds, RouteStatus, ShotStatus, Assessment;
-    local int EffectFlags, ShotCoverLevel, PostMoveAP;
+    local int EffectFlags, ShotCoverLevel, PostMoveAP, RejectedTraversalCount;
     local float PathCost, DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum;
     local name RouteReason, DiagnosticMeasurementReason;
+    local string TraversalEvidence;
 
     History = `XCOMHISTORY;
     World = `XWORLD;
@@ -1718,13 +1721,15 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     DiagnosticPlainCost = 0.0;
     DiagnosticModifierSum = 0.0;
     DiagnosticMeasurementReason = '';
+    RejectedTraversalCount = -1;
     RouteReason = 'snapshot_unconfirmed';
     EffectFlags = 0;
     ShotCoverLevel = class'APX_FlankForecast'.const.Unknown;
     PostMoveAP = class'APX_FlankForecast'.const.Unknown;
     RouteStatus = class'APX_FlankRoute'.static.Read(
         UnitState, Enemy, HistoryIndex, Origin, FiringTile, Path, PathCost, VisibleEnemies, RouteReason,
-        DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason);
+        DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason,
+        RejectedTraversalCount);
     ShotStatus = class'APX_FlankForecast'.static.ReadDirectShot(
         UnitState, Enemy, Shot, HistoryIndex, FiringTile, Destination, VisibleEnemies);
     Assessment = class'APX_FlankForecast'.static.Assess(
@@ -1733,6 +1738,9 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
     if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
         return "|flank_probe=stale";
+    TraversalEvidence = "";
+    if (RejectedTraversalCount >= 0)
+        TraversalEvidence = "|flank_rejected_traversal_count=" $ RejectedTraversalCount;
 
     return "|flank_probe=nominal_adjacent|flank_history=" $ HistoryIndex
         $ "|flank_x=" $ FiringTile.X $ "|flank_y=" $ FiringTile.Y $ "|flank_z=" $ FiringTile.Z
@@ -1742,7 +1750,8 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
         $ "|flank_shot_status=" $ ShotStatus $ "|flank_assessment=" $ Assessment
         $ "|flank_ap_after_move=" $ PostMoveAP $ "|flank_shot_cover=" $ ShotCoverLevel
         $ DescribeFlankModifierCosts(DiagnosticSolverCost, DiagnosticPlainCost, DiagnosticModifierSum,
-            DiagnosticMeasurementReason);
+            DiagnosticMeasurementReason)
+        $ TraversalEvidence;
 }
 
 // Selected moves only: candidate scans do not multiply the per-enemy traces.
