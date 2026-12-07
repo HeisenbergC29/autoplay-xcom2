@@ -2522,19 +2522,22 @@ function MakeDecision(XComTacticalController PC)
         {
             PreContactReason = "no_clear_blue_alternative";
             PreContactRetryStage = "not_retained";
-            // If the retained path cannot fit, search for one short native
-            // partner move before spending the remaining shared budget.
-            if (PreContactUnit == none && !bSquadReloadPriorityVeto
-                && (BudgetPreparationUnit == none || BudgetPreparationPath.Length - 1 > RemainingContactTiles))
+            // Give one targeted partner move the retry slot before spending
+            // its remaining shared budget. A generic retained path can still
+            // use the slot if the short search produces no qualified path.
+            if (PreContactUnit == none && !bSquadReloadPriorityVeto)
             {
                 ShortPreparationSteps = Min(8, Min(RemainingContactTiles, RemainingTempoCoverChecks));
+                ShortPreparationSteps = Min(ShortPreparationSteps, RemainingRoutineContactChecks
+                    / Max(1, ContactSnapshotUnits.Length + ContactSnapshotInteractives.Length));
                 if (ShortPreparationSteps > 0
                     && class'APX_ContactEnvelope'.static.HasRoutinePairBudget(1,
                         ContactSnapshotUnits.Length + ContactSnapshotInteractives.Length, RemainingRoutineContactChecks)
                     && class'APX_PreContactPoison'.static.FindShortPreparation(BestUnit,
                         ContactSnapshotUnits, FocusHistoryIndex, ShortPreparationSteps, RouteTempo, PlayerState.PlayerTurnCount,
                         RemainingContactLOS, RemainingConcealmentChecks, ShortPreparationPartner, UnitBudgetPreparationPath,
-                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ExplosionSnapshot))
+                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ExplosionSnapshot)
+                    && CanUseMove(ShortPreparationPartner, UnitBudgetPreparationPath))
                 {
                     BudgetPreparationUnit = ShortPreparationPartner;
                     BudgetPreparationPath = UnitBudgetPreparationPath;
@@ -2628,7 +2631,7 @@ function MakeDecision(XComTacticalController PC)
                 @ "aoe_retry_tiles_before=" $ PreContactRetryTilesBefore;
         if (ShortPreparationShooter > 0)
             BestMissionContactEvidence = BestMissionContactEvidence
-                @ "aoe_retry_source=short_partner preserved_primary_unit=" $ ShortPreparationShooter;
+                @ "aoe_retry_source=short_partner short_partner_shooter=" $ ShortPreparationShooter;
     }
 
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,

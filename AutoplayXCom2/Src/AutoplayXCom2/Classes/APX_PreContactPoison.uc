@@ -270,9 +270,11 @@ private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile
     SecondMeters = `XWORLD.GetPositionFromTileCoordinates(SecondTile)
         * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
     foreach Envelopes(Envelope)
+    {
         if (CanSharePoisonMidpoint(FirstMeters, SecondMeters, Envelope.CasterMeters,
             true, Envelope.RadiusMeters, Envelope.ThrowMeters))
             return true;
+    }
     return false;
 }
 
@@ -630,7 +632,10 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0)
         return false;
     CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, ShooterTile);
-    Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Reachable, Visualizer.GetMobility());
+    Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Reachable,
+        FMin(Visualizer.GetMobility(), float(MaxSteps) * class'XComWorldData'.const.WORLD_StepSize_3D_Diagonal
+            / class'XComWorldData'.const.WORLD_StepSize));
     Count = Min(48, Reachable.Length);
     for (Sample = 0; Sample < Count; ++Sample)
     {
@@ -648,7 +653,7 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
 
 /** Propose one short alternative from the existing snapshot and residual work.
  * The controller still checks its visit policy, full contact/exposure and score
- * against the actual opener. Outputs are produced only for a native candidate.
+ * against the actual opener. The caller uses the proposal outputs on success.
  */
 static function bool FindShortPreparation(XComGameState_Unit Opener,
     const out array<StateObjectReference> Enemies, int HistoryIndex, int MaxSteps,
