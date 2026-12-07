@@ -350,7 +350,7 @@ class DetonationDecisionTests(unittest.TestCase):
         """Run MakeDecision's real final replacement and assert it precedes native dispatch."""
         body = function_body(CONTROLLER, "MakeDecision")
         start = body.index("if (CompareDetonationExits(")
-        stop = body.index("bRoutineOverwatchContext =", start)
+        stop = body.index("if (SweepRecoveryUnit != none", start)
         self.assertLess(stop, body.index("PC.GameStateMoveUnitSingle(", stop))
         capture = body[body.index("CaptureDetonationDecision("):body.index("FocusStartIndex = `XCOMHISTORY")]
         capture = capture.replace("CaptureDetonationDecision(", "DelayedThreatEnemies = CaptureDetonationDecision(")

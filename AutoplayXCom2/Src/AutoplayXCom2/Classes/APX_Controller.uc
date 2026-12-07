@@ -112,6 +112,10 @@ var private APX_MissionRecorder MissionRecorder;
 var private APX_HazardKnowledge DetonationHazards;
 /** History epoch for the single delayed-threat snapshot shared by both rankings. */
 var private int DetonationDecisionHistory;
+/** Last Sweep recovery probe. Retain the committed frame across OFF and ON. */
+var private XComGameStateHistory SweepProbeHistory;
+var private XComGameState SweepProbeFrame;
+var private int SweepProbeIndex, SweepProbePlayerID;
 var private APX_PatrolAmbushPlanner PatrolAmbushPlanner;
 var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
@@ -1724,6 +1728,86 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
     return bSelectExit;
 }
 
+/** Consume one pre-stop probe for this player and committed history frame.
+ * Neither stopping the controller nor toggling it grants another probe.
+ */
+function bool ClaimSweepStopProbe(int PlayerID, int HistoryIndex)
+{
+    local XComGameStateHistory History;
+    local XComGameState Frame;
+
+    History = `XCOMHISTORY;
+    if (!bEnabled || PlayerID <= 0 || History == none || History.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none || (SweepProbeHistory == History && SweepProbeFrame == Frame
+        && SweepProbeIndex == HistoryIndex && SweepProbePlayerID == PlayerID))
+        return false;
+    SweepProbeHistory = History;
+    SweepProbeFrame = Frame;
+    SweepProbeIndex = HistoryIndex;
+    SweepProbePlayerID = PlayerID;
+    return true;
+}
+
+/** Qualify and trace one alternate approach. An empty path on failure keeps
+ * the original stop; on success the caller uses the existing move dispatch.
+ */
+function bool TrySweepAlternativeBeforeStop(XComGameState_Unit Soldier, int PlayerID, int HistoryIndex,
+    int CurrentTurn, TTile MarkerGoal, const out array<TTile> FailedSweepGoal, string FirstReason,
+    const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
+    bool bContactSnapshotComplete, string ContactSnapshotReason, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
+    out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
+    out array<TTile> Path, out float Score, out string Evidence)
+{
+    local array<TTile> BlockedEndpoints;
+    local string Reason, QueryDiagnostic, Detail;
+    local bool bFound;
+
+    Path.Length = 0;
+    Score = 0.0;
+    Evidence = "";
+    if (Soldier == none || FailedSweepGoal.Length != 1)
+        return false;
+
+    Reason = "sweep_retry_unchanged_or_stale_history";
+    QueryDiagnostic = "sweep_query=not_checked";
+    if (ClaimSweepStopProbe(PlayerID, HistoryIndex))
+    {
+        CollectRoutineBlockedEndpoints(Soldier.ObjectID, BlockedEndpoints);
+        if (class'APX_MissionPlanner'.static.ChooseSweepStopAlternative(Soldier, MarkerGoal,
+            FailedSweepGoal, BlockedEndpoints, ContactUnits, ContactInteractives, bContactSnapshotComplete,
+            ContactSnapshotReason, RouteTempo, CurrentTurn, ExplosionSnapshot, RemainingContactDetectors,
+            RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
+            Path, Score, Evidence, Reason, QueryDiagnostic))
+        {
+            Score = ScoreDetonationMove(Soldier, Path, Score);
+            bFound = bEnabled && SweepProbeHistory != none && `XCOMHISTORY == SweepProbeHistory
+                && SweepProbeHistory.GetCurrentHistoryIndex() == HistoryIndex
+                && SweepProbeHistory.GetGameStateFromHistory(HistoryIndex) == SweepProbeFrame
+                && Score > 2.0 && CanUseMove(Soldier, Path);
+            if (!bFound)
+                Reason = "sweep_retry_controller_rejected";
+        }
+    }
+    if (MissionRecorder != none)
+    {
+        Detail = "unit=" $ Soldier.ObjectID @ "history=" $ HistoryIndex
+            @ "first_goal_x=" $ FailedSweepGoal[0].X @ "first_goal_y=" $ FailedSweepGoal[0].Y
+            @ "first_goal_z=" $ FailedSweepGoal[0].Z @ "first_outcome=" $ FirstReason
+            @ "outcome=" $ Reason @ QueryDiagnostic;
+        MissionRecorder.QueueRoutineOverwatchMarker("sweep_stop_alternative", Detail);
+    }
+    if (!bFound)
+    {
+        Path.Length = 0;
+        Score = 0.0;
+        Evidence = "";
+    }
+    return bFound;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -1742,7 +1826,10 @@ function MakeDecision(XComTacticalController PC)
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore, AlternatePreContactScore;
     local float UnitBudgetPreparationScore, BudgetPreparationScore;
     local TTile UnitBudgetPreparationGoal, BudgetPreparationGoal;
-    local XComGameState_Unit BudgetPreparationUnit, ShortPreparationPartner;
+    local XComGameState_Unit BudgetPreparationUnit, ShortPreparationPartner, SweepRecoveryUnit;
+    local array<TTile> FailedSweepGoal, SquadFailedSweepGoal;
+    local TTile SweepRecoveryMarker;
+    local string FailedSweepReason, SweepRecoveryPrimaryReason;
     local int ShortPreparationShooter, ShortPreparationSteps;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local int iConditionalPaidReload;
@@ -2364,7 +2451,15 @@ function MakeDecision(XComTacticalController PC)
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
                 UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
-                ExplosionSnapshot, BudgetPreparationObservation);
+                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason);
+            // Retain the first failed native pursuit for a possible squad-level stop check.
+            if (!bCandidateMove && SweepRecoveryUnit == none && FailedSweepGoal.Length == 1)
+            {
+                SweepRecoveryUnit = UnitState;
+                SquadFailedSweepGoal = FailedSweepGoal;
+                SweepRecoveryMarker = CandidateRouteGoal;
+                SweepRecoveryPrimaryReason = FailedSweepReason;
+            }
             // One saved path for the entire decision. Never compete with it
             // until the final ordinary opener and MayPrepare are established.
             if (BudgetPreparationUnit == none && UnitBudgetPreparationPath.Length > 1)
@@ -2971,6 +3066,35 @@ function MakeDecision(XComTacticalController PC)
         BestMovePlanner = "detonation_escape";
     }
 
+    // At most one extra native path before the original NoPlan stop.
+    if (SweepRecoveryUnit != none && !bCombatThreats && !bPatrolActive
+        && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
+        && MeaningfulActionsThisTurn == 0 && (!bHavePlan || BestScore <= 2.0)
+        && TrySweepAlternativeBeforeStop(SweepRecoveryUnit, PlayerRef.ObjectID, FocusHistoryIndex,
+            PlayerState.PlayerTurnCount, SweepRecoveryMarker, SquadFailedSweepGoal, SweepRecoveryPrimaryReason,
+            ContactSnapshotUnits, ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
+            ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, Score, CandidateContactEvidence))
+    {
+        BestUnit = SweepRecoveryUnit;
+        BestPath = CandidatePath;
+        BestMovePlanner = "mission";
+        BestScore = Score;
+        BestMissionContactEvidence = CandidateContactEvidence;
+        BestLocations.Length = 0;
+        BestRouteGoal = SweepRecoveryMarker;
+        SelectedRouteUnitID = SweepRecoveryUnit.ObjectID;
+        SelectedRouteDestination = BestPath[BestPath.Length - 1];
+        bHavePlan = true;
+        bMove = true;
+        bArea = false;
+        bSelectedRoute = true;
+        bSelectedFirstBlue = false;
+        bSelectedPatrolMove = false;
+        bSelectedPatrolReaction = false;
+        bPreContactChoice = false;
+    }
+
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
         PatrolAmbushPlanner.HasActiveStaging(), AmbushPreparationActions, bSquadOverwatchSafe);
     if (!bRoutineOverwatchContext)
@@ -3341,6 +3465,8 @@ simulated event Destroyed()
     OwnedHackScreen = none;
     MissionRecorder = none;
     DetonationHazards = none;
+    SweepProbeHistory = none;
+    SweepProbeFrame = none;
     super.Destroyed();
 }
 
