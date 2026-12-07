@@ -1033,7 +1033,7 @@ private function RecordPinionsObservation(const out array<StateObjectReference> 
         return;
     if (PinionsKnowledge == none)
         PinionsKnowledge = new(self) class'APX_PinionsKnowledge';
-    PinionsKnowledge.Observe(OwnerPlayerID, VisibleEnemies, Reports);
+    PinionsKnowledge.Observe(OwnerPlayerID, HistoryCursor, VisibleEnemies, Reports);
     foreach Reports(Report)
         Emit("pinions_field", "|history=" $ RecordedHistory.GetCurrentHistoryIndex() $ Report);
 }

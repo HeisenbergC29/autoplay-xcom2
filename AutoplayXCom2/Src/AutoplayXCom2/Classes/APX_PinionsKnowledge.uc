@@ -79,7 +79,7 @@ private static function bool ReadPinionsEffects(XComGameState_Unit Source,
     foreach Source.AffectedByEffects(Ref)
     {
         Instance = XComGameState_Effect(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
-        if (Instance == none || Instance.bRemoved
+        if (Instance == none || Instance.ObjectID != Ref.ObjectID || Instance.bRemoved
             || Instance.ApplyEffectParameters.AbilityStateObjectRef.ObjectID != Stage1.ObjectID)
             continue;
         Slot = Instance.ApplyEffectParameters.EffectRef.TemplateEffectLookupArrayIndex;
@@ -239,6 +239,27 @@ private static function bool IsPinionsResult(XComGameStateContext_Ability Contex
     return true;
 }
 
+/** Tie a result to the original marker still present immediately beforehand.
+ * A later use by the same caster at the same XYZ cannot consume an old cast.
+ */
+private function bool MarkerPrecedesResult(const out PinionsField Field, int ResultIndex)
+{
+    local XComGameState_Effect Marker;
+    local XComGameState CastFrame;
+    local int BeforeIndex;
+
+    BeforeIndex = ResultIndex - 1;
+    if (BeforeIndex < Field.CastHistory || WitnessHistory.GetGameStateFromHistory(BeforeIndex) == none)
+        return false;
+    Marker = XComGameState_Effect(WitnessHistory.GetGameStateForObjectID(
+        Field.MarkerID, eReturnType_Reference, BeforeIndex));
+    if (Marker == none || Marker.ObjectID != Field.MarkerID || Marker.bRemoved)
+        return false;
+    CastFrame = Marker.GetParentGameState();
+    return CastFrame != none && CastFrame.HistoryIndex == Field.CastHistory
+        && CastFrame == WitnessHistory.GetGameStateFromHistory(Field.CastHistory);
+}
+
 /** Consume already witnessed fields from the recorder's bounded history
  * drain. Explicit effect-removal IDs remain usable if objects were purged.
  * Pending marks are never cleared by a death/visibility notification alone.
@@ -247,6 +268,7 @@ function ObserveFrame(XComGameState Frame)
 {
     local XComGameStateContext_Ability AbilityContext;
     local XComGameStateContext_EffectRemoved Removal;
+    local PinionsField Field;
     local int Index;
 
     if (Fields.Length == 0 || !IsWitnessEpochCurrent()
@@ -257,9 +279,11 @@ function ObserveFrame(XComGameState Frame)
     Removal = XComGameStateContext_EffectRemoved(Frame.GetContext());
     for (Index = 0; Index < Fields.Length; ++Index)
     {
-        if (Frame.HistoryIndex <= Fields[Index].CastHistory)
+        Field = Fields[Index];
+        if (Frame.HistoryIndex <= Field.CastHistory)
             continue;
-        if (Fields[Index].ResultHistory == 0 && IsPinionsResult(AbilityContext, Fields[Index]))
+        if (Field.ResultHistory == 0 && IsPinionsResult(AbilityContext, Field)
+            && MarkerPrecedesResult(Field, Frame.HistoryIndex))
             Fields[Index].ResultHistory = Frame.HistoryIndex;
         if (Removal != none && Removal.RemovedEffects.Length <= 64)
         {
@@ -290,7 +314,7 @@ private static function bool IsWitnessedRemoval(int EffectID, bool bRemovalRecor
  * active mechanism on this observation; all coordinates remain witnessed.
  */
 private static function string DescribeField(int PlayerID, const out PinionsField Field,
-    bool bSourceVisible, bool bPending, out string Phase)
+    bool bSourceVisible, bool bPending, bool bHistoryDrained, out string Phase)
 {
     local PinionsImpact Impact;
     local string Centers, Positions, Slots, Visibility;
@@ -298,7 +322,7 @@ private static function string DescribeField(int PlayerID, const out PinionsFiel
     Phase = "unknown";
     if (Field.ResultHistory > 0)
         Phase = "resolved";
-    else if (IsWitnessedRemoval(Field.DelayID, Field.bDelayRemoved)
+    else if (bHistoryDrained && IsWitnessedRemoval(Field.DelayID, Field.bDelayRemoved)
         && IsWitnessedRemoval(Field.MarkerID, Field.bMarkerRemoved)
         && IsWitnessedRemoval(Field.WorldFXID, Field.bWorldFXRemoved))
         Phase = "expired";
@@ -340,20 +364,54 @@ private static function MergeImpacts(const out PinionsField Fresh, out PinionsFi
     }
 }
 
+/** Revalidate public casts in this snapshot. Inspect at most 128 references,
+ * 32 distinct enemies and eight impact points per cast. Track four fields.
+ */
+private function CaptureVisibleCasts(int PlayerID, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, out array<int> ActiveMarkers)
+{
+    local XComGameState_Unit Source;
+    local PinionsField Fresh, Prior;
+    local array<int> SeenSources;
+    local int Index, Existing, SourceID;
+
+    for (Index = 0; Index < Min(128, VisibleEnemies.Length) && SeenSources.Length < 32; ++Index)
+    {
+        SourceID = VisibleEnemies[Index].ObjectID;
+        if (SeenSources.Find(SourceID) != INDEX_NONE)
+            continue;
+        SeenSources.AddItem(SourceID);
+        Source = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(SourceID));
+        if (!ReadVisibleCast(PlayerID, Source, HistoryIndex, Fresh))
+            continue;
+        Existing = Fields.Find('MarkerID', Fresh.MarkerID);
+        if (Existing != INDEX_NONE)
+        {
+            Prior = Fields[Existing];
+            MergeImpacts(Fresh, Prior);
+            Fields[Existing] = Prior;
+        }
+        else if (Fields.Length < 4)
+            Fields.AddItem(Fresh);
+        else
+            continue;
+        ActiveMarkers.AddItem(Fresh.MarkerID);
+    }
+}
+
 /** Read one committed observation. Bound discovery to 32 seen enemies, four
  * tracked casts and eight points per cast. Report only changes since the last
  * observation. On an epoch break no stale coordinates are returned.
  */
-function Observe(int PlayerID, const out array<StateObjectReference> VisibleEnemies,
+function Observe(int PlayerID, int DrainedThrough, const out array<StateObjectReference> VisibleEnemies,
     out array<string> Reports)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
     local XComGameState Frame;
-    local XComGameState_Unit Source;
-    local PinionsField Fresh;
-    local array<int> SeenSources, ActiveMarkers;
-    local int HistoryIndex, Index, Existing, SourceID;
+    local PinionsField Field;
+    local array<int> ActiveMarkers;
+    local int HistoryIndex, Index;
     local string Report, Phase;
 
     Reports.Length = 0;
@@ -372,29 +430,13 @@ function Observe(int PlayerID, const out array<StateObjectReference> VisibleEnem
     Frame = History.GetGameStateFromHistory(HistoryIndex);
     if (Frame == none)
         return;
-    for (Index = 0; Index < Min(128, VisibleEnemies.Length) && SeenSources.Length < 32; ++Index)
-    {
-        SourceID = VisibleEnemies[Index].ObjectID;
-        if (SeenSources.Find(SourceID) != INDEX_NONE)
-            continue;
-        SeenSources.AddItem(SourceID);
-        Source = XComGameState_Unit(History.GetGameStateForObjectID(SourceID));
-        if (!ReadVisibleCast(PlayerID, Source, HistoryIndex, Fresh))
-            continue;
-        Existing = Fields.Find('MarkerID', Fresh.MarkerID);
-        if (Existing != INDEX_NONE)
-            MergeImpacts(Fresh, Fields[Existing]);
-        else if (Fields.Length < 4)
-            Fields.AddItem(Fresh);
-        else
-            continue;
-        ActiveMarkers.AddItem(Fresh.MarkerID);
-    }
+    CaptureVisibleCasts(PlayerID, HistoryIndex, VisibleEnemies, ActiveMarkers);
     for (Index = Fields.Length - 1; Index >= 0; --Index)
     {
-        Report = DescribeField(PlayerID, Fields[Index],
-            class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, Fields[Index].SourceID),
-            ActiveMarkers.Find(Fields[Index].MarkerID) != INDEX_NONE, Phase);
+        Field = Fields[Index];
+        Report = DescribeField(PlayerID, Field,
+            class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, Field.SourceID),
+            ActiveMarkers.Find(Field.MarkerID) != INDEX_NONE, DrainedThrough == HistoryIndex, Phase);
         if (Report != Fields[Index].LastReport)
             Reports.AddItem(Report);
         Fields[Index].LastReport = Report;

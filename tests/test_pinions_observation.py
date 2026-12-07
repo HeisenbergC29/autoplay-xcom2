@@ -79,7 +79,8 @@ class PinionsFixture:
         self.objects.update({21:self.source, 201:self.stage1, 202:self.stage2})
         self.frames = {40:self.cast_frame}
         self.index = 40
-        self.history = NS(GetGameStateForObjectID=Mock(side_effect=self.objects.get),
+        self.prior_objects = {}
+        self.history = NS(GetGameStateForObjectID=Mock(side_effect=self.read_object),
                           GetGameStateFromHistory=lambda i:self.frames.get(i), GetCurrentHistoryIndex=lambda:self.index)
         self.visible = True
         self.hidden_tiles = []
@@ -93,6 +94,7 @@ class PinionsFixture:
         self.env = dict(XCOMHISTORY=self.history, XWORLD=self.world, XEVENTMGR=self.events,
             TACTICALRULES=NS(GetLocalClientPlayerObjectID=lambda:1), Memory=self.state, Min=min,
             INDEX_NONE=-1, TELT_AbilityShooterEffects="ShooterEffects", eTeam_XCom="XCom",
+            eReturnType_Reference="Reference",
             eFilter_Unit="Unit", ELD_OnStateSubmitted="OnSubmitted", eGameRule_PlayerTurnBegin="PlayerTurnBegin",
             eInterruptionStatus_Interrupt="Interrupt", NativePinionsListener=self.trigger_fn,
             NativeMarker=self.marker_name, NativeVisibility=self.visibility, NewField=blank_field, ResetField=reset_field,
@@ -114,12 +116,18 @@ class PinionsFixture:
                 ("ReadVisibleCast", "PlayerID,Source,HistoryIndex,Field"),
                 ("IsWitnessEpochCurrent", ""),
                 ("IsPinionsResult", "Context,Field"),
+                ("MarkerPrecedesResult", "Field,ResultIndex"),
                 ("ObserveFrame", "Frame"),
                 ("IsWitnessedRemoval", "EffectID,bRemovalRecorded"),
-                ("DescribeField", "PlayerID,Field,bSourceVisible,bPending"),
+                ("DescribeField", "PlayerID,Field,bSourceVisible,bPending,bHistoryDrained"),
                 ("MergeImpacts", "Fresh,Prior"),
-                ("Observe", "PlayerID,VisibleEnemies,Reports")):
+                ("CaptureVisibleCasts", "PlayerID,HistoryIndex,VisibleEnemies,ActiveMarkers"),
+                ("Observe", "PlayerID,DrainedThrough,VisibleEnemies,Reports")):
             self.helpers[name] = self.bind(name, args)
+
+    def read_object(self, oid, _kind=None, index=None):
+        """Use a per-frame override when a known object was removed before a result."""
+        return self.prior_objects.get((index, oid), self.objects.get(oid))
 
     def context(self, ability, positions, mode="None"):
         """Build a committed input context; the tests control interruptions separately."""
@@ -148,16 +156,15 @@ class PinionsFixture:
         body = body.replace("for (Slot = 1; Slot < Count; ++Slot)", "for Slot in range(1, Count)")
         body = body.replace("for (Index = 0; Index < Memory.Fields.Length; ++Index)", "for Index in range(Memory.Fields.Length)")
         body = body.replace("for (Index = Memory.Fields.Length - 1; Index >= 0; --Index)", "for Index in range(Memory.Fields.Length - 1, -1, -1)")
-        if name == "Observe":
-            body = body.replace("local array<int> SeenSources, ActiveMarkers;", "SeenSources = UCArray(); ActiveMarkers = UCArray();")
-            body = body.replace("Memory.Fields.Remove(Index, 1);", "del Memory.Fields[Index];")
+        if name == "CaptureVisibleCasts":
             body = body.replace("for (Index = 0; Index < Min(128, VisibleEnemies.Length) && SeenSources.Length < 32; ++Index)",
                                 "for Index in range(Min(128, VisibleEnemies.Length))")
             body = body.replace("SourceID = VisibleEnemies[Index].ObjectID;",
                                 "if (SeenSources.Length >= 32) break; SourceID = VisibleEnemies[Index].ObjectID; Fresh = NewField();")
+        if name == "Observe":
+            body = body.replace("Memory.Fields.Remove(Index, 1);", "del Memory.Fields[Index];")
             body = body.replace("Report = DescribeField", "Report, Phase = DescribeField")
-            body = body.replace("ActiveMarkers.Find(Memory.Fields[Index].MarkerID) != INDEX_NONE, Phase)",
-                                "ActiveMarkers.Find(Memory.Fields[Index].MarkerID) != INDEX_NONE)")
+            body = body.replace("DrainedThrough == HistoryIndex, Phase)", "DrainedThrough == HistoryIndex)")
         if name == "DescribeField":
             body = "Centers = Positions = Slots = Visibility = '';" + body.replace('";"', 'chr(59)')
             body = re.sub(r"(\w+)\s*\$=\s*([^;]+);",
@@ -165,10 +172,11 @@ class PinionsFixture:
             body = re.sub(r"return ([^;]+);", r"Detail = \1; return (Detail, Phase);", body)
         return compile_fragment(name, args, body, dict(self.env, **self.helpers))
 
-    def observe(self, references=None):
+    def observe(self, references=None, drained_through=None):
         """Run the normal public-roster observation and return emitted fields."""
         reports = UCArray()
-        self.helpers["Observe"](1, UCArray([ref(21)] if references is None else references), reports)
+        drained = self.index if drained_through is None else drained_through
+        self.helpers["Observe"](1, drained, UCArray([ref(21)] if references is None else references), reports)
         return reports
 
     def read(self):
@@ -232,6 +240,18 @@ class PinionsObservationTests(unittest.TestCase):
         fixture.instances[103].ApplyEffectParameters.AbilityInputContext.TargetLocations[2] = Tile(12,21,5)
         self.assertFalse(fixture.read()[0])
 
+    def test_capture_is_bounded_and_deduplicates_visible_sources(self):
+        """Duplicate visibility entries and a large roster do not repeat or extend native reads."""
+        fixture = PinionsFixture()
+        fixture.visibility.CanSquadSeeTarget.reset_mock()
+        read = fixture.helpers["CaptureVisibleCasts"]
+        read(1, 40, UCArray([ref(21)] * 100 + [ref(i) for i in range(1000, 1100)]), UCArray())
+        self.assertEqual(1, len(fixture.state.Fields))
+        fixture.visibility.CanSquadSeeTarget.assert_called_once_with(1, 21)
+        self.assertNotIn(1028, [call.args[0] for call in fixture.history.GetGameStateForObjectID.call_args_list])
+        fixture.state.Fields.clear()
+        self.assertEqual([], fixture.observe([ref(i) for i in range(1000, 1032)] + [ref(21)]))
+
     def test_partial_visibility_merges_and_reports_only_witnessed_centers(self):
         """A previously hidden point becomes available when the squad sees it."""
         fixture = PinionsFixture()
@@ -273,6 +293,7 @@ class PinionsObservationTests(unittest.TestCase):
             fixture.objects.pop(effect_id)
         removal = fixture.frame(42, NS(RemovedEffects=UCArray([ref(103)])))
         fixture.helpers["ObserveFrame"](removal)
+        self.assertEqual([], fixture.observe(drained_through=41))
         self.assertIn("|phase=expired|", fixture.observe()[0])
         self.assertEqual([], fixture.state.Fields)
 
@@ -280,6 +301,7 @@ class PinionsObservationTests(unittest.TestCase):
         """History drain can catch up after the latest observation passed the impact."""
         fixture = PinionsFixture()
         fixture.observe()
+        fixture.frame(42)
         fixture.frame(44)
         fixture.observe()
         match = fixture.helpers["IsPinionsResult"]
@@ -290,6 +312,20 @@ class PinionsObservationTests(unittest.TestCase):
         fixture.helpers["ObserveFrame"](caught_up)
         self.assertIn("|phase=resolved|", fixture.observe()[0])
         self.assertEqual([], fixture.state.Fields)
+
+    def test_same_caster_later_result_cannot_consume_old_marks(self):
+        """The active marker in the prior frame must be the one witnessed at cast time."""
+        fixture = PinionsFixture()
+        fixture.observe()
+        fixture.frame(42)
+        tracked = fixture.state.Fields[0]
+        precedes = fixture.helpers["MarkerPrecedesResult"]
+        self.assertTrue(precedes(tracked, 43))
+        fixture.prior_objects[42, 102] = None
+        self.assertFalse(precedes(tracked, 43))
+        result = fixture.frame(43, fixture.context(202,fixture.positions[1:]))
+        fixture.helpers["ObserveFrame"](result)
+        self.assertEqual(0, tracked.ResultHistory)
 
     def test_stale_epoch_drops_coordinates(self):
         """Even a reused index needs the same frame identity to reuse witnesses."""
@@ -313,7 +349,7 @@ class PinionsObservationTests(unittest.TestCase):
                             'for Report in Reports { Emit("pinions_field", Join("|history=", RecordedHistory.GetCurrentHistoryIndex(), Report)); }')
         state = NS(PinionsKnowledge=None)
         env = dict(fixture.env, Recorder=state, NewObserver=lambda:NS(Observe=fixture.helpers["Observe"],
-                    ObserveFrame=fixture.helpers["ObserveFrame"]), OwnerPlayerID=1, bLimitReported=False,
+                    ObserveFrame=fixture.helpers["ObserveFrame"]), OwnerPlayerID=1, HistoryCursor=40, bLimitReported=False,
                     RecordedHistory=fixture.history, Emit=lambda event, data:records.append((event,data)))
         observe = compile_fragment("record_pinions", "VisibleEnemies", body, env)
         results = function_body(RECORDER, "RecordResults")
