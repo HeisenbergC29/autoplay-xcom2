@@ -2853,6 +2853,114 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
     return true;
 }
 
+/** Score an estimated exit in action-value units using nominal damage and
+ * health the soldier could lose. Cap the gain so urgent native orders can win.
+ * LostAttack is AP eligibility loss on the current native target list.
+ */
+static function float ScoreDetonationExit(float Damage, float Health,
+    float LostAttack, float MoveCost, float ExtraRisk)
+{
+    return FMin(135.0, Damage * 11.0 + FMin(42.0, Damage / FMax(1.0, Health) * 34.0))
+        - FMax(0.0, LostAttack) * 0.5 - MoveCost * 0.65 - ExtraRisk * 1.5;
+}
+
+/** Mirror native movement AP thresholds over the whole selected path.
+ * Return zero if a step is unmeasured or exceeds the unit's AP allowance.
+ */
+static function int ReadDetonationPathAP(X2ReachableTilesCache Cache,
+    const out array<TTile> Path, float Mobility, int MaxAP)
+{
+    local int Step, CostAP;
+    local float StepCost;
+
+    CostAP = 1;
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        StepCost = Cache.GetPathCostToTile(Path[Step]);
+        if (StepCost > Mobility * float(CostAP))
+            ++CostAP;
+        if (StepCost <= 0.0 || StepCost > Mobility * float(CostAP) || CostAP > MaxAP)
+            return 0;
+    }
+    return CostAP;
+}
+
+/** Return one affordable StandardMove out of the measured outlines. Test up to
+ * 64 endpoints and six native paths. The delayed outline is an endpoint cost;
+ * CheckTimedObjectPath still checks every edge's destination for other risks.
+ * ExitAP is the native blue/dash category. False leaves no route or AP claim.
+ */
+static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
+    APX_HazardKnowledge Hazards, float Damage, const out array<StateObjectReference> VisibleEnemies,
+    out int RemainingConcealment, out int RemainingCover,
+    out array<TTile> Result, out int ExitAP, out float Score)
+{
+    local XGUnit Visualizer;
+    local X2ReachableTilesCache Cache;
+    local array<TTile> Tiles, Path;
+    local TTile CacheOrigin, Tile;
+    local float Mobility, MaxCost, Cost, Health, BestNow, BestAfter, LostAttack, Value, ExtraRisk;
+    local int Count, Sample, Index, MaxAP, MoveAP, Probes;
+
+    Result.Length = 0;
+    ExitAP = 0;
+    Score = -10000.0;
+    if (!Soldier.IsAbleToAct() || !HasLegalMove(Soldier) || RemainingCover <= 0)
+        return false;
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Mobility = Visualizer.GetMobility();
+    MaxAP = Min(2, Soldier.NumActionPointsForMoving());
+    Cache.UpdateTileCacheIfNeeded();
+    Cache.GetCacheOriginAndMaxCost(CacheOrigin, MaxCost);
+    MaxCost = FMin(MaxCost, Mobility * float(MaxAP));
+    if (CacheOrigin != Soldier.TileLocation || MaxCost <= 0.0)
+        return false;
+    Cache.GetAllPathableTiles(Tiles, MaxCost);
+    Count = Min(64, Tiles.Length);
+    Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+    GetMoveAttackOptions(Soldier, VisibleEnemies, BestNow, BestAfter);
+    for (Sample = 0; Sample < Count && Probes < 6 && RemainingCover > 0; ++Sample)
+    {
+        Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
+        Tile = Tiles[Index];
+        Cost = Cache.GetPathCostToTile(Tile);
+        if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin
+            || Hazards.EstimateDetonationExposure(Tile) != 0.0
+            || !Cache.IsTileReachable(Tile) || !IsKnownCombatTile(Tile)
+            || !IsSupportedCombatDestination(Soldier, Tile))
+            continue;
+        MoveAP = 1;
+        LostAttack = BestNow - BestAfter;
+        if (Cost > Mobility)
+            LostAttack = BestNow;
+        Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, 0.0);
+        if (Value <= Score)
+            continue;
+        ++Probes;
+        Path.Length = 0;
+        if (!Cache.BuildPathToTile(Tile, Path) || Path.Length < 2
+            || Path[0] != CacheOrigin || Path[Path.Length - 1] != Tile)
+            continue;
+        MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP);
+        if (MoveAP == 0
+            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
+            continue;
+        if (MoveAP == 2)
+            LostAttack = BestNow;
+        Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, ExtraRisk);
+        if (Value > Score)
+        {
+            Result = Path;
+            ExitAP = MoveAP;
+            Score = Value;
+        }
+    }
+    return ExitAP > 0;
+}
+
 /**
  * Return an affordable blue prefix toward the unplanted X4 site.
  * Battle and timer are read by the controller during this decision.

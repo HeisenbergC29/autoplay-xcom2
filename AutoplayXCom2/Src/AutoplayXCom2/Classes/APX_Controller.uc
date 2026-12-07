@@ -1457,6 +1457,151 @@ function RecordRoutineOverwatchDecision(int Turn, bool bHavePlan, float BestScor
     }
 }
 
+/** Credit a stock Reload only when native cost projection retains enough
+ * standard points for the measured exit's movement category. Custom or
+ * unknown costs leave the reload in the ordinary comparison.
+ */
+function bool ReloadKeepsDetonationExit(XComGameState_Unit Soldier,
+    XComGameState_Ability Ability, int ExitAP)
+{
+    local XComGameState_Ability Movement;
+    local X2AbilityTemplate MoveTemplate;
+    local X2AbilityCost_ActionPoints Cost;
+    local int RetainedTotal, RetainedStandard;
+
+    if (Ability == none || Ability.GetMyTemplateName() != 'Reload' || ExitAP <= 0)
+        return false;
+    Movement = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+        Soldier.FindAbility('StandardMove').ObjectID));
+    if (Movement == none)
+        return false;
+    MoveTemplate = Movement.GetMyTemplate();
+    if (MoveTemplate == none || MoveTemplate.AbilityCosts.Length != 1)
+        return false;
+    Cost = X2AbilityCost_ActionPoints(MoveTemplate.AbilityCosts[0]);
+    if (Cost == none || Cost.Class != class'X2AbilityCost_ActionPoints'
+        || !Cost.bMoveCost || Cost.bFreeCost || Cost.bConsumeAllPoints
+        || Cost.AllowedTypes.Find('standard') == INDEX_NONE)
+        return false;
+    return class'APX_CombatPlanner'.static.ReadReloadPointCost(Soldier, Ability,
+        Ability.GetSourceWeapon(), RetainedTotal, RetainedStandard) >= 0
+        && RetainedStandard >= ExitAP;
+}
+
+/** Compare one bounded set of exits against the current winning order. The
+ * original order loses value for staying in a measured field if its soldier
+ * actually has an exit. Only observed relief (move endpoint) and a verified
+ * pre-exit Reload retain that value. Death of the source is no relief proof.
+ * True replaces just the winning unit, score and path. Caller handles flags.
+ */
+function bool CompareDetonationExits(int PlayerID, int HistoryIndex, bool bMove,
+    int AbilityID, out XComGameState_Unit BestUnit, out array<TTile> BestPath,
+    out float BestScore, out int RemainingConcealment)
+{
+    local APX_HazardKnowledge Hazards;
+    local XComGameState_Unit Soldier, ExitUnit;
+    local XComGameState_Ability OrdinaryAbility;
+    local array<StateObjectReference> VisibleEnemies;
+    local array<TTile> Path, ExitPath;
+    local array<string> Evidence;
+    local TTile End;
+    local float Damage, Score, ExitScore, OrdinaryScore, EndDamage;
+    local int Inspected, ExitAP, RemainingCover, Index;
+    local string Outcome, Detail, Ordinary;
+    local bool bSelectExit;
+
+    class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, VisibleEnemies);
+    if (VisibleEnemies.Length == 0)
+        return false;
+    Hazards = new(self) class'APX_HazardKnowledge';
+    if (!Hazards.CaptureDecisionDetonations(PlayerID, VisibleEnemies))
+        return false;
+    OrdinaryScore = BestScore;
+    Ordinary = "none";
+    if (bMove)
+        Ordinary = "move";
+    else if (AbilityID > 0)
+    {
+        OrdinaryAbility = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityID));
+        if (OrdinaryAbility != none)
+            Ordinary = string(OrdinaryAbility.GetMyTemplateName());
+    }
+    ExitScore = -10000.0;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)
+    {
+        if (Soldier.GetAssociatedPlayerID() != PlayerID || Soldier.GetTeam() != eTeam_XCom
+            || !Soldier.IsAlive() || Soldier.bRemoved || Soldier.bRemovedFromPlay
+            || Soldier.IsCivilian() || Soldier.GetMyTemplate() == none
+            || Soldier.GetMyTemplate().bIsCosmetic)
+            continue;
+        if (Inspected >= 8)
+            break;
+        ++Inspected;
+        Damage = Hazards.EstimateDetonationExposure(Soldier.TileLocation);
+        if (Damage == 0.0)
+            continue;
+        Outcome = "unknown_outline";
+        End = Soldier.TileLocation;
+        EndDamage = Damage;
+        ExitAP = 0;
+        Score = -10000.0;
+        RemainingCover = 24;
+        if (Damage > 0.0)
+        {
+            Outcome = "no_path";
+            if (Soldier.NumActionPointsForMoving() == 0)
+                Outcome = "no_move_ap";
+            else if (class'APX_MissionPlanner'.static.ChooseDetonationExit(Soldier,
+                Hazards, Damage, VisibleEnemies, RemainingConcealment, RemainingCover,
+                Path, ExitAP, Score) && CanUseMove(Soldier, Path, true))
+            {
+                End = Path[Path.Length - 1];
+                EndDamage = 0.0;
+                Outcome = "compete";
+                if (Soldier == BestUnit)
+                {
+                    if (bMove && BestPath.Length > 1
+                        && Hazards.EstimateDetonationExposure(BestPath[BestPath.Length - 1]) == 0.0)
+                        Outcome = "planned_exit";
+                    else if (!bMove && ReloadKeepsDetonationExit(Soldier, OrdinaryAbility, ExitAP))
+                        Outcome = "reload_retains_exit";
+                    else
+                        OrdinaryScore -= FMin(40.0, Damage * 6.0);
+                }
+                if (Outcome == "compete" && Score > ExitScore)
+                {
+                    ExitScore = Score;
+                    ExitPath = Path;
+                    ExitUnit = Soldier;
+                }
+            }
+        }
+        Evidence.AddItem("unit=" $ Soldier.ObjectID @ "ap_before=" $ Soldier.NumActionPointsForMoving()
+            @ "escape_ap=" $ ExitAP @ "estimated_damage=" $ Damage @ "endpoint_damage=" $ EndDamage
+            @ "end_x=" $ End.X @ "end_y=" $ End.Y @ "end_z=" $ End.Z
+            @ "exit_score=" $ Score @ "outcome=" $ Outcome @ "confidence=native_outline_only");
+    }
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    bSelectExit = ExitUnit != none && ExitScore > FMax(2.0, OrdinaryScore);
+    if (MissionRecorder != none)
+    {
+        Detail = "ordinary=" $ Ordinary @ "ordinary_score=" $ BestScore
+            @ "adjusted_score=" $ OrdinaryScore @ "escape_selected=" $ string(bSelectExit);
+        if (bSelectExit)
+            Detail = Detail @ "selected_unit=" $ ExitUnit.ObjectID;
+        for (Index = 0; Index < Evidence.Length; ++Index)
+            MissionRecorder.QueueRoutineOverwatchMarker("detonation_choice", Evidence[Index] @ Detail);
+    }
+    if (bSelectExit)
+    {
+        BestUnit = ExitUnit;
+        BestScore = ExitScore;
+        BestPath = ExitPath;
+    }
+    return bSelectExit;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -2668,6 +2813,20 @@ function MakeDecision(XComTacticalController PC)
         if (ShortPreparationShooter > 0)
             BestMissionContactEvidence = BestMissionContactEvidence
                 @ "aoe_retry_source=short_partner short_partner_shooter=" $ ShortPreparationShooter;
+    }
+
+    // Final emergency comparison uses the normal native submission below.
+    if (CompareDetonationExits(PlayerRef.ObjectID, FocusHistoryIndex, bMove,
+        BestAction.AbilityObjectRef.ObjectID, BestUnit, BestPath, BestScore, RemainingConcealmentChecks))
+    {
+        bHavePlan = true;
+        bMove = true;
+        bArea = false;
+        bSelectedRoute = false;
+        bSelectedPatrolMove = false;
+        bSelectedPatrolReaction = false;
+        bPreContactChoice = false;
+        BestMovePlanner = "detonation_escape";
     }
 
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,

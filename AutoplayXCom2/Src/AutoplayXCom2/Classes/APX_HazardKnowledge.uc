@@ -25,6 +25,97 @@ struct PendingDetonationField
     var int PreviewMaxZ;
 };
 
+/** Per-decision view of the visible fields supported by this reader. */
+var private array<PendingDetonationField> DecisionFields;
+var private bool bDecisionCoverageComplete;
+
+/** Capture currently supported fields from public visible hostiles. Inspect
+ * at most 128 references and 32 distinct sources, with two native previews.
+ * False means there is no witnessed center to compare this decision.
+ */
+function bool CaptureDecisionDetonations(int PlayerID,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local PendingDetonationField Field;
+    local XComGameState_Unit Source;
+    local array<int> SeenSources;
+    local int Index, SourceID, RemainingQueries;
+
+    DecisionFields.Length = 0;
+    bDecisionCoverageComplete = VisibleEnemies.Length <= 128;
+    RemainingQueries = 2;
+    for (Index = 0; Index < Min(128, VisibleEnemies.Length); ++Index)
+    {
+        SourceID = VisibleEnemies[Index].ObjectID;
+        if (SeenSources.Find(SourceID) != INDEX_NONE)
+            continue;
+        if (SeenSources.Length == 32)
+        {
+            bDecisionCoverageComplete = false;
+            break;
+        }
+        SeenSources.AddItem(SourceID);
+        Source = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(SourceID));
+        if (ReadPendingDetonation(PlayerID, Source, Field, RemainingQueries))
+        {
+            if (DecisionFields.Length == 2)
+            {
+                bDecisionCoverageComplete = false;
+                break;
+            }
+            DecisionFields.AddItem(Field);
+        }
+    }
+    return DecisionFields.Length > 0;
+}
+
+/** Return nominal template damage summed over current outlines touching Tile.
+ * Zero means no measured exposure in this view. A negative result means the
+ * absence of exposure could not be estimated. Positive evidence survives a
+ * partial view. This is a geometric forecast before target-specific modifiers.
+ */
+function float EstimateDetonationExposure(TTile Tile)
+{
+    local XComGameState_Ability Stage2;
+    local X2Effect_ApplyWeaponDamage Damage;
+    local TTile PreviewTile;
+    local float Estimate;
+    local int Index;
+    local bool bComplete;
+
+    if (`XWORLD == none || `XWORLD.IsTileOutOfRange(Tile) || DecisionFields.Length == 0)
+        return -1.0;
+    bComplete = bDecisionCoverageComplete;
+    for (Index = 0; Index < DecisionFields.Length; ++Index)
+    {
+        if (!IsDetonationPreviewCurrent(DecisionFields[Index].PreviewHistory,
+            DecisionFields[Index].PreviewWorld, DecisionFields[Index].PreviewFrame,
+            DecisionFields[Index].PreviewHistoryIndex, DecisionFields[Index].PreviewTiles.Length))
+        {
+            bComplete = false;
+            continue;
+        }
+        foreach DecisionFields[Index].PreviewTiles(PreviewTile)
+        {
+            if (PreviewTile != Tile)
+                continue;
+            // Stage2's single exact damage effect was validated at this frame.
+            Stage2 = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+                DecisionFields[Index].Stage2ID));
+            Damage = X2Effect_ApplyWeaponDamage(Stage2.GetMyTemplate().AbilityMultiTargetEffects[0]);
+            if (Damage.EffectDamageValue.Damage <= 0)
+                bComplete = false;
+            else
+                Estimate += float(Damage.EffectDamageValue.Damage)
+                    + float(Clamp(Damage.EffectDamageValue.PlusOne, 0, 100)) * 0.01;
+            break;
+        }
+    }
+    if (Estimate > 0.0 || bComplete)
+        return Estimate;
+    return -1.0;
+}
+
 /** Read at most 64 current self-affecting references; require a unique live
  * delayed effect and the matching source-side link. No history scan.
  * Other supported fields or duplicate delayed effects are outside this reader.
