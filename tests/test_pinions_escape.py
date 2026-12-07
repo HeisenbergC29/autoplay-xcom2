@@ -214,3 +214,22 @@ class PinionsEscapeDecisionTests(unittest.TestCase):
         winner = self.case.decision(unit, score=2, proposal=(ingress, 28.0, crossing, 19.0, 0))
         self.assertEqual((unit, crossing, True, "mission"), winner[:4])
         self.assertEqual(2, self.model.fixture.radius.GetValidTilesForLocation.call_count)
+
+    def test_preparation_compares_uncapped_combined_outline_increases(self):
+        """A ranking cap cannot turn a worse destination into an equal preparation choice."""
+        self.case.native.effect.bRemoved = False
+        self.case.native.offer_preview(self.case.native.center, self.model.first, self.model.shared)
+        unit = self.add_soldier(1, self.model.outside, self.model.first)
+        reference = UCArray([unit.TileLocation, self.model.first])
+        proposed = UCArray([unit.TileLocation, self.model.shared])
+        self.case.env["CaptureDetonationDecision"](1, 42)
+        risk = self.case.env["ReadDetonationMoveIncrease"]
+        self.assertAlmostEqual(11.12, risk(unit, reference)[0])
+        self.assertAlmostEqual(11.87, risk(unit, proposed)[0])
+        score = self.case.env["ScoreDetonationMove"]
+        self.assertEqual((40.0, 40.0), (score(unit, reference, 100), score(unit, proposed, 100)))
+        self.assertFalse(self.case.allows_preparation(unit, proposed, unit, reference))
+        self.assertIn("outcome=preparation_rejected", self.case.markers[-1])
+        self.assertTrue(self.case.allows_preparation(unit, reference, unit, proposed))
+        self.assertEqual(1, self.case.native.radius.GetValidTilesForLocation.call_count)
+        self.assertEqual(2, self.model.fixture.radius.GetValidTilesForLocation.call_count)

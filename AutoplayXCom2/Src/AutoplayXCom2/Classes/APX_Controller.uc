@@ -1504,39 +1504,55 @@ function CaptureDetonationDecision(int PlayerID, int HistoryIndex, out array<Sta
         DetonationDecisionHistory = HistoryIndex;
 }
 
-/** Score the arrival tile against the origin using the current snapshot.
- * Partial coverage at origin cannot establish an increase. A positive measured
- * subset at destination is a lower bound. Intermediate tiles can be crossed
- * before detonation. Retain the constructive score floor and existing route gates.
+/** Measure the uncapped increase in nominal-HP risk at the arrival tile.
+ * A negative return denotes an unavailable snapshot. Partial origin coverage
+ * cannot establish an increase. A positive destination subset is a lower bound.
+ */
+function float ReadDetonationMoveIncrease(XComGameState_Unit Soldier, const out array<TTile> Path,
+    optional out float StartRisk, optional out float EndRisk,
+    optional out int StartCoverage, optional out int EndCoverage)
+{
+    local float Damage;
+    local int Centers;
+
+    if (Soldier == none || Path.Length < 2 || DetonationHazards == none || DetonationDecisionHistory == INDEX_NONE
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != DetonationDecisionHistory)
+        return -1.0;
+
+    StartRisk = DetonationHazards.ReadDelayedRisk(Soldier.TileLocation, Damage, Centers, StartCoverage);
+    EndRisk = DetonationHazards.ReadDelayedRisk(Path[Path.Length - 1], Damage, Centers, EndCoverage);
+    if (StartCoverage == 0 || EndRisk < 0.0 || (EndRisk == 0.0 && EndCoverage == 0))
+        return 0.0;
+    return FMax(0.0, EndRisk - StartRisk);
+}
+
+/** Apply a bounded ranking penalty while retaining constructive scores, urgent
+ * priorities and the existing route gates. Crossing the outline before the
+ * detonation is still allowed when the arrival is legal.
  */
 function float ScoreDetonationMove(XComGameState_Unit Soldier, const out array<TTile> Path,
     float BaseScore, optional bool bUrgent)
 {
     local TTile End;
-    local float StartRisk, EndRisk, Damage, Score;
-    local int Centers, StartCoverage, EndCoverage;
+    local float StartRisk, EndRisk, Increase, Score;
+    local int StartCoverage, EndCoverage;
     local string Outcome, Detail;
 
-    if (Path.Length < 2 || DetonationHazards == none || DetonationDecisionHistory == INDEX_NONE
-        || `XCOMHISTORY.GetCurrentHistoryIndex() != DetonationDecisionHistory)
+    Increase = ReadDetonationMoveIncrease(Soldier, Path, StartRisk, EndRisk, StartCoverage, EndCoverage);
+    if (Increase < 0.0 || (StartRisk == 0.0 && EndRisk == 0.0 && StartCoverage > 0 && EndCoverage > 0))
         return BaseScore;
 
     End = Path[Path.Length - 1];
-    StartRisk = DetonationHazards.ReadDelayedRisk(Soldier.TileLocation, Damage, Centers, StartCoverage);
-    EndRisk = DetonationHazards.ReadDelayedRisk(End, Damage, Centers, EndCoverage);
-    if (StartRisk == 0.0 && EndRisk == 0.0 && StartCoverage > 0 && EndCoverage > 0)
-        return BaseScore;
-
     Score = BaseScore;
     Outcome = "no_observed_increase";
     if (bUrgent)
         Outcome = "urgent_priority_retained";
     else if (StartCoverage == 0 || EndRisk < 0.0 || (EndRisk == 0.0 && EndCoverage == 0))
         Outcome = "unknown_coverage";
-    else if (EndRisk > StartRisk && BaseScore > 2.0)
+    else if (Increase > 0.0 && BaseScore > 2.0)
     {
         Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
-            BaseScore, FMin(60.0, 8.0 * (EndRisk - StartRisk)));
+            BaseScore, FMin(60.0, 8.0 * Increase));
         Outcome = "observed_increase";
     }
     if (MissionRecorder != none)
@@ -1558,17 +1574,27 @@ function bool RankDetonationMove(XComGameState_Unit Soldier, const out array<TTi
     return TraceCandidateMove(Soldier, Path, Score);
 }
 
-/** A preparation move can supersede an already legal order if its added
- * exposure is no worse. A stationary order has no reference mover.
+/** A preparation move can supersede an already legal order if its measured
+ * increase is no worse. Compare risk before ranking caps. A stationary order
+ * adds zero movement exposure.
  */
 function bool AllowsDetonationPreparation(XComGameState_Unit Soldier, const out array<TTile> Path,
     XComGameState_Unit ReferenceUnit, const out array<TTile> ReferencePath)
 {
-    local float PreparationScore;
+    local float Increase, ReferenceIncrease;
+    local string Detail;
 
-    PreparationScore = ScoreDetonationMove(Soldier, Path, 100.0);
-    return PreparationScore == 100.0
-        || (ReferenceUnit != none && PreparationScore >= ScoreDetonationMove(ReferenceUnit, ReferencePath, 100.0));
+    Increase = ReadDetonationMoveIncrease(Soldier, Path);
+    if (Increase <= 0.0)
+        return true;
+    ReferenceIncrease = FMax(0.0, ReadDetonationMoveIncrease(ReferenceUnit, ReferencePath));
+    if (Increase > ReferenceIncrease && MissionRecorder != none)
+    {
+        Detail = "unit=" $ Soldier.ObjectID @ "risk_increase=" $ Increase
+            @ "reference_increase=" $ ReferenceIncrease @ "outcome=preparation_rejected";
+        MissionRecorder.QueueRoutineOverwatchMarker("detonation_preparation", Detail);
+    }
+    return Increase <= ReferenceIncrease;
 }
 
 /** Compare one bounded set of exits against the current winning order. The

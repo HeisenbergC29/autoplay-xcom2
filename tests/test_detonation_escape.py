@@ -191,6 +191,7 @@ class DetonationDecisionTests(unittest.TestCase):
         self.env["Mission"] = NS(ChooseDetonationExit=self.bind_exit(), ApplyConstructiveSoftPenalty=
             load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ApplyConstructiveSoftPenalty"))
         self.env["CaptureDetonationDecision"] = self.bind_capture()
+        self.env["ReadDetonationMoveIncrease"] = self.bind_move_increase()
         self.env["ScoreDetonationMove"] = self.bind_move_score()
         self.env["TraceCandidateMove"] = compile_fragment("trace_move", "UnitState,Path,Score",
             function_body(CONTROLLER, "TraceCandidateMove"), dict(MissionRecorder=None, RecordCandidateScores=False))
@@ -199,7 +200,8 @@ class DetonationDecisionTests(unittest.TestCase):
             rank_body.replace("return TraceCandidateMove(Soldier, Path, Score);",
                               "return (TraceCandidateMove(Soldier, Path, Score), Score);"), self.env)
         self.allows_preparation = compile_fragment("allows_preparation", "Soldier,Path,ReferenceUnit,ReferencePath",
-            function_body(CONTROLLER, "AllowsDetonationPreparation"), self.env)
+            function_body(CONTROLLER, "AllowsDetonationPreparation").replace("MissionRecorder", "ControllerState.MissionRecorder"),
+            dict(self.env, ReadDetonationMoveIncrease=lambda *args: self.env["ReadDetonationMoveIncrease"](*args)[0]))
         self.env["CompareDetonationExits"] = self.bind_compare()
         self.env["PickOrdinaryMove"] = self.bind_ordinary()
         self.select = self.bind_gate()
@@ -281,13 +283,23 @@ class DetonationDecisionTests(unittest.TestCase):
         return compile_fragment("capture_decision", "PlayerID,HistoryIndex", body,
                                 dict(self.env, Visible=lambda: self.fixture.visible))
 
-    def bind_move_score(self):
-        """Bridge engine out parameters while running the production scoring and diagnostics."""
-        body = function_body(CONTROLLER, "ScoreDetonationMove")
-        body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
+    def bind_move_increase(self):
+        """Bridge the endpoint read and return the same optional outputs from the production method."""
+        body = "StartRisk = EndRisk = 0.0; StartCoverage = EndCoverage = 0;" + function_body(
+            CONTROLLER, "ReadDetonationMoveIncrease")
         body = re.sub(r"(\w+) = DetonationHazards.ReadDelayedRisk\(([^,]+), Damage, Centers, (\w+)\);",
                       r"\1, Damage, Centers, \3, PsiDamage = DetonationHazards.ReadDelayedRisk(\2);", body)
-        body = re.sub(r"\b(DetonationHazards|DetonationDecisionHistory|MissionRecorder)\b", r"ControllerState.\1", body)
+        body = re.sub(r"\b(DetonationHazards|DetonationDecisionHistory)\b", r"ControllerState.\1", body)
+        body = re.sub(r"return ([^;]+);", r"return (\1, StartRisk, EndRisk, StartCoverage, EndCoverage);", body)
+        return compile_fragment("move_increase", "Soldier,Path", body, self.env)
+
+    def bind_move_score(self):
+        """Pass endpoint measurements to production scoring and diagnostics."""
+        body = function_body(CONTROLLER, "ScoreDetonationMove")
+        body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
+        body = body.replace("Increase = ReadDetonationMoveIncrease(Soldier, Path, StartRisk, EndRisk, StartCoverage, EndCoverage);",
+                            "Increase, StartRisk, EndRisk, StartCoverage, EndCoverage = ReadDetonationMoveIncrease(Soldier, Path);")
+        body = body.replace("MissionRecorder", "ControllerState.MissionRecorder")
         return compile_fragment("move_score", "Soldier,Path,BaseScore,bUrgent=False", body, self.env)
 
     def bind_compare(self):
