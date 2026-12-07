@@ -44,7 +44,7 @@ def build_reader(name, args, source, env):
         body = body.replace("World.GetTileData(Tile, Data);", "Data = World.GetTileData(Tile, Data);")
         body = re.sub(r"return (Supported|Blocked|Unknown);", r"return (\1, Data);", body)
     if name == "ReadPlainEdge":
-        body = re.sub(r"return ([^;]+);", r"return (\1, Reason, Modifier);", body)
+        body = re.sub(r"return ([^;]+);", r"return (\1, Reason, Modifier, RejectedTraversalCount);", body)
     if name == "ReadCandidate":
         body = "EndData = None; FromData = None; ToData = None;" + body
         body = body.replace("TileStatus = ReadTile(World, OwnUnit, Enemy, Destination, EndData);",
@@ -54,17 +54,20 @@ def build_reader(name, args, source, env):
         body = body.replace("World.GetTileData(Origin, FromData);", "FromData = World.GetTileData(Origin, FromData);")
         body = body.replace("bFoundPath = PathSolver.BuildNonUnitPath(",
                             "bFoundPath, NativeCost = PathSolver.BuildNonUnitPath(")
-        body = body.replace("EdgeCost = ReadPlainEdge(", "EdgeCost, EdgeReason, EdgeModifier = ReadPlainEdge(")
+        body = body.replace("EdgeCost = ReadPlainEdge(",
+                            "EdgeCost, EdgeReason, EdgeModifier, RejectedTraversalCount = ReadPlainEdge(")
         body = re.sub(r"return (Supported|Blocked|Unknown|TileStatus);",
-                      r"return (\1, NativeCost, Reason, MeasuredPlainCost, MeasuredModifierSum, MeasurementReason);", body)
+                      r"return (\1, NativeCost, Reason, MeasuredPlainCost, MeasuredModifierSum, MeasurementReason, RejectedTraversalCount);",
+                      body)
     if name == "Read":
+        body = "RejectedTraversalCount = 0;" + body
         body = body.replace("Result = ReadCandidate(",
                             "Result, NativeCost, Reason, MeasuredPlainCost, MeasuredModifierSum, "
-                            "MeasurementReason = ReadCandidate(")
+                            "MeasurementReason, RejectedTraversalCount = ReadCandidate(")
         body = body.replace("Path = Candidate;", "Path = UCArray(Candidate);")
         body = re.sub(r"return (Unknown|Result);",
                       r"return (\1, tuple(Path), PathCost, Reason, DiagnosticSolverCost, "
-                      r"DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason);", body)
+                      r"DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason, DiagnosticRejectedTraversalCount);", body)
     return compile_fragment(name, args, body, env)
 
 
@@ -130,12 +133,13 @@ class FlankRouteTests(unittest.TestCase):
             "AuthorizedFootEnemy": "OwnUnit,Enemy,HistoryIndex,ObservedEnemies=UCArray()",
             "ReadTile": "World,OwnUnit,Enemy,Tile,Data",
             "PlainEdgeRejection": "Edge,bFound,bMeasureModifiers=False",
-            "ReadPlainEdge": "FromTile,ToTile,FromData,ToData,Reason=None,bMeasureModifiers=False,Modifier=0",
+            "ReadPlainEdge": "FromTile,ToTile,FromData,ToData,Reason=None,bMeasureModifiers=False,Modifier=0,"
+                             "RejectedTraversalCount=99",
             "ReadCandidate": "World,OwnUnit,Enemy,Origin,Destination,Candidate,NativeCost,Reason=None,"
-                             "MeasuredPlainCost=0,MeasuredModifierSum=0,MeasurementReason=None",
+                             "MeasuredPlainCost=0,MeasuredModifierSum=0,MeasurementReason=None,RejectedTraversalCount=99",
             "Read": "OwnUnit,Enemy,HistoryIndex,Origin,Destination,Path,PathCost,ObservedEnemies=UCArray(),"
                     "Reason=None,DiagnosticSolverCost=0,DiagnosticPlainCost=0,DiagnosticModifierSum=0,"
-                    "DiagnosticMeasurementReason=None",
+                    "DiagnosticMeasurementReason=None,DiagnosticRejectedTraversalCount=99",
         }
         env = dict(Supported=1, Blocked=0, Unknown=-1, MaxPathCost=32, CanEndMoveFlag=CAN_END_MOVE,
                    XCOMHISTORY=self.history, XWORLD=self.world, TACTICALRULES=NS(GetLocalClientPlayerObjectID=lambda:77),
@@ -151,7 +155,7 @@ class FlankRouteTests(unittest.TestCase):
         """Call the route entry with prefilled outputs to catch leaked evidence."""
         result = self.env["Read"](self.own, self.enemy, history, origin or self.origin,
                                   self.destination, UCArray([Tile(-1)]), 99.0,
-                                  UCArray(), None, 99.0, 98.0, 97.0, "stale_measurement")
+                                  UCArray(), None, 99.0, 98.0, 97.0, "stale_measurement", 99)
         return result if diagnostics else result[:4]
 
     def test_authorizes_current_known_ground_unit(self):
@@ -202,18 +206,18 @@ class FlankRouteTests(unittest.TestCase):
         """Report a grid mismatch, unequal floor height or unusable cached neighborhood."""
         read_edge = self.env["ReadPlainEdge"]
         start, end = self.geometry[self.origin], self.geometry[self.midpoint]
-        self.assertEqual((1.0, "", 0.0), read_edge(self.origin, self.midpoint, start, end))
+        self.assertEqual((1.0, "", 0.0, -1), read_edge(self.origin, self.midpoint, start, end))
         for other in (Tile(1, Z=1), self.origin, Tile(2)):
             with self.subTest(other=other):
-                self.assertEqual((-1.0, "step_grid_geometry", 0.0), read_edge(self.origin, other, start, end))
+                self.assertEqual((-1.0, "step_grid_geometry", 0.0, -1), read_edge(self.origin, other, start, end))
         end.FloorData.FloorLocation.Z += 1.0
-        self.assertEqual((-1.0, "step_floor_height", 0.0), read_edge(self.origin, self.midpoint, start, end))
+        self.assertEqual((-1.0, "step_floor_height", 0.0, -1), read_edge(self.origin, self.midpoint, start, end))
         end.FloorData.FloorLocation.Z -= 1.0
         edge = start.FloorData.Neighbors[0]
         for count, reason in ((33, "step_neighbor_limit"), (2, "step_duplicate_edge"), (0, "step_missing_edge")):
             with self.subTest(count=count):
                 start.FloorData.Neighbors = UCArray([edge]*count)
-                self.assertEqual((-1.0, reason, 0.0), read_edge(self.origin, self.midpoint, start, end))
+                self.assertEqual((-1.0, reason, 0.0, -1), read_edge(self.origin, self.midpoint, start, end))
 
     def test_measurement_skips_only_modifier_rejection(self):
         """A modifier has a signed value only on an otherwise ordinary edge."""
@@ -222,19 +226,19 @@ class FlankRouteTests(unittest.TestCase):
         edge = start.FloorData.Neighbors[0]
         edge.AStarG_Modifier = -0.5
         args = (self.origin, self.midpoint, start, end)
-        self.assertEqual((-1.0, "step_cost_modifier", 0.0), read_edge(*args))
-        self.assertEqual((1.0, "", -0.5), read_edge(*args, None, True))
+        self.assertEqual((-1.0, "step_cost_modifier", 0.0, -1), read_edge(*args))
+        self.assertEqual((1.0, "", -0.5, -1), read_edge(*args, None, True))
         edge.PathObject = NS()
-        self.assertEqual((-1.0, "step_cost_modifier", 0.0), read_edge(*args))
-        self.assertEqual((-1.0, "step_path_object", 0.0), read_edge(*args, None, True))
+        self.assertEqual((-1.0, "step_cost_modifier", 0.0, -1), read_edge(*args))
+        self.assertEqual((-1.0, "step_path_object", 0.0, -1), read_edge(*args, None, True))
 
     def test_candidate_checks_native_cost_against_confirmed_edges(self):
         """The native path cannot claim a different movement scale."""
         read_candidate = self.env["ReadCandidate"]
         args = (self.world, self.own, self.enemy, self.origin, self.destination, UCArray(), 0.0)
-        self.assertEqual((1, 2.0, "supported", 0.0, 0.0, ""), read_candidate(*args))
+        self.assertEqual((1, 2.0, "supported", 0.0, 0.0, "", -1), read_candidate(*args))
         self.native_cost = 3.0
-        self.assertEqual((-1, 3.0, "cost_mismatch", 0.0, 0.0, ""),
+        self.assertEqual((-1, 3.0, "cost_mismatch", 0.0, 0.0, "", -1),
                          read_candidate(*args[:-2], UCArray(), 0.0))
 
     def test_candidate_reports_invalid_native_path_and_edge_cost_modifier(self):
@@ -269,9 +273,34 @@ class FlankRouteTests(unittest.TestCase):
             with self.subTest(solver_cost=solver_cost):
                 self.solver.reset_mock()
                 self.native_cost = solver_cost
-                self.assertEqual((-1, (), 0.0, "step_cost_modifier", solver_cost, 2.0, 0.5, "complete"),
+                self.assertEqual((-1, (), 0.0, "step_cost_modifier", solver_cost, 2.0, 0.5, "complete", -1),
                                  self.read(diagnostics=True))
                 self.solver.assert_called_once()
+
+    def test_e2e_first_traversal_rejection_count_survives_either_pass(self):
+        """Report the exact count on the rejecting edge, even if later edges differ."""
+        first = self.geometry[self.origin].FloorData.Neighbors[0]
+        later = self.geometry[self.midpoint].FloorData.Neighbors[0]
+        later.TraversalTypes = UCArray(["normal", "climb", "drop"])
+        for modifier, outcome in ((0.0, "step_traversal_count"), (0.5, "step_cost_modifier")):
+            with self.subTest(modifier=modifier):
+                first.AStarG_Modifier = modifier
+                first.TraversalTypes = UCArray()
+                initial = self.read(diagnostics=True)
+                self.assertEqual((-1, (), 0.0, outcome), initial[:4])
+                self.assertEqual(0, initial[-1])
+                first.TraversalTypes = UCArray(["normal"])
+                subsequent = self.read(diagnostics=True)
+                self.assertEqual((-1, (), 0.0, outcome), subsequent[:4])
+                self.assertEqual(3, subsequent[-1])
+        self.assertEqual(4, self.solver.call_count)
+        first.TraversalTypes = UCArray()
+        for invalidate in (self.rebuild, self.advance_history):
+            with self.subTest(invalidate=invalidate):
+                self.history_index = 8
+                self.solver.side_effect = invalidate
+                self.assertEqual((-1, (), 0.0, "snapshot_unconfirmed", 0.0, 0.0, 0.0, "", -1),
+                                 self.read(diagnostics=True))
 
     def test_e2e_modifier_measurement_discards_both_sums_after_another_rejection(self):
         """Keep the original reason, and withhold the sums on unsupported geometry or tiles."""
@@ -283,18 +312,18 @@ class FlankRouteTests(unittest.TestCase):
         first.AStarG_Modifier = 0.5
         expected = (-1, (), 0.0, "step_cost_modifier", 3.5, 0.0, 0.0)
         later.TraversalTypes = UCArray(["climb"])
-        self.assertEqual((*expected, "step_traversal_type"), self.read(diagnostics=True))
+        self.assertEqual((*expected, "step_traversal_type", 1), self.read(diagnostics=True))
         later.TraversalTypes = UCArray(["normal"])
         self.unseen.add(second)
-        self.assertEqual((*expected, "tile_unconfirmed"), self.read(diagnostics=True))
+        self.assertEqual((*expected, "tile_unconfirmed", -1), self.read(diagnostics=True))
         self.unseen.clear()
         self.impassable.add(second)
-        self.assertEqual((*expected, "tile_blocked"), self.read(diagnostics=True))
+        self.assertEqual((*expected, "tile_blocked", -1), self.read(diagnostics=True))
         self.impassable.clear()
         first.AStarG_Modifier = 0.0
         later.AStarG_Modifier = 0.5
         first.PathObject = NS()
-        self.assertEqual((-1, (), 0.0, "step_path_object", 0.0, 0.0, 0.0, ""),
+        self.assertEqual((-1, (), 0.0, "step_path_object", 0.0, 0.0, 0.0, "", -1),
                          self.read(diagnostics=True))
         self.assertEqual(4, self.solver.call_count)
 
@@ -303,14 +332,14 @@ class FlankRouteTests(unittest.TestCase):
         first = self.geometry[self.origin].FloorData.Neighbors[0]
         first.AStarG_Modifier = 0.5
         self.geometry[self.midpoint].FloorData.Neighbors[0].AStarG_Modifier = -0.5
-        self.assertEqual((-1, (), 0.0, "step_cost_modifier", 2.0, 2.0, 0.0, "complete"),
+        self.assertEqual((-1, (), 0.0, "step_cost_modifier", 2.0, 2.0, 0.0, "complete", -1),
                          self.read(diagnostics=True))
         first.AStarG_Modifier = float("inf")
-        self.assertEqual((-1, (), 0.0, "step_cost_modifier", 2.0, 0.0, 0.0, "modifier_sum_nonfinite"),
+        self.assertEqual((-1, (), 0.0, "step_cost_modifier", 2.0, 0.0, 0.0, "modifier_sum_nonfinite", -1),
                          self.read(diagnostics=True))
         first.AStarG_Modifier = 0.5
         self.solver.side_effect = self.rebuild
-        self.assertEqual((-1, (), 0.0, "snapshot_unconfirmed", 0.0, 0.0, 0.0, ""),
+        self.assertEqual((-1, (), 0.0, "snapshot_unconfirmed", 0.0, 0.0, 0.0, "", -1),
                          self.read(diagnostics=True))
 
     def test_e2e_different_paths_to_same_tile_change_nominal_ap(self):
@@ -407,6 +436,19 @@ class FlankCostSDKContracts(unittest.TestCase):
         self.assertIn("optional int MaxCost", declaration)
         self.assertIn("out float PathCost", declaration)
         self.assertNotIn("XComGameState_Unit", declaration)
+
+    @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "Private SDK sources unavailable")
+    def test_cached_traversal_list_and_native_path_outputs(self):
+        """Anchor the edge list and verify the solver reports no selected traversal."""
+        root = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        core = (root / "XGTacticalGameCoreNativeBase.uc").read_text(encoding="utf-8-sig")
+        solver = (root / "X2PathSolver.uc").read_text(encoding="utf-8-sig")
+        edge = core.split("struct native PathingTraversalData", 1)[1].split("struct native FloorTileData", 1)[0]
+        self.assertRegex(edge, r"var init array<ETraversalType>\s+TraversalTypes;")
+        declaration = solver.split("native static function bool BuildNonUnitPath", 1)[1].split(";", 1)[0]
+        self.assertEqual(["AllowedTraversalTypes", "Path", "PathCost"],
+                         re.findall(r"\bout (?:array<\w+>|float)\s+(\w+)", declaration))
+        self.assertIn("const out array<ETraversalType> AllowedTraversalTypes", declaration)
 
 
 if __name__ == "__main__":
