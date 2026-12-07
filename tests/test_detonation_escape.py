@@ -131,6 +131,8 @@ class DetonationDecisionTests(unittest.TestCase):
                         NewView=self.fixture.view,
                         ScoreDetonationExit=load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ScoreDetonationExit"))
         self.native.history.IterateOwnedUnits = lambda: self.fixture.own
+        self.env["ReadDetonationPathAP"] = compile_fragment("path_ap", "Cache,Path,Mobility,MaxAP",
+            function_body(PLANNER, "ReadDetonationPathAP"), self.env)
         self.env["ReloadKeepsDetonationExit"] = self.bind_reload()
         self.env["Mission"] = NS(ChooseDetonationExit=self.bind_exit())
         self.env["CompareDetonationExits"] = self.bind_compare()
@@ -157,6 +159,9 @@ class DetonationDecisionTests(unittest.TestCase):
         """Register ordered native endpoints, their measured costs and intervening tiles."""
         path_data = { (dest.X, dest.Y, dest.Z): (cost, UCArray([unit.TileLocation, *steps, dest]))
                      for dest, cost, *steps in routes }
+        step_costs = {(step.X, step.Y, step.Z): cost * index / (len(path) - 1)
+                      for cost, path in path_data.values() for index, step in enumerate(path)}
+
         def entry(dest):
             """Use the native cache's coordinate identity for fixture paths."""
             return path_data[dest.X, dest.Y, dest.Z]
@@ -164,7 +169,7 @@ class DetonationDecisionTests(unittest.TestCase):
                   GetCacheOriginAndMaxCost=lambda: (unit.TileLocation, 16.0),
                   GetAllPathableTiles=lambda max_cost: UCArray(
                       dest for dest, cost, *_ in routes if cost <= max_cost),
-                  IsTileReachable=lambda _: True, GetPathCostToTile=lambda dest: entry(dest)[0],
+                  IsTileReachable=lambda _: True, GetPathCostToTile=lambda dest: step_costs[dest.X, dest.Y, dest.Z],
                   BuildPathToTile=Mock(side_effect=lambda dest: (True, UCArray(entry(dest)[1]))))
         unit.GetVisualizer = lambda: NS(m_kReachableTilesCache=unit.cache, GetMobility=lambda: 8.0)
 
@@ -190,9 +195,8 @@ class DetonationDecisionTests(unittest.TestCase):
                             "for Sample in range(Count)").replace("Index = (Sample", "if (Probes >= 6 || RemainingCover <= 0) break; Index = (Sample")
         body = body.replace(" / Max(1, Count - 1)", " // Max(1, Count - 1)")
         body = body.replace("if (!Cache.BuildPathToTile(Tile, Path) ||", "Built, Path = Cache.BuildPathToTile(Tile); if (!Built ||")
-        body = body.replace("\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover)", "")
-        body = body.replace("Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, ExtraRisk);",
-                            "Safe, ExtraRisk, RemainingConcealment, RemainingCover = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover); if (!Safe) continue; Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, ExtraRisk);")
+        body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))",
+                            "if (MoveAP == 0) continue; Safe, ExtraRisk, RemainingConcealment, RemainingCover = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover); if (!Safe)")
         body = body.replace("Result = Path;", "Result = UCArray(Path);")
         body = re.sub(r"\b(eStat_\w+)\b", r"'\1'", body)
         body = re.sub(r"return ([^;]+);", r"return (\1, RemainingConcealment, RemainingCover, Result, ExitAP, Score);", body)
@@ -244,6 +248,18 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertGreater(score(5.62, 3, 0, 4, 0), score(5.62, 9, 0, 4, 0))
         self.assertGreater(score(5.62, 4, 0, 4, 0), score(5.62, 4, 40, 4, 0))
         self.assertGreater(score(5.62, 4, 0, 4, 0), score(5.62, 4, 0, 8, 2))
+
+    def test_intermediate_dash_threshold_controls_ap(self):
+        """The native cost increase at a step matters even when the endpoint costs less."""
+        origin, step, end = Tile(0), Tile(1), Tile(2)
+        path = UCArray([origin, step, end])
+        costs = {1: 9.0, 2: 7.0}
+        cache = NS(GetPathCostToTile=lambda pos: costs[pos.X])
+        read = self.env["ReadDetonationPathAP"]
+        self.assertEqual(0, read(cache, path, 8.0, 1))
+        self.assertEqual(2, read(cache, path, 8.0, 2))
+        costs[1] = -1.0
+        self.assertEqual(0, read(cache, path, 8.0, 2))
 
     def test_trainyard_two_endangered_units_leave_before_attack(self):
         """Use legal exits in order of fragility, with no displacement of the native dispatcher."""

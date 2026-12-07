@@ -2864,6 +2864,27 @@ static function float ScoreDetonationExit(float Damage, float Health,
         - FMax(0.0, LostAttack) * 0.5 - MoveCost * 0.65 - ExtraRisk * 1.5;
 }
 
+/** Mirror native movement AP thresholds over the whole selected path.
+ * Return zero if a step is unmeasured or exceeds the unit's AP allowance.
+ */
+static function int ReadDetonationPathAP(X2ReachableTilesCache Cache,
+    const out array<TTile> Path, float Mobility, int MaxAP)
+{
+    local int Step, CostAP;
+    local float StepCost;
+
+    CostAP = 1;
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        StepCost = Cache.GetPathCostToTile(Path[Step]);
+        if (StepCost > Mobility * float(CostAP))
+            ++CostAP;
+        if (StepCost <= 0.0 || StepCost > Mobility * float(CostAP) || CostAP > MaxAP)
+            return 0;
+    }
+    return CostAP;
+}
+
 /** Return one affordable StandardMove out of the measured outlines. Test up to
  * 64 endpoints and six native paths. The delayed outline is an endpoint cost;
  * CheckTimedObjectPath still checks every edge's destination for other risks.
@@ -2914,19 +2935,21 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
         MoveAP = 1;
         LostAttack = BestNow - BestAfter;
         if (Cost > Mobility)
-        {
-            MoveAP = 2;
             LostAttack = BestNow;
-        }
         Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, 0.0);
         if (Value <= Score)
             continue;
         ++Probes;
         Path.Length = 0;
         if (!Cache.BuildPathToTile(Tile, Path) || Path.Length < 2
-            || Path[0] != CacheOrigin || Path[Path.Length - 1] != Tile
+            || Path[0] != CacheOrigin || Path[Path.Length - 1] != Tile)
+            continue;
+        MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP);
+        if (MoveAP == 0
             || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
             continue;
+        if (MoveAP == 2)
+            LostAttack = BestNow;
         Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, ExtraRisk);
         if (Value > Score)
         {

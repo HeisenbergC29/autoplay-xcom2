@@ -608,7 +608,8 @@ class PreContactPoisonTests(unittest.TestCase):
         retain=make[retain_start:merge_start]
         merge=make[merge_start:make.index("RemainingContactTiles -=",merge_start)]
         start=make.index('if (MissionRecorder != none && BudgetPreparationObservation != "")')
-        end=make.index('bRoutineOverwatchContext = IsRoutineOverwatchContext(',start)
+        # Detonation exits run in the next independent comparison stage.
+        end=make.index('if (CompareDetonationExits(',start)
         compare=make[start:end]
         compare=re.sub(r"&& class'APX_PreContactPoison'\.static\.FindShortPreparation\((.*?)\)\s*&& CanUseMove",
                        r") { FoundShort, RemainingContactLOS, ShortPreparationPartner, UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter = Poison.FindShortPreparation(\1); } else { FoundShort = false; } if (FoundShort && CanUseMove",
