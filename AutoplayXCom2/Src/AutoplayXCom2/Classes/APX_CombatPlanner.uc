@@ -27,11 +27,101 @@ private static function KeepOrdinaryAction(AvailableAction Candidate, int Candid
     }
 }
 
+/** Price the added group in ranking points. A surviving primary enemy raises
+ * simultaneous pressure. Its elimination value is already in the attack score.
+ * Own standard AP discounts the exposure without promising a follow-up shot.
+ */
+static function float AdditionalMeleeRiskPenalty(float GroupStrength, float SquadWounds,
+    int ResponsePoints, float KillChance)
+{
+    return FClamp(22.0 * GroupStrength
+        * (1.0 + 0.6 * FClamp(SquadWounds, 0.0, 1.0) + 0.25 * (1.0 - FClamp(KillChance, 0.0, 1.0)))
+        / (1.0 + 0.12 * float(Clamp(ResponsePoints, 0, 8))), 0.0, 160.0);
+}
+
+/** Read current wounds and response AP from own units only. Count positively
+ * projected attacker points and actual standard points on acting squadmates.
+ * Unsupported costs provide no credit and AP is not evidence of a legal shot.
+ */
+static function float ReadMeleeSquadWounds(XComGameState_Unit Attacker,
+    XComGameState_Ability Ability, out int ResponsePoints)
+{
+    local XComGameState_Unit Ally;
+    local array<name> RetainedPoints;
+    local name PointType;
+    local int Members, PlayerID;
+    local float Wounds, Fraction, AttackerWounds;
+
+    ResponsePoints = 0;
+    if (Attacker == none || `XCOMHISTORY == none || Attacker.GetAssociatedPlayerID() <= 0)
+        return 0.0;
+    PlayerID = Attacker.GetAssociatedPlayerID();
+    if (class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, Attacker, RetainedPoints))
+    {
+        foreach RetainedPoints(PointType)
+        {
+            if (PointType == 'standard')
+                ++ResponsePoints;
+        }
+    }
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
+    {
+        if (Ally == none || Ally.GetAssociatedPlayerID() != PlayerID || Ally.GetTeam() != eTeam_XCom
+            || !Ally.IsAlive() || Ally.bRemoved || Ally.bRemovedFromPlay || Ally.IsCivilian()
+            || Ally.GetMyTemplate() == none || Ally.GetMyTemplate().bIsCosmetic)
+            continue;
+        if (Members >= 24)
+            break;
+        ++Members;
+        Fraction = 1.0 - FClamp(Ally.GetCurrentStat(eStat_HP) / FMax(1.0, Ally.GetMaxStat(eStat_HP)), 0.0, 1.0);
+        Wounds += Fraction;
+        if (Ally == Attacker)
+            AttackerWounds = Fraction;
+        else if (Ally.IsAbleToAct())
+            ResponsePoints += Clamp(Ally.NumActionPoints('standard'), 0, 2);
+    }
+    return FMax(AttackerWounds, Wounds / float(Max(1, Members)));
+}
+
+/** Translate one proven geometric contact into a soft score adjustment.
+ * Missing group facts remain explicit. A preceding patrol approach is
+ * evidence about past movement and cannot erase the exposure on this path.
+ */
+static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    int GroupID, int HistoryIndex, int VerifiedPatrolGroupID, const out array<StateObjectReference> ContactUnits,
+    float KillChance, out string Detail)
+{
+    local int VerifiedMembers, RosterSize, ResponsePoints;
+    local float Strength, Wounds, Penalty;
+
+    Strength = class'APX_ContactEnvelope'.static.ReadMeleeGroupStrength(Soldier,
+        GroupID, ContactUnits, HistoryIndex, VerifiedMembers, RosterSize);
+    Detail = Detail @ "members_measured=" $ VerifiedMembers @ "roster_refs=" $ RosterSize;
+    if (Strength <= 0.0)
+    {
+        Detail = Detail @ "group_strength=unknown";
+        return 0.0;
+    }
+    Wounds = ReadMeleeSquadWounds(Soldier, Ability, ResponsePoints);
+    Penalty = AdditionalMeleeRiskPenalty(Strength, Wounds, ResponsePoints, KillChance);
+    if (VerifiedMembers < RosterSize)
+        Detail = Detail @ "roster_coverage=partial";
+    else
+        Detail = Detail @ "roster_coverage=known";
+    Detail = Detail @ "group_strength=" $ Strength @ "squad_wounds=" $ Wounds @ "response_standard_ap=" $ ResponsePoints
+        @ "kill_chance=" $ KillChance @ "cost=" $ Penalty;
+    if (class'APX_ContactEnvelope'.static.WasMeleeGroupApproaching(Soldier, GroupID, VerifiedPatrolGroupID, HistoryIndex))
+        Detail = Detail @ "prior_patrol_advance=observed";
+    else
+        Detail = Detail @ "prior_patrol_advance=unconfirmed";
+    return Penalty;
+}
+
 /** Rank legal actions once. In quiet travel also retain the full alternative
  * ranking without the conditional paid partial Reload premium. The caller
  * decides which winner to compare using its already planned own blue move.
  * A moving melee candidate may not finish inside a known active blast area.
- * The controller may supply one shared contact assessment for a SwordSlice.
+ * The controller may supply one shared contact assessment for a native melee path.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -47,7 +137,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out int MeleeContactChecks, optional out int RemainingContactDetectors,
     optional out int RemainingContactTiles, optional out int RemainingContactLOS,
     optional out int AdditionalMeleeGroupID, optional int CivilianMargin = -1,
-    optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles)
+    optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles,
+    optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -61,10 +152,11 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local TTile AttackTile;
     local name AbilityName;
     local int Index, SelfIndex, RevivalPoints, RevivalCharges;
-    local float CandidateScore, MeleePenalty, RetainedAttackValue;
+    local float CandidateScore, MeleePenalty, RetainedAttackValue, KillChance, ContactPenalty;
     local int FollowUpAbilityID, FollowUpTargetID;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
+    local string Detail;
 
     Action = EmptyAction;
     TargetIndex = INDEX_NONE;
@@ -74,6 +166,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     OrdinaryScore = -10000.0;
     iConditionalPaidReload = 0;
     AdditionalMeleeGroupID = 0;
+    MeleeContactEvidence = "";
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
         return false;
 
@@ -163,7 +256,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
                         CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
-                            TargetUnit.TileLocation, RescueCivilianTiles));
+                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -189,23 +282,28 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     // One otherwise competitive moving candidate shares the
                     // controller's existing route budgets. A positive result
                     // is a preference, not a new native targeting restriction.
-                    if (AbilityName == 'SwordSlice' && MeleePath.Length > 1
-                        && CandidateScore > 2.0 && CandidateScore > Score && MeleeContactChecks > 0)
+                    if (MeleePath.Length > 1 && CandidateScore > 2.0 && CandidateScore > Score
+                        && MeleeContactChecks > 0 && (CivilianMargin < 0 || CivilianMargin > 1)
+                        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+                        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
+                        && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState))
                     {
                         --MeleeContactChecks;
-                        if (!class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
-                            && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
-                            && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState))
+                        AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(
+                            UnitState, TargetUnit, MeleePath, ContactUnits, VisibleEnemies,
+                            ObservedContactUnits, ContactHistoryIndex, RemainingContactDetectors,
+                            RemainingContactTiles, RemainingContactLOS, MeleeContactEvidence);
+                        Detail = "evidence=" $ MeleeContactEvidence @ "target=" $ TargetUnit.ObjectID
+                            @ "raw_score=" $ CandidateScore;
+                        if (AdditionalMeleeGroupID > 0)
                         {
-                            AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(
-                                UnitState, TargetUnit, MeleePath, ContactUnits, VisibleEnemies,
-                                ObservedContactUnits, ContactHistoryIndex, RemainingContactDetectors,
-                                RemainingContactTiles, RemainingContactLOS);
-                            if (AdditionalMeleeGroupID > 0)
-                                CandidateScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
-                                    CandidateScore,
-                                    FMin(12.0, class'APX_ContactEnvelope'.static.PathStatusPenalty(1)));
+                            ContactPenalty = ScoreAdditionalMeleeRisk(UnitState, Ability, AdditionalMeleeGroupID,
+                                ContactHistoryIndex, VerifiedPatrolGroupID, ContactUnits, KillChance, Detail);
+                            CandidateScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
+                                CandidateScore, ContactPenalty);
                         }
+                        Detail = Detail @ "adjusted_score=" $ CandidateScore;
+                        MeleeContactEvidence = Detail;
                     }
                 }
                 else
@@ -1229,20 +1327,22 @@ private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker
         Shield, FullHitChance);
 }
 
-/** Rank an attack. Release and civilian stakes apply only to the current
- * native legal single-target scan. Forecast callers use the ordinary score.
+/** Rank an attack and optionally expose its existing preview-based kill chance.
+ * Release and civilian stakes apply only to the native legal single-target scan.
  */
 static function float ScoreAttack(XComGameState_Ability Ability,
     AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease,
-    optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian)
+    optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian,
+    optional out float KillChance)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
     local X2AbilityMultiTarget_BurstFire BurstFire;
     local XComGameState_Unit SourceUnit;
     local int HitChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies, FullHitChance;
-    local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result, KillChance;
+    local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result;
 
+    KillChance = 0.0;
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
         return -10000.0;
     SourceUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ability.OwnerStateObject.ObjectID));

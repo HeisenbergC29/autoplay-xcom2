@@ -1852,6 +1852,7 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
     local int MeleeContactChecks, AdditionalMeleeGroupID;
+    local string MeleeContactEvidence;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
@@ -2235,7 +2236,7 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
-            RescueCivilianTiles) && iConditionalPaidReload == 0)
+            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID) && iConditionalPaidReload == 0)
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -2257,10 +2258,10 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             }
         }
-        if (AdditionalMeleeGroupID > 0 && MissionRecorder != none)
+        if (MeleeContactEvidence != "" && MissionRecorder != none)
             MissionRecorder.Marker("melee_route_contact",
                 "unit=" $ UnitState.ObjectID @ "group=" $ AdditionalMeleeGroupID
-                @ "history=" $ FocusHistoryIndex);
+                @ "history=" $ FocusHistoryIndex @ MeleeContactEvidence);
         if (iConditionalPaidReload > 0)
         {
             // Preserve the original winner and the independent ordinary
