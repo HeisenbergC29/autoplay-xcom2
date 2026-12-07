@@ -110,6 +110,8 @@ var private APX_ExplorationPlanner ExplorationPlanner;
 var private APX_AreaAttackPlanner AreaPlanner;
 var private APX_MissionRecorder MissionRecorder;
 var private APX_HazardKnowledge DetonationHazards;
+/** History epoch for the single delayed-threat snapshot shared by both rankings. */
+var private int DetonationDecisionHistory;
 var private APX_PatrolAmbushPlanner PatrolAmbushPlanner;
 var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
@@ -1259,6 +1261,7 @@ function bool ChooseCompetitiveReposition(XComGameState_Unit UnitState, float Be
         // Spacing can justify a fresh blue endpoint while retaining the same
         // shot. Returning to a visited tile requires a materially better shot.
         bMaterialShotGain = ScanReason == "safe_move_and_shot_candidate";
+        Score = ScoreDetonationMove(UnitState, CandidatePath, Score);
         TraceCandidateMove(UnitState, CandidatePath, Score);
         if (Score <= BestScore)
             ScanReason = "outscored_by_current_squad_action";
@@ -1489,6 +1492,85 @@ function bool ReloadKeepsDetonationExit(XComGameState_Unit Soldier,
         && RetainedStandard >= ExitAP;
 }
 
+/** Capture one public snapshot and invalidate it if collection changed the history. */
+function CaptureDetonationDecision(int PlayerID, int HistoryIndex, out array<StateObjectReference> VisibleEnemies)
+{
+    DetonationDecisionHistory = INDEX_NONE;
+    class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, VisibleEnemies);
+    if (DetonationHazards == none)
+        DetonationHazards = new(self) class'APX_HazardKnowledge';
+    if (DetonationHazards.CaptureDelayedThreats(PlayerID, VisibleEnemies)
+        && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex)
+        DetonationDecisionHistory = HistoryIndex;
+}
+
+/** Score the arrival tile against the origin using the current snapshot.
+ * Partial coverage at origin cannot establish an increase. A positive measured
+ * subset at destination is a lower bound. Intermediate tiles can be crossed
+ * before detonation. Retain the constructive score floor and existing route gates.
+ */
+function float ScoreDetonationMove(XComGameState_Unit Soldier, const out array<TTile> Path,
+    float BaseScore, optional bool bUrgent)
+{
+    local TTile End;
+    local float StartRisk, EndRisk, Damage, Score;
+    local int Centers, StartCoverage, EndCoverage;
+    local string Outcome, Detail;
+
+    if (Path.Length < 2 || DetonationHazards == none || DetonationDecisionHistory == INDEX_NONE
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != DetonationDecisionHistory)
+        return BaseScore;
+
+    End = Path[Path.Length - 1];
+    StartRisk = DetonationHazards.ReadDelayedRisk(Soldier.TileLocation, Damage, Centers, StartCoverage);
+    EndRisk = DetonationHazards.ReadDelayedRisk(End, Damage, Centers, EndCoverage);
+    if (StartRisk == 0.0 && EndRisk == 0.0 && StartCoverage > 0 && EndCoverage > 0)
+        return BaseScore;
+
+    Score = BaseScore;
+    Outcome = "no_observed_increase";
+    if (bUrgent)
+        Outcome = "urgent_priority_retained";
+    else if (StartCoverage == 0 || EndRisk < 0.0 || (EndRisk == 0.0 && EndCoverage == 0))
+        Outcome = "unknown_coverage";
+    else if (EndRisk > StartRisk && BaseScore > 2.0)
+    {
+        Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
+            BaseScore, FMin(60.0, 8.0 * (EndRisk - StartRisk)));
+        Outcome = "observed_increase";
+    }
+    if (MissionRecorder != none)
+    {
+        Detail = "unit=" $ Soldier.ObjectID
+            @ "end_x=" $ End.X @ "end_y=" $ End.Y @ "end_z=" $ End.Z
+            @ "risk_before=" $ StartRisk @ "risk_end=" $ EndRisk
+            @ "coverage_before=" $ StartCoverage @ "coverage_end=" $ EndCoverage
+            @ "base_score=" $ BaseScore @ "adjusted_score=" $ Score @ "outcome=" $ Outcome;
+        MissionRecorder.QueueRoutineOverwatchMarker("detonation_move_rank", Detail);
+    }
+    return Score;
+}
+
+/** Rank and trace an ordinary candidate before comparing it with the current winner. */
+function bool RankDetonationMove(XComGameState_Unit Soldier, const out array<TTile> Path, out float Score)
+{
+    Score = ScoreDetonationMove(Soldier, Path, Score);
+    return TraceCandidateMove(Soldier, Path, Score);
+}
+
+/** A preparation move can supersede an already legal order if its added
+ * exposure is no worse. A stationary order has no reference mover.
+ */
+function bool AllowsDetonationPreparation(XComGameState_Unit Soldier, const out array<TTile> Path,
+    XComGameState_Unit ReferenceUnit, const out array<TTile> ReferencePath)
+{
+    local float PreparationScore;
+
+    PreparationScore = ScoreDetonationMove(Soldier, Path, 100.0);
+    return PreparationScore == 100.0
+        || (ReferenceUnit != none && PreparationScore >= ScoreDetonationMove(ReferenceUnit, ReferencePath, 100.0));
+}
+
 /** Compare one bounded set of exits against the current winning order. The
  * original order loses value for staying in a measured field if its soldier
  * actually has an exit. Only observed relief (move endpoint) and a verified
@@ -1496,13 +1578,13 @@ function bool ReloadKeepsDetonationExit(XComGameState_Unit Soldier,
  * An urgent rescue keeps its current order. True replaces just the winning
  * unit, score and path. Caller handles flags.
  */
-function bool CompareDetonationExits(int PlayerID, int HistoryIndex, bool bMove,
+function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, bool bMove,
     int AbilityID, out XComGameState_Unit BestUnit, out array<TTile> BestPath,
     out float BestScore, out int RemainingConcealment, optional bool bUrgentRescue)
 {
     local XComGameState_Unit Soldier, ExitUnit;
     local XComGameState_Ability OrdinaryAbility;
-    local array<StateObjectReference> VisibleEnemies;
     local array<TTile> Path, ExitPath;
     local array<string> Evidence;
     local TTile Start, End;
@@ -1511,10 +1593,8 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex, bool bMove,
     local string Outcome, Detail, Ordinary, Confidence;
     local bool bSelectExit;
 
-    class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, VisibleEnemies);
-    if (DetonationHazards == none)
-        DetonationHazards = new(self) class'APX_HazardKnowledge';
-    if (!DetonationHazards.CaptureDelayedThreats(PlayerID, VisibleEnemies))
+    if (DetonationHazards == none || DetonationDecisionHistory != HistoryIndex
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
     OrdinaryScore = BestScore;
     Ordinary = "none";
@@ -1631,6 +1711,7 @@ function MakeDecision(XComTacticalController PC)
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath, AlternatePreContactPath;
+    local array<StateObjectReference> DelayedThreatEnemies;
     local array<TTile> UnitBudgetPreparationPath, BudgetPreparationPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore, AlternatePreContactScore;
     local float UnitBudgetPreparationScore, BudgetPreparationScore;
@@ -1670,6 +1751,8 @@ function MakeDecision(XComTacticalController PC)
     local string UnitPreparationStage, SquadPreparationStage;
     local float UnitPreparationScore, SquadPreparationScore;
     local bool bReadyObjectiveCandidate, bAnyReadyObjective, bPreContactChoice;
+    local bool bPenalizedMissionMove;
+    local float UnadjustedMissionMoveScore;
     local int iUseAlternatePreContact;
     local int RemainingTempoCoverChecks, RemainingMedicalSamples;
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
@@ -1772,6 +1855,7 @@ function MakeDecision(XComTacticalController PC)
     // One bounded read-only group selection. The retained group survives
     // regular history changes, but not battle change, rewind or manual OFF.
     FocusHistoryIndex = `XCOMHISTORY.GetCurrentHistoryIndex();
+    CaptureDetonationDecision(PlayerRef.ObjectID, FocusHistoryIndex, DelayedThreatEnemies);
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
@@ -2168,6 +2252,7 @@ function MakeDecision(XComTacticalController PC)
                 RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID)
             && CanUseMove(UnitState, CandidatePath))
         {
+            Score = ScoreDetonationMove(UnitState, CandidatePath, Score, CivilianMargin <= 1);
             if (Score > CivilianApproachScore)
             {
                 CivilianApproachScore = Score;
@@ -2273,6 +2358,14 @@ function MakeDecision(XComTacticalController PC)
             else
                 RemainingRoutineContactChecks = RoutineContactAllowance;
         }
+        bPenalizedMissionMove = false;
+        if (bCandidateMove)
+        {
+            UnadjustedMissionMoveScore = Score;
+            Score = ScoreDetonationMove(UnitState, CandidatePath, Score, iCandidateEmergencyRoute > 0);
+            bPenalizedMissionMove = Score < UnadjustedMissionMoveScore;
+            DeferredBudgetScore = ScoreDetonationMove(UnitState, DeferredBudgetPrefix, DeferredBudgetScore);
+        }
         // Resolve only the conditional paid partial premium against this
         // soldier's own qualified ordinary blue, regardless of current BestScore.
         // Every other native action already participated in the ordinary ranking.
@@ -2355,24 +2448,23 @@ function MakeDecision(XComTacticalController PC)
                 iCandidateEmergencyRoute > 0))
             bMissionMoveAccepted = true;
         else
-        {
             bMissionMoveAccepted = false;
-            // The higher-ranked Clear route may repeat a visited endpoint.
-            // Compare the retained, independently qualified Unknown prefix
-            // against the same global score and unmodified endpoint gate.
-            if (bCandidateMove && DeferredBudgetPrefix.Length > 1
-                && DeferredBudgetScore > BestScore
-                && TraceCandidateMove(UnitState, DeferredBudgetPrefix, DeferredBudgetScore)
-                && CanUseMove(UnitState, DeferredBudgetPrefix))
-            {
-                CandidatePath = DeferredBudgetPrefix;
-                Score = DeferredBudgetScore;
-                iCandidateRoutine = 1;
-                iCandidateFirstBlue = 0;
-                iCandidateEmergencyRoute = 0;
-                bMissionMoveAccepted = true;
-                CandidateContactEvidence = DeferredContactEvidence;
-            }
+
+        // A retained native prefix can replace an otherwise legal main path
+        // when the endpoint penalty made it worse. Keep both hard gates.
+        if (bCandidateMove && DeferredBudgetPrefix.Length > 1
+            && (!bMissionMoveAccepted || (bPenalizedMissionMove && DeferredBudgetScore > Score))
+            && DeferredBudgetScore > BestScore
+            && TraceCandidateMove(UnitState, DeferredBudgetPrefix, DeferredBudgetScore)
+            && CanUseMove(UnitState, DeferredBudgetPrefix))
+        {
+            CandidatePath = DeferredBudgetPrefix;
+            Score = DeferredBudgetScore;
+            iCandidateRoutine = 1;
+            iCandidateFirstBlue = 0;
+            iCandidateEmergencyRoute = 0;
+            bMissionMoveAccepted = true;
+            CandidateContactEvidence = DeferredContactEvidence;
         }
         if (bMissionMoveAccepted)
         {
@@ -2481,7 +2573,7 @@ function MakeDecision(XComTacticalController PC)
             && class'APX_MissionPlanner'.static.ChooseMedicalMove(
                 UnitState, CandidatePath, Score, MedicalPatientID,
                 RemainingCoverChecks, RemainingConcealmentChecks, RemainingMedicalSamples)
-            && TraceCandidateMove(UnitState, CandidatePath, Score)
+            && RankDetonationMove(UnitState, CandidatePath, Score)
             && Score > BestScore
             && CanUseMove(UnitState, CandidatePath, MedicalPatientID > 0))
         {
@@ -2518,8 +2610,9 @@ function MakeDecision(XComTacticalController PC)
                 RemainingContactDetectors, RemainingContactTiles,
                 RemainingContactLOS, PatrolApproachPath, PatrolApproachScore,
                 PatrolApproachReason, RemainingConcealmentChecks, RemainingCoverChecks)
-            && TraceCandidateMove(UnitState, PatrolApproachPath, PatrolApproachScore)
             && PatrolApproachScore > BestScore + 6.0
+            && RankDetonationMove(UnitState, PatrolApproachPath, PatrolApproachScore)
+            && (BestScore <= 2.0 || PatrolApproachScore > BestScore + 6.0)
             && CanUseMove(UnitState, PatrolApproachPath))
         {
             BestPath = PatrolApproachPath;
@@ -2545,7 +2638,7 @@ function MakeDecision(XComTacticalController PC)
         if (!bCombatThreats
             && class'APX_MissionPlanner'.static.ChooseLootMove(
                 UnitState, CandidatePath, Score, RemainingConcealmentChecks)
-            && TraceCandidateMove(UnitState, CandidatePath, Score)
+            && RankDetonationMove(UnitState, CandidatePath, Score)
             && Score > BestScore && CanUseMove(UnitState, CandidatePath))
         {
             BestPath = CandidatePath;
@@ -2580,7 +2673,7 @@ function MakeDecision(XComTacticalController PC)
             if (ExplorationPlanner.ChooseMove(
                 UnitState, CandidatePath, Score, RemainingConcealmentChecks,
                 RouteTempo, PlayerState.PlayerTurnCount, CandidateRouteGoal)
-                && TraceCandidateMove(UnitState, CandidatePath, Score)
+                && RankDetonationMove(UnitState, CandidatePath, Score)
                 && Score > BestScore && CanUseMove(UnitState, CandidatePath))
             {
                 BestPath = CandidatePath;
@@ -2649,7 +2742,8 @@ function MakeDecision(XComTacticalController PC)
             if (class'APX_SquadPlanner'.static.ChoosePreparation(PlayerRef.ObjectID, BestUnit,
                 AmbushUnit, AmbushAction, AmbushTargetIndex, AmbushPath, AmbushScore,
                 bSquadOverwatchSafe, RemainingConcealmentChecks)
-                && ((AmbushPath.Length > 1 && CanUseMove(AmbushUnit, AmbushPath))
+                && ((AmbushPath.Length > 1 && CanUseMove(AmbushUnit, AmbushPath)
+                        && AllowsDetonationPreparation(AmbushUnit, AmbushPath, none, BestPath))
                     || (AmbushPath.Length == 0 && CanUseAction(AmbushUnit, AmbushAction, AmbushTargetIndex))))
             {
                 if (MissionRecorder != none)
@@ -2797,6 +2891,11 @@ function MakeDecision(XComTacticalController PC)
                         SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
                         4, PreContactUnit.ObjectID, "controller_final_rejected", PreContactScore);
             }
+            if (bPreContactChoice && !AllowsDetonationPreparation(PreContactUnit, PreContactPath, BestUnit, BestPath))
+            {
+                bPreContactChoice = false;
+                PreContactReason = "detonation_risk_increase";
+            }
             if (!bPreContactChoice)
                 BestMissionContactEvidence = BestMissionContactEvidence
                     @ class'APX_PreContactPoison'.static.DescribePreparationTrace(
@@ -2832,7 +2931,7 @@ function MakeDecision(XComTacticalController PC)
     }
 
     // Final emergency comparison uses the normal native submission below.
-    if (CompareDetonationExits(PlayerRef.ObjectID, FocusHistoryIndex, bMove,
+    if (CompareDetonationExits(PlayerRef.ObjectID, FocusHistoryIndex, DelayedThreatEnemies, bMove,
         BestAction.AbilityObjectRef.ObjectID, BestUnit, BestPath, BestScore, RemainingConcealmentChecks,
         bMove && (BestMovePlanner == "rescue" || (BestMovePlanner == "civilian_rescue" && CivilianMargin <= 1))))
     {

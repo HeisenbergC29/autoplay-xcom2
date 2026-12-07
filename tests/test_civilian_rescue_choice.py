@@ -217,6 +217,7 @@ class CivilianChoiceTests(unittest.TestCase):
         run = compile_fragment("Compare", "UnitState,CivilianMargin,RescueCivilians,FocusHistoryIndex,BestScore",
                                passthrough + step + "return (BestMovePlanner, BestScore, CivilianApproachID);",
                                dict(self.env, CanUseMove=lambda *_:True, TraceCandidateMove=lambda *_:True,
+                                    ScoreDetonationMove=lambda _unit, _path, score, _urgent: score,
                                     BestLocations=UCArray()))
         return run(self.soldier, margin if allowed else -1, civilians, self.history.index, combat_score)
 

@@ -202,3 +202,15 @@ class PinionsEscapeDecisionTests(unittest.TestCase):
         self.case.native.offer_preview(self.case.native.center, self.model.outside)
         self.assertEqual("ordinary", self.case.decision(unit, score=2)[3])
         self.assertIn("outcome=no_path", self.case.markers[-1])
+
+    def test_ordinary_move_retains_ap_at_a_safer_endpoint(self):
+        """The Pinions footprint also participates in ordinary selection of a verified blue route."""
+        finish = Tile(14, 21, 3)
+        unit = self.add_soldier(1, self.model.outside, self.model.shared, 2, 8)
+        self.case.route_cache(unit, (self.model.shared, 4), (finish, 5, self.model.shared))
+        _, ingress = unit.cache.BuildPathToTile(self.model.shared)
+        _, crossing = unit.cache.BuildPathToTile(finish)
+        self.assertEqual(1, self.case.env["ReadDetonationPathAP"](unit.cache, crossing, 8.0, 2))
+        winner = self.case.decision(unit, score=2, proposal=(ingress, 28.0, crossing, 19.0, 0))
+        self.assertEqual((unit, crossing, True, "mission"), winner[:4])
+        self.assertEqual(2, self.model.fixture.radius.GetValidTilesForLocation.call_count)
