@@ -20,7 +20,13 @@ def blank_field():
     """Use UC zero-valued struct defaults for a fresh observation."""
     return NS(SourceID=0, Stage2ID=0, CastHistory=0, ExpectedCount=0, ResultHistory=0,
               DelayID=0, MarkerID=0, WorldFXID=0, Stage2Name="", bDelayRemoved=False,
+              NominalDamage=0.0, bPlanningComplete=False,
               bMarkerRemoved=False, bWorldFXRemoved=False, Impacts=UCArray(), LastReport="")
+
+
+def new_impact():
+    """Use UC zero-valued preview fields on a new observed center."""
+    return NS(PreviewTiles=UCArray(), bPreviewCurrent=False, Tile=Tile(), Position=Tile(), Slot=0)
 
 
 def reset_field(field):
@@ -58,13 +64,20 @@ class PinionsFixture:
             EventID=self.delay.TriggerEventName, Deferral="OnSubmitted", Filter="Unit",
             OverrideListenerSource=None, EventFn=self.trigger_fn))
         self.cleanup = native("X2Effect_RemoveEffects", EffectNamesToRemove=UCArray([self.marker_name, self.fx.EffectName]))
-        self.second = NS(AbilityMultiTargetStyle=native("X2AbilityMultiTarget_Radius"),
+        self.radius = native("X2AbilityMultiTarget_Radius", fTargetRadius=3.75,
+            bUseWeaponRadius=False, bUseWeaponBlockingCoverFlag=False, bUseSourceWeaponLocation=False,
+            AbilityBonusRadii=UCArray(), GetValidTilesForLocation=Mock(
+                side_effect=lambda _ability, position, tiles:tiles.AddItem(position)))
+        self.weapon = native("X2WeaponTemplate", DataName="Archon_Blazing_Pinions_WPN",
+                             BaseDamage=NS(Damage=5, PlusOne=50))
+        self.second = NS(AbilityMultiTargetStyle=self.radius,
                          AbilityTriggers=UCArray([self.listener]), AbilityShooterEffects=UCArray([self.cleanup]),
                          AbilityMultiTargetEffects=UCArray([native("X2Effect_ApplyWeaponDamage",
                              bApplyWorldEffectsForEachTargetLocation=True)]))
         self.stage1 = NS(ObjectID=201, bRemoved=False, OwnerStateObject=ref(21), GetMyTemplate=lambda: self.first)
         self.stage2 = NS(ObjectID=202, bRemoved=False, OwnerStateObject=ref(21), GetMyTemplate=lambda: self.second,
-                         GetMyTemplateName=lambda: self.first.TwoTurnAttackAbility, CanActivateAbility=forbidden)
+                         GetMyTemplateName=lambda: self.first.TwoTurnAttackAbility, CanActivateAbility=forbidden,
+                         GetSourceWeapon=lambda:NS(GetMyTemplate=lambda:self.weapon))
         self.positions = UCArray([Tile(77, 88, 9), Tile(12, 21, 2), Tile(12, 21, 4)])
         self.stage1_context = self.context(201, self.positions)
         self.cast_frame = NS(HistoryIndex=40, GetContext=lambda: self.stage1_context)
@@ -87,18 +100,19 @@ class PinionsFixture:
         self.visibility = NS(CanSquadSeeTarget=Mock(side_effect=lambda *_:self.visible),
                              CanSquadSeeLocation=Mock(side_effect=lambda _, tile:tile not in self.hidden_tiles))
         self.world = NS(IsTileOutOfRange=lambda _:False, GetTileCoordinatesFromPosition=Mock(side_effect=copy))
-        self.state = NS(Fields=UCArray(), WitnessFrame=None, WitnessHistory=None, WitnessWorld=None)
+        self.state = NS(Fields=UCArray(), WitnessFrame=None, WitnessHistory=None, WitnessWorld=None,
+                        bRosterComplete=False, bPlanningUnresolved=False)
         self.events = NS(IsRegistered=Mock(side_effect=lambda ability,event,deferral,callback:
             ability is self.stage2 and event == self.listener.ListenerData.EventID
             and deferral == self.listener.ListenerData.Deferral and callback is self.listener.ListenerData.EventFn))
         self.env = dict(XCOMHISTORY=self.history, XWORLD=self.world, XEVENTMGR=self.events,
-            TACTICALRULES=NS(GetLocalClientPlayerObjectID=lambda:1), Memory=self.state, Min=min,
+            TACTICALRULES=NS(GetLocalClientPlayerObjectID=lambda:1), Memory=self.state, Min=min, Max=max, Clamp=lambda n, lo, hi:min(hi,max(lo,n)),
             INDEX_NONE=-1, TELT_AbilityShooterEffects="ShooterEffects", eTeam_XCom="XCom",
             eReturnType_Reference="Reference",
             eFilter_Unit="Unit", ELD_OnStateSubmitted="OnSubmitted", eGameRule_PlayerTurnBegin="PlayerTurnBegin",
             eInterruptionStatus_Interrupt="Interrupt", NativePinionsListener=self.trigger_fn,
             NativeMarker=self.marker_name, NativeVisibility=self.visibility, NewField=blank_field, ResetField=reset_field,
-            NewImpact=NS, Copy=copy, Join=lambda *parts:"".join(map(str, parts)),
+            NewImpact=new_impact, Copy=copy, Join=lambda *parts:"".join(map(str, parts)),
             XComGameState_Unit=lambda obj:obj if isinstance(obj,UnitFixture) else None,
             XComGameState_Ability=lambda obj:obj if hasattr(obj,"OwnerStateObject") else None,
             XComGameState_Effect=lambda obj:obj if hasattr(obj,"GetX2Effect") else None,
@@ -106,7 +120,7 @@ class PinionsFixture:
             XComGameStateContext_EffectRemoved=lambda obj:obj if hasattr(obj,"RemovedEffects") else None)
         for cls in ("X2AbilityTrigger_EventListener", "X2Effect_RemoveEffects", "X2Effect_ApplyWeaponDamage",
                     "X2AbilityMultiTarget_BlazingPinions", "X2Effect_DelayedAbilityActivation",
-                    "X2Effect_Persistent", "X2Effect_ApplyBlazingPinionsTargetToWorld"):
+                    "X2Effect_Persistent", "X2Effect_ApplyBlazingPinionsTargetToWorld", "X2AbilityMultiTarget_Radius", "X2WeaponTemplate"):
             self.env[cls] = lambda obj, kind=cls: obj if obj is not None and obj.IsA(kind) else None
         self.helpers = {}
         for name, args in (
@@ -119,10 +133,18 @@ class PinionsFixture:
                 ("MarkerPrecedesResult", "Field,ResultIndex"),
                 ("ObserveFrame", "Frame"),
                 ("IsWitnessedRemoval", "EffectID,bRemovalRecorded"),
+                ("ReadWitnessPhase", "Field,bPending,bHistoryDrained"),
                 ("DescribeField", "PlayerID,Field,bSourceVisible,bPending,bHistoryDrained"),
                 ("MergeImpacts", "Fresh,Prior"),
                 ("CaptureVisibleCasts", "PlayerID,HistoryIndex,VisibleEnemies,ActiveMarkers"),
-                ("Observe", "PlayerID,DrainedThrough,VisibleEnemies,Reports")):
+                ("ReadPinionsNominalDamage", "Stage2"),
+                ("ReadPinionsRadius", "Stage2"),
+                ("RefreshPinionsImpact", "PlayerID,Stage2,Radius,Impact,RemainingQueries"),
+                ("RefreshPlanningField", "PlayerID,bPending,Field,RemainingQueries"),
+                ("CountPinionsOutlines", "Tile,Field"),
+                ("Observe", "PlayerID,DrainedThrough,VisibleEnemies,Reports,bForPlanning=False"),
+                ("ReadPlanningExposure", "Tile"),
+                ("PreparePlanningEstimate", "PlayerID,VisibleEnemies")):
             self.helpers[name] = self.bind(name, args)
 
     def read_object(self, oid, _kind=None, index=None):
@@ -147,7 +169,7 @@ class PinionsFixture:
         body = body.replace("class'X2Ability_Archon'.default.BlazingPinionsStage1EffectName", "NativeMarker")
         body = body.replace("class'X2TacticalVisibilityHelpers'.static.", "NativeVisibility.")
         body = re.sub(r"class'([^']+)'", r"'\1'", body)
-        for field in ("WitnessFrame", "WitnessHistory", "WitnessWorld", "Fields"):
+        for field in ("WitnessFrame", "WitnessHistory", "WitnessWorld", "Fields", "bRosterComplete", "bPlanningUnresolved"):
             body = re.sub(r"\b" + field + r"\b", "Memory." + field, body)
         body = body.replace("local PinionsImpact Impact;", "Impact = NewImpact();")
         body = body.replace("Field = Empty;", "ResetField(Field);")
@@ -157,14 +179,32 @@ class PinionsFixture:
         body = body.replace("for (Index = 0; Index < Memory.Fields.Length; ++Index)", "for Index in range(Memory.Fields.Length)")
         body = body.replace("for (Index = Memory.Fields.Length - 1; Index >= 0; --Index)", "for Index in range(Memory.Fields.Length - 1, -1, -1)")
         if name == "CaptureVisibleCasts":
-            body = body.replace("for (Index = 0; Index < Min(128, VisibleEnemies.Length) && SeenSources.Length < 32; ++Index)",
+            body = body.replace("for (Index = 0; Index < Min(128, VisibleEnemies.Length); ++Index)",
                                 "for Index in range(Min(128, VisibleEnemies.Length))")
             body = body.replace("SourceID = VisibleEnemies[Index].ObjectID;",
-                                "if (SeenSources.Length >= 32) break; SourceID = VisibleEnemies[Index].ObjectID; Fresh = NewField();")
+                                "SourceID = VisibleEnemies[Index].ObjectID; Fresh = NewField();")
         if name == "Observe":
             body = body.replace("Memory.Fields.Remove(Index, 1);", "del Memory.Fields[Index];")
             body = body.replace("Report = DescribeField", "Report, Phase = DescribeField")
-            body = body.replace("DrainedThrough == HistoryIndex, Phase)", "DrainedThrough == HistoryIndex)")
+            body = body.replace("bPending, DrainedThrough == HistoryIndex, Phase)", "bPending, DrainedThrough == HistoryIndex)")
+            body = body.replace("RemainingQueries = 8;", "RemainingQueries = [8];")
+        if name == "RefreshPinionsImpact":
+            body = "bHasCenter = false;" + body.replace("RemainingQueries <= 0", "RemainingQueries[0] <= 0")
+            body = body.replace("--RemainingQueries;", "RemainingQueries[0] -= 1;")
+            body = body.replace("BoundsMin = Center;", "BoundsMin = Copy(Center);")
+            body = body.replace("BoundsMax = Center;", "BoundsMax = Copy(Center);")
+        if name == "RefreshPlanningField":
+            body = "Radius = Stage2 = none;" + body
+            body = body.replace("for (Index = 0; Index < Field.Impacts.Length; ++Index)",
+                                "for Index in range(Field.Impacts.Length)")
+        if name == "CountPinionsOutlines":
+            body = "Hits = 0;" + body
+        if name == "ReadPlanningExposure":
+            body = body.replace("return;", "return (Damage, Centers, Casts, Coverage);")
+            body += "return (Damage, Centers, Casts, Coverage);"
+        if name == "PreparePlanningEstimate":
+            body = body.replace("for (Index = Max(Memory.WitnessFrame.HistoryIndex + 1, Current - 63); Index <= Current; ++Index)",
+                                "for Index in range(Max(Memory.WitnessFrame.HistoryIndex + 1, Current - 63), Current + 1)")
         if name == "DescribeField":
             body = "Centers = Positions = Slots = Visibility = '';" + body.replace('";"', 'chr(59)')
             body = re.sub(r"(\w+)\s*\$=\s*([^;]+);",
@@ -178,6 +218,11 @@ class PinionsFixture:
         drained = self.index if drained_through is None else drained_through
         self.helpers["Observe"](1, drained, UCArray([ref(21)] if references is None else references), reports)
         return reports
+
+    def plan_api(self):
+        """Expose the same native-witness planning entry points the hazard view calls."""
+        return NS(PreparePlanningEstimate=self.helpers["PreparePlanningEstimate"],
+                  ReadPlanningExposure=self.helpers["ReadPlanningExposure"])
 
     def read(self):
         """Run exact installed-mechanism recognition with a fresh out value."""
@@ -251,6 +296,29 @@ class PinionsObservationTests(unittest.TestCase):
         self.assertNotIn(1028, [call.args[0] for call in fixture.history.GetGameStateForObjectID.call_args_list])
         fixture.state.Fields.clear()
         self.assertEqual([], fixture.observe([ref(i) for i in range(1000, 1032)] + [ref(21)]))
+
+    def test_full_witness_table_still_refreshes_tracked_casts(self):
+        """An untracked fifth cast cannot hide later tracked casts from revalidation."""
+        fixture = PinionsFixture()
+        for source_id in range(21, 26):
+            fixture.objects[source_id] = UnitFixture(source_id, "Archon", 2, "Alien")
+        for source_id in range(21, 25):
+            field = blank_field()
+            field.MarkerID = 1000 + source_id
+            fixture.state.Fields.AddItem(field)
+
+        def read_cast(_player, caster, _history, field):
+            """Supply the confirmed current marker for each visible caster."""
+            field.MarkerID = 1000 + caster.ObjectID
+            return True
+
+        fixture.helpers["ReadVisibleCast"] = read_cast
+        capture = fixture.bind("CaptureVisibleCasts", "PlayerID,HistoryIndex,VisibleEnemies,ActiveMarkers")
+        active = UCArray()
+        capture(1, 40, UCArray(ref(source_id) for source_id in (25, 21, 22, 23, 24)), active)
+        self.assertEqual([1021, 1022, 1023, 1024], list(active))
+        self.assertEqual([1021, 1022, 1023, 1024], [field.MarkerID for field in fixture.state.Fields])
+        self.assertFalse(fixture.state.bRosterComplete)
 
     def test_partial_visibility_merges_and_reports_only_witnessed_centers(self):
         """A previously hidden point becomes available when the squad sees it."""

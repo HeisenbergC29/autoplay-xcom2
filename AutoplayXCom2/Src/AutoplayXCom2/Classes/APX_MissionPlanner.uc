@@ -2885,13 +2885,13 @@ static function int ReadDetonationPathAP(X2ReachableTilesCache Cache,
     return CostAP;
 }
 
-/** Return one affordable StandardMove out of the measured outlines. Test up to
+/** Return one affordable StandardMove that reduces measured delayed risk. Test up to
  * 64 endpoints and six native paths. The delayed outline is an endpoint cost;
  * CheckTimedObjectPath still checks every edge's destination for other risks.
  * ExitAP is the native blue/dash category. False leaves no route or AP claim.
  */
 static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
-    APX_HazardKnowledge Hazards, float Damage, const out array<StateObjectReference> VisibleEnemies,
+    APX_HazardKnowledge Hazards, float Risk, const out array<StateObjectReference> VisibleEnemies,
     out int RemainingConcealment, out int RemainingCover,
     out array<TTile> Result, out int ExitAP, out float Score)
 {
@@ -2899,7 +2899,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
     local X2ReachableTilesCache Cache;
     local array<TTile> Tiles, Path;
     local TTile CacheOrigin, Tile;
-    local float Mobility, MaxCost, Cost, Health, BestNow, BestAfter, LostAttack, Value, ExtraRisk;
+    local float Mobility, MaxCost, Cost, Health, BestNow, BestAfter, LostAttack, Value, ExtraRisk, Relief;
     local int Count, Sample, Index, MaxAP, MoveAP, Probes;
 
     Result.Length = 0;
@@ -2928,7 +2928,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
         Tile = Tiles[Index];
         Cost = Cache.GetPathCostToTile(Tile);
         if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin
-            || Hazards.EstimateDetonationExposure(Tile) != 0.0
+            || !Hazards.CanReduceDelayedRisk(Tile, Risk, Relief)
             || !Cache.IsTileReachable(Tile) || !IsKnownCombatTile(Tile)
             || !IsSupportedCombatDestination(Soldier, Tile))
             continue;
@@ -2936,7 +2936,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
         LostAttack = BestNow - BestAfter;
         if (Cost > Mobility)
             LostAttack = BestNow;
-        Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, 0.0);
+        Value = ScoreDetonationExit(Relief, Health, LostAttack, Cost, 0.0);
         if (Value <= Score)
             continue;
         ++Probes;
@@ -2950,7 +2950,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
             continue;
         if (MoveAP == 2)
             LostAttack = BestNow;
-        Value = ScoreDetonationExit(Damage, Health, LostAttack, Cost, ExtraRisk);
+        Value = ScoreDetonationExit(Relief, Health, LostAttack, Cost, ExtraRisk);
         if (Value > Score)
         {
             Result = Path;

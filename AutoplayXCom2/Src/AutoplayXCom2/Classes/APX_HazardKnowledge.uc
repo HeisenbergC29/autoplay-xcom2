@@ -27,7 +27,8 @@ struct PendingDetonationField
 
 /** Per-decision view of the visible fields supported by this reader. */
 var private array<PendingDetonationField> DecisionFields;
-var private bool bDecisionCoverageComplete;
+var private bool bDecisionCoverageComplete, bDecisionPinions;
+var private APX_PinionsKnowledge PinionsWitness;
 
 /** Capture currently supported fields from public visible hostiles. Inspect
  * at most 128 references and 32 distinct sources, with two native previews.
@@ -69,12 +70,83 @@ function bool CaptureDecisionDetonations(int PlayerID,
     return DecisionFields.Length > 0;
 }
 
+/** Capture both supported delayed fields once for this controller decision.
+ * Pinions retains committed public witnesses across decisions and independently
+ * of the recorder. No native preview is recalculated by the candidate loop.
+ */
+function bool CaptureDelayedThreats(int PlayerID,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local bool bPsiBomb;
+
+    bPsiBomb = CaptureDecisionDetonations(PlayerID, VisibleEnemies);
+    if (PinionsWitness == none)
+        PinionsWitness = new(self) class'APX_PinionsKnowledge';
+    bDecisionPinions = PinionsWitness.PreparePlanningEstimate(PlayerID, VisibleEnemies);
+    return bPsiBomb || bDecisionPinions;
+}
+
+/** Report comparable risk in nominal-HP units, with a small ranking premium
+ * for overlapping Pinions outlines. Damage excludes that premium. Incomplete
+ * Pinions evidence can show reduced observed risk without certifying clearance.
+ * An unresolved Psi Bomb component still vetoes a proposed endpoint.
+ */
+function float ReadDelayedRisk(TTile Tile, out float Damage, out int PinionsCenters, out int Coverage, optional out float PsiDamage)
+{
+    local float PinionsDamage, OverlapRisk;
+    local int PinionsCasts, PsiCoverage, PinionsCoverage;
+
+    Damage = -1.0;
+    PsiDamage = 0.0;
+    PinionsCenters = 0;
+    Coverage = 0;
+    if (`XWORLD == none || `XWORLD.IsTileOutOfRange(Tile))
+        return -1.0;
+    PsiCoverage = 1;
+    if (DecisionFields.Length > 0)
+        PsiDamage = EstimateDetonationExposure(Tile, PsiCoverage);
+    PinionsCoverage = 1;
+    if (bDecisionPinions)
+        PinionsWitness.ReadPlanningExposure(Tile, PinionsDamage, PinionsCenters, PinionsCasts, PinionsCoverage);
+    if (PsiDamage < 0.0 && PinionsCenters == 0)
+        return -1.0;
+    Damage = FMax(0.0, PsiDamage) + PinionsDamage;
+    Coverage = Min(PsiCoverage, PinionsCoverage);
+    // One point of risk also keeps a witnessed center actionable when the
+    // nominal weapon damage is unavailable. It never becomes an HP estimate.
+    OverlapRisk = 0.75 * float(Max(0, PinionsCenters - PinionsCasts));
+    if (PinionsCenters > 0 && PinionsDamage <= 0.0)
+        OverlapRisk += 1.0;
+    return Damage + OverlapRisk;
+}
+
+/** Is this endpoint a strict reduction in the current measured risk?
+ * Preserve the original Psi Bomb-only exit rule. A known positive Pinions
+ * contribution may justify a reduction even with some exposure remaining.
+ */
+function bool CanReduceDelayedRisk(TTile Tile, float Before, out float Relief)
+{
+    local float After, Damage, PsiDamage;
+    local int Centers, Coverage;
+
+    Relief = 0.0;
+    After = ReadDelayedRisk(Tile, Damage, Centers, Coverage, PsiDamage);
+    if (After < 0.0 || After >= Before || (!bDecisionPinions && After > 0.0))
+        return false;
+    if (bDecisionPinions && PsiDamage != 0.0)
+        return false;
+    Relief = Before - After;
+    if (Coverage == 0)
+        Relief *= 0.75;
+    return true;
+}
+
 /** Return nominal template damage summed over current outlines touching Tile.
  * Zero means no measured exposure in this view. A negative result means the
  * absence of exposure could not be estimated. Positive evidence survives a
  * partial view. This is a geometric forecast before target-specific modifiers.
  */
-function float EstimateDetonationExposure(TTile Tile)
+function float EstimateDetonationExposure(TTile Tile, optional out int Coverage)
 {
     local XComGameState_Ability Stage2;
     local X2Effect_ApplyWeaponDamage Damage;
@@ -83,6 +155,7 @@ function float EstimateDetonationExposure(TTile Tile)
     local int Index;
     local bool bComplete;
 
+    Coverage = 0;
     if (`XWORLD == none || `XWORLD.IsTileOutOfRange(Tile) || DecisionFields.Length == 0)
         return -1.0;
     bComplete = bDecisionCoverageComplete;
@@ -111,6 +184,8 @@ function float EstimateDetonationExposure(TTile Tile)
             break;
         }
     }
+    if (bComplete)
+        Coverage = 1;
     if (Estimate > 0.0 || bComplete)
         return Estimate;
     return -1.0;

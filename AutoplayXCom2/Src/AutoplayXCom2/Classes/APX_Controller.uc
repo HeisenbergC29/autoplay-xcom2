@@ -109,6 +109,7 @@ var private float HackScreenAge;
 var private APX_ExplorationPlanner ExplorationPlanner;
 var private APX_AreaAttackPlanner AreaPlanner;
 var private APX_MissionRecorder MissionRecorder;
+var private APX_HazardKnowledge DetonationHazards;
 var private APX_PatrolAmbushPlanner PatrolAmbushPlanner;
 var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
@@ -1492,29 +1493,28 @@ function bool ReloadKeepsDetonationExit(XComGameState_Unit Soldier,
  * original order loses value for staying in a measured field if its soldier
  * actually has an exit. Only observed relief (move endpoint) and a verified
  * pre-exit Reload retain that value. Death of the source is no relief proof.
- * True replaces just the winning unit, score and path. Caller handles flags.
+ * An urgent rescue keeps its current order. True replaces just the winning
+ * unit, score and path. Caller handles flags.
  */
 function bool CompareDetonationExits(int PlayerID, int HistoryIndex, bool bMove,
     int AbilityID, out XComGameState_Unit BestUnit, out array<TTile> BestPath,
-    out float BestScore, out int RemainingConcealment)
+    out float BestScore, out int RemainingConcealment, optional bool bUrgentRescue)
 {
-    local APX_HazardKnowledge Hazards;
     local XComGameState_Unit Soldier, ExitUnit;
     local XComGameState_Ability OrdinaryAbility;
     local array<StateObjectReference> VisibleEnemies;
     local array<TTile> Path, ExitPath;
     local array<string> Evidence;
-    local TTile End;
-    local float Damage, Score, ExitScore, OrdinaryScore, EndDamage;
-    local int Inspected, ExitAP, RemainingCover, Index;
-    local string Outcome, Detail, Ordinary;
+    local TTile Start, End;
+    local float Risk, EndRisk, Damage, EndDamage, Score, ExitScore, OrdinaryScore, OrdinaryRelief, ChosenRelief;
+    local int Inspected, ExitAP, RemainingCover, Index, StartCenters, EndCenters, StartCoverage, EndCoverage;
+    local string Outcome, Detail, Ordinary, Confidence;
     local bool bSelectExit;
 
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, VisibleEnemies);
-    if (VisibleEnemies.Length == 0)
-        return false;
-    Hazards = new(self) class'APX_HazardKnowledge';
-    if (!Hazards.CaptureDecisionDetonations(PlayerID, VisibleEnemies))
+    if (DetonationHazards == none)
+        DetonationHazards = new(self) class'APX_HazardKnowledge';
+    if (!DetonationHazards.CaptureDelayedThreats(PlayerID, VisibleEnemies))
         return false;
     OrdinaryScore = BestScore;
     Ordinary = "none";
@@ -1537,36 +1537,45 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex, bool bMove,
         if (Inspected >= 8)
             break;
         ++Inspected;
-        Damage = Hazards.EstimateDetonationExposure(Soldier.TileLocation);
-        if (Damage == 0.0)
+        Start = Soldier.TileLocation;
+        Risk = DetonationHazards.ReadDelayedRisk(Start, Damage, StartCenters, StartCoverage);
+        if (Risk == 0.0 && StartCoverage > 0)
             continue;
         Outcome = "unknown_outline";
-        End = Soldier.TileLocation;
+        End = Start;
+        EndRisk = Risk;
         EndDamage = Damage;
+        EndCenters = StartCenters;
+        EndCoverage = StartCoverage;
         ExitAP = 0;
         Score = -10000.0;
         RemainingCover = 24;
-        if (Damage > 0.0)
+        if (Risk > 0.0)
         {
             Outcome = "no_path";
             if (Soldier.NumActionPointsForMoving() == 0)
                 Outcome = "no_move_ap";
             else if (class'APX_MissionPlanner'.static.ChooseDetonationExit(Soldier,
-                Hazards, Damage, VisibleEnemies, RemainingConcealment, RemainingCover,
+                DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover,
                 Path, ExitAP, Score) && CanUseMove(Soldier, Path, true))
             {
                 End = Path[Path.Length - 1];
-                EndDamage = 0.0;
+                EndRisk = DetonationHazards.ReadDelayedRisk(End, EndDamage, EndCenters, EndCoverage);
                 Outcome = "compete";
+                ChosenRelief = Risk - EndRisk;
+                if (EndCoverage == 0)
+                    ChosenRelief *= 0.75;
                 if (Soldier == BestUnit)
                 {
                     if (bMove && BestPath.Length > 1
-                        && Hazards.EstimateDetonationExposure(BestPath[BestPath.Length - 1]) == 0.0)
+                        && DetonationHazards.CanReduceDelayedRisk(BestPath[BestPath.Length - 1], Risk, OrdinaryRelief)
+                        && OrdinaryRelief >= ChosenRelief)
                         Outcome = "planned_exit";
-                    else if (!bMove && ReloadKeepsDetonationExit(Soldier, OrdinaryAbility, ExitAP))
+                    else if (!bMove && EndRisk == 0.0 && EndCoverage > 0
+                        && ReloadKeepsDetonationExit(Soldier, OrdinaryAbility, ExitAP))
                         Outcome = "reload_retains_exit";
-                    else
-                        OrdinaryScore -= FMin(40.0, Damage * 6.0);
+                    else if (!bUrgentRescue && BestScore < 140.0) // Preserve the native emergency heal/stabilize priorities.
+                        OrdinaryScore -= FMin(40.0, Risk * 6.0);
                 }
                 if (Outcome == "compete" && Score > ExitScore)
                 {
@@ -1576,18 +1585,25 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex, bool bMove,
                 }
             }
         }
+        Confidence = "native_outline_only";
+        if (StartCoverage == 0 || EndCoverage == 0)
+            Confidence = "unknown_coverage";
         Evidence.AddItem("unit=" $ Soldier.ObjectID @ "ap_before=" $ Soldier.NumActionPointsForMoving()
             @ "escape_ap=" $ ExitAP @ "estimated_damage=" $ Damage @ "endpoint_damage=" $ EndDamage
+            @ "start_x=" $ Start.X @ "start_y=" $ Start.Y @ "start_z=" $ Start.Z
             @ "end_x=" $ End.X @ "end_y=" $ End.Y @ "end_z=" $ End.Z
-            @ "exit_score=" $ Score @ "outcome=" $ Outcome @ "confidence=native_outline_only");
+            @ "risk_before=" $ Risk @ "risk_end=" $ EndRisk
+            @ "pinions_centers_before=" $ StartCenters @ "pinions_centers_end=" $ EndCenters
+            @ "exit_score=" $ Score @ "outcome=" $ Outcome @ "confidence=" $ Confidence);
     }
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
-    bSelectExit = ExitUnit != none && ExitScore > FMax(2.0, OrdinaryScore);
+    bSelectExit = !bUrgentRescue && ExitUnit != none && ExitScore > FMax(2.0, OrdinaryScore);
     if (MissionRecorder != none)
     {
         Detail = "ordinary=" $ Ordinary @ "ordinary_score=" $ BestScore
-            @ "adjusted_score=" $ OrdinaryScore @ "escape_selected=" $ string(bSelectExit);
+            @ "adjusted_score=" $ OrdinaryScore @ "escape_selected=" $ string(bSelectExit)
+            @ "urgent_rescue=" $ string(bUrgentRescue);
         if (bSelectExit)
             Detail = Detail @ "selected_unit=" $ ExitUnit.ObjectID;
         for (Index = 0; Index < Evidence.Length; ++Index)
@@ -2817,7 +2833,8 @@ function MakeDecision(XComTacticalController PC)
 
     // Final emergency comparison uses the normal native submission below.
     if (CompareDetonationExits(PlayerRef.ObjectID, FocusHistoryIndex, bMove,
-        BestAction.AbilityObjectRef.ObjectID, BestUnit, BestPath, BestScore, RemainingConcealmentChecks))
+        BestAction.AbilityObjectRef.ObjectID, BestUnit, BestPath, BestScore, RemainingConcealmentChecks,
+        bMove && (BestMovePlanner == "rescue" || (BestMovePlanner == "civilian_rescue" && CivilianMargin <= 1))))
     {
         bHavePlan = true;
         bMove = true;
@@ -3198,6 +3215,7 @@ simulated event Destroyed()
     OwnedActionContext = none;
     OwnedHackScreen = none;
     MissionRecorder = none;
+    DetonationHazards = none;
     super.Destroyed();
 }
 
