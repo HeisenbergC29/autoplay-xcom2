@@ -727,3 +727,164 @@ static function bool WasMeleeGroupApproaching(XComGameState_Unit Soldier, int Gr
         && class'APX_MissionPlanner'.static.TileDistance(Soldier.TileLocation, Leader.TurnStartLocation)
             - class'APX_MissionPlanner'.static.TileDistance(Soldier.TileLocation, Leader.TileLocation) >= 1.0;
 }
+
+/** Qualify current geometry at one position. A successful native sample
+ * distinguishes occlusion from an unavailable or peek-only preview.
+ * The result estimates a direct reaction lane and grants no future target.
+ */
+private static function int ReadRoutineReactionLane(XComGameState_Unit Soldier,
+    XComGameState_Unit Enemy, TTile Position, int HistoryIndex,
+    float MinRange, float MaxRange, out int RemainingLOS)
+{
+    local GameRulesCache_VisibilityInfo Visibility;
+
+    if (`XWORLD.IsTileOutOfRange(Enemy.TileLocation))
+        return -1;
+    if (!class'Helpers'.static.IsUnitInRangeFromLocations(
+        Soldier, Enemy, Position, Enemy.TileLocation, MinRange, MaxRange))
+        return 0;
+    if (RemainingLOS <= 0 || !SupportsAnchorVisibility(Soldier.UnitSize, Enemy.UnitSize))
+        return -1;
+    --RemainingLOS;
+    Visibility.SourceID = Soldier.ObjectID;
+    Visibility.TargetID = Enemy.ObjectID;
+    if (!`TACTICALRULES.VisibilityMgr.GetVisibilityInfoFromRemoteLocation(
+        Soldier.ObjectID, Position, Enemy.ObjectID, Visibility, HistoryIndex)
+        || Visibility.bBeyondSightRadius)
+        return -1;
+    if (!Visibility.bClearLOS)
+        return 0;
+    if (!Visibility.bVisibleDefaultToDefault || Visibility.DefaultTargetDist < 0.0)
+        return -1;
+    return 1;
+}
+
+/** Collect distinct groups with direct lanes at this tile, and count the
+ * unprotected lines after concealment breaks. Partial inputs cannot certify
+ * that a position leaves fewer groups. The caller budgets one check per ref.
+ */
+private static function bool ReadRoutineReactionGroups(XComGameState_Unit Soldier, TTile Position,
+    const out array<StateObjectReference> KnownUnits, int HistoryIndex,
+    float MinRange, float MaxRange, out int RemainingDetectors, out int RemainingLOS,
+    out array<int> Groups, out int UncoveredLanes)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local XComGameState_AIGroup Group;
+    local float CoverAngle;
+    local int Lane;
+    local vector PositionWorld, EnemyWorld;
+
+    Groups.Length = 0;
+    UncoveredLanes = 0;
+    PositionWorld = `XWORLD.GetPositionFromTileCoordinates(Position);
+    foreach KnownUnits(Ref)
+    {
+        --RemainingDetectors;
+        if (Ref.ObjectID <= 0)
+            return false;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+            Ref.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (Enemy == none || Ref.ObjectID != Enemy.ObjectID)
+            return false;
+        if (!Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.bRemoved || Enemy.bRemovedFromPlay
+            || Enemy.IsCivilian() || !Soldier.IsEnemyUnit(Enemy)
+            || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Soldier, Enemy))
+            continue;
+        Lane = ReadRoutineReactionLane(Soldier, Enemy, Position, HistoryIndex,
+            MinRange, MaxRange, RemainingLOS);
+        if (Lane < 0)
+            return false;
+        if (Lane == 0)
+            continue;
+        Group = VerifiedMeleeContactGroup(Enemy, HistoryIndex);
+        if (Group == none)
+            return false;
+        if (Groups.Find(Group.ObjectID) == INDEX_NONE)
+            Groups.AddItem(Group.ObjectID);
+        EnemyWorld = `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation);
+        if (!Soldier.CanTakeCover()
+            || `XWORLD.GetCoverTypeForTarget(EnemyWorld, PositionWorld, CoverAngle) == CT_None)
+            ++UncoveredLanes;
+    }
+    return true;
+}
+
+/** A better position must retain an existing lane, expose fewer distinct
+ * groups without replacing any with another group, and preserve protection.
+ * A previously observed approaching group remains a useful lane to retain.
+ */
+private static function bool IsNarrowerRoutineReaction(const out array<int> Better,
+    const out array<int> Other, int BetterUncovered, int OtherUncovered, int ApproachingGroupID)
+{
+    local int GroupID;
+
+    if (Better.Length <= 0 || Better.Length >= Other.Length || BetterUncovered > OtherUncovered
+        || (ApproachingGroupID > 0 && Other.Find(ApproachingGroupID) != INDEX_NONE
+            && Better.Find(ApproachingGroupID) == INDEX_NONE))
+        return false;
+    foreach Better(GroupID)
+    {
+        if (Other.Find(GroupID) == INDEX_NONE)
+            return false;
+    }
+    return true;
+}
+
+/** Compare the current tile and one already qualified endpoint. Return 1
+ * for the endpoint, -1 for the current tile, or 0 to keep ordinary ranking.
+ * Only current geometry and the installed reaction's local range are used.
+ */
+static function int CompareRoutineReactionPositions(XComGameState_Unit Soldier,
+    XComGameState_Ability ReactionShot, TTile Destination, int HistoryIndex, int VerifiedPatrolGroupID,
+    const out array<StateObjectReference> KnownUnits, out int RemainingDetectors, out int RemainingLOS,
+    out string Evidence)
+{
+    local XComGameStateHistory History;
+    local array<int> NowGroups;
+    local array<int> MoveGroups;
+    local int NowUncovered, MoveUncovered, ApproachingGroupID;
+    local float MinRange, MaxRange, SightRange;
+
+    Evidence = "geometry_unconfirmed";
+    History = `XCOMHISTORY;
+    if (Soldier == none || ReactionShot == none || History == none
+        || History.GetCurrentHistoryIndex() != HistoryIndex || `XWORLD == none
+        || `TACTICALRULES == none || `TACTICALRULES.VisibilityMgr == none
+        || !class'APX_FullIntel'.default.EnableFullIntel
+        || !HasRoutinePairBudget(2, KnownUnits.Length, RemainingDetectors)
+        || KnownUnits.Length <= 0 || RemainingLOS <= 0 || Destination == Soldier.TileLocation
+        || `XWORLD.IsTileOutOfRange(Soldier.TileLocation) || `XWORLD.IsTileOutOfRange(Destination))
+        return 0;
+
+    ReactionShot.GetValidWeaponRange(MinRange, MaxRange);
+    SightRange = `METERSTOUNITS(Soldier.GetVisibilityRadius());
+    if (MaxRange <= 0.0)
+        MaxRange = SightRange;
+    MaxRange = FMin(MaxRange, SightRange);
+    if (MinRange < 0.0 || MaxRange <= MinRange)
+        return 0;
+    if (!ReadRoutineReactionGroups(Soldier, Soldier.TileLocation, KnownUnits, HistoryIndex,
+        MinRange, MaxRange, RemainingDetectors, RemainingLOS, NowGroups, NowUncovered))
+        return 0;
+    if (!ReadRoutineReactionGroups(Soldier, Destination, KnownUnits, HistoryIndex,
+        MinRange, MaxRange, RemainingDetectors, RemainingLOS, MoveGroups, MoveUncovered))
+        return 0;
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
+        return 0;
+
+    if (WasMeleeGroupApproaching(Soldier, VerifiedPatrolGroupID, VerifiedPatrolGroupID, HistoryIndex))
+        ApproachingGroupID = VerifiedPatrolGroupID;
+    Evidence = "groups_now=" $ NowGroups.Length @ "groups_after=" $ MoveGroups.Length
+        @ "uncovered_now=" $ NowUncovered @ "uncovered_after=" $ MoveUncovered
+        @ "prior_approach_group=" $ ApproachingGroupID;
+    if (NowGroups.Length > 0 && MoveGroups.Length == 0)
+        return -1;
+    if (NowGroups.Length == 0 && MoveGroups.Length == 1 && MoveUncovered == 0)
+        return 1;
+    if (IsNarrowerRoutineReaction(MoveGroups, NowGroups, MoveUncovered, NowUncovered, ApproachingGroupID))
+        return 1;
+    if (IsNarrowerRoutineReaction(NowGroups, MoveGroups, NowUncovered, MoveUncovered, ApproachingGroupID))
+        return -1;
+    return 0;
+}

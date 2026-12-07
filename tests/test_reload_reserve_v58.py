@@ -589,7 +589,7 @@ class ReloadReserveTests(unittest.TestCase):
             function_body(self.controller,"HasQualifiedReloadBlue"),dict(CanUseMove=can_move))
         self.qualified=qualified
         env=dict(CanUseMove=can_move,CanUseAction=can_action,HasQualifiedReloadBlue=qualified,
-                 bPenalizedMissionMove=False,
+                 bPenalizedMissionMove=False,UnitOverwatchPosition=NS(UnitID=0),
                  WinsDelayedCombatComparison=load_uc_function(CONTROLLER,"WinsDelayedCombatComparison"),
                  Squad=NS(UnsupportedOpeningPenaltyForAction=lambda *_:0),
                  TraceCandidateMove=lambda *_:True,TraceCandidateAction=lambda *_:True,

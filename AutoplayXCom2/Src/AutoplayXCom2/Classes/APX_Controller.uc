@@ -75,6 +75,20 @@ struct RecentContact
     var int LastSeenTurn;
 };
 
+/** Retain the native arm action and at most one qualified blue move from the
+ * same soldier for the final ordinary Overwatch comparison.
+ */
+struct RoutineOverwatchPosition
+{
+    var int UnitID;
+    var AvailableAction ArmAction;
+    var int TargetIndex;
+    var array<TTile> Path;
+    var TTile RouteGoal;
+    var string RouteEvidence;
+    var float MoveScore;
+};
+
 var private bool bEnabled;
 var private bool bToggleWasDown;
 var private float UntilDecision;
@@ -119,6 +133,8 @@ var private int SweepProbeIndex, SweepProbePlayerID;
 var private APX_PatrolAmbushPlanner PatrolAmbushPlanner;
 var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
+/** A voluntary hold cannot repeatedly replace ordinary movement on consecutive turns. */
+var private int RoutinePositionHoldPlayerID, RoutinePositionHoldTurn;
 var private float UntilObservation;
 var private array<RecentContact> RecentContacts;
 /** Squad-wide permission to arm native reactions during the current decision. */
@@ -1808,6 +1824,54 @@ function bool TrySweepAlternativeBeforeStop(XComGameState_Unit Soldier, int Play
     return bFound;
 }
 
+/** Compare a native Overwatch order with the one already qualified route.
+ * The existing action economy must confirm the same arm cost after blue.
+ * Existing danger, unavailable range or geometry, and stale state leave
+ * both options in the ordinary ranking.
+ */
+function int EvaluateRoutineOverwatchPosition(XComGameState_Unit Soldier,
+    const out RoutineOverwatchPosition Candidate, int HistoryIndex, int VerifiedPatrolGroupID,
+    const out array<StateObjectReference> ContactUnits, out int RemainingDetectors, out int RemainingLOS,
+    out string Evidence)
+{
+    local XComGameState_Ability ArmAbility, Shot;
+    local array<name> PointsAfterMove;
+    local float StartRisk, EndRisk;
+
+    Evidence = "native_order_unavailable";
+    if (Soldier == none || Candidate.UnitID != Soldier.ObjectID
+        || Candidate.Path.Length < 2 || Candidate.Path[0] != Soldier.TileLocation
+        || !CanUseMove(Soldier, Candidate.Path) || !CanUseAction(Soldier, Candidate.ArmAction, Candidate.TargetIndex))
+        return 0;
+    if (class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier)
+        || (ReadDetonationMoveIncrease(Soldier, Candidate.Path, StartRisk, EndRisk) >= 0.0
+            && (StartRisk > 0.0 || EndRisk > 0.0)))
+    {
+        Evidence = "urgent_order_retained";
+        return 0;
+    }
+    ArmAbility = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+        Candidate.ArmAction.AbilityObjectRef.ObjectID));
+    Shot = class'APX_CombatPlanner'.static.ResolveStockReactionShot(Soldier, ArmAbility);
+    if (Shot == none || Shot.GetMyTemplate() == none || Shot.GetMyTemplate().AbilityTargetStyle == none
+        || Shot.GetMyTemplate().AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+    {
+        Evidence = "reaction_template_unknown";
+        return 0;
+    }
+    if (!class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterMove)
+        || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(ArmAbility, Soldier, PointsAfterMove))
+    {
+        Evidence = "reaction_ap_after_move_unavailable";
+        return 0;
+    }
+    return class'APX_ContactEnvelope'.static.CompareRoutineReactionPositions(Soldier, Shot,
+        Candidate.Path[Candidate.Path.Length - 1], HistoryIndex, VerifiedPatrolGroupID,
+        ContactUnits, RemainingDetectors, RemainingLOS, Evidence);
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -1819,6 +1883,7 @@ function MakeDecision(XComTacticalController PC)
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
+    local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath, AlternatePreContactPath;
     local array<StateObjectReference> DelayedThreatEnemies;
@@ -1900,6 +1965,9 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Unit PatrolSupporter, PatrolScout;
     local bool bNativeStrikeOnly;
     local bool bRoutineOverwatchContext, bCaptureRoutineArm;
+    local bool bRoutineOverwatchHold;
+    local int RoutinePositionChoice;
+    local string RoutinePositionEvidence;
     local int RoutineArmSource, RoutineArmAbility, RoutineArmHistory, RoutineArmTurn;
     local name RoutineArmName;
 
@@ -2225,6 +2293,7 @@ function MakeDecision(XComTacticalController PC)
             && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
             && !bSquadReloadPriorityVeto;
         CombatEntryBestScore = BestScore;
+        UnitOverwatchPosition.UnitID = 0;
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,
             ((bFocusedGoal || (bNativeStrikeOnly
@@ -2238,6 +2307,14 @@ function MakeDecision(XComTacticalController PC)
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
             RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID) && iConditionalPaidReload == 0)
         {
+            Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+            if (Ability != none && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(
+                Ability.GetMyTemplateName()) != INDEX_NONE)
+            {
+                UnitOverwatchPosition.UnitID = UnitState.ObjectID;
+                UnitOverwatchPosition.ArmAction = Candidate;
+                UnitOverwatchPosition.TargetIndex = TargetIndex;
+            }
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
             // before revealing an otherwise concealed squad.
@@ -2587,6 +2664,21 @@ function MakeDecision(XComTacticalController PC)
             iCandidateEmergencyRoute = 0;
             bMissionMoveAccepted = true;
             CandidateContactEvidence = DeferredContactEvidence;
+        }
+        // Capture the route only for this native arm order. The final choice
+        // uses the pair only when one of the two still wins the squad ranking.
+        if (UnitOverwatchPosition.UnitID > 0 && bCandidateMove && MissionMovePlanner == "mission"
+            && iCandidateRoutine > 0 && !bPenalizedMissionMove
+            && class'APX_PreContactPoison'.static.IsClearPreparationEvidence(
+                CandidateContactEvidence, iCandidateFirstBlue, iCandidateEmergencyRoute)
+            && (bMissionMoveAccepted || (BestUnit == UnitState && !bMove && !bArea
+                && BestAction.AbilityObjectRef.ObjectID == UnitOverwatchPosition.ArmAction.AbilityObjectRef.ObjectID)))
+        {
+            UnitOverwatchPosition.Path = CandidatePath;
+            UnitOverwatchPosition.RouteGoal = CandidateRouteGoal;
+            UnitOverwatchPosition.RouteEvidence = CandidateContactEvidence;
+            UnitOverwatchPosition.MoveScore = Score;
+            OverwatchPosition = UnitOverwatchPosition;
         }
         if (bMissionMoveAccepted)
         {
@@ -3098,6 +3190,51 @@ function MakeDecision(XComTacticalController PC)
 
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
         PatrolAmbushPlanner.HasActiveStaging(), AmbushPreparationActions, bSquadOverwatchSafe);
+    if (bRoutineOverwatchContext && bContactSnapshotComplete && PatrolAmbushPlanner.CurrentPhase() == 'none'
+        && !bAnyReadyObjective && !bSquadUrgentHealAvailable
+        && CivilianMargin < 0 && bHavePlan && !bArea && BestUnit != none
+        && OverwatchPosition.UnitID == BestUnit.ObjectID
+        && ((!bMove && BestAction.AbilityObjectRef.ObjectID == OverwatchPosition.ArmAction.AbilityObjectRef.ObjectID)
+            || (bMove && bSelectedFirstBlue && BestMovePlanner == "mission"
+                && !bPreContactChoice && BestMissionContactEvidence == OverwatchPosition.RouteEvidence
+                && BestPath.Length == OverwatchPosition.Path.Length
+                && BestPath[BestPath.Length - 1] == OverwatchPosition.Path[OverwatchPosition.Path.Length - 1])))
+    {
+        RoutinePositionChoice = EvaluateRoutineOverwatchPosition(BestUnit, OverwatchPosition, FocusHistoryIndex,
+            AmbushPatrolRef.ObjectID, ContactSnapshotUnits, RemainingRoutineContactChecks,
+            RemainingContactLOS, RoutinePositionEvidence);
+        if (RoutinePositionChoice > 0)
+        {
+            BestPath = OverwatchPosition.Path;
+            BestMovePlanner = "mission";
+            BestScore = FMax(3.0, OverwatchPosition.MoveScore);
+            BestMissionContactEvidence = OverwatchPosition.RouteEvidence;
+            BestRouteGoal = OverwatchPosition.RouteGoal;
+            SelectedRouteUnitID = BestUnit.ObjectID;
+            SelectedRouteDestination = BestPath[BestPath.Length - 1];
+            bMove = true;
+            bSelectedRoute = true;
+            bSelectedFirstBlue = false; // Reserve the following AP for the arm order.
+        }
+        else if (RoutinePositionChoice < 0 && bMove && MeaningfulActionsThisTurn == 0
+            && (RoutinePositionHoldPlayerID != PlayerRef.ObjectID
+                || RoutinePositionHoldTurn < PlayerState.PlayerTurnCount - 1
+                || RoutinePositionHoldTurn > PlayerState.PlayerTurnCount))
+        {
+            BestAction = OverwatchPosition.ArmAction;
+            BestTargetIndex = OverwatchPosition.TargetIndex;
+            BestPath.Length = 0;
+            BestScore = 3.0;
+            bMove = false;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+            bRoutineOverwatchHold = true;
+        }
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("routine_overwatch_position",
+                "unit=" $ BestUnit.ObjectID @ "history=" $ FocusHistoryIndex
+                @ "preference=" $ RoutinePositionChoice @ "move_selected=" $ string(bMove) @ RoutinePositionEvidence);
+    }
     if (!bRoutineOverwatchContext)
         RoutineOverwatch.InvalidateTurn();
     else
@@ -3302,6 +3439,11 @@ function MakeDecision(XComTacticalController PC)
     {
         StopWithStatus("Engine rejected planned action", StatusRejected);
         return;
+    }
+    if (bRoutineOverwatchHold)
+    {
+        RoutinePositionHoldPlayerID = PlayerRef.ObjectID;
+        RoutinePositionHoldTurn = PlayerState.PlayerTurnCount;
     }
     if (bMove && bPreContactChoice)
         bPreContactPoisonPrepared = true;

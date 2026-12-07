@@ -567,20 +567,21 @@ class ControllerWindowTests(unittest.TestCase):
         env=dict(RoutineOverwatch=self.tracker,IsRoutineOverwatchContext=self.scope,
                  RecordRoutineOverwatchDecision=record,bCombatThreats=combat,bPatrolActive=patrol,
                  PatrolAmbushPlanner=self.patrol,AmbushPreparationActions=preparations,
+                 bContactSnapshotComplete=False,
                  bSquadOverwatchSafe=True,PlayerState=NS(PlayerTurnCount=self.turn),
-                 bHavePlan=have,BestScore=score,MeaningfulActionsThisTurn=meaningful,
+                 bHavePlan=have,MeaningfulActionsThisTurn=meaningful,
                  MoveStopDiagnostics=self.diagnostics,
                  MoveStopOmitted=0,AutoEndTurn=auto,FocusBattle=None,PatrolScout=unit_state,
                  Mission=NS(HasActiveMissionDeadline=lambda:False,
                             HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False),
                  MissionRecorder=self.recorder,PC=object(),CivilianEvidence=civilian_evidence,
                  RescueCivilians=UCArray(),FinalCivilianThreatID=0,CivilianApproachID=0,
-                 CivilianApproachScore=0,CivilianProbes=24,bMove=move,BestMovePlanner="",string=str,
+                 CivilianApproachScore=0,CivilianProbes=24,string=str,
                  RequestEndTurn=self.request_end,
                  StopWithStatus=self.stop,StatusNoPlan="NoPlan",bVisibleThreats=combat,
                  RecentContacts=UCArray())
-        return routes.compile_fragment("FinalGate","",adapt_markers(body)+
-            "return (true,bRoutineOverwatchContext);",env)()
+        return routes.compile_fragment("FinalGate","BestScore,bMove,BestMovePlanner",adapt_markers(body)+
+            "return (true,bRoutineOverwatchContext);",env)(score,move,"")
 
     def dispatch(self,chosen,routine,accepted=True,committed=True):
         """Execute the actual predispatch capture and accepted-result branch."""
