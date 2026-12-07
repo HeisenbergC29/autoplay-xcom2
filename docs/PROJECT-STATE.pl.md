@@ -6,6 +6,16 @@ poziom potwierdzenia działania.
 
 ## Baza kodu
 
+- **v66, wspólne źródła do prób Windows.** Rewizja `mission-report-v66` obejmuje
+  limit ekspozycji ciężko rannego podczas lokalnego marszu
+  [#251](https://github.com/HeisenbergC29/autoplay-xcom2/pull/251),
+  próbę krótkiego ruchu partnera przed kontaktem
+  [#252](https://github.com/HeisenbergC29/autoplay-xcom2/pull/252)
+  oraz liczność typów przejścia odrzuconej krawędzi w raporcie ruchu
+  [#253](https://github.com/HeisenbergC29/autoplay-xcom2/pull/253).
+  Przypięte źródła oraz próby Gas Station i Trainyard na Dowódcy są w
+  [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4).
+
 - **v65, wspólne źródła do prób Windows.** Rewizja `mission-report-v65` zapisuje
   źródło wybranego marszu [#244](https://github.com/HeisenbergC29/autoplay-xcom2/pull/244)
   i przyczynę przerwania pomiaru kosztu flanki [#245](https://github.com/HeisenbergC29/autoplay-xcom2/pull/245).
