@@ -133,11 +133,17 @@ class ContactFixture:
             body = body.replace("class'APX_EnemyKnowledge'.static.","EnemyKnowledge.")
             body = body.replace("class'APX_MissionPlanner'.static.","Mission.")
             body = body.replace("for (Step = 1; Step < Path.Length; ++Step)", "for Step in range(1, Path.Length)")
+            if name == "IsUnseenMeleeContactGroup":
+                body = re.sub(r"return ([^;]+);", r"return (\1, ObservedMemberID);", body)
             if name == "HasMeleeContactGeometry":
                 body = body.replace("if (!`XWORLD.CanSeeTileToTile(DetectorTile, Tile, Visibility)",
                     "bLOS, Visibility = XWORLD.CanSeeTileToTile(DetectorTile, Tile); if (!bLOS")
                 body = re.sub(r"return ([^;]+);", r"return (\1, RemainingLOS);", body)
             if name == "CollectNewMeleeDetectors":
+                body = body.replace(
+                    "if (!IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits, ObservedMemberID))",
+                    "bUnseen, ObservedMemberID = IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits); "
+                    "if (!bUnseen)")
                 body = body.replace(
                     "if (!HasMeleeContactGeometry(Soldier, Detector, Soldier.TileLocation, RemainingLOS)",
                     "bContact, RemainingLOS = HasMeleeContactGeometry(Soldier, Detector, Soldier.TileLocation, "
@@ -186,10 +192,12 @@ class MeleeContactReadTests(unittest.TestCase):
     def test_whole_visible_and_target_groups_are_excluded(self):
         """One currently visible member excludes an otherwise hidden detector."""
         group = self.fx.groups[42]
-        self.assertTrue(self.fx.uc.IsUnseenMeleeContactGroup(group, 41, self.fx.visible, self.fx.observed))
+        classify = self.fx.uc.IsUnseenMeleeContactGroup
+        self.assertEqual((True, 0), classify(group, 41, self.fx.visible, self.fx.observed))
         group.m_arrMembers.AddItem(ref(23))
         self.fx.visible.AddItem(ref(23))
-        self.assertFalse(self.fx.uc.IsUnseenMeleeContactGroup(group, 41, self.fx.visible, self.fx.observed))
+        self.assertEqual((False, 23), classify(group, 41, self.fx.visible, self.fx.observed))
+        self.assertEqual((False, 0), classify(group, 42, self.fx.visible, self.fx.observed))
         self.assertEqual(0, self.fx.find()[0])
         self.fx.visible.pop()
         self.fx.observed.AddItem(23)
@@ -197,6 +205,14 @@ class MeleeContactReadTests(unittest.TestCase):
         self.fx.detector.GroupMembershipID = 41
         self.fx.groups[41].m_arrMembers.AddItem(ref(25))
         self.assertEqual(0, self.fx.find()[0])
+        self.fx.world.CanSeeTileToTile.assert_not_called()
+
+    def test_invalid_member_reference_leaves_an_unobserved_group_unconfirmed(self):
+        """A missing member reference does not prove a squad observation or justify a ray."""
+        for invalid_id in (0, -1):
+            with self.subTest(invalid_id=invalid_id):
+                self.fx.groups[42].m_arrMembers[:] = [ref(invalid_id), ref(25)]
+                self.assertEqual((0, 18, 10, 10, "contact_unconfirmed"), self.fx.find(evidence=True))
         self.fx.world.CanSeeTileToTile.assert_not_called()
 
     def test_native_range_height_and_concealment(self):
@@ -385,6 +401,18 @@ class MeleeContactSelectionTests(unittest.TestCase):
         self.contact.observed.pop()
         self.assertEqual((121, 10), self.winner(RemainingContactTiles=0)[:2])
         self.assertIn("evidence=contact_unconfirmed", self.combat.last_contact_evidence)
+
+    def test_rank_reports_a_malformed_group_and_a_real_observation_distinctly(self):
+        """An explicit observation counts even when an earlier roster reference is unusable."""
+        detector_id = self.contact.detector.ObjectID
+        self.contact.groups[42].m_arrMembers[:] = [ref(0), ref(detector_id)]
+        original = self.winner(MeleeContactChecks=0)
+        self.assertEqual(original, self.winner())
+        self.assertIn("evidence=contact_unconfirmed", self.combat.last_contact_evidence)
+        self.contact.observed.AddItem(detector_id)
+        self.assertEqual(original, self.winner())
+        self.assertIn("evidence=already_observed_contact", self.combat.last_contact_evidence)
+        self.contact.world.CanSeeTileToTile.assert_not_called()
 
     def test_stationary_or_explosive_landing_is_not_a_contact_candidate(self):
         """The existing hard explosion guard and stationary action keep precedence."""

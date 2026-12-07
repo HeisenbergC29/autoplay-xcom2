@@ -485,24 +485,36 @@ static function XComGameState_AIGroup VerifiedMeleeContactGroup(
     return Group;
 }
 
-/** A group with a visible or recently observed member is already known.
- * Ignore malformed rosters rather than inferring that their members are hidden.
+/** An unseen additional group needs a nonempty roster of positive references.
+ * ObservedMemberID is zero unless a positive roster ID appears in the current
+ * visibility or recent contact records.
  */
 static function bool IsUnseenMeleeContactGroup(XComGameState_AIGroup Group,
     int TargetGroupID, const out array<StateObjectReference> VisibleEnemies,
-    const out array<int> ObservedUnits)
+    const out array<int> ObservedUnits, optional out int ObservedMemberID)
 {
     local StateObjectReference Member;
+    local bool bCompleteRoster;
 
+    ObservedMemberID = 0;
     if (Group == none || Group.ObjectID == TargetGroupID)
         return false;
+    bCompleteRoster = Group.m_arrMembers.Length > 0;
     foreach Group.m_arrMembers(Member)
     {
-        if (Member.ObjectID <= 0 || VisibleEnemies.Find('ObjectID', Member.ObjectID) != INDEX_NONE
+        if (Member.ObjectID <= 0)
+        {
+            bCompleteRoster = false;
+            continue;
+        }
+        if (VisibleEnemies.Find('ObjectID', Member.ObjectID) != INDEX_NONE
             || ObservedUnits.Find(Member.ObjectID) != INDEX_NONE)
+        {
+            ObservedMemberID = Member.ObjectID;
             return false;
+        }
     }
-    return true;
+    return bCompleteRoster;
 }
 
 /** Recognize positive native geometry inside the detector's current sight.
@@ -545,6 +557,7 @@ static function bool HasMeleeContactGeometry(XComGameState_Unit Soldier,
 
 /** Filter the existing current detector snapshot without scanning AI groups.
  * Each entry consumes one shared pair check, including the origin comparison.
+ * Only a confirmed observation can add evidence for an excluded group.
  */
 static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetGroupID,
     const out array<StateObjectReference> KnownUnits,
@@ -555,6 +568,7 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
     local StateObjectReference Ref;
     local XComGameState_Unit Detector;
     local XComGameState_AIGroup Group;
+    local int ObservedMemberID;
 
     Detectors.Length = 0;
     foreach KnownUnits(Ref)
@@ -574,9 +588,9 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
         Group = VerifiedMeleeContactGroup(Detector, HistoryIndex);
         if (Group == none)
             continue;
-        if (!IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits))
+        if (!IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits, ObservedMemberID))
         {
-            if (Group.ObjectID != TargetGroupID)
+            if (ObservedMemberID > 0)
                 Evidence = "already_observed_contact";
             continue;
         }
