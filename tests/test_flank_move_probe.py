@@ -37,7 +37,10 @@ def compile_probe(name, args, env):
                       r"bFound, Move, Shot = Forecast.FindProbeActions(\1); if (!bFound)", body, flags=re.S)
         body = body.replace("RouteStatus = Route.Read(",
                             "RouteStatus, Path, PathCost, RouteReason, DiagnosticSolverCost, "
-                            "DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason = Route.Read(")
+                            "DiagnosticPlainCost, DiagnosticModifierSum, DiagnosticMeasurementReason, "
+                            "RejectedTraversalCount = Route.Read(")
+        body = re.sub(r"TraversalEvidence = ([^;]+);",
+                      lambda match: "TraversalEvidence = " + uc_concat(match[1]) + ";", body)
         body = body.replace("Assessment = Forecast.Assess(",
                             "Assessment, EffectFlags, ShotCoverLevel, PostMoveAP = Forecast.Assess(")
         body = "FiringTile = none; Move = none; Shot = none;\n" + body
@@ -72,7 +75,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.snapshot = Mock(side_effect=lambda _, contacts: contacts.extend(self.contacts))
         self.find = Mock(return_value=(True, *self.selected))
         self.route = Mock(return_value=(1, UCArray([self.enemy.TileLocation, NS(X=0, Y=1, Z=0)]),
-                                      6.0, "supported", 0.0, 0.0, 0.0, ""))
+                                      6.0, "supported", 0.0, 0.0, 0.0, "", -1))
         self.shot = Mock(return_value=1)
         self.assess = Mock(return_value=(1, 8, 0, 1))
         self.env = dict(XCOMHISTORY=self.history, XWORLD=self.world, Abs=abs, CopyTile=copy,
@@ -126,7 +129,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.snapshot.assert_called_once()
         self.find.assert_called_once_with(self.own, self.enemy, 7, contacts, None, None)
         self.route.assert_called_once_with(self.own, self.enemy, 7, self.enemy.TileLocation, firing, [], 0.0, contacts,
-                                           "snapshot_unconfirmed", 0.0, 0.0, 0.0, "")
+                                           "snapshot_unconfirmed", 0.0, 0.0, 0.0, "", -1)
         self.shot.assert_called_once_with(self.own, self.enemy, self.selected[1], 7, firing, self.destination, contacts)
         self.assess.assert_called_once_with(self.own, self.enemy, *self.selected, 7, firing, self.destination,
                                            self.route.return_value[1], 6.0, 1, 1, 0, -1, contacts, -1)
@@ -142,6 +145,7 @@ class FlankMoveProbeTests(unittest.TestCase):
                         flank_ap_after_move=1, flank_shot_cover=0)
         self.assertEqual(expected, {key: first[key] for key in expected})
         self.assertNotIn("flank_modifier_solver_cost", first)
+        self.assertNotIn("flank_rejected_traversal_count", first)
         native = LOG.parse_record(record(3, "chosen", "kind=move|accepted=true"))
         self.assertEqual(native["decision"], first["decision"])
 
@@ -151,7 +155,7 @@ class FlankMoveProbeTests(unittest.TestCase):
         for cost, shot_status, ap in ((7.0, 1, 0), (6.0, 0, -1)):
             with self.subTest(cost=cost, shot=shot_status):
                 self.emit.reset_mock()
-                self.route.return_value = (1, path, cost, "supported", 0.0, 0.0, 0.0, "")
+                self.route.return_value = (1, path, cost, "supported", 0.0, 0.0, 0.0, "", -1)
                 self.shot.return_value = shot_status
                 self.assess.return_value = (0, 0, -1, ap)
                 fields, _ = self.parsed_probe()
@@ -161,7 +165,7 @@ class FlankMoveProbeTests(unittest.TestCase):
 
     def test_rejected_route_reason_survives_the_existing_record(self):
         """Associate the failed route's reason with the accepted move in parsed output."""
-        self.route.return_value = (-1, UCArray(), 0.0, "cost_mismatch", 0.0, 0.0, 0.0, "")
+        self.route.return_value = (-1, UCArray(), 0.0, "cost_mismatch", 0.0, 0.0, 0.0, "", -1)
         self.assess.return_value = (-1, 0, -1, -1)
         first, second = self.parsed_probe()
         chosen = LOG.parse_record(record(3, "chosen", "kind=move|accepted=true"))
@@ -202,7 +206,9 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.route.side_effect = read_route
         for solver_cost, traversals, plain, modifier, reason in (
                 (1.5, ["normal"], 1.0, 0.5, "complete"), (1.0, ["normal"], 1.0, 0.5, "complete"),
-                (1.5, ["climb"], "unknown", "unknown", "step_traversal_type")):
+                (1.5, ["climb"], "unknown", "unknown", "step_traversal_type"),
+                (1.5, [], "unknown", "unknown", "step_traversal_count"),
+                (1.5, ["normal", "climb"], "unknown", "unknown", "step_traversal_count")):
             with self.subTest(solver_cost=solver_cost, traversals=traversals):
                 fixture.native_cost = solver_cost
                 edge.TraversalTypes = UCArray(traversals)
@@ -218,6 +224,11 @@ class FlankMoveProbeTests(unittest.TestCase):
                                      "flank_modifier_measurement_reason")))
                 self.assertNotIn("flank_modifier_solver_cost", second)
                 self.assertNotIn("flank_modifier_measurement_reason", second)
+                self.assertNotIn("flank_rejected_traversal_count", second)
+                if reason == "complete":
+                    self.assertNotIn("flank_rejected_traversal_count", first)
+                else:
+                    self.assertEqual(len(traversals), first["flank_rejected_traversal_count"])
                 self.assertEqual((0.0, -1), self.assess.call_args.args[8:10])
                 fixture.solver.assert_called_once()
 
@@ -243,6 +254,8 @@ class FlankMoveProbeTests(unittest.TestCase):
             with self.subTest(index=index, world=world):
                 self.emit.reset_mock()
                 self.history_index, self.world.NumRebuilds = 7, 4
+                self.route.return_value = (-1, UCArray(), 0.0, "step_cost_modifier", 1.5, 0.0, 0.0,
+                                           "step_traversal_count", 0)
 
                 def advance_frame(*args):
                     """Simulate a snapshot invalidation during the final native read."""
