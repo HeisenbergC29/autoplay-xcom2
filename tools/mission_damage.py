@@ -130,9 +130,10 @@ def friendly_snapshots(records, friendly_ids):
 def explain_hp_change(before, after, ordered, next_seq, used):
     """Look for a continuous, unambiguous chain of recorded HP transitions.
 
-    The native window can include results printed after the sample. If only a
-    native upper bound permits the late result, require the same recorded
-    decision before the next sample of this unit. Each result is used once.
+    Reconcile every change known to precede the sample, including healing.
+    The native window can include results printed after the sample. A change
+    with only an upper bound may complete the chain within the same decision
+    before the next sample. Each explained result is used once.
     """
     by_history = lambda row: row['history']
     start = bisect_right(ordered, before['lower'], key=by_history)
@@ -146,6 +147,8 @@ def explain_hp_change(before, after, ordered, next_seq, used):
         if seq in used or seq <= before['seq']:
             continue
         if seq > after['seq'] and row['history'] > after['lower']:
+            if hp == after['hp']:
+                break
             if (after['decision'] is None or row['decision'] != after['decision']
                     or (next_seq is not None and seq >= next_seq)):
                 continue
@@ -153,10 +156,10 @@ def explain_hp_change(before, after, ordered, next_seq, used):
             return False
         matched.append(seq)
         hp = row['hp_after']
-        if hp == after['hp']:
-            used.update(matched)
-            return True
-    return False
+    if not matched or hp != after['hp']:
+        return False
+    used.update(matched)
+    return True
 
 
 def snapshot_losses(snapshots, results):

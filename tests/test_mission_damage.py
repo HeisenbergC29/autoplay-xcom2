@@ -170,6 +170,31 @@ class MissionDamageTests(unittest.TestCase):
         self.assertEqual((8, 4), tuple(damage['unexplained_hp_drops'][0][k] for k in ('hp_before', 'hp_after')))
         self.assertIn('missing_end', damage['coverage']['reasons'])
 
+    def test_early_hit_cannot_explain_a_drop_after_recorded_healing(self):
+        """All known transitions through the sample count, even when printed after it."""
+        for has_second_hit in (False, True):
+            with self.subTest(has_second_hit=has_second_hit):
+                lines = [record(1, 'start', 'history=10'), unit(2, 1, 8, 12),
+                         unit(3, 1, 6, 20), result(4, 1, 15, (8, 6)),
+                         result(5, 1, 16, (6, 8), ability='MedikitHeal')]
+                if has_second_hit:
+                    lines.append(result(6, 1, 18, (8, 6)))
+                lines.append(record(len(lines) + 1, 'end', 'outcome=win|history=21|history_pending=0'))
+                damage = damage_of(analyze(*lines))
+                self.assertEqual([], damage['resolved_target_losses'])
+                self.assertEqual([] if has_second_hit else [2],
+                                 [drop['hp_loss'] for drop in damage['unexplained_hp_drops']])
+
+    def test_possible_post_snapshot_heal_does_not_invalidate_a_confirmed_match(self):
+        """A later possible change cannot replace the last known state at an undated sample."""
+        damage = damage_of(analyze(
+            record(1, 'start', 'history=10'), unit(2, 1, 8, 12),
+            record(3, 'phase', 'history=16'), unit(4, 1, 6),
+            result(5, 1, 15, (8, 6)), result(6, 1, 19, (6, 8), ability='MedikitHeal'),
+            record(7, 'end', 'outcome=win|history=21|history_pending=0'),
+        ))
+        self.assertEqual([], damage['unexplained_hp_drops'])
+
     def test_incomplete_result_keeps_measured_loss_without_guessing_the_frame(self):
         """An undated loss is recorded, but cannot resolve a sample's chronology."""
         damage = damage_of(analyze(
