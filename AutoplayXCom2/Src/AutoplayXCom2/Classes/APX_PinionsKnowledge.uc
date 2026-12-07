@@ -424,8 +424,9 @@ private function CaptureVisibleCasts(int PlayerID, int HistoryIndex,
             Fields.AddItem(Fresh);
         else
         {
+            // Retain partial coverage while refreshing tracked casts later in the roster.
             bRosterComplete = false;
-            break;
+            continue;
         }
         ActiveMarkers.AddItem(Fresh.MarkerID);
     }

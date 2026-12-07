@@ -297,6 +297,29 @@ class PinionsObservationTests(unittest.TestCase):
         fixture.state.Fields.clear()
         self.assertEqual([], fixture.observe([ref(i) for i in range(1000, 1032)] + [ref(21)]))
 
+    def test_full_witness_table_still_refreshes_tracked_casts(self):
+        """An untracked fifth cast cannot hide later tracked casts from revalidation."""
+        fixture = PinionsFixture()
+        for source_id in range(21, 26):
+            fixture.objects[source_id] = UnitFixture(source_id, "Archon", 2, "Alien")
+        for source_id in range(21, 25):
+            field = blank_field()
+            field.MarkerID = 1000 + source_id
+            fixture.state.Fields.AddItem(field)
+
+        def read_cast(_player, caster, _history, field):
+            """Supply the confirmed current marker for each visible caster."""
+            field.MarkerID = 1000 + caster.ObjectID
+            return True
+
+        fixture.helpers["ReadVisibleCast"] = read_cast
+        capture = fixture.bind("CaptureVisibleCasts", "PlayerID,HistoryIndex,VisibleEnemies,ActiveMarkers")
+        active = UCArray()
+        capture(1, 40, UCArray(ref(source_id) for source_id in (25, 21, 22, 23, 24)), active)
+        self.assertEqual([1021, 1022, 1023, 1024], list(active))
+        self.assertEqual([1021, 1022, 1023, 1024], [field.MarkerID for field in fixture.state.Fields])
+        self.assertFalse(fixture.state.bRosterComplete)
+
     def test_partial_visibility_merges_and_reports_only_witnessed_centers(self):
         """A previously hidden point becomes available when the squad sees it."""
         fixture = PinionsFixture()
