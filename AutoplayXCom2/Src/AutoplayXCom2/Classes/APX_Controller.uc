@@ -3078,8 +3078,8 @@ function MakeDecision(XComTacticalController PC)
     {
         BestUnit = SweepRecoveryUnit;
         BestPath = CandidatePath;
-        BestScore = Score;
         BestMovePlanner = "mission";
+        BestScore = Score;
         BestMissionContactEvidence = CandidateContactEvidence;
         BestLocations.Length = 0;
         BestRouteGoal = SweepRecoveryMarker;
