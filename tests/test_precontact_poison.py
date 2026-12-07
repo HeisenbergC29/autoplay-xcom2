@@ -970,7 +970,7 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual([path[-1] for path in (paths if include_short else paths[:2])], native_paths)
         return proposals, records, [*shared[1:], 64], observation[0], paths[2]
 
-    def short_search_reader(self, path, samples, path_hazards=()):
+    def short_search_reader(self, path, samples, path_hazards=(), exposed_tiles=()):
         """Bind real short search and scoring to a single native reachable-cache fixture."""
         partner = self.preparer
 
@@ -1001,6 +1001,8 @@ class PreContactPoisonTests(unittest.TestCase):
             Cover=NS(ReadDecisionExplosionBounds=lambda *_: None, IsInReadyExplosionBounds=lambda *_: False),
             IsSupportedAdvanceStep=load_uc_function(previous.MISSION, "IsSupportedAdvanceStep"),
             IsSupportedAdvanceDestination=load_uc_function(previous.MISSION, "IsSupportedAdvanceDestination"),
+            IsRoutineBlueExposureAllowed=load_uc_function(previous.MISSION, "IsRoutineBlueExposureAllowed"),
+            ExposureRisk=lambda _, tile, *args: 4 if tile in exposed_tiles else 0,
             NearestSupportDistance=lambda *_: 5, ShouldEvacuate=lambda _: False, FindGoal=native_goal,
             FMax=max, FMin=min, MinimumPositionGain=4,
             PositionScore=lambda _, tile, *args: 0 if tile == partner.TileLocation else 13.25,
@@ -1055,7 +1057,7 @@ class PreContactPoisonTests(unittest.TestCase):
         for scenario, opening_gain, clear_contact in (
                 ("wins", 45, True), ("ties", 49, True), ("stronger_opener", 84, True),
                 ("unknown_contact", 45, False), ("hazard", 45, True), ("only_long", 45, True),
-                ("detour_too_long", 45, True),
+                ("detour_too_long", 45, True), ("exposed_endpoint", 45, True),
                 ("both_lose_primary", 45, True)):
             with self.subTest(scenario=scenario):
                 self.setUp()
@@ -1073,12 +1075,13 @@ class PreContactPoisonTests(unittest.TestCase):
                 samples = [long, near] if scenario == "only_long" else [long, near, path[-1]]
                 hazards = [path[1]] if scenario == "hazard" else []
                 native_path = path if scenario != "detour_too_long" else [path[0], Tile(-96)] + path
-                find_short, cache = self.short_search_reader(native_path, samples, hazards)
+                exposed = [path[-1]] if scenario == "exposed_endpoint" else []
+                find_short, cache = self.short_search_reader(native_path, samples, hazards, exposed)
                 finish, _, _ = self.finish_budget_reader()
                 chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
                     run_rejected=False, budget_observation=observation, short_search=find_short)
                 find_short.assert_called_once()
-                if scenario in ("only_long", "both_lose_primary"):
+                if scenario in ("only_long", "both_lose_primary", "exposed_endpoint"):
                     cache.BuildPathToTile.assert_not_called()
                 else:
                     cache.UpdateTileCacheIfNeeded.assert_called_once()
@@ -1091,6 +1094,8 @@ class PreContactPoisonTests(unittest.TestCase):
                     self.assertEqual(0, remaining[1])
                 else:
                     self.assertEqual((self.opener, opener.path, opener.score), chosen[:3])
+                if scenario == "ties":
+                    self.assertEqual(45, opener.score)
                 if scenario in ("wins", "ties", "stronger_opener", "unknown_contact"):
                     finish.assert_called_once()
                 else:

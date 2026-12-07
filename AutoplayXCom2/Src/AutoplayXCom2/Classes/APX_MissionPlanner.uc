@@ -3171,7 +3171,7 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
     local array<float> Reaches, Weights;
     local array<TTile> ReadyExplosionBounds;
     local TTile Tile, BestTile;
-    local float CurrentPosition, StartSupport, Cost, Gain, BestGain;
+    local float CurrentPosition, StartSupport, StartRisk, Cost, Gain, BestGain;
     local bool bFound;
 
     Visualizer = XGUnit(UnitState.GetVisualizer());
@@ -3187,6 +3187,7 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
     StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
     CurrentPosition = PositionScore(UnitState, UnitState.TileLocation, Goal.Tile,
         false, Enemies, Reaches, Weights);
+    StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
     BestGain = FMax(1.0, default.MinimumPositionGain);
     foreach Destinations(Tile)
     {
@@ -3195,6 +3196,7 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
             || !IsKnownCombatTile(Tile) || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Tile)
             || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Tile)
             || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Tile, ReadyExplosionBounds)
+            || !IsRoutineBlueExposureAllowed(StartRisk, ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights))
             || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(UnitState, Tile)))
             continue;
         Gain = PositionScore(UnitState, Tile, Goal.Tile, false, Enemies, Reaches, Weights)
