@@ -5,7 +5,7 @@ class APX_HazardKnowledge extends Object;
 /** A witnessed pending delayed field, not a damage-membership mask.
  * A true read means a current active center is established; GeometryStatus -1
  * means unit damage membership (including Z/footprints) is unverified.
- * No valid center or radius is exported on failure. Never treat Unknown as safe.
+ * The optional native tile preview has its own frame and confidence.
  */
 struct PendingDetonationField
 {
@@ -16,6 +16,13 @@ struct PendingDetonationField
     var float NominalRadiusMeters;
     var float CoveragePercentage;
     var int GeometryStatus;
+    var array<TTile> PreviewTiles;
+    var XComGameStateHistory PreviewHistory;
+    var XComWorldData PreviewWorld;
+    var XComGameState PreviewFrame;
+    var int PreviewHistoryIndex;
+    var int PreviewMinZ;
+    var int PreviewMaxZ;
 };
 
 /** Read at most 64 current self-affecting references; require a unique live
@@ -218,18 +225,131 @@ private static function bool ReadObservedDetonationCenter(XComWorldData World,
     return true;
 }
 
+/** Validate the native outline without projecting a unit onto a candidate.
+ * An empty or truncated outline cannot supply a negative membership result.
+ * Return the Z range of the actual list, including any floors it contains.
+ */
+private static function bool ValidateDetonationPreview(XComWorldData World,
+    TTile Center, const out array<TTile> Tiles, out int MinZ, out int MaxZ)
+{
+    local TTile Tile;
+    local bool bHasCenter;
+
+    MinZ = Center.Z;
+    MaxZ = Center.Z;
+    if (World == none || Tiles.Length == 0 || Tiles.Length > 2048)
+        return false;
+    foreach Tiles(Tile)
+    {
+        if (World.IsTileOutOfRange(Tile))
+            return false;
+        if (Tile == Center)
+            bHasCenter = true;
+        MinZ = Min(MinZ, Tile.Z);
+        MaxZ = Max(MaxZ, Tile.Z);
+    }
+    return bHasCenter;
+}
+
+/** Request one stock outline for the committed stage-two center. Bounds
+ * limit input radius and retained/inspected tiles. The native implementation
+ * controls its own work. The budget counts calls, including rejected output.
+ * False means the observation frame changed. True can leave the outline unknown.
+ */
+private static function bool ReadDetonationPreview(XComGameStateHistory History, XComWorldData World,
+    XComGameState_Ability Stage2, X2AbilityMultiTarget_Radius Radius, int HistoryIndex,
+    out PendingDetonationField Field, out int RemainingPreviewQueries)
+{
+    local TTile QueryCenter;
+    local vector Location;
+    local XComGameState Frame;
+    local array<TTile> Tiles;
+    local int MinZ, MaxZ;
+
+    if (RemainingPreviewQueries <= 0 || Field.NominalRadiusMeters > 12.0)
+        return true;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none)
+        return true;
+    QueryCenter = Field.Center;
+    Location = World.GetPositionFromTileCoordinates(QueryCenter);
+    --RemainingPreviewQueries;
+    Radius.GetValidTilesForLocation(Stage2, Location, Tiles);
+    if (History != `XCOMHISTORY || World != `XWORLD
+        || History.GetCurrentHistoryIndex() != HistoryIndex
+        || History.GetGameStateFromHistory(HistoryIndex) != Frame)
+        return false;
+    if (!ValidateDetonationPreview(World, QueryCenter, Tiles, MinZ, MaxZ))
+        return true;
+
+    Field.PreviewTiles = Tiles;
+    Field.PreviewHistory = History;
+    Field.PreviewWorld = World;
+    Field.PreviewFrame = Frame;
+    Field.PreviewHistoryIndex = HistoryIndex;
+    Field.PreviewMinZ = MinZ;
+    Field.PreviewMaxZ = MaxZ;
+    return true;
+}
+
+/** Require the exact committed frame as well as its index. Reload and world
+ * changes can reuse an index and must discard previous tile membership.
+ */
+private static function bool IsDetonationPreviewCurrent(XComGameStateHistory History, XComWorldData World,
+    XComGameState Frame, int HistoryIndex, int TileCount)
+{
+    return TileCount > 0 && TileCount <= 2048
+        && History != none && History == `XCOMHISTORY
+        && World != none && World == `XWORLD && Frame != none
+        && HistoryIndex == History.GetCurrentHistoryIndex()
+        && Frame == History.GetGameStateFromHistory(HistoryIndex);
+}
+
+/** Classify a full 3D tile against up to four current native outlines.
+ * Return 1 inside any preview, 0 outside all previews when the caller
+ * supplies every relevant active field, or -1 on unknown coverage.
+ * These results describe the preview only. Zero cannot certify a safe exit.
+ */
+static function int ClassifyDetonationPreviewTile(TTile Tile,
+    const out array<PendingDetonationField> Fields, bool bComplete)
+{
+    local int Index;
+    local TTile PreviewTile;
+
+    if (`XWORLD == none || `XWORLD.IsTileOutOfRange(Tile) || Fields.Length == 0)
+        return -1;
+    bComplete = bComplete && Fields.Length <= 4;
+    for (Index = 0; Index < Min(4, Fields.Length); ++Index)
+    {
+        if (!IsDetonationPreviewCurrent(Fields[Index].PreviewHistory, Fields[Index].PreviewWorld,
+            Fields[Index].PreviewFrame, Fields[Index].PreviewHistoryIndex, Fields[Index].PreviewTiles.Length))
+        {
+            bComplete = false;
+            continue;
+        }
+        foreach Fields[Index].PreviewTiles(PreviewTile)
+        {
+            if (PreviewTile == Tile)
+                return 1;
+        }
+    }
+    if (bComplete)
+        return 0;
+    return -1;
+}
+
 /** Read one observed, currently active delayed detonation center.
  * Source must be current and visible to the native local XCOM player.
  * Bound: 64 affected + 64 applied refs, 128 ability refs (two lookups
  * and native FindAbility), 32 entries per inspected stage-one list,
  * fixed-size stage-two declarations, one source/one center visibility test
  * and one read-only native event registration check.
- * Returns false/empty on unsupported, stale, unobserved, expired or
- * conflicting evidence. True is active center only; geometry stays Unknown.
- * No enemy AP/ammo/cooldown, ability activation or hypothetical query.
+ * True establishes the active center. An optional caller budget enables the
+ * current stage-two outline; mechanics of hitting a unit remain unverified.
+ * False clears all output on unsupported, stale or conflicting center evidence.
  */
 static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Source,
-    out PendingDetonationField Field)
+    out PendingDetonationField Field, optional out int RemainingPreviewQueries)
 {
     local PendingDetonationField Empty;
     local XComGameStateHistory History;
@@ -308,25 +428,72 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
     Field.Center = Center;
     Field.NominalRadiusMeters = Radius.fTargetRadius;
     Field.CoveragePercentage = Radius.fTargetCoveragePercentage;
+    if (RemainingPreviewQueries > 0
+        && !ReadDetonationPreview(History, World, Stage2, Radius, HistoryIndex, Field, RemainingPreviewQueries))
+    {
+        Field = Empty;
+        Field.GeometryStatus = -1;
+        return false;
+    }
     return true;
 }
 
-/** Existing visible unit snapshot detail. Geometry intentionally Unknown:
- * native Radius.GetValidTilesForLocation and GetMultiTargetsForLocation are
- * separate opaque implementations. No membership or safe exit is asserted.
+/** Existing visible unit snapshot detail. The optional native outline and
+ * actual damage-geometry confidence are reported in separate fields.
  */
-static function string DescribePendingDetonation(int PlayerID, XComGameState_Unit Source)
+static function string DescribePendingDetonation(int PlayerID, XComGameState_Unit Source,
+    optional out int RemainingPreviewQueries, optional const out array<StateObjectReference> OwnProbes)
 {
     local PendingDetonationField Field;
+    local string Preview;
 
-    if (!ReadPendingDetonation(PlayerID, Source, Field))
+    if (!ReadPendingDetonation(PlayerID, Source, Field, RemainingPreviewQueries))
         return "|pending_detonation=unknown";
+    Preview = "|detonation_preview=unknown";
+    if (Field.PreviewTiles.Length > 0)
+        Preview = "|detonation_preview=native_tiles_estimate|detonation_preview_tiles=" $ Field.PreviewTiles.Length
+            $ "|detonation_preview_min_z=" $ Field.PreviewMinZ $ "|detonation_preview_max_z=" $ Field.PreviewMaxZ
+            $ DescribeDetonationPreviewProbes(PlayerID, Field, OwnProbes);
     return "|pending_detonation=active_center|detonation_geometry=unknown"
         $ "|detonation_effect=" $ Field.EffectID
         $ "|detonation_stage2=" $ Field.Stage2ID
         $ "|detonation_x=" $ Field.Center.X $ "|detonation_y=" $ Field.Center.Y
         $ "|detonation_z=" $ Field.Center.Z $ "|detonation_nominal_radius_m=" $ Field.NominalRadiusMeters
-        $ "|detonation_coverage=" $ Field.CoveragePercentage;
+        $ "|detonation_coverage=" $ Field.CoveragePercentage $ Preview;
+}
+
+/** Record the preview classification of up to eight current local soldiers.
+ * The originating unit snapshot supplies the reference list. Each token
+ * gives ID, X, Y, Z and preview status for comparison with the native result.
+ */
+private static function string DescribeDetonationPreviewProbes(int PlayerID,
+    const out PendingDetonationField Field, const out array<StateObjectReference> OwnProbes)
+{
+    local array<PendingDetonationField> Fields;
+    local XComGameState_Unit Soldier;
+    local TTile Tile;
+    local int Index, Status;
+    local string Details;
+
+    if (OwnProbes.Length == 0 || !IsDetonationPreviewCurrent(Field.PreviewHistory, Field.PreviewWorld,
+        Field.PreviewFrame, Field.PreviewHistoryIndex, Field.PreviewTiles.Length))
+        return "";
+    Fields.AddItem(Field);
+    for (Index = 0; Index < Min(8, OwnProbes.Length); ++Index)
+    {
+        Soldier = XComGameState_Unit(Field.PreviewHistory.GetGameStateForObjectID(OwnProbes[Index].ObjectID));
+        if (Soldier == none || Soldier.GetAssociatedPlayerID() != PlayerID
+            || Soldier.GetTeam() != eTeam_XCom || !Soldier.IsAlive() || Soldier.bRemoved || Soldier.bRemovedFromPlay)
+            continue;
+        Tile = Soldier.TileLocation;
+        Status = ClassifyDetonationPreviewTile(Tile, Fields, true);
+        if (Details != "")
+            Details $= ",";
+        Details $= Soldier.ObjectID $ ":" $ Tile.X $ ":" $ Tile.Y $ ":" $ Tile.Z $ ":" $ Status;
+    }
+    if (Details == "")
+        return "";
+    return "|detonation_preview_own=" $ Details;
 }
 
 static function bool PoisonCloudIsHarmful(bool bContainsPoison, bool bRobotic,
