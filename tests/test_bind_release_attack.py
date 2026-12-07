@@ -155,7 +155,10 @@ class BindReleaseTests(unittest.TestCase):
                                ContactRelayScore=lambda score,*_:score),
                       XComGameState_Destructible=lambda _:None,
                       Economy=NS(ScoreWithRetainedAttack=lambda unit,ability,score,*_:(score,0,0,0)),
-                      Medical=NS(HasRemovableEffect=lambda *_:False,ScoreUsefulHealing=lambda score,*_:score))
+                      Medical=NS(HasRemovableEffect=lambda *_:False,ScoreUsefulHealing=lambda score,*_:score),
+                      Civilian=NS(CivilianAttackScore=load_uc_function(
+                          COMBAT.with_name("APX_CivilianRescueKnowledge.uc"), "CivilianAttackScore"),
+                          IsNearRescueCivilian=lambda *_:False))
         for name in ("PreviewDamageAfterArmor","EstimatedKillChance","ScoreDamage",
                      "BurstKillChance","ScoreSourceBenefits"):
             self.env[name]=load_uc_function(COMBAT,name)
@@ -180,7 +183,8 @@ class BindReleaseTests(unittest.TestCase):
                           "MinDamage, MaxDamage, AllowsShield = Ability.GetDamagePreview(Target.PrimaryTarget);")
         body=body.replace("GetKnownSourceBenefits(SourceUnit, TargetUnit, ReleasedAllies, LinkedEnemies);",
                           "ReleasedAllies, LinkedEnemies = GetKnownSourceBenefits(SourceUnit, TargetUnit);")
-        self.bind("ScoreAttack","Ability,Target,TargetUnit,bNativeBindRelease=False",body)
+        self.bind("ScoreAttack","Ability,Target,TargetUnit,bNativeBindRelease=False,"
+                  "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False",body)
         # Native stationary single-target route gate, stopping before any moving-melee search.
         body=function_body(self.source,"HasRequiredMeleePath")
         end=body.index("if (AbilityTemplate.AbilityTargetStyle == none")
@@ -208,7 +212,7 @@ class BindReleaseTests(unittest.TestCase):
             body=body.replace("class'"+cls+"'","NativeClasses['"+cls+"']")
         for cls,alias in (("APX_RevealedFocus","Focus"),("APX_BerserkerFocus","Focus"),
                           ("APX_MedicalApproach","Medical"),("APX_ActionEconomy","Economy"),
-                          ("APX_MissionPlanner","Mission")):
+                          ("APX_MissionPlanner","Mission"),("APX_CivilianRescueKnowledge","Civilian")):
             body=body.replace("class'"+cls+"'.static.",alias+".")
         self.env[name]=compile_fragment(name,args,body,self.env)
         return self.env[name]
@@ -261,7 +265,8 @@ class BindReleaseTests(unittest.TestCase):
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
-            "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0",
+            "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0,"
+            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=()",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score);").replace(
                 "return false;","return (false,Action,TargetIndex,Score);"))
@@ -461,8 +466,9 @@ class BindReleaseTests(unittest.TestCase):
     def test_source_single_native_consumer_and_no_mutation(self):
         """Only native scan opts in; existing dispatch and source-kill utility stay."""
         choose=function_body(self.source,"ChooseAction")
-        self.assertEqual(1,choose.count("TargetUnit, true)"))
-        self.assertLess(choose.index("IsVisibleHostile("),choose.index("TargetUnit, true)"))
+        native_score = "ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,"
+        self.assertEqual(1, choose.count(native_score))
+        self.assertLess(choose.index("IsVisibleHostile("), choose.index(native_score))
         score=function_body(self.source,"ScoreAttack")
         self.assertIn("bNativeBindRelease && Result > -1000.0",score)
         for name in ("ReadBindReleaseThreshold","ScoreBindReleaseAttack","HasActiveBindChild"):

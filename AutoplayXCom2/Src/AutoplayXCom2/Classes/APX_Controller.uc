@@ -1517,6 +1517,11 @@ function MakeDecision(XComTacticalController PC)
     local int FocusTargetID, FocusGroupMembers, FocusLiving, FocusTimer;
     local int FocusHistoryIndex, FocusStartIndex, FocusPlantPhase, FocusPreviousGroupID;
     local int NativeStrikeAttackerID;
+    local int CivilianMargin, FinalCivilianThreatID, CivilianProbes, CivilianCandidateID, CivilianApproachID;
+    local float CivilianApproachScore;
+    local array<StateObjectReference> RescueCivilians;
+    local array<TTile> RescueCivilianTiles;
+    local string CivilianEvidence;
     local int RangedPreviousGroupID, RangedTargetID, RangedMembers, RangedLiving;
     local TTile FocusTile, RangedTile, AmbushPatrolWaypoint;
     local float FocusDistance, RangedDistance;
@@ -1609,6 +1614,12 @@ function MakeDecision(XComTacticalController PC)
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
+    CivilianMargin = -1;
+    if (class'APX_CivilianRescueKnowledge'.static.RescueObjectivePhase(FocusBattle) == 1
+        && class'APX_CivilianRescueKnowledge'.static.ReadRescueOptions(
+            `XCOMHISTORY, FocusHistoryIndex, FocusBattle, CivilianMargin, FinalCivilianThreatID,
+            RescueCivilians, RescueCivilianTiles, CivilianEvidence))
+        CivilianProbes = 24;
     bPostOpeningCheck = MissionRecorder != none && PatrolAmbushPlanner.HasResolvedOpening(
         OwnedActionContext, FocusBattle, PlayerRef.ObjectID, PlayerState.PlayerTurnCount, FocusHistoryIndex);
     bPostOpeningCoverMove = false;
@@ -1865,7 +1876,8 @@ function MakeDecision(XComTacticalController PC)
             OrdinaryCombatScore, iConditionalPaidReload, ExplosionSnapshot,
             ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
-            RemainingContactLOS, AdditionalMeleeGroupID) && iConditionalPaidReload == 0)
+            RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
+            RescueCivilianTiles) && iConditionalPaidReload == 0)
         {
             // A distant, unsupported opening shot was previously selected
             // solely by damage value. Allow safe moves/overwatch to compete
@@ -1988,6 +2000,30 @@ function MakeDecision(XComTacticalController PC)
             BestLocations.Length = 0;
             bHavePlan = true;
             bSelectedRoute = false;
+        }
+        if (CivilianMargin >= 0 && BestScore < 107.0
+            && class'APX_MissionPlanner'.static.ChooseCivilianMove(UnitState, RescueCivilians,
+                CivilianMargin, FocusHistoryIndex, CivilianProbes, RemainingConcealmentChecks,
+                RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID)
+            && CanUseMove(UnitState, CandidatePath))
+        {
+            if (Score > CivilianApproachScore)
+            {
+                CivilianApproachScore = Score;
+                CivilianApproachID = CivilianCandidateID;
+            }
+            if (TraceCandidateMove(UnitState, CandidatePath, Score) && Score > BestScore)
+            {
+                BestPath = CandidatePath;
+                BestMovePlanner = "civilian_rescue";
+                BestScore = Score;
+                BestUnit = UnitState;
+                bMove = true;
+                bArea = false;
+                BestLocations.Length = 0;
+                bHavePlan = true;
+                bSelectedRoute = false;
+            }
         }
         if (ChooseCompetitiveReposition(UnitState, BestScore,
             CandidatePath, Score, RemainingTempoCoverChecks))
@@ -2641,6 +2677,13 @@ function MakeDecision(XComTacticalController PC)
     else
         RecordRoutineOverwatchDecision(PlayerState.PlayerTurnCount, bHavePlan, BestScore,
             MoveStopDiagnostics, MoveStopOmitted);
+
+    if (MissionRecorder != none && CivilianEvidence != "")
+        MissionRecorder.Marker("civilian_choice", CivilianEvidence
+            @ "eligible=" $ RescueCivilians.Length @ "last_hostile=" $ FinalCivilianThreatID
+            @ "approach_target=" $ CivilianApproachID @ "approach_score=" $ CivilianApproachScore
+            @ "probes_left=" $ CivilianProbes @ "best_score=" $ BestScore
+            @ "rescue_move_selected=" $ string(bMove && BestMovePlanner == "civilian_rescue"));
 
     // Avoid burning whole turns on overwatch forever when no objective, attack
     // or useful move can be found. An unknown scripted objective needs a human.

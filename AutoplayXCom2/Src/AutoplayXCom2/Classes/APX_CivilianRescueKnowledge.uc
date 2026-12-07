@@ -1,8 +1,8 @@
 /**
  * Read the native required civilian-rescue objective and its saved counter.
  * The current contract covers the installed ChallengeTerror family. This
- * observer never enumerates civilian units, interprets localized text,
- * changes timers, submits state, or makes a tactical decision.
+ * counter reader is independent of the visible rescue markers and the
+ * current enemy roster. All reads are observational.
  */
 class APX_CivilianRescueKnowledge extends Object
     dependson(X2StrategyGameRulesetDataStructures);
@@ -237,4 +237,146 @@ static function string DescribeRescuePressure(XComGameStateHistory History, int 
         $ "|rescue_required=" $ Required $ "|rescue_have=" $ Rescued
         $ "|rescue_available=" $ Available $ "|rescue_lost=" $ Lost
         $ "|rescue_remaining=" $ Remaining $ "|rescue_reason=" $ Reason;
+}
+/** Count losses the open objective can still tolerate. Negative excludes this
+ * policy when a count is unknown, the quota is met, or the survivors fall short.
+ */
+static function int RescueMargin(int Pressure, int Required, int Rescued, int Available)
+{
+    if (Pressure != 1 || Required <= 0 || Rescued < 0 || Rescued >= Required || Available < 0)
+        return -1;
+    return Available - (Required - Rescued);
+}
+
+/** Qualify a living neutral in the currently visible stock rescue ring.
+ * The ring is a movement goal; only the mission can confirm the rescue.
+ */
+static function bool IsVisibleRescueCivilian(XComGameState_Unit UnitState)
+{
+    return UnitState != none && UnitState.GetTeam() == eTeam_Neutral
+        && class'X2TacticalVisibilityHelpers'.static.IsUnitVisibleToLocalPlayer(UnitState.ObjectID, -1)
+        && UnitState.IsCivilian() && UnitState.IsAlive() && !UnitState.IsIncapacitated()
+        && !UnitState.bRemoved && !UnitState.bRemovedFromPlay && UnitState.RescueRingRadius > 0.0
+        && UnitState.GetMyTemplate() != none && !UnitState.GetMyTemplate().bIsCosmetic;
+}
+
+/** A pending native Sweep allows a final-enemy comparison. A committed
+ * reinforcement spawner makes the current enemy count insufficient.
+ */
+private static function bool CanCompareFinalEnemy(XComGameStateHistory History,
+    XComGameState_BattleData BattleData)
+{
+    local XComGameState_AIReinforcementSpawner Spawner;
+    local int Index;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || BattleData == none)
+        return false;
+    foreach History.IterateByClassType(class'XComGameState_AIReinforcementSpawner', Spawner)
+    {
+        if (Spawner != none && !Spawner.bRemoved)
+            return false;
+    }
+    for (Index = 0; Index < BattleData.MapData.ActiveMission.MissionObjectives.Length; ++Index)
+    {
+        if (BattleData.MapData.ActiveMission.MissionObjectives[Index].ObjectiveName == 'Sweep'
+            && BattleData.MapData.ActiveMission.MissionObjectives[Index].bIsTacticalObjective
+            && !BattleData.MapData.ActiveMission.MissionObjectives[Index].bCompleted)
+            return true;
+    }
+    return false;
+}
+
+/** Read both legal avenues in the same committed frame. Count living
+ * hostiles across the allowed full-intel roster, including disabled enemies.
+ * The native cache must still offer the last ID as a target. Never forecast
+ * spawns, query hidden civilian positions, or infer the last enemy from LOS.
+ */
+static function bool ReadRescueOptions(XComGameStateHistory History, int HistoryIndex,
+    XComGameState_BattleData BattleData, out int Margin, out int LastHostileID,
+    out array<StateObjectReference> Civilians, out array<TTile> CivilianTiles, out string Evidence)
+{
+    local int Pressure, Phase, Required, Rescued, Available, Lost, Remaining, Inspected, HostileCount;
+    local string Reason;
+    local bool bReadRoster;
+    local XComGameState_Unit UnitState;
+
+    LastHostileID = 0;
+    Civilians.Length = 0;
+    CivilianTiles.Length = 0;
+    Pressure = ReadRescuePressure(History, HistoryIndex, Phase, Required, Rescued,
+        Available, Lost, Remaining, Reason);
+    Margin = RescueMargin(Pressure, Required, Rescued, Available);
+    Evidence = "phase=" $ Phase @ "required=" $ Required @ "rescued=" $ Rescued
+        @ "available=" $ Available @ "margin=" $ Margin @ "reason=" $ Reason;
+    if (Pressure == 1 && Available < 0)
+        Evidence = Evidence @ "feasibility=unknown";
+    else if (Pressure == 1 && Margin < 0)
+        Evidence = Evidence @ "feasibility=below_quota";
+    if (Margin < 0 || `XWORLD == none)
+        return false;
+
+    bReadRoster = CanCompareFinalEnemy(History, BattleData);
+    foreach History.IterateByClassType(class'XComGameState_Unit', UnitState)
+    {
+        ++Inspected;
+        if (Inspected > 256)
+            break;
+        if (IsVisibleRescueCivilian(UnitState) && Civilians.Length < 24
+            && !`XWORLD.IsTileOutOfRange(UnitState.TileLocation))
+        {
+            Civilians.AddItem(UnitState.GetReference());
+            CivilianTiles.AddItem(UnitState.TileLocation);
+        }
+        if (bReadRoster && UnitState != none && UnitState.IsEnemyTeam(eTeam_XCom)
+            && UnitState.IsAlive() && !UnitState.bRemoved && !UnitState.bRemovedFromPlay
+            && UnitState.GetMyTemplate() != none && !UnitState.GetMyTemplate().bIsCosmetic)
+        {
+            HostileCount += 1;
+            LastHostileID = UnitState.ObjectID;
+        }
+    }
+    if (Inspected > 256 || HostileCount != 1)
+        LastHostileID = 0;
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
+    {
+        Margin = -1;
+        LastHostileID = 0;
+        Civilians.Length = 0;
+        CivilianTiles.Length = 0;
+        Evidence = "reason=history_changed";
+        return false;
+    }
+    return true;
+}
+
+/** Value a shot by the likelihood of removing danger in time. Nearby
+ * civilians inform pressure without implying who will be attacked next.
+ * A lethal full-hit preview on the final current opponent beats ordinary
+ * movement; emergency escapes, stabilization and native safety still apply.
+ */
+static function float CivilianAttackScore(float Score, int Margin, float KillChance,
+    bool bNearCivilian, bool bLastHostile)
+{
+    if (Margin < 0 || Score <= 0.0 || KillChance <= 0.0)
+        return Score;
+    if (bLastHostile && KillChance >= 1.0)
+        return FMax(Score, 188.0);
+    if (bLastHostile)
+        return Score + 55.0 * KillChance;
+    if (bNearCivilian)
+        return Score + FMax(6.0, 30.0 - 8.0 * Margin) * KillChance;
+    return Score;
+}
+
+/** Test one current hostile position against revealed rescue markers. */
+static function bool IsNearRescueCivilian(TTile Enemy, const out array<TTile> CivilianTiles)
+{
+    local TTile CivilianTile;
+
+    foreach CivilianTiles(CivilianTile)
+    {
+        if (class'APX_MissionPlanner'.static.TileDistance(Enemy, CivilianTile) <= 8.0)
+            return true;
+    }
+    return false;
 }
