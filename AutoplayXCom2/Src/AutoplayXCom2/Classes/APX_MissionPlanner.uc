@@ -3131,6 +3131,94 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     return true;
 }
 
+/** Build the full native route to one already ranked endpoint. Keep support,
+ * terrain, knowledge and concealment checks before the shared contact retry.
+ */
+private static function bool BuildShortPreparationPath(XComGameState_Unit UnitState,
+    XGUnit Visualizer, TTile Destination, int MaxSteps, float StartSupport,
+    out int RemainingConcealment, out array<TTile> Path)
+{
+    local int Step;
+    local string ConcealmentReason;
+
+    if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Destination, Path)
+        || Path.Length < 2 || Path.Length - 1 > MaxSteps || Path[0] != UnitState.TileLocation
+        || Path[Path.Length - 1] != Destination)
+        return false;
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        if (!IsKnownCombatTile(Path[Step])
+            || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Path[Step])
+            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Path[Step])
+            || !IsSupportedAdvanceStep(StartSupport, NearestSupportDistance(UnitState, Path[Step])))
+            return false;
+    }
+    return !class'APX_ConcealmentPlanner'.static.InspectPathRisk(
+        UnitState, Path, ConcealmentReason, RemainingConcealment);
+}
+
+/** Rank the bounded, pair-splitting endpoints with ordinary local movement
+ * value and memory. Build one path, leaving contact and full-blue checks to
+ * TryFinishBudgetPreparation under the controller's remaining allowances.
+ */
+static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
+    const out array<TTile> Destinations, int MaxSteps, APX_RouteTempo RouteTempo,
+    int CurrentTurn, out int RemainingConcealment, out array<TTile> Path, out float Score, out TTile GoalTile,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+{
+    local XGUnit Visualizer;
+    local MissionGoal Goal;
+    local array<StateObjectReference> Enemies;
+    local array<float> Reaches, Weights;
+    local array<TTile> ReadyExplosionBounds;
+    local TTile Tile, BestTile;
+    local float CurrentPosition, StartSupport, StartRisk, Cost, Gain, BestGain;
+    local bool bFound;
+
+    Visualizer = XGUnit(UnitState.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0
+        || Destinations.Length < 1 || Destinations.Length > 48 || ShouldEvacuate(UnitState)
+        || !FindGoal(UnitState, Goal, Enemies) || Goal.bCombat || Goal.bImmediateThreats
+        || Goal.bBerserkerSabotageGoal)
+        return false;
+    GetMeleeThreatReaches(UnitState, Enemies, Reaches);
+    GetThreatWeights(UnitState, Enemies, Weights);
+    class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
+        UnitState, ReadyExplosionBounds, ExplosionSnapshot);
+    StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
+    CurrentPosition = PositionScore(UnitState, UnitState.TileLocation, Goal.Tile,
+        false, Enemies, Reaches, Weights);
+    StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
+    BestGain = FMax(1.0, default.MinimumPositionGain);
+    foreach Destinations(Tile)
+    {
+        Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Tile);
+        if (Cost < 0.0 || Cost > Visualizer.GetMobility() || Tile == UnitState.TileLocation
+            || !IsKnownCombatTile(Tile) || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Tile)
+            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Tile)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Tile, ReadyExplosionBounds)
+            || !IsRoutineBlueExposureAllowed(StartRisk, ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights))
+            || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(UnitState, Tile)))
+            continue;
+        Gain = PositionScore(UnitState, Tile, Goal.Tile, false, Enemies, Reaches, Weights)
+            - CurrentPosition - Cost * 0.25;
+        if (RouteTempo != none)
+            Gain -= RouteTempo.PenaltyFor(UnitState.ObjectID, Goal.Tile, Tile, CurrentTurn);
+        if (Gain > BestGain)
+        {
+            BestGain = Gain;
+            BestTile = Tile;
+            bFound = true;
+        }
+    }
+    if (!bFound || !BuildShortPreparationPath(UnitState, Visualizer, BestTile, MaxSteps,
+        StartSupport, RemainingConcealment, Path))
+        return false;
+    GoalTile = Goal.Tile;
+    Score = ScoreOrdinaryRouteCandidate(BestGain);
+    return true;
+}
+
 /** Test the exact native tile against this unit's current hard visit veto.
  * No soft-memory or other-unit entries are consulted. Nonroutine and emergency
  * proposals keep their original final controller policy.

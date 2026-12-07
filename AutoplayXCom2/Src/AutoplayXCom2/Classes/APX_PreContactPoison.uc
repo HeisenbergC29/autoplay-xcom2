@@ -1,6 +1,6 @@
 /** Bounded current-position preparation before an ordinary contact-opening move.
- * No enemy action state, future AI decision, native attack preview or new path
- * search. A nominal shared-field possibility is not a predicted hit.
+ * Uses current installed actions and one bounded native path for a short alternative.
+ * A nominal shared-field possibility is not a predicted hit.
  */
 class APX_PreContactPoison extends Object;
 
@@ -256,6 +256,28 @@ private static function bool CollectOwnPositions(XComGameState_Unit Observer,
     return Positions.Length >= 2;
 }
 
+/** Check the two tiles against the installed envelopes of the known casters. */
+private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile,
+    const out array<PoisonEnvelope> Envelopes)
+{
+    local vector FirstMeters, SecondMeters;
+    local PoisonEnvelope Envelope;
+
+    if (FirstTile.Z != SecondTile.Z)
+        return false;
+    FirstMeters = `XWORLD.GetPositionFromTileCoordinates(FirstTile)
+        * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
+    SecondMeters = `XWORLD.GetPositionFromTileCoordinates(SecondTile)
+        * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
+    foreach Envelopes(Envelope)
+    {
+        if (CanSharePoisonMidpoint(FirstMeters, SecondMeters, Envelope.CasterMeters,
+            true, Envelope.RadiusMeters, Envelope.ThrowMeters))
+            return true;
+    }
+    return false;
+}
+
 /** Count each own pair at most once, even with multiple poison abilities.
  * The only hypothetical change is a candidate's own endpoint. No live state
  * is mutated. At most 66 pairs * 32 envelopes per comparison.
@@ -265,54 +287,45 @@ private static function int CountPotentialPairs(const out array<OwnPosition> Pos
 {
     local int FirstIndex, SecondIndex, Count;
     local TTile FirstTile, SecondTile;
-    local vector FirstMeters, SecondMeters;
-    local PoisonEnvelope Envelope;
 
     for (FirstIndex = 0; FirstIndex < Positions.Length; ++FirstIndex)
     {
         FirstTile = Positions[FirstIndex].Tile;
         if (Positions[FirstIndex].UnitID == MovingID)
             FirstTile = Destination;
-        FirstMeters = `XWORLD.GetPositionFromTileCoordinates(FirstTile)
-            * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
         for (SecondIndex = FirstIndex + 1; SecondIndex < Positions.Length; ++SecondIndex)
         {
             SecondTile = Positions[SecondIndex].Tile;
             if (Positions[SecondIndex].UnitID == MovingID)
                 SecondTile = Destination;
-            if (FirstTile.Z != SecondTile.Z)
-                continue;
-            SecondMeters = `XWORLD.GetPositionFromTileCoordinates(SecondTile)
-                * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
-            foreach Envelopes(Envelope)
-            {
-                if (CanSharePoisonMidpoint(FirstMeters, SecondMeters, Envelope.CasterMeters,
-                    true, Envelope.RadiusMeters, Envelope.ThrowMeters))
-                {
-                    ++Count;
-                    break;
-                }
-            }
+            if (SharesPoisonField(FirstTile, SecondTile, Envelopes))
+                ++Count;
         }
     }
     return Count;
 }
 
-/** Confirm ordinary blue cost, ownership and emergency exclusion on an existing path. */
+/** Confirm native ordinary-move eligibility and the standard points needed for a blue. */
+private static function bool CanPrepareWithBlue(XComGameState_Unit Opener, XComGameState_Unit Preparer)
+{
+    return Preparer != none && Preparer.IsAlive() && !Preparer.bRemovedFromPlay
+        && Preparer.IsAbleToAct() && Preparer.GetAssociatedPlayerID() == Opener.GetAssociatedPlayerID()
+        && (Preparer.ObjectID == Opener.ObjectID || Opener.IsFriendlyUnit(Preparer))
+        && Preparer.NumActionPoints() >= 2 && Preparer.NumActionPoints('standard') >= 2
+        && Preparer.NumActionPointsForMoving() >= 2
+        && class'APX_MissionPlanner'.static.HasLegalMove(Preparer)
+        && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(Preparer);
+}
+
+/** Confirm a proposed full native path fits the ordinary blue movement allowance. */
 private static function bool IsPreparationBlue(XComGameState_Unit Opener,
     XComGameState_Unit Preparer, const out array<TTile> Path)
 {
     local XGUnit Visualizer;
     local float Cost;
 
-    if (Preparer == none || Path.Length < 2 || Path.Length > 64 || Path[0] != Preparer.TileLocation
-        || !Preparer.IsAlive() || Preparer.bRemovedFromPlay || !Preparer.IsAbleToAct()
-        || Preparer.GetAssociatedPlayerID() != Opener.GetAssociatedPlayerID()
-        || (Preparer.ObjectID != Opener.ObjectID && !Opener.IsFriendlyUnit(Preparer))
-        || Preparer.NumActionPoints() < 2
-        || Preparer.NumActionPoints('standard') < 2 || Preparer.NumActionPointsForMoving() < 2
-        || !class'APX_MissionPlanner'.static.HasLegalMove(Preparer)
-        || class'APX_HazardKnowledge'.static.NeedsPoisonEscape(Preparer))
+    if (!CanPrepareWithBlue(Opener, Preparer)
+        || Path.Length < 2 || Path.Length > 64 || Path[0] != Preparer.TileLocation)
         return false;
     Visualizer = XGUnit(Preparer.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
@@ -553,6 +566,121 @@ private static function bool PreservesPreparationAction(XComGameState_Unit Prepa
         return false;
     AlternateOptions = ReadPreparationWeaponOptions(Alternate, AlternateDestination, Enemies, RemainingLOS);
     return AlternateOptions == RetainsWeaponAction;
+}
+
+/** Select one threatened pair with a primary weapon option lost after blue.
+ * The moving partner must have native blue AP and no equivalent loss in place.
+ */
+private static function XComGameState_Unit FindShortPreparationPartner(XComGameState_Unit Opener,
+    const out array<OwnPosition> Positions, const out array<PoisonEnvelope> Envelopes,
+    const out array<StateObjectReference> Enemies, out int RemainingLOS, out TTile ShooterTile,
+    out int ShooterID)
+{
+    local OwnPosition Stationary, Nearby;
+    local XComGameState_Unit Shooter, Partner;
+    local int Options, PartnerOptions;
+    local bool bCheckedShooter;
+
+    foreach Positions(Stationary)
+    {
+        if (RemainingLOS <= 0)
+            break;
+        Shooter = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Stationary.UnitID));
+        if (Shooter == none || !Shooter.IsAbleToAct())
+            continue;
+        bCheckedShooter = false;
+        foreach Positions(Nearby)
+        {
+            if (Nearby.UnitID == Stationary.UnitID || !SharesPoisonField(Stationary.Tile, Nearby.Tile, Envelopes))
+                continue;
+            Partner = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Nearby.UnitID));
+            if (!CanPrepareWithBlue(Opener, Partner))
+                continue;
+            if (!bCheckedShooter)
+            {
+                Options = ReadPreparationWeaponOptions(Shooter, Stationary.Tile, Enemies, RemainingLOS);
+                if (Options < 0 || (Options & LosesWeaponAction) == 0)
+                    break;
+                bCheckedShooter = true;
+            }
+            PartnerOptions = ReadPreparationWeaponOptions(Partner, Nearby.Tile, Enemies, RemainingLOS);
+            if (PartnerOptions >= 0 && (PartnerOptions & LosesWeaponAction) == 0)
+            {
+                ShooterTile = Stationary.Tile;
+                ShooterID = Stationary.UnitID;
+                return Partner;
+            }
+        }
+    }
+    return none;
+}
+
+/** Sample the native blue cache for one partner. Each returned endpoint splits
+ * the pair and reduces the squad's shared-field count at the current snapshot.
+ */
+private static function bool CollectShortPreparationTiles(XComGameState_Unit Partner,
+    TTile ShooterTile, int MaxSteps, const out array<OwnPosition> Positions,
+    const out array<PoisonEnvelope> Envelopes, out array<TTile> Destinations)
+{
+    local XGUnit Visualizer;
+    local array<TTile> Reachable;
+    local TTile Tile;
+    local int Sample, Count, CurrentPairs;
+
+    Destinations.Length = 0;
+    Visualizer = XGUnit(Partner.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0)
+        return false;
+    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, ShooterTile);
+    Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Reachable,
+        FMin(Visualizer.GetMobility(), float(MaxSteps) * class'XComWorldData'.const.WORLD_StepSize_3D_Diagonal
+            / class'XComWorldData'.const.WORLD_StepSize));
+    Count = Min(48, Reachable.Length);
+    for (Sample = 0; Sample < Count; ++Sample)
+    {
+        Tile = Reachable[(Sample * (Reachable.Length - 1)) / Max(1, Count - 1)];
+        if (Tile == Partner.TileLocation
+            || Abs(Tile.X - Partner.TileLocation.X) > MaxSteps
+            || Abs(Tile.Y - Partner.TileLocation.Y) > MaxSteps
+            || SharesPoisonField(ShooterTile, Tile, Envelopes)
+            || CountPotentialPairs(Positions, Envelopes, Partner.ObjectID, Tile) >= CurrentPairs)
+            continue;
+        Destinations.AddItem(Tile);
+    }
+    return Destinations.Length > 0;
+}
+
+/** Propose one short alternative from the existing snapshot and residual work.
+ * The controller still checks its visit policy, full contact/exposure and score
+ * against the actual opener. The caller uses the proposal outputs on success.
+ */
+static function bool FindShortPreparation(XComGameState_Unit Opener,
+    const out array<StateObjectReference> Enemies, int HistoryIndex, int MaxSteps,
+    APX_RouteTempo RouteTempo, int CurrentTurn, out int RemainingLOS, out int RemainingConcealment,
+    out XComGameState_Unit Partner, out array<TTile> Path, out float Score, out TTile Goal, out int ShooterID,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+{
+    local array<PoisonEnvelope> Envelopes;
+    local array<OwnPosition> Positions;
+    local array<TTile> Destinations;
+    local TTile ShooterTile;
+
+    Partner = none;
+    ShooterID = 0;
+    Path.Length = 0;
+    Score = 0.0;
+    if (MaxSteps <= 0 || RemainingLOS <= 0 || !CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes)
+        || !CollectOwnPositions(Opener, Positions))
+        return false;
+    Partner = FindShortPreparationPartner(Opener, Positions, Envelopes, Enemies,
+        RemainingLOS, ShooterTile, ShooterID);
+    return Partner != none
+        && CollectShortPreparationTiles(Partner, ShooterTile, MaxSteps, Positions, Envelopes, Destinations)
+        && class'APX_MissionPlanner'.static.ChooseShortPreparationPath(Partner, Destinations,
+            MaxSteps, RouteTempo, CurrentTurn, RemainingConcealment, Path, Score, Goal, ExplosionSnapshot)
+        && IsPreparationBlue(Opener, Partner, Path)
+        && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
 }
 
 /** Compare two existing routes only when the ordinary preparation has a verified rival. */
