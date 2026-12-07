@@ -46,9 +46,11 @@ class OutlineFixture:
                                     "for Index in range(DecisionFields.Length)")
         estimate = estimate.replace("foreach DecisionFields[Index].PreviewTiles(PreviewTile)",
                                     "for PreviewTile in DecisionFields[Index].PreviewTiles")
-        self.estimate = compile_fragment("estimate", "Tile,DecisionFields,bDecisionCoverageComplete", estimate, env)
+        estimate = re.sub(r"return ([^;]+);", r"return (\1, Coverage);", estimate)
+        self.estimate_with_coverage = compile_fragment("estimate", "Tile,DecisionFields,bDecisionCoverageComplete", estimate, env)
+        self.estimate = lambda tile, fields, coverage: self.estimate_with_coverage(tile, fields, coverage)[0]
 
-    def view(self):
+    def view(self, pinions=None):
         """Create a fresh per-decision view with UC-style instance fields."""
         fields = UCArray()
         complete = False
@@ -59,8 +61,33 @@ class OutlineFixture:
             found, complete = self.capture(player, visible, fields)
             return found
 
-        return NS(CaptureDecisionDetonations=capture,
+        memory = NS(PinionsWitness=None, bDecisionPinions=False, DecisionFields=fields)
+        view = NS(CaptureDecisionDetonations=capture,
                   EstimateDetonationExposure=lambda target: self.estimate(target, fields, complete))
+        env = dict(self.native.env, Memory=memory, CaptureDecisionDetonations=capture, FMax=max,
+                   NewPinions=lambda: pinions or NS(PreparePlanningEstimate=lambda *_:False),
+                   EstimatePsi=lambda target: self.estimate_with_coverage(target, fields, complete))
+        for name, args in (
+                ("CaptureDelayedThreats", "PlayerID,VisibleEnemies"),
+                ("ReadDelayedRisk", "Tile"),
+                ("CanReduceDelayedRisk", "Tile,Before")):
+            body = function_body(self.native.source_text, name)
+            body = re.sub(r"\b(PinionsWitness|bDecisionPinions|DecisionFields)\b", r"Memory.\1", body)
+            body = body.replace("new(self) class'APX_PinionsKnowledge'", "NewPinions()")
+            if name == "ReadDelayedRisk":
+                body = "PinionsDamage = PinionsCasts = 0;" + body
+                body = body.replace("PsiDamage = EstimateDetonationExposure(Tile, PsiCoverage);",
+                                    "PsiDamage, PsiCoverage = EstimatePsi(Tile);")
+                body = body.replace("Memory.PinionsWitness.ReadPlanningExposure(Tile, PinionsDamage, PinionsCenters, PinionsCasts, PinionsCoverage);",
+                                    "PinionsDamage, PinionsCenters, PinionsCasts, PinionsCoverage = Memory.PinionsWitness.ReadPlanningExposure(Tile);")
+                body = re.sub(r"return ([^;]+);", r"return (\1, Damage, PinionsCenters, Coverage, PsiDamage);", body)
+            if name == "CanReduceDelayedRisk":
+                body = body.replace("After = ReadDelayedRisk(Tile, Damage, Centers, Coverage, PsiDamage);",
+                                    "After, Damage, Centers, Coverage, PsiDamage = ReadDelayedRisk(Tile);")
+                body = re.sub(r"return ([^;]+);", r"return (\1, Relief);", body)
+            env[name] = compile_fragment(name, args, body, env)
+            setattr(view, name, env[name])
+        return view
 
 
 class DetonationOutlineTests(unittest.TestCase):
@@ -140,15 +167,17 @@ class DetonationDecisionTests(unittest.TestCase):
         self.hazards = self.safety.hazards
         self.markers = []
         self.combat = NS(ReadReloadPointCost=Mock(return_value=(1, 1, 1)))
-        self.env = dict(self.safety.env, XCOMHISTORY=self.native.history,
-                        MissionRecorder=NS(QueueRoutineOverwatchMarker=lambda _, line: self.markers.append(line)),
+        self.pinions = None
+        self.controller = NS(DetonationHazards=None, MissionRecorder=NS(
+            QueueRoutineOverwatchMarker=lambda _, line: self.markers.append(line)))
+        self.env = dict(self.safety.env, XCOMHISTORY=self.native.history, ControllerState=self.controller,
                         Combat=self.combat, str=str, X2ReachableTilesCache=lambda cache: cache,
                         X2AbilityCost_ActionPoints=lambda cost: cost,
                         XComGameState_Ability=lambda ability: ability,
                         GetMoveAttackOptions=lambda soldier, _: soldier.attacks,
                         IsSupportedCombatDestination=lambda *_: True,
                         CanUseMove=lambda unit, path, emergency: emergency and len(path) >= 2,
-                        NewView=self.fixture.view,
+                        NewView=lambda: self.fixture.view(self.pinions),
                         ScoreDetonationExit=load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ScoreDetonationExit"))
         self.native.history.IterateOwnedUnits = lambda: self.fixture.own
         self.env["ReadDetonationPathAP"] = compile_fragment("path_ap", "Cache,Path,Mobility,MaxAP",
@@ -217,10 +246,12 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("if (!Cache.BuildPathToTile(Tile, Path) ||", "Built, Path = Cache.BuildPathToTile(Tile); if (!Built ||")
         body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))",
                             "if (MoveAP == 0) continue; Safe, ExtraRisk, RemainingConcealment, RemainingCover = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover); if (!Safe)")
+        body = body.replace("if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin\n            || !Hazards.CanReduceDelayedRisk(Tile, Risk, Relief)",
+                            "Reduces, Relief = Hazards.CanReduceDelayedRisk(Tile, Risk); if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin || !Reduces")
         body = body.replace("Result = Path;", "Result = UCArray(Path);")
         body = re.sub(r"\b(eStat_\w+)\b", r"'\1'", body)
         body = re.sub(r"return ([^;]+);", r"return (\1, RemainingConcealment, RemainingCover, Result, ExitAP, Score);", body)
-        return compile_fragment("choose_exit", "Soldier,Hazards,Damage,VisibleEnemies,RemainingConcealment,RemainingCover,Result", body, self.env)
+        return compile_fragment("choose_exit", "Soldier,Hazards,Risk,VisibleEnemies,RemainingConcealment,RemainingCover,Result", body, self.env)
 
     def bind_compare(self):
         """Execute the actual squad comparison and capture out values and marker text."""
@@ -232,16 +263,26 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("new(self) class'APX_HazardKnowledge'", "NewView()")
         body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)",
                             "for Soldier in XCOMHISTORY.IterateOwnedUnits()")
-        body = body.replace("else if (Mission.ChooseDetonationExit(Soldier,\n                Hazards, Damage, VisibleEnemies, RemainingConcealment, RemainingCover,\n                Path, ExitAP, Score) && CanUseMove(Soldier, Path, true))",
-                            "else { Found, RemainingConcealment, RemainingCover, Path, ExitAP, Score = Mission.ChooseDetonationExit(Soldier, Hazards, Damage, VisibleEnemies, RemainingConcealment, RemainingCover, Path); } if (ExitAP > 0 && Found && CanUseMove(Soldier, Path, true))")
+        body = body.replace("else if (Mission.ChooseDetonationExit(Soldier,\n                DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover,\n                Path, ExitAP, Score) && CanUseMove(Soldier, Path, true))",
+                            "else { Found, RemainingConcealment, RemainingCover, Path, ExitAP, Score = Mission.ChooseDetonationExit(Soldier, DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover, Path); } if (ExitAP > 0 && Found && CanUseMove(Soldier, Path, true))")
         body = body.replace("for (Index = 0; Index < Evidence.Length; ++Index)\n            MissionRecorder.QueueRoutineOverwatchMarker(\"detonation_choice\", Evidence[Index] @ Detail);",
                             "for Index in range(Evidence.Length) { MissionRecorder.QueueRoutineOverwatchMarker(\"detonation_choice\", Evidence[Index] @ Detail); }")
         body = re.sub(r"Evidence.AddItem\(([^;]+)\);", lambda match: "Evidence.AddItem(" + " + ".join(
             "str(" + part.strip() + ")" if index % 2 == 0 else ("' '" if part == "@" else "''")
             for index, part in enumerate(re.split(r"([@$])", match[1]))) + ");", body)
         body = body.replace("Evidence[Index] @ Detail", "str(Evidence[Index]) + ' ' + str(Detail)")
+        for assignment in ("Risk = DetonationHazards.ReadDelayedRisk(Start, Damage, StartCenters, StartCoverage);",
+                           "EndRisk = DetonationHazards.ReadDelayedRisk(End, EndDamage, EndCenters, EndCoverage);"):
+            match = re.match(r"(\w+) = (.*)\((\w+), ([^;]+)\);", assignment)
+            risk, method, tile, outputs = match.groups()
+            body = body.replace(assignment, f"{risk}, {outputs}, PsiDamage = {method}({tile});")
+        body = body.replace("if (bMove && BestPath.Length > 1\n                        && DetonationHazards.CanReduceDelayedRisk(BestPath[BestPath.Length - 1], Risk, OrdinaryRelief)\n                        && OrdinaryRelief >= ChosenRelief)",
+                            "OrdinaryReduces = false; OrdinaryRelief = 0.0; if (bMove && BestPath.Length > 1) OrdinaryReduces, OrdinaryRelief = DetonationHazards.CanReduceDelayedRisk(BestPath[BestPath.Length - 1], Risk); if (OrdinaryReduces && OrdinaryRelief >= ChosenRelief)")
+        body = re.sub(r"\b(DetonationHazards|MissionRecorder)\b", r"ControllerState.\1", body)
+        body = body.replace("ExitPath = Path;", "ExitPath = UCArray(Path);")
+        body = body.replace("BestPath = ExitPath;", "BestPath = UCArray(ExitPath);")
         body = re.sub(r"return (false|bSelectExit);", r"return (\1, BestUnit, BestPath, BestScore, RemainingConcealment);", body)
-        return compile_fragment("compare", "PlayerID,HistoryIndex,bMove,AbilityID,BestUnit,BestPath,BestScore,RemainingConcealment",
+        return compile_fragment("compare", "PlayerID,HistoryIndex,bMove,AbilityID,BestUnit,BestPath,BestScore,RemainingConcealment,bUrgentRescue=False",
                                 body, dict(self.env, Visible=lambda: self.fixture.visible, XComGameState_Unit=lambda unit: unit))
 
     def bind_gate(self):
@@ -252,15 +293,15 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertLess(stop, body.index("PC.GameStateMoveUnitSingle(", stop))
         gate = body[start:stop]
         gate = gate.replace("if (CompareDetonationExits(", "Found, BestUnit, BestPath, BestScore, RemainingConcealmentChecks = CompareDetonationExits(")
-        gate = gate.replace("RemainingConcealmentChecks))", "RemainingConcealmentChecks); if (Found)")
-        gate = "bArea = bSelectedRoute = bSelectedPatrolMove = bSelectedPatrolReaction = bPreContactChoice = true; BestMovePlanner = 'ordinary'; bHavePlan = true;" + gate
+        gate = gate.replace('CivilianMargin <= 1))))', 'CivilianMargin <= 1))); if (Found)')
+        gate = "bArea = bSelectedRoute = bSelectedPatrolMove = bSelectedPatrolReaction = bPreContactChoice = true; BestMovePlanner = InitialMovePlanner; bHavePlan = true;" + gate
         gate += "return (BestUnit, BestPath, bMove, BestMovePlanner, bArea, bSelectedRoute, bSelectedPatrolMove, bSelectedPatrolReaction, bPreContactChoice);"
-        return compile_fragment("gate", "PlayerRef,FocusHistoryIndex,bMove,BestAction,BestUnit,BestPath,BestScore,RemainingConcealmentChecks", gate, self.env)
+        return compile_fragment("gate", "PlayerRef,FocusHistoryIndex,bMove,BestAction,BestUnit,BestPath,BestScore,RemainingConcealmentChecks,InitialMovePlanner='ordinary',CivilianMargin=-1", gate, self.env)
 
-    def decision(self, unit, name="Soulfire", score=41.0, path=()):
+    def decision(self, unit, name="Soulfire", score=41.0, path=(), planner="ordinary", civilian_margin=-1):
         """Evaluate one provisional winner through the normal pre-dispatch gate."""
         self.native.objects[1400] = NS(GetMyTemplateName=lambda: name, GetSourceWeapon=lambda: object())
-        return self.select(ref(1), 42, bool(path), NS(AbilityObjectRef=ref(1400)), unit, UCArray(path), score, 6)
+        return self.select(ref(1), 42, bool(path), NS(AbilityObjectRef=ref(1400)), unit, UCArray(path), score, 6, planner, civilian_margin)
 
     def test_score_values_health_and_attack_cost(self):
         """Nominal damage, fragility and retaining an attack raise the value of departure."""

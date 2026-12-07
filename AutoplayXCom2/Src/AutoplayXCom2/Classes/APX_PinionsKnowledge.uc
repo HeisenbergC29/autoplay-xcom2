@@ -7,6 +7,9 @@ struct PinionsImpact
     var int Slot;
     var TTile Tile;
     var vector Position;
+    var array<TTile> PreviewTiles;
+    var TTile PreviewMin, PreviewMax;
+    var bool bPreviewCurrent;
 };
 
 struct PinionsField
@@ -17,12 +20,15 @@ struct PinionsField
     var bool bDelayRemoved, bMarkerRemoved, bWorldFXRemoved;
     var array<PinionsImpact> Impacts;
     var string LastReport;
+    var float NominalDamage;
+    var bool bPlanningComplete;
 };
 
 var private array<PinionsField> Fields;
 var private XComGameStateHistory WitnessHistory;
 var private XComWorldData WitnessWorld;
 var private XComGameState WitnessFrame;
+var private bool bRosterComplete, bPlanningUnresolved;
 
 /** A stock phase-two trigger, damage mechanism and cleanup registration.
  * Read installed metadata and registration. Never invoke the callback.
@@ -310,14 +316,10 @@ private static function bool IsWitnessedRemoval(int EffectID, bool bRemovalRecor
     return Instance != none && Instance.bRemoved;
 }
 
-/** Diagnose a previously observed cast. Pending means we revalidated the
- * active mechanism on this observation; all coordinates remain witnessed.
- */
-private static function string DescribeField(int PlayerID, const out PinionsField Field,
-    bool bSourceVisible, bool bPending, bool bHistoryDrained, out string Phase)
+/** Interpret the active link or committed removal of a witnessed cast. */
+private static function string ReadWitnessPhase(const out PinionsField Field, bool bPending, bool bHistoryDrained)
 {
-    local PinionsImpact Impact;
-    local string Centers, Positions, Slots, Visibility;
+    local string Phase;
 
     Phase = "unknown";
     if (Field.ResultHistory > 0)
@@ -328,6 +330,19 @@ private static function string DescribeField(int PlayerID, const out PinionsFiel
         Phase = "expired";
     else if (bPending)
         Phase = "pending";
+    return Phase;
+}
+
+/** Diagnose a previously observed cast. Pending means we revalidated the
+ * active mechanism on this observation; all coordinates remain witnessed.
+ */
+private static function string DescribeField(int PlayerID, const out PinionsField Field,
+    bool bSourceVisible, bool bPending, bool bHistoryDrained, out string Phase)
+{
+    local PinionsImpact Impact;
+    local string Centers, Positions, Slots, Visibility;
+
+    Phase = ReadWitnessPhase(Field, bPending, bHistoryDrained);
     foreach Field.Impacts(Impact)
     {
         if (Centers != "")
@@ -375,15 +390,29 @@ private function CaptureVisibleCasts(int PlayerID, int HistoryIndex,
     local array<int> SeenSources;
     local int Index, Existing, SourceID;
 
-    for (Index = 0; Index < Min(128, VisibleEnemies.Length) && SeenSources.Length < 32; ++Index)
+    bRosterComplete = VisibleEnemies.Length <= 128;
+    bPlanningUnresolved = false;
+    for (Index = 0; Index < Min(128, VisibleEnemies.Length); ++Index)
     {
         SourceID = VisibleEnemies[Index].ObjectID;
         if (SeenSources.Find(SourceID) != INDEX_NONE)
             continue;
+        if (SeenSources.Length == 32)
+        {
+            bRosterComplete = false;
+            break;
+        }
         SeenSources.AddItem(SourceID);
         Source = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(SourceID));
         if (!ReadVisibleCast(PlayerID, Source, HistoryIndex, Fresh))
+        {
+            if (Fresh.ExpectedCount > 0)
+            {
+                bRosterComplete = false;
+                bPlanningUnresolved = true;
+            }
             continue;
+        }
         Existing = Fields.Find('MarkerID', Fresh.MarkerID);
         if (Existing != INDEX_NONE)
         {
@@ -394,7 +423,10 @@ private function CaptureVisibleCasts(int PlayerID, int HistoryIndex,
         else if (Fields.Length < 4)
             Fields.AddItem(Fresh);
         else
-            continue;
+        {
+            bRosterComplete = false;
+            break;
+        }
         ActiveMarkers.AddItem(Fresh.MarkerID);
     }
 }
@@ -404,17 +436,21 @@ private function CaptureVisibleCasts(int PlayerID, int HistoryIndex,
  * observation. On an epoch break no stale coordinates are returned.
  */
 function Observe(int PlayerID, int DrainedThrough, const out array<StateObjectReference> VisibleEnemies,
-    out array<string> Reports)
+    out array<string> Reports, optional bool bForPlanning)
 {
     local XComGameStateHistory History;
     local XComWorldData World;
     local XComGameState Frame;
     local PinionsField Field;
     local array<int> ActiveMarkers;
-    local int HistoryIndex, Index;
+    local int HistoryIndex, Index, RemainingQueries;
+    local bool bPending;
     local string Report, Phase;
 
     Reports.Length = 0;
+    RemainingQueries = 8;
+    bPlanningUnresolved = false;
+    bRosterComplete = false;
     History = `XCOMHISTORY;
     World = `XWORLD;
     if (!IsWitnessEpochCurrent())
@@ -434,12 +470,25 @@ function Observe(int PlayerID, int DrainedThrough, const out array<StateObjectRe
     for (Index = Fields.Length - 1; Index >= 0; --Index)
     {
         Field = Fields[Index];
-        Report = DescribeField(PlayerID, Field,
-            class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, Field.SourceID),
-            ActiveMarkers.Find(Field.MarkerID) != INDEX_NONE, DrainedThrough == HistoryIndex, Phase);
-        if (Report != Fields[Index].LastReport)
-            Reports.AddItem(Report);
-        Fields[Index].LastReport = Report;
+        bPending = ActiveMarkers.Find(Field.MarkerID) != INDEX_NONE;
+        if (bForPlanning)
+        {
+            Phase = ReadWitnessPhase(Field, bPending, DrainedThrough == HistoryIndex);
+            if (Phase == "pending" || Phase == "unknown")
+            {
+                RefreshPlanningField(PlayerID, bPending, Field, RemainingQueries);
+                Fields[Index] = Field;
+            }
+        }
+        else
+        {
+            Report = DescribeField(PlayerID, Field,
+                class'X2TacticalVisibilityHelpers'.static.CanSquadSeeTarget(PlayerID, Field.SourceID),
+                bPending, DrainedThrough == HistoryIndex, Phase);
+            if (Report != Fields[Index].LastReport)
+                Reports.AddItem(Report);
+            Fields[Index].LastReport = Report;
+        }
         if (Phase == "resolved" || Phase == "expired")
             Fields.Remove(Index, 1);
     }
@@ -448,10 +497,224 @@ function Observe(int PlayerID, int DrainedThrough, const out array<StateObjectRe
     {
         Fields.Length = 0;
         Reports.Length = 0;
+        bPlanningUnresolved = bForPlanning;
+        bRosterComplete = false;
         Reports.AddItem("|mechanism=blazing_pinions_world_fx|phase=unknown|reason=frame_changed");
         return;
     }
     WitnessHistory = History;
     WitnessWorld = World;
     WitnessFrame = Frame;
+}
+
+/** Read the installed stage-two weapon's nominal damage for one cast.
+ * The current item is used solely to resolve its template. No ammo/state preview.
+ */
+private static function float ReadPinionsNominalDamage(XComGameState_Ability Stage2)
+{
+    local XComGameState_Item Weapon;
+    local X2WeaponTemplate Template;
+
+    Weapon = Stage2.GetSourceWeapon();
+    if (Weapon == none)
+        return 0.0;
+    Template = X2WeaponTemplate(Weapon.GetMyTemplate());
+    if (Template == none || Template.DataName != 'Archon_Blazing_Pinions_WPN'
+        || Template.BaseDamage.Damage <= 0)
+        return 0.0;
+    return float(Template.BaseDamage.Damage)
+        + float(Clamp(Template.BaseDamage.PlusOne, 0, 100)) * 0.01;
+}
+
+/** Validate the current fixed-radius declaration before asking the native
+ * preview. No hidden target search, activation or hypothetical world edits.
+ */
+private static function X2AbilityMultiTarget_Radius ReadPinionsRadius(XComGameState_Ability Stage2)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityMultiTarget_Radius Radius;
+
+    if (Stage2 == none || Stage2.bRemoved)
+        return none;
+    Template = Stage2.GetMyTemplate();
+    if (Template == none)
+        return none;
+    Radius = X2AbilityMultiTarget_Radius(Template.AbilityMultiTargetStyle);
+    if (Radius == none || Radius.Class != class'X2AbilityMultiTarget_Radius'
+        || !(Radius.fTargetRadius > 0.0 && Radius.fTargetRadius <= 12.0)
+        || Radius.bUseWeaponRadius || Radius.bUseWeaponBlockingCoverFlag
+        || Radius.bUseSourceWeaponLocation || Radius.AbilityBonusRadii.Length != 0)
+        return none;
+    return Radius;
+}
+
+/** Ask native targeting about one exact witnessed XYZ. Keep an older outline
+ * as positive-only evidence when a query is unavailable, invalid or over budget.
+ */
+private static function RefreshPinionsImpact(int PlayerID, XComGameState_Ability Stage2,
+    X2AbilityMultiTarget_Radius Radius, out PinionsImpact Impact, out int RemainingQueries)
+{
+    local XComWorldData World;
+    local vector Position;
+    local TTile Center, Tile, BoundsMin, BoundsMax;
+    local array<TTile> Tiles;
+    local bool bHasCenter;
+
+    Impact.bPreviewCurrent = false;
+    World = `XWORLD;
+    if (Radius == none || World == none || RemainingQueries <= 0)
+        return;
+    Center = Impact.Tile;
+    if (!class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(PlayerID, Center))
+        return;
+    Position = Impact.Position;
+    --RemainingQueries;
+    Radius.GetValidTilesForLocation(Stage2, Position, Tiles);
+    if (Tiles.Length == 0 || Tiles.Length > 2048)
+        return;
+    BoundsMin = Center;
+    BoundsMax = Center;
+    foreach Tiles(Tile)
+    {
+        if (World.IsTileOutOfRange(Tile))
+            return;
+        bHasCenter = bHasCenter || Tile == Center;
+        BoundsMin.X = Min(BoundsMin.X, Tile.X);
+        BoundsMin.Y = Min(BoundsMin.Y, Tile.Y);
+        BoundsMin.Z = Min(BoundsMin.Z, Tile.Z);
+        BoundsMax.X = Max(BoundsMax.X, Tile.X);
+        BoundsMax.Y = Max(BoundsMax.Y, Tile.Y);
+        BoundsMax.Z = Max(BoundsMax.Z, Tile.Z);
+    }
+    if (bHasCenter)
+    {
+        Impact.PreviewTiles = Tiles;
+        Impact.PreviewMin = BoundsMin;
+        Impact.PreviewMax = BoundsMax;
+        Impact.bPreviewCurrent = true;
+    }
+}
+
+/** Refresh each publicly known center once per decision while its cast is
+ * witnessed. Losing the source keeps old outlines with unknown confidence.
+ */
+private static function RefreshPlanningField(int PlayerID, bool bPending,
+    out PinionsField Field, out int RemainingQueries)
+{
+    local XComGameState_Ability Stage2;
+    local X2AbilityMultiTarget_Radius Radius;
+    local PinionsImpact Impact;
+    local int Index;
+
+    Field.bPlanningComplete = bPending && Field.Impacts.Length == Field.ExpectedCount;
+    if (bPending)
+    {
+        Stage2 = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Field.Stage2ID));
+        Radius = ReadPinionsRadius(Stage2);
+        if (Radius != none)
+            Field.NominalDamage = ReadPinionsNominalDamage(Stage2);
+    }
+    for (Index = 0; Index < Field.Impacts.Length; ++Index)
+    {
+        Impact = Field.Impacts[Index];
+        RefreshPinionsImpact(PlayerID, Stage2, Radius, Impact, RemainingQueries);
+        Field.Impacts[Index] = Impact;
+        Field.bPlanningComplete = Field.bPlanningComplete && Impact.bPreviewCurrent;
+    }
+    Field.bPlanningComplete = Field.bPlanningComplete && Field.NominalDamage > 0.0;
+}
+
+/** Count previously measured outlines containing this exact 3D tile.
+ * A witnessed center without an outline contributes possible exposure only.
+ */
+private static function int CountPinionsOutlines(TTile Tile, const out PinionsField Field)
+{
+    local PinionsImpact Impact;
+    local TTile PreviewTile;
+    local int Hits;
+
+    foreach Field.Impacts(Impact)
+    {
+        if (Impact.Tile == Tile)
+        {
+            ++Hits;
+            continue;
+        }
+        if (Impact.PreviewTiles.Length == 0
+            || Tile.X < Impact.PreviewMin.X || Tile.X > Impact.PreviewMax.X
+            || Tile.Y < Impact.PreviewMin.Y || Tile.Y > Impact.PreviewMax.Y
+            || Tile.Z < Impact.PreviewMin.Z || Tile.Z > Impact.PreviewMax.Z)
+            continue;
+        foreach Impact.PreviewTiles(PreviewTile)
+        {
+            if (PreviewTile == Tile)
+            {
+                ++Hits;
+                break;
+            }
+        }
+    }
+    return Hits;
+}
+
+/** Read known tile exposure from this decision. Count outlines separately
+ * from nominal damage, charged at most once per cast. Unknown coverage can
+ * contribute positive evidence and cannot certify clearance.
+ */
+function ReadPlanningExposure(TTile Tile, out float Damage, out int Centers,
+    out int Casts, out int Coverage)
+{
+    local PinionsField Field;
+    local int Hits;
+    local bool bComplete;
+
+    Damage = 0.0;
+    Centers = 0;
+    Casts = 0;
+    Coverage = 0;
+    if (!IsWitnessEpochCurrent() || WitnessFrame.HistoryIndex != WitnessHistory.GetCurrentHistoryIndex())
+        return;
+    bComplete = bRosterComplete;
+    foreach Fields(Field)
+    {
+        bComplete = bComplete && Field.bPlanningComplete;
+        Hits = CountPinionsOutlines(Tile, Field);
+        if (Hits > 0)
+        {
+            Centers += Hits;
+            ++Casts;
+            Damage += Field.NominalDamage;
+        }
+    }
+    if (bComplete)
+        Coverage = 1;
+}
+
+/** Reuse the public witness independently of the mission recorder. Read at
+ * most 64 committed frames for resolution, then eight native tile previews.
+ * Beyond that budget keep positive witnesses until an outcome is established.
+ */
+function bool PreparePlanningEstimate(int PlayerID, const out array<StateObjectReference> VisibleEnemies)
+{
+    local array<string> Reports;
+    local XComGameState Frame;
+    local int Current, Index, DrainedThrough;
+
+    DrainedThrough = -1;
+    if (IsWitnessEpochCurrent() && Fields.Length > 0)
+    {
+        Current = WitnessHistory.GetCurrentHistoryIndex();
+        if (Current - WitnessFrame.HistoryIndex <= 64)
+            DrainedThrough = Current;
+        for (Index = Max(WitnessFrame.HistoryIndex + 1, Current - 63); Index <= Current; ++Index)
+        {
+            Frame = WitnessHistory.GetGameStateFromHistory(Index);
+            if (Frame == none)
+                DrainedThrough = -1;
+            else
+                ObserveFrame(Frame);
+        }
+    }
+    Observe(PlayerID, DrainedThrough, VisibleEnemies, Reports, true);
+    return Fields.Length > 0 || bPlanningUnresolved || !bRosterComplete;
 }
