@@ -57,6 +57,7 @@ OPTIONAL_CLASSES = {
     "APX_NativeMultiTarget": "Object",
     "APX_PatrolAmbushPlanner": "Object",
     "APX_PatrolKnowledge": "Object",
+    "APX_PinionsKnowledge": "Object",
     "APX_PlantInteractionKnowledge": "Object",
     "APX_PreContactPoison": "Object",
     "APX_RepositionPlanner": "Object",

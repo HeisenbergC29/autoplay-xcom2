@@ -53,6 +53,7 @@ var private array<string> CompletedObjectiveIDs;
 var private array<string> FailedObjectiveIDs;
 var private array<int> RescuedCivilianIDs;
 var private APX_MissionScore NativeScoreProbe;
+var private APX_PinionsKnowledge PinionsKnowledge;
 
 function string Safe(string Value)
 {
@@ -1022,6 +1023,21 @@ function RecordPatrolDrain()
     LastPatrolWindowTurn = INDEX_NONE;
 }
 
+/** Send changed public Blazing Pinions observations through the detail budget. */
+private function RecordPinionsObservation(const out array<StateObjectReference> VisibleEnemies)
+{
+    local array<string> Reports;
+    local string Report;
+
+    if (bLimitReported)
+        return;
+    if (PinionsKnowledge == none)
+        PinionsKnowledge = new(self) class'APX_PinionsKnowledge';
+    PinionsKnowledge.Observe(OwnerPlayerID, HistoryCursor, VisibleEnemies, Reports);
+    foreach Reports(Report)
+        Emit("pinions_field", "|history=" $ RecordedHistory.GetCurrentHistoryIndex() $ Report);
+}
+
 function Observe(string Phase)
 {
     local XComGameState_Unit UnitState;
@@ -1108,6 +1124,7 @@ function Observe(string Phase)
     }
     PreviousVisibleIDs = VisibleIDs;
     RecordResults();
+    RecordPinionsObservation(VisibleEnemies);
     RecordPatrolDrain();
 }
 
@@ -1297,6 +1314,8 @@ function RecordResults()
             GapStart = INDEX_NONE;
         }
         RecordScoreDeltas(HistoryState);
+        if (PinionsKnowledge != none)
+            PinionsKnowledge.ObserveFrame(HistoryState);
         Context = XComGameStateContext_Ability(HistoryState.GetContext());
         if (Context == none)
             continue;
