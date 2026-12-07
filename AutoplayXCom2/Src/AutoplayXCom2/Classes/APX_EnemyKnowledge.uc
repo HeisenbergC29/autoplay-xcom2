@@ -173,14 +173,22 @@ static function int CapabilityFlags(XComGameState_Unit Enemy)
     return Flags;
 }
 
-static function float TargetThreat(XComGameState_Unit Enemy)
+/** Use installed weapon and effect capabilities. An unseen contact can use
+ * its base aim without borrowing a live modifier or a combat-readiness read.
+ */
+static function float TargetThreat(XComGameState_Unit Enemy, optional bool bBaseAim)
 {
     local int Flags;
+    local float WeaponWeight;
 
     if (Enemy == none)
         return 1.0;
+    if (bBaseAim)
+        WeaponWeight = WeaponThreatWeight(PrimaryWeaponMeanDamage(Enemy), Enemy.GetBaseStat(eStat_Offense));
+    else
+        WeaponWeight = ThreatWeight(Enemy);
     Flags = CapabilityFlags(Enemy);
-    return TargetThreatValue(ThreatWeight(Enemy), (Flags & Capability_Control) != 0,
+    return TargetThreatValue(WeaponWeight, (Flags & Capability_Control) != 0,
         (Flags & Capability_Area) != 0, (Flags & Capability_Support) != 0,
         Enemy.GetTeam() == eTeam_TheLost);
 }

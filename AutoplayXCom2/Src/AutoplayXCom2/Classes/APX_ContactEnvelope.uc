@@ -549,7 +549,8 @@ static function bool HasMeleeContactGeometry(XComGameState_Unit Soldier,
 static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetGroupID,
     const out array<StateObjectReference> KnownUnits,
     const out array<StateObjectReference> VisibleEnemies, const out array<int> ObservedUnits, int HistoryIndex,
-    out int RemainingDetectors, out int RemainingLOS, out array<XComGameState_Unit> Detectors)
+    out int RemainingDetectors, out int RemainingLOS, out array<XComGameState_Unit> Detectors,
+    optional out string Evidence)
 {
     local StateObjectReference Ref;
     local XComGameState_Unit Detector;
@@ -561,7 +562,7 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
         if (RemainingDetectors <= 0 || RemainingLOS <= 0)
             return;
         --RemainingDetectors;
-        if (Ref.ObjectID <= 0 || VisibleEnemies.Find('ObjectID', Ref.ObjectID) != INDEX_NONE)
+        if (Ref.ObjectID <= 0)
             continue;
         Detector = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
             Ref.ObjectID, eReturnType_Reference, HistoryIndex));
@@ -571,22 +572,29 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
             || Detector.GetMyTemplate() == none || Detector.GetMyTemplate().bIsCosmetic)
             continue;
         Group = VerifiedMeleeContactGroup(Detector, HistoryIndex);
-        if (!IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits))
+        if (Group == none)
             continue;
+        if (!IsUnseenMeleeContactGroup(Group, TargetGroupID, VisibleEnemies, ObservedUnits))
+        {
+            if (Group.ObjectID != TargetGroupID)
+                Evidence = "already_observed_contact";
+            continue;
+        }
         if (!HasMeleeContactGeometry(Soldier, Detector, Soldier.TileLocation, RemainingLOS)
             && RemainingLOS > 0)
             Detectors.AddItem(Detector);
     }
 }
 
-/** Return the group ID of a newly possible current contact along the validated
- * native melee path. Zero means there is no confirmed positive observation.
+/** Return the group ID supported by new geometry along the validated native
+ * melee path. Zero leaves contact unconfirmed. Already observed contacts,
+ * including arrivals during the opposing turn, are outside this surcharge.
  */
 static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
     XComGameState_Unit Target, const out array<TTile> Path,
     const out array<StateObjectReference> KnownUnits,
     const out array<StateObjectReference> VisibleEnemies, const out array<int> ObservedUnits, int HistoryIndex,
-    out int RemainingDetectors, out int RemainingTiles, out int RemainingLOS)
+    out int RemainingDetectors, out int RemainingTiles, out int RemainingLOS, optional out string Evidence)
 {
     local XComGameStateHistory History;
     local XComGameState_AIGroup TargetGroup;
@@ -595,6 +603,7 @@ static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
     local TTile Tile;
     local int Step;
 
+    Evidence = "contact_unconfirmed";
     History = `XCOMHISTORY;
     if (Soldier == none || Target == none || History == none || `XWORLD == none
         || !class'APX_FullIntel'.default.EnableFullIntel || History.GetCurrentHistoryIndex() != HistoryIndex
@@ -610,9 +619,10 @@ static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
     if (TargetGroup == none)
         return 0;
     CollectNewMeleeDetectors(Soldier, TargetGroup.ObjectID, KnownUnits, VisibleEnemies,
-        ObservedUnits, HistoryIndex, RemainingDetectors, RemainingLOS, Detectors);
+        ObservedUnits, HistoryIndex, RemainingDetectors, RemainingLOS, Detectors, Evidence);
     if (Detectors.Length == 0)
         return 0;
+    Evidence = "contact_unconfirmed";
     for (Step = 1; Step < Path.Length; ++Step)
     {
         --RemainingTiles;
@@ -624,8 +634,82 @@ static function int FindAdditionalMeleeContact(XComGameState_Unit Soldier,
             --RemainingDetectors;
             if (HasMeleeContactGeometry(Soldier, Detector, Tile, RemainingLOS)
                 && History == `XCOMHISTORY && History.GetCurrentHistoryIndex() == HistoryIndex)
+            {
+                Evidence = "new_route_contact";
                 return Detector.GroupMembershipID;
+            }
         }
     }
     return 0;
+}
+
+/** Sum the template-based threat of unique, verified members of this contact
+ * present in the authorized snapshot. Unavailable members leave partial coverage.
+ */
+static function float ReadMeleeGroupStrength(XComGameState_Unit Soldier, int GroupID,
+    const out array<StateObjectReference> KnownUnits, int HistoryIndex,
+    out int VerifiedMembers, out int RosterSize)
+{
+    local XComGameStateHistory History;
+    local XComGameState_AIGroup Group;
+    local XComGameState_Unit Member;
+    local StateObjectReference Ref;
+    local array<int> SeenMembers;
+    local float Strength;
+
+    VerifiedMembers = 0;
+    RosterSize = 0;
+    History = `XCOMHISTORY;
+    if (Soldier == none || GroupID <= 0 || KnownUnits.Length > 64 || History == none
+        || History.GetCurrentHistoryIndex() != HistoryIndex)
+        return 0.0;
+    Group = XComGameState_AIGroup(History.GetGameStateForObjectID(GroupID, eReturnType_Reference, HistoryIndex));
+    if (Group == none || Group.bRemoved || Group.ObjectID != GroupID
+        || Group.m_arrMembers.Length < 1 || Group.m_arrMembers.Length > 24)
+        return 0.0;
+    RosterSize = Group.m_arrMembers.Length;
+    foreach Group.m_arrMembers(Ref)
+    {
+        if (Ref.ObjectID <= 0 || SeenMembers.Find(Ref.ObjectID) != INDEX_NONE
+            || KnownUnits.Find('ObjectID', Ref.ObjectID) == INDEX_NONE)
+            continue;
+        SeenMembers.AddItem(Ref.ObjectID);
+        Member = XComGameState_Unit(History.GetGameStateForObjectID(Ref.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (Member == none || Member.ObjectID != Ref.ObjectID || Member.GroupMembershipID != GroupID
+            || !Member.IsAlive() || Member.IsIncapacitated() || Member.bRemoved || Member.bRemovedFromPlay
+            || Member.IsCivilian() || Member.GetMyTemplate() == none || Member.GetMyTemplate().bIsCosmetic
+            || !Soldier.IsEnemyUnit(Member))
+            continue;
+        ++VerifiedMembers;
+        Strength += class'APX_EnemyKnowledge'.static.TargetThreat(Member, true);
+    }
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
+    {
+        VerifiedMembers = 0;
+        return 0.0;
+    }
+    return Strength;
+}
+
+/** Recognize completed approach already witnessed by the patrol snapshot.
+ * This records past movement and never discounts confirmed path exposure.
+ */
+static function bool WasMeleeGroupApproaching(XComGameState_Unit Soldier, int GroupID,
+    int VerifiedPatrolGroupID, int HistoryIndex)
+{
+    local XComGameState_AIGroup Group;
+    local XComGameState_Unit Leader;
+
+    if (Soldier == none || GroupID <= 0 || GroupID != VerifiedPatrolGroupID
+        || `XCOMHISTORY == none || `XWORLD == none || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Group = XComGameState_AIGroup(`XCOMHISTORY.GetGameStateForObjectID(GroupID, eReturnType_Reference, HistoryIndex));
+    if (Group == none || Group.bRemoved || Group.m_arrMembers.Length == 0)
+        return false;
+    Leader = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+        Group.m_arrMembers[0].ObjectID, eReturnType_Reference, HistoryIndex));
+    return Leader != none && Leader.GroupMembershipID == GroupID
+        && !`XWORLD.IsTileOutOfRange(Leader.TurnStartLocation) && !`XWORLD.IsTileOutOfRange(Leader.TileLocation)
+        && class'APX_MissionPlanner'.static.TileDistance(Soldier.TileLocation, Leader.TurnStartLocation)
+            - class'APX_MissionPlanner'.static.TileDistance(Soldier.TileLocation, Leader.TileLocation) >= 1.0;
 }

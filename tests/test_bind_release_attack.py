@@ -56,9 +56,12 @@ def adapt_attack_contact_outputs(scan):
         "bPath,MeleePenalty,AttackTile,MeleePath = HasRequiredMeleePath("
         "UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
     scan=scan.replace("--MeleeContactChecks;", "MeleeContactChecks -= 1;")
-    return scan.replace("AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(",
-        "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS = "
+    scan=scan.replace("AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(",
+        "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
         "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
+    scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance = ScoreAttackWithKill(")
+    scan=scan.replace("RescueCivilianTiles), KillChance);","RescueCivilianTiles));")
+    return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
 
 class BindReleaseTests(unittest.TestCase):
@@ -183,8 +186,10 @@ class BindReleaseTests(unittest.TestCase):
                           "MinDamage, MaxDamage, AllowsShield = Ability.GetDamagePreview(Target.PrimaryTarget);")
         body=body.replace("GetKnownSourceBenefits(SourceUnit, TargetUnit, ReleasedAllies, LinkedEnemies);",
                           "ReleasedAllies, LinkedEnemies = GetKnownSourceBenefits(SourceUnit, TargetUnit);")
-        self.bind("ScoreAttack","Ability,Target,TargetUnit,bNativeBindRelease=False,"
-                  "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False",body)
+        body=re.sub(r"return ([^;]+);",r"return (\1, KillChance);",body)
+        score=self.bind("ScoreAttackWithKill","Ability,Target,TargetUnit,bNativeBindRelease=False,"
+                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False",body)
+        self.env["ScoreAttack"]=lambda *args,**kwargs:score(*args,**kwargs)[0]
         # Native stationary single-target route gate, stopping before any moving-melee search.
         body=function_body(self.source,"HasRequiredMeleePath")
         end=body.index("if (AbilityTemplate.AbilityTargetStyle == none")
@@ -266,11 +271,13 @@ class BindReleaseTests(unittest.TestCase):
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
             "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0,"
-            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=()",
+            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
-             "} return (bFound,Action,TargetIndex,Score);").replace(
-                "return false;","return (false,Action,TargetIndex,Score);"))
-        return run(self.attacker, **contact)
+             "} return (bFound,Action,TargetIndex,Score,MeleeContactEvidence);").replace(
+                "return false;","return (false,Action,TargetIndex,Score,MeleeContactEvidence);"))
+        result=run(self.attacker, **contact)
+        self.last_contact_evidence=result[4]
+        return result[:4]
 
     def test_numeric_threshold_hit_chance_and_shield(self):
         """A nonlethal full hit earns at most 40, never a guaranteed release."""
