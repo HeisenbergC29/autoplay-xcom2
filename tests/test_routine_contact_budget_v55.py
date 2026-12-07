@@ -276,7 +276,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      trace_enabled=True,single=None,blue_checks=None,budget_candidate=None,
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
-                     current_cohesion=0, local_risk=None, evacuating=False, immediate_threats=False):
+                     current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -337,7 +337,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    ExposureRisk=prefix_risk_reader or (lambda *_:0),
                    ShouldEvacuate=lambda _:evacuating,HasBleedingSquadmate=lambda _:bleeding,
                    HasActiveMissionDeadline=lambda:deadline,bSabotageRush=False,
-                   eStat_HP="HP",
+                   eStat_HP="eStat_HP", OriginRisk=origin_risk,
                    Goal=NS(bBerserkerSabotageGoal=False,bImmediateThreats=immediate_threats),
                    bPrefixAttempted=prefix_attempted,
                    SquadPositionScore=lambda _,tile:cohesion_gain if tile!=unit.TileLocation else current_cohesion,
@@ -364,7 +364,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         # Carry the actual ordinary-goal urgency into prefix and local ranking.
         urgency = self.choose[self.choose.index("bCoverUrgent ="):
                               self.choose.index("bPrioritizeRoutineContact =")]
-        local_origin = self.choose[self.choose.index("CurrentRisk = ExposureRisk", end):
+        local_origin = self.choose[self.choose.index("HealthFraction = UnitState.GetCurrentStat", end):
                                    self.choose.index("BestRisk = CurrentRisk;", end)]
         # Reuse actual sampled-endpoint storage/order and the native path/hazard
         # gates; pre-contact position values are fixture inputs, not recalculated.
@@ -397,7 +397,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; SweepQueryDiagnostic = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
             + urgency + "bPrefixFound = Path.Length > 1;"
             + "if (Path.Length > 1) {" + prefix + "}"
-            + local_origin + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = CurrentRisk;"
+            + "CurrentRisk = OriginRisk;" + local_origin
+            + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = CurrentRisk;"
             "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
             "bBestBlueFullyClear = false; bUsedLocalFallback = false;"
             "SampleCount = len(Candidates); EndpointRejected = 0; GainRejected = 0;"
@@ -413,9 +414,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    "BudgetPreparationPath,BudgetPreparationScore,BudgetPreparationGoal,BudgetPreparationObservation")
         body = body.replace("return true;",f"return (true,{outputs});")
         body = body.replace("return false;",f"return (false,{outputs});")
-        endpoint_risks = dict.fromkeys(by_destination, local_risk)
-        if local_risk is None:
-            endpoint_risks = {tile: env["ExposureRisk"](unit, tile, [], [], []) for tile in by_destination}
+        endpoint_risks = local_risk if isinstance(local_risk, dict) else dict.fromkeys(by_destination, local_risk)
         result = compile_fragment("Choose",
             "UnitState,Path,Candidates,ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,bPreservePatrolContactBudget,LocalGains,LocalRisks,bSecondBlue,bConcealmentUrgent,bPrioritizeRoutineContact,RoutineBlockedEndpoints,iEmergencyRoute",
             body,env)(unit,UCArray(path),[UCArray(p) for p in candidates],self.fixture.refs,UCArray(),
@@ -679,7 +678,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                 budget = [1024, 42, 512]
                 found, path, score, routine, ticket = self.choose_route(
                     medic, exposed, alternatives, budget, [], single=False, path_checks=queries,
-                    prefix_risk_reader=lambda _, tile, *args: risks[tile],
+                    prefix_risk_reader=lambda _, tile, *args: risks[tile], local_risk=risks, origin_risk=risks[0],
                     gains={exposed[-1]: 6.4263, safe[-1]: 5})
                 proposal = NS(unit=medic, found=found, path=path, score=score,
                               routine=routine, ticket=ticket, emergency=0,
@@ -712,7 +711,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                 unit.GetCurrentStat = lambda _: hp
                 queries = []
                 result = self.choose_route(unit, [], [path], [1024, 42, 512], [], single=False,
-                    prefix_risk_reader=lambda _, tile, *args: 8 if tile == 0 else 8 + extra_risk,
+                    origin_risk=8, local_risk=8 + extra_risk,
                     path_checks=queries, **context)
                 self.assertEqual(allowed, result[0])
                 self.assertEqual([path[-1]] if allowed else [], queries)
