@@ -29,6 +29,9 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         soldier = UnitFixture(1, "Shooter")
         soldier.GetVisibilityRadius = lambda: 10
         soldier.CanTakeCover = lambda: True
+        self.path_cost = Mock(return_value=4.0)
+        soldier.GetVisualizer = lambda: NS(m_kReachableTilesCache=NS(GetPathCostToTile=self.path_cost),
+                                           GetMobility=lambda: 12.0)
         target = UnitFixture(10, "OtherPatrol", 9, "Alien")
         self.contacts = ContactFixture(soldier, target, [self.start, self.end])
         target.TileLocation = Tile(6, 3, 0)
@@ -139,7 +142,10 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
     def bind_controller(self):
         """Run production AP affordability and the controller's comparison entry."""
         self.controller = CONTROLLER.read_text(encoding="utf-8-sig")
-        body = function_body(MISSION.read_text(encoding="utf-8-sig"), "CanAttackWithActionPoints")
+        mission = MISSION.read_text(encoding="utf-8-sig")
+        body = function_body(mission, "ReadDetonationPathAP")
+        path_ap = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP", body, {})
+        body = function_body(mission, "CanAttackWithActionPoints")
         body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
                             "for Cost in Ability.GetMyTemplate().AbilityCosts")
         body = body.replace("for (TypeIndex = 0; TypeIndex < APCost.AllowedTypes.Length; ++TypeIndex)",
@@ -158,10 +164,10 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         return compile_fragment("EvaluateRoutineOverwatchPosition",
             "Soldier,Candidate,HistoryIndex,VerifiedPatrolGroupID,ContactUnits,RemainingDetectors,RemainingLOS",
             "StartRisk = 0; EndRisk = 0;" + body,
-            dict(XCOMHISTORY=self.contacts.history, XComGameState_Ability=lambda obj: obj,
+            dict(XCOMHISTORY=self.contacts.history, XComGameState_Ability=lambda obj: obj, XGUnit=lambda obj: obj,
                  Mission=NS(HasActiveMissionDeadline=self.priority, HasBleedingSquadmate=lambda _: False,
                             ShouldEvacuate=lambda _: False, ActionPointsAfterBlueMove=self.project_ap,
-                            CanAttackWithActionPoints=can_afford),
+                            CanAttackWithActionPoints=can_afford, ReadDetonationPathAP=path_ap),
                  Combat=NS(ResolveStockReactionShot=lambda *_: self.shot), Contact=self.contact_api,
                  ReadDetonationMoveIncrease=lambda *_: -1, CanUseMove=self.use_move, CanUseAction=self.use_action))
 
@@ -179,11 +185,7 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
     def capture(self, decision, proposed, starts_move, first_blue):
         """Run the actual capture of the one same-soldier route after regular scoring."""
         start = decision.index("if (UnitOverwatchPosition.UnitID > 0 && bCandidateMove")
-        end = decision.index("if (bMissionMoveAccepted)", start)
-        qualify = compile_fragment("IsClearPreparationEvidence", "Evidence,FirstBlue,EmergencyRoute",
-            function_body((CLASSES / "APX_PreContactPoison.uc").read_text(encoding="utf-8-sig"),
-                          "IsClearPreparationEvidence"),
-            dict(InStr=lambda haystack, needle: haystack.find(needle)))
+        end = decision.index("bCompareTimedObjective =", start)
         return compile_fragment("CaptureRoutinePosition", "OverwatchPosition", decision[start:end] +
             "return OverwatchPosition;", dict(
                 UnitOverwatchPosition=NS(UnitID=self.soldier.ObjectID, ArmAction=self.arm, TargetIndex=0),
@@ -192,13 +194,13 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
                 CandidateContactEvidence=proposed.RouteEvidence, bMissionMoveAccepted=starts_move,
                 BestUnit=self.soldier, UnitState=self.soldier, bMove=False, bArea=False, BestAction=self.arm,
                 CandidatePath=proposed.Path, CandidateRouteGoal=proposed.RouteGoal, Score=proposed.MoveScore,
-                Poison=NS(IsClearPreparationEvidence=qualify)))(NS(UnitID=0))
+                InStr=lambda haystack, needle: haystack.find(needle)))(NS(UnitID=0))
 
-    def choose(self, starts_move=True, civilian_margin=-1, phase="none", last_hold_turn=0):
+    def choose(self, starts_move=True, civilian_margin=-1, phase="none", last_hold_turn=0, first_blue=1):
         """Exercise the production final winner and the boundary of its two native submissions."""
         main = function_body(self.controller, "MakeDecision")
-        start = main.index("bRoutineOverwatchContext = IsRoutineOverwatchContext(")
-        end = main.index("if (!bRoutineOverwatchContext)", start)
+        start = main.index("if (bContactSnapshotComplete && PatrolAmbushPlanner.CurrentPhase()")
+        end = main.index('if (MissionRecorder != none && BudgetPreparationObservation != "")', start)
         body = adapt_markers(main[start:end]).replace("'none'", "InactivePhase").replace(
             "RoutinePositionChoice = EvaluateRoutineOverwatchPosition(",
             "RoutinePositionChoice, RemainingRoutineContactChecks, RemainingContactLOS, RoutinePositionEvidence "
@@ -209,10 +211,10 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
                  "else { SubmitArm(BestUnit, BestAction, BestTargetIndex); }"
                  "return (bMove, BestScore, bSelectedFirstBlue, bRoutineOverwatchHold);")
         candidate = self.position()
-        captured = self.capture(main, candidate, starts_move, first_blue=1)
+        captured = self.capture(main, candidate, starts_move, first_blue=first_blue)
         routine = load_uc_function(CONTROLLER, "IsRoutineOverwatchContext")
         parameters = ("bMove,CivilianMargin,RoutinePositionHoldTurn,BestAction,BestTargetIndex,"
-                      "BestMovePlanner,BestPath,BestMissionContactEvidence,BestScore,bSelectedFirstBlue")
+                      "BestMovePlanner,BestPath,BestMissionContactEvidence,BestScore,bSelectedFirstBlue,bSelectedRoute")
         prefix = "bRoutineOverwatchHold = false; RemainingRoutineContactChecks = 12; RemainingContactLOS = 12;"
         return compile_fragment("RoutinePositionDecision", parameters, prefix + body, dict(
                 IsRoutineOverwatchContext=routine, bContactSnapshotComplete=True, InactivePhase="none",
@@ -226,7 +228,8 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
                 EvaluateRoutineOverwatchPosition=self.evaluate, MissionRecorder=self.recorder,
                 SubmitMove=self.moves, SubmitArm=self.arms, FMax=max))(
             starts_move, civilian_margin, last_hold_turn, self.arm, 0, "mission",
-            UCArray(candidate.Path), candidate.RouteEvidence, 24.0 if starts_move else 2.0, starts_move)
+            UCArray(candidate.Path), candidate.RouteEvidence, 24.0 if starts_move else 2.0,
+            starts_move and first_blue > 0, starts_move)
 
     def test_move_retains_one_of_two_groups_and_one_ap_for_native_arm(self):
         """The normal comparison picks the blue reposition and leaves the next AP for Overwatch."""
@@ -236,13 +239,23 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         self.assertIn("groups_now=2 groups_after=1", self.recorder.QueueRoutineOverwatchMarker.call_args.args[1])
         self.assertEqual((True, 24.0, False, False), self.choose())
 
-    def test_only_a_prequalified_clear_blue_candidate_enters_the_comparison(self):
-        """A last-AP or unknown-route move is ignored by the bounded capture."""
+    def test_clear_ordinary_winner_needs_no_second_blue_ticket(self):
+        """A clear movement winner can compete without promoting an outscored uncertain route."""
         decision = function_body(self.controller, "MakeDecision")
         position = self.position()
-        self.assertEqual(0, self.capture(decision, position, starts_move=True, first_blue=0).UnitID)
+        self.assertEqual(0, self.capture(decision, position, starts_move=False, first_blue=0).UnitID)
+        self.assertEqual(self.soldier.ObjectID, self.capture(decision, position, starts_move=True, first_blue=0).UnitID)
+        self.assertEqual((True, 24.0, False, False), self.choose(first_blue=0))
         position.RouteEvidence = "status=-1 reason=decision_budget"
         self.assertEqual(0, self.capture(decision, position, starts_move=True, first_blue=1).UnitID)
+
+    def test_native_dash_or_unmeasured_path_never_earns_reaction_credit(self):
+        """Use the verified one-AP cost on all steps of the existing path."""
+        for cost in (0.0, 12.1):
+            with self.subTest(cost=cost):
+                self.path_cost.return_value = cost
+                self.assertEqual((0, 12, 12, "native_blue_cost_unavailable"), self.compare())
+        self.trace.assert_not_called()
 
     def test_range_and_native_occlusion_are_distinct_from_unknown_geometry(self):
         """A verified blocked lane differs from a missing result and costs one sample."""
@@ -287,6 +300,19 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         self.assertEqual((False, 3.0, False, True), self.choose())
         self.arms.assert_called_once_with(self.soldier, self.arm, 0)
         self.assertEqual((True, 24.0, True, False), self.choose(last_hold_turn=6))
+
+    def test_only_accepted_hold_spends_the_consecutive_turn_allowance(self):
+        """A native rejection does not consume the optional hold."""
+        decision = function_body(self.controller, "MakeDecision")
+        start = decision.index("if (bSuccess && bRoutineOverwatchHold)")
+        end = decision.index("`log(\"Ability\"", start)
+        after = compile_fragment("RecordPositionHold", "bSuccess,bRoutineOverwatchHold",
+            "RoutinePositionHoldPlayerID = RoutinePositionHoldTurn = 0;" + decision[start:end]
+            + "return (RoutinePositionHoldPlayerID, RoutinePositionHoldTurn);",
+            dict(PlayerRef=ref(1), PlayerState=NS(PlayerTurnCount=7)))
+        self.assertEqual((1, 7), after(True, True))
+        self.assertEqual((0, 0), after(False, True))
+        self.assertEqual((0, 0), after(True, False))
 
     def test_pressure_and_active_patrol_keep_the_original_native_order(self):
         """Phase-none comparison yields when the squad has an urgent decision."""
