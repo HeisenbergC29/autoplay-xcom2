@@ -1,9 +1,11 @@
-"""#171: execute actual current pending-detonation reader and existing recorder.
+"""Execute the current pending-detonation reader and native preview contract.
 
 Native history, visibility, coordinate conversion and effect/template declarations
-are controlled fixtures. No native radius membership or gameplay is simulated.
+are controlled fixtures. Native preview tiles are explicit fixture inputs.
 """
+import os
 from dataclasses import dataclass
+from pathlib import Path
 import re
 import unittest
 from types import SimpleNamespace as NS
@@ -35,7 +37,9 @@ def ref(oid):
 def field():
     """Fresh zeroed output, with explicit Unknown supplied by the actual reader."""
     return NS(SourceID=0,EffectID=0,Stage2ID=0,Center=Tile(),
-              NominalRadiusMeters=0,CoveragePercentage=0,GeometryStatus=0)
+              NominalRadiusMeters=0,CoveragePercentage=0,GeometryStatus=0,
+              PreviewHistory=None,PreviewWorld=None,PreviewFrame=None,PreviewHistoryIndex=0,
+              PreviewTiles=UCArray(),PreviewMinZ=0,PreviewMaxZ=0)
 
 
 def reset_field(out):
@@ -116,7 +120,8 @@ class PendingDetonationTests(unittest.TestCase):
             GetMyTemplate=Mock(return_value=self.first),CanActivateAbility=Mock(side_effect=forbidden))
         self.stage2=NS(ObjectID=202,bRemoved=False,OwnerStateObject=ref(21),
             GetMyTemplate=Mock(return_value=self.second),ValidActivationTiles=UCArray([self.center]),
-            CanActivateAbility=Mock(side_effect=forbidden))
+            CanActivateAbility=Mock(side_effect=forbidden),
+            GatherAdditionalAbilityTargetsForLocation=Mock(side_effect=forbidden))
         self.context=NS(AbilityRef=ref(201),SourceObject=ref(21),
             AbilityTemplateName=self.first.DataName,TargetLocations=UCArray([self.location]))
         self.effect=NS(ObjectID=101,bRemoved=False,iTurnsRemaining=1,
@@ -126,9 +131,12 @@ class PendingDetonationTests(unittest.TestCase):
                 EffectRef=NS(LookupType="ShooterEffects",SourceTemplateName=self.first.DataName,
                              TemplateEffectLookupArrayIndex=1)))
         self.objects={21:self.source,101:self.effect,201:self.stage1,202:self.stage2}
+        self.frame=object()
         self.history=NS(GetGameStateForObjectID=Mock(side_effect=self.objects.get),
-                        GetCurrentHistoryIndex=Mock(return_value=42))
+                        GetCurrentHistoryIndex=Mock(return_value=42),
+                        GetGameStateFromHistory=Mock(side_effect=lambda _:self.frame))
         self.world=NS(GetTileCoordinatesFromPosition=Mock(return_value=self.center),
+                      GetPositionFromTileCoordinates=Mock(return_value=NS(X=960,Y=1920,Z=196)),
                       IsTileOutOfRange=Mock(return_value=False))
         self.visibility=NS(CanSquadSeeTarget=Mock(return_value=True),
                            CanSquadSeeLocation=Mock(return_value=True))
@@ -144,7 +152,8 @@ class PendingDetonationTests(unittest.TestCase):
             Visibility=self.visibility,NativeDelayRemoved=self.remove_fn,NativeLocationListener=self.valid_listener,
             eGameRule_PlayerTurnBegin="PlayerTurnBegin",ELD_OnStateSubmitted="OnStateSubmitted",
             eFilter_Unit="Unit",eTeam_XCom="XCom",TELT_AbilityShooterEffects="ShooterEffects",
-            INDEX_NONE=-1,ResetField=reset_field,MakeField=field,CopyTile=copy_tile,MakeTile=Tile)
+            INDEX_NONE=-1,ResetField=reset_field,MakeField=field,CopyTile=copy_tile,MakeTile=Tile,
+            Min=min,Max=max,Join=lambda *parts:"".join(map(str,parts)))
         for cls in ("X2Effect_DelayedAbilityActivation","X2Effect_MarkValidActivationTiles",
                     "X2AbilityMultiTarget_Radius","X2AbilityTrigger_EventListener",
                     "X2Effect_ApplyWeaponDamage","X2Condition_UnitProperty"):
@@ -156,8 +165,13 @@ class PendingDetonationTests(unittest.TestCase):
                 ("ReadDetonationRadius","Template,TriggerEvent"),
                 ("HasNativeDetonationListener","Stage2,TriggerEvent"),
                 ("ReadObservedDetonationCenter","World,PlayerID,EffectState,Stage2,Center"),
-                ("ReadPendingDetonation","PlayerID,Source,Field"),
-                ("DescribePendingDetonation","PlayerID,Source")):
+                ("ValidateDetonationPreview","World,Center,Tiles"),
+                ("ReadDetonationPreview","History,World,Stage2,Radius,HistoryIndex,Field,RemainingPreviewQueries"),
+                ("IsDetonationPreviewCurrent","History,World,Frame,HistoryIndex,TileCount"),
+                ("ClassifyDetonationPreviewTile","Tile,Fields,bComplete"),
+                ("ReadPendingDetonation","PlayerID,Source,Field,RemainingPreviewQueries=None"),
+                ("DescribeDetonationPreviewProbes","PlayerID,Field,OwnProbes"),
+                ("DescribePendingDetonation","PlayerID,Source,RemainingPreviewQueries=None,OwnProbes=None")):
             self.bind(name,args)
 
     def bind(self,name,args):
@@ -173,13 +187,43 @@ class PendingDetonationTests(unittest.TestCase):
         body=body.replace("Center = SavedCenter;","CopyTile(Center,SavedCenter);")
         body=body.replace("Field = Empty;","ResetField(Field);")
         body=body.replace("local PendingDetonationField Field;","Field = MakeField();")
+        for op in (" > 0", " <= 0"):
+            body=body.replace("RemainingPreviewQueries"+op,"RemainingPreviewQueries[0]"+op)
+        body=body.replace("--RemainingPreviewQueries;", "RemainingPreviewQueries[0] -= 1;")
+        body=body.replace("for (Index = 0; Index < Min(4, Fields.Length); ++Index)",
+                          "for Index in range(Min(4, Fields.Length))")
+        body=body.replace("foreach Fields[Index].PreviewTiles(PreviewTile)",
+                          "for PreviewTile in Fields[Index].PreviewTiles")
+        body=body.replace("for (Index = 0; Index < Min(8, OwnProbes.Length); ++Index)",
+                          "for Index in range(Min(8, OwnProbes.Length))")
+        body=re.sub(r"(Preview = )([^;]*\$[^;]*);",
+                    lambda m:m[1]+uc_concat(m[2])+";",body)
+        body=re.sub(r"Details\s*\$=\s*([^;]*);",
+                    lambda m:"Details = Details + "+uc_concat(m[1])+";",body)
+        if name in ("ReadPendingDetonation","DescribePendingDetonation"):
+            body="if (RemainingPreviewQueries == none) RemainingPreviewQueries = [0];"+body
+        if name=="DescribePendingDetonation":
+            body="if (OwnProbes == none) OwnProbes = UCArray();"+body
+        if name=="DescribeDetonationPreviewProbes":
+            body="Details = ''; Fields = UCArray();"+body
+        if name=="ValidateDetonationPreview":
+            body="bHasCenter = false;"+re.sub(
+                r"return (false|bHasCenter);",r"return (\1, MinZ, MaxZ);",body)
+        if name=="ReadDetonationPreview":
+            body="Tiles = UCArray();"+body.replace(
+                "if (!ValidateDetonationPreview(World, QueryCenter, Tiles, MinZ, MaxZ))",
+                "Valid, MinZ, MaxZ = ValidateDetonationPreview(World, QueryCenter, Tiles); if (!Valid)")
         self.helpers[name]=compile_fragment(name,args,body,dict(self.env,**self.helpers))
         return self.helpers[name]
 
-    def read(self,out=None,player=1,source=None):
+    def read(self,out=None,player=1,source=None,budget=None):
         """Run the actual public reader, preserving caller output for failure tests."""
         out=field() if out is None else out
-        return self.helpers["ReadPendingDetonation"](player,self.source if source is None else source,out),out
+        return self.helpers["ReadPendingDetonation"](player,self.source if source is None else source,out,budget),out
+
+    def offer_preview(self, *tiles):
+        """Supply the native API's output without deriving geometry in the test."""
+        self.radius.GetValidTilesForLocation.side_effect=lambda _ability, _location, out:out.extend(tiles)
 
     def assert_unknown(self,out=None):
         """No previously valid center or radius survives a failed read."""
@@ -258,7 +302,8 @@ class PendingDetonationTests(unittest.TestCase):
         for call in (self.stage1.CanActivateAbility,self.stage2.CanActivateAbility,
                      self.source.NumActionPoints,self.source.GetItemInSlot,
                      self.radius.GetTargetRadius,self.radius.GetValidTilesForLocation,
-                     self.radius.GetMultiTargetsForLocation):
+                     self.radius.GetMultiTargetsForLocation,
+                     self.stage2.GatherAdditionalAbilityTargetsForLocation):
             call.assert_not_called()
 
     def test_cleared_expired_marker_only_and_duplicate_links(self):
@@ -456,29 +501,40 @@ class PendingDetonationTests(unittest.TestCase):
                  Join=lambda *xs:"".join(map(str,xs)),eStat_HP="eStat_HP",eStat_ShieldHP="eStat_ShieldHP")
         return compile_fragment("RecordUnit","UnitState,bFriendly,bForce,DelayedFieldDiagnostic=''",body,env)
 
-    def visible_observe(self,record_unit,describe):
+    def visible_observe(self,record_unit,describe,own_probes=(),limit_reported=False):
         """Execute the actual existing visible-unit loop, including its new fixed read cap."""
         body=function_body(RECORDER.read_text(encoding="utf-8-sig"),"Observe")
-        start=body.index("foreach VisibleEnemies(EnemyRef)")
+        start=body.index("if (!bLimitReported)\n        DelayedPreviewQueries = 2;")
         end=body.index("for (Index = 0; Index < PreviousVisibleIDs.Length",start)
-        body=body[start:end]
+        body=body[start:end].replace("DelayedPreviewQueries = 2;", "DelayedPreviewQueries[0] = 2;")
         return compile_fragment("VisibleObserve","VisibleEnemies",
-            "DelayedSourcesRead = 0; VisibleIDs = UCArray();"+body,
+            "DelayedSourcesRead = 0; DelayedPreviewQueries = [0]; VisibleIDs = UCArray();"+body,
             dict(self.env,OwnerPlayerID=1,PreviousVisibleIDs=UCArray([21]),
                  Hazard=NS(DescribePendingDetonation=describe),RecordUnit=record_unit,
+                 DetonationProbeUnits=UCArray(own_probes),bLimitReported=limit_reported,
                  RecordVisibleEnemyScoreRule=lambda *_:None,RecordEnemyKnowledge=lambda *_:None))
 
     def test_e2e_active_center_expiry_and_existing_recorder_cap(self):
         """Ordinary observed unit path exports active then Unknown, not a stale zone."""
         _,logs,recorder=no_plan.NoPlanMoveScanTests().recorder(2)
+        self.offer_preview(self.center, Tile(10,20,4))
+        inside=UnitFixture(23,"Soldier",1,"XCom")
+        outside=UnitFixture(24,"Soldier",1,"XCom")
+        inside.TileLocation=Tile(10,20,4)
+        outside.TileLocation=Tile(10,20,2)
+        self.objects.update({23:inside,24:outside})
         units=UCArray([NS(Snapshot="")])
         observe=self.visible_observe(self.record_unit(recorder["Emit"],units),
-                                      self.helpers["DescribePendingDetonation"])
+                                      self.helpers["DescribePendingDetonation"],[ref(23),ref(24),ref(21)])
         observe(UCArray([ref(21)]))
         self.assertEqual(1,len(logs))
         self.assertIn("|event=unit|",logs[0])
         self.assertIn("|pending_detonation=active_center|detonation_geometry=unknown",logs[0])
         self.assertIn("|detonation_effect=101|detonation_stage2=202|detonation_x=10|detonation_y=20|detonation_z=3",logs[0])
+        self.assertIn("|detonation_preview=native_tiles_estimate|detonation_preview_tiles=2"
+                      "|detonation_preview_min_z=3|detonation_preview_max_z=4", logs[0])
+        self.assertIn("|detonation_preview_own=23:10:20:4:1,24:10:20:2:0", logs[0])
+        self.assertNotIn(",21:", logs[0])
         observe(UCArray([ref(21)]))
         self.assertEqual(1,len(logs))  # unchanged native snapshot is still deduplicated
         self.source.AffectedByEffects.clear()
@@ -493,7 +549,9 @@ class PendingDetonationTests(unittest.TestCase):
         observe(UCArray([ref(21)]))
         self.assertEqual(3,len(logs))
         self.assertIn("|event=limit|",logs[-1])
-        self.assert_no_future_reads()
+        self.assertEqual(3,self.radius.GetValidTilesForLocation.call_count)
+        self.stage2.CanActivateAbility.assert_not_called()
+        self.stage2.GatherAdditionalAbilityTargetsForLocation.assert_not_called()
 
     def test_visible_source_budget(self):
         """The existing loop observes at most 32 sources; no hidden source is added."""
@@ -508,15 +566,144 @@ class PendingDetonationTests(unittest.TestCase):
         self.assertEqual("|pending_detonation=unknown_budget",record.call_args.args[-1])
         self.assertEqual([r.ObjectID for r in refs[:32]],[call.args[1].ObjectID for call in describe.call_args_list])
 
+    def test_native_preview_budget_is_shared_by_the_recorder(self):
+        """One observation spends at most two native outline calls, and none after the record limit."""
+        self.offer_preview(self.center)
+        record=Mock()
+        describe=self.helpers["DescribePendingDetonation"]
+        refs=UCArray([ref(21)] * 3)
+        self.visible_observe(record,describe)(refs)
+        self.assertEqual(2,self.radius.GetValidTilesForLocation.call_count)
+        self.assertIn("detonation_preview=native_tiles_estimate", record.call_args_list[1].args[-1])
+        self.assertIn("detonation_preview=unknown", record.call_args_list[2].args[-1])
+        self.visible_observe(record,describe,limit_reported=True)(refs)
+        self.assertEqual(2,self.radius.GetValidTilesForLocation.call_count)
+
     def test_no_tactical_consumer_or_native_damage_geometry_claim(self):
-        """New data is diagnostic only; no future target query or action side effect."""
+        """Only the native outline read uses a geometry query in this source."""
         reader=function_body(self.source_text,"ReadPendingDetonation")
         self.assertNotRegex(reader,r"ActivateAbility|GetAmmo|Cooldown|GetAllPathableTiles|BuildPath")
-        self.assertNotRegex(self.source_text,r"\.GetValidTilesForLocation\(|\.GetMultiTargetsForLocation\(")
+        self.assertEqual(1,self.source_text.count(".GetValidTilesForLocation("))
+        self.assertNotRegex(self.source_text,r"\.GatherAdditionalAbilityTargetsForLocation\(|\.GetMultiTargetsForLocation\(")
         self.assertIn("Field.GeometryStatus = -1;",reader)
         self.assertIn("DescribePendingDetonation",function_body(RECORDER.read_text(encoding="utf-8-sig"),"Observe"))
         for name in ("HasBlockingHazard","NeedsPoisonEscape","CanCrossStartingPoisonTile"):
             self.assertNotIn("PendingDetonation",function_body(self.source_text,name))
+
+    def test_native_preview_center_border_and_height(self):
+        """Use the listener's snapped center and preserve full native tile identity."""
+        edge = Tile(14,20,3)
+        upper = Tile(10,20,4)
+        self.offer_preview(self.center, edge, upper)
+        budget = [1]
+        ok, snapshot = self.read(budget=budget)
+        self.assertTrue(ok)
+        self.assertEqual([0], budget)
+        self.assertEqual(-1, snapshot.GeometryStatus)
+        use = self.helpers["ClassifyDetonationPreviewTile"]
+        for present in (self.center, edge, upper):
+            self.assertEqual(1, use(present, UCArray([snapshot]), True))
+        for missing in (Tile(14,20,4), Tile(15,20,3), Tile(10,20,2)):
+            self.assertEqual(0, use(missing, UCArray([snapshot]), True))
+        self.world.GetPositionFromTileCoordinates.assert_called_once_with(self.center)
+        location = self.world.GetPositionFromTileCoordinates.return_value
+        self.assertNotEqual(self.location.Z, location.Z)
+        self.radius.GetValidTilesForLocation.assert_called_once_with(self.stage2, location, snapshot.PreviewTiles)
+        self.stage2.GatherAdditionalAbilityTargetsForLocation.assert_not_called()
+
+    def test_overlap_unknown_coverage_and_excess_fields(self):
+        """A known inside wins on overlaps; outside requires every relevant outline."""
+        shared = Tile(12,20,3)
+        self.offer_preview(self.center, shared)
+        _, first = self.read(budget=[1])
+        other = Tile(15,21,4)
+        second = NS(**vars(first))
+        second.Center = other
+        second.EffectID = 303
+        second.PreviewTiles = UCArray([shared, other])
+        use = self.helpers["ClassifyDetonationPreviewTile"]
+        outside = Tile(18,21,4)
+        self.assertEqual(1, use(shared, UCArray([first,second]), True))
+        self.assertEqual(1, use(other, UCArray([first,second]), False))
+        self.assertEqual(0, use(outside, UCArray([first,second]), True))
+        self.assertEqual(-1, use(outside, UCArray([first,field()]), True))
+        self.assertEqual(-1, use(outside, UCArray([first,second]), False))
+        self.assertEqual(-1, use(outside, UCArray([first,second,first,second,first]), True))
+        self.assertEqual(-1, use(outside, UCArray(), True))
+
+    def test_preview_budget_and_output_validation(self):
+        """Fail closed on empty, oversized, off-map or missing-center outlines."""
+        invalid = Tile(0,0,9)
+        for list_, off_map in (([], False), ([Tile(10,20,2)], False),
+                               ([self.center] * 2049, False), ([self.center,invalid], True)):
+            with self.subTest(length=len(list_), off_map=off_map):
+                self.world.IsTileOutOfRange.side_effect=lambda tile:off_map and tile == invalid
+                self.offer_preview(*list_)
+                budget = [1]
+                ok, snapshot = self.read(budget=budget)
+                self.assertTrue(ok)
+                self.assertEqual([0], budget)
+                self.assertEqual([], snapshot.PreviewTiles)
+                self.assertEqual(-1, self.helpers["ClassifyDetonationPreviewTile"](
+                    self.center, UCArray([snapshot]), True))
+        self.radius.GetValidTilesForLocation.reset_mock()
+        self.radius.fTargetRadius=12.01
+        ok, snapshot = self.read(budget=[1])
+        self.assertTrue(ok)
+        self.assertEqual([], snapshot.PreviewTiles)
+        self.radius.GetValidTilesForLocation.assert_not_called()
+        self.radius.fTargetRadius=6.0
+        self.read(budget=[0])
+        self.radius.GetValidTilesForLocation.assert_not_called()
+
+    def test_preview_expiry_and_same_index_replacement(self):
+        """Reject a cached outline on expiry, rewind, or replacement of its committed frame."""
+        self.offer_preview(self.center)
+        _, snapshot = self.read(budget=[1])
+        use = self.helpers["ClassifyDetonationPreviewTile"]
+        self.frame = object()
+        self.assertEqual(-1, use(self.center, UCArray([snapshot]), True))
+        _, snapshot = self.read(budget=[1])
+        self.effect.iTurnsRemaining=0
+        self.history.GetCurrentHistoryIndex.return_value=43
+        self.assertEqual(-1, use(self.center, UCArray([snapshot]), True))
+        ok, snapshot = self.read(snapshot, budget=[1])
+        self.assertFalse(ok)
+        self.assertEqual([], snapshot.PreviewTiles)
+        self.assertEqual([self.center], self.stage2.ValidActivationTiles)
+
+    def test_native_query_must_finish_in_the_same_frame(self):
+        """Drop even center evidence when the committed frame is replaced mid-query."""
+        def transition(_ability,_position,tiles):
+            """Insert the returned center while replacing the committed frame."""
+            tiles.append(self.center)
+            self.frame=object()
+        self.radius.GetValidTilesForLocation.side_effect=transition
+        ok, snapshot = self.read(budget=[1])
+        self.assertFalse(ok)
+        self.assertEqual(0, snapshot.EffectID)
+        self.assertEqual([], snapshot.PreviewTiles)
+
+
+@unittest.skipUnless(os.getenv("APX_SDK_SOURCE_ROOT"), "requires installed WOTC SDK source")
+class DetonationPreviewSDKTests(unittest.TestCase):
+    """Audit the independent native methods and the listener's actual inputs."""
+
+    def test_installed_preview_and_damage_use_separate_native_methods(self):
+        """The marked tile conversion is shared, but the native membership APIs are distinct."""
+        sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        radius = (sdk / "X2AbilityMultiTarget_Radius.uc").read_text(encoding="utf-8-sig")
+        self.assertIn("native function GetMultiTargetsForLocation(", radius)
+        self.assertIn("native function GetValidTilesForLocation(", radius)
+        actor = (sdk / "XComGameState_Ability.uc").read_text(encoding="utf-8-sig")
+        listener = function_body(actor,"AbilityTriggerEventListener_ValidAbilityLocation")
+        self.assertIn("ValidTile = ValidActivationTiles[0];", listener)
+        self.assertIn("World.GetPositionFromTileCoordinates(ValidTile)", listener)
+        self.assertIn("GatherAdditionalAbilityTargetsForLocation(ValidActiviationLocation, Targets)", listener)
+        gather = function_body(actor,"GatherAdditionalAbilityTargetsForLocation")
+        self.assertIn(".GetMultiTargetsForLocation(self, vLocation, Target)", gather)
+        self.assertIn(".CheckMultiTargetConditions(", gather)
+        self.assertNotIn("GetValidTilesForLocation(", gather)
 
 
 if __name__=="__main__":

@@ -1027,10 +1027,11 @@ function Observe(string Phase)
     local XComGameState_Unit UnitState;
     local XComGameState_Player PlayerState;
     local array<StateObjectReference> VisibleEnemies;
+    local array<StateObjectReference> DetonationProbeUnits;
     local array<int> VisibleIDs;
     local StateObjectReference EnemyRef;
     local string PhaseState, DelayedFieldDiagnostic;
-    local int Index, PhaseHistoryIndex, DelayedSourcesRead;
+    local int Index, PhaseHistoryIndex, DelayedSourcesRead, DelayedPreviewQueries;
 
     if (!IsRecordingMission())
         return;
@@ -1069,10 +1070,18 @@ function Observe(string Phase)
     {
         if (UnitState.GetAssociatedPlayerID() == OwnerPlayerID
             && UnitState.GetTeam() == eTeam_XCom)
+        {
             RecordUnit(UnitState, true, false);
+            if (DetonationProbeUnits.Length < 8 && UnitState.IsAlive()
+                && !UnitState.bRemovedFromPlay && UnitState.GetMyTemplate() != none
+                && !UnitState.GetMyTemplate().bIsCosmetic)
+                DetonationProbeUnits.AddItem(UnitState.GetReference());
+        }
     }
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
         OwnerPlayerID, VisibleEnemies);
+    if (!bLimitReported)
+        DelayedPreviewQueries = 2; // Shared across witnessed active fields in this observation.
     foreach VisibleEnemies(EnemyRef)
     {
         UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
@@ -1085,7 +1094,7 @@ function Observe(string Phase)
         {
             ++DelayedSourcesRead;
             DelayedFieldDiagnostic = class'APX_HazardKnowledge'.static.DescribePendingDetonation(
-                OwnerPlayerID, UnitState);
+                OwnerPlayerID, UnitState, DelayedPreviewQueries, DetonationProbeUnits);
         }
         RecordUnit(UnitState, false, PreviousVisibleIDs.Find(UnitState.ObjectID) == INDEX_NONE,
             DelayedFieldDiagnostic);
