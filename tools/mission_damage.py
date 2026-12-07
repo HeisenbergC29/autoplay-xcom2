@@ -198,10 +198,15 @@ def damage_coverage(records, sequence_gaps, truncated, invalid_records, result_c
     pending = index(end.get('history_pending'))
     history_gaps = []
     drained = index(start.get('history'))
+    last_result = None
     for row in records:
         if row['event'] == 'patrol_history_gap':
             history_gaps.append({'first': index(row.get('first')), 'last': index(row.get('last'))})
-        if row['event'] in RESULT_EVENTS | {'patrol_drain', 'interrupted'}:
+        if row['event'] in RESULT_EVENTS:
+            history = index(row.get('history'))
+            if history is not None and (last_result is None or history > last_result):
+                last_result = history
+        if row['event'] == 'patrol_drain':
             history = index(row.get('history'))
         else:
             history = index(row.get('history_drained')) if row['event'] == 'phase' else None
@@ -225,7 +230,7 @@ def damage_coverage(records, sequence_gaps, truncated, invalid_records, result_c
         'limit_decision': index(limit.get('decision')), 'limit_seq': limit.get('seq'),
         'history_started': index(start.get('history')),
         'history_drained': terminal_history if terminal_history is not None else drained,
-        'history_pending': pending,
+        'last_result_history': last_result, 'history_pending': pending,
         'missing_sequence_count': sequence_gaps, 'history_gaps': history_gaps,
     }
 
@@ -283,7 +288,8 @@ def damage_summary_lines(damage):
     if coverage['reasons']:
         yield ('  Damage evidence coverage is partial (' + ', '.join(coverage['reasons'])
                + f"). Last seq={coverage['last_seq']}, limit decision={coverage['limit_decision']}, "
-               f"history drained={coverage['history_drained']}, pending={coverage['history_pending']}, "
+               f"history drained={coverage['history_drained']}, last result={coverage['last_result_history']}, "
+               f"pending={coverage['history_pending']}, "
                f"missing sequence numbers={coverage['missing_sequence_count']}.")
         for gap in coverage['history_gaps']:
             yield f"    Unreadable native history {gap['first']}..{gap['last']}."

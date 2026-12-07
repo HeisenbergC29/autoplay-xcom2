@@ -231,7 +231,8 @@ class MissionDamageTests(unittest.TestCase):
         first, second = [mission['unattributed_damage'] for mission in missions]
         self.assertEqual((1, 1), (len(first['resolved_target_losses']), len(first['unexplained_hp_drops'])))
         self.assertEqual(['missing_end', 'invalid_records'], first['coverage']['reasons'])
-        self.assertEqual(20, first['coverage']['history_drained'])
+        self.assertEqual(10, first['coverage']['history_drained'])
+        self.assertEqual(20, first['coverage']['last_result_history'])
         self.assertEqual('recorded_portion', second['coverage']['status'])
         self.assertIn('resolved target losses=1, unexplained HP drops=1', completed.stdout)
         self.assertIn('No damage with unidentified source was observed in the recorded portion', completed.stdout)
