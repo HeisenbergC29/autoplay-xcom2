@@ -31,6 +31,10 @@ PATROL_SPEC = importlib.util.spec_from_file_location(
     'apx_patrol_overwatch', Path(__file__).with_name('patrol_overwatch.py'))
 PATROL = importlib.util.module_from_spec(PATROL_SPEC)
 PATROL_SPEC.loader.exec_module(PATROL)
+DAMAGE_SPEC = importlib.util.spec_from_file_location(
+    'apx_mission_damage', Path(__file__).with_name('mission_damage.py'))
+DAMAGE = importlib.util.module_from_spec(DAMAGE_SPEC)
+DAMAGE_SPEC.loader.exec_module(DAMAGE)
 
 
 def decode_log(data: bytes) -> str:
@@ -147,6 +151,13 @@ def parse_record(line: str) -> dict | None:
     if not isinstance(fields.get('event'), str) or not fields['event']:
         raise ValueError('missing event name')
     return fields
+
+
+def damaged_record_session(line: str) -> str | None:
+    """Recover the session from a malformed APXREC line when present."""
+    payload = line.partition('APXREC|')[2]
+    session = re.search(r'(?:^|\|)session=([^|\r\n]+)', payload)
+    return session[1] if session else None
 
 
 def action_family(ability: str) -> str:
@@ -279,7 +290,9 @@ def summarize_end_turn(records: list[dict]) -> dict:
     }
 
 
-def summarize_session(session: str, records: list[dict], conflicting_records: bool = False) -> dict:
+def summarize_session(session: str, records: list[dict], conflicting_records: bool = False,
+                      invalid_damage_sequences: set | None = None) -> dict:
+    """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
     chosen = [record for record in records if record['event'] == 'chosen']
@@ -349,6 +362,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         last_units[unit] = record
     sequences = [record['seq'] for record in records]
     sequence_gaps = sum(max(0, right - left - 1) for left, right in zip(sequences, sequences[1:]))
+    details_truncated = SCORING.has_truncated_details(records)
     start = next((record for record in records if record['event'] == 'start'), {})
     ends = [record for record in records if record['event'] == 'end']
     outcome = ends[-1].get('outcome', 'unknown') if ends else 'unknown'
@@ -400,7 +414,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         warnings.append('The recorder ended without a confirmed native mission result; outcome remains unknown.')
     if sequence_gaps:
         warnings.append(f'{sequence_gaps} sequence numbers missing; observations are incomplete.')
-    if SCORING.has_truncated_details(records):
+    if details_truncated:
         warnings.append('Recorder reached its configured record limit; action and scoring details are incomplete.')
     if events['recording_context_lost']:
         warnings.append('Recording context was lost; no later battle result may be attributed to this session.')
@@ -411,14 +425,14 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         patrol_issue = 'conflicting_records'
     elif sequence_gaps:
         patrol_issue = 'sequence_gaps'
-    elif SCORING.has_truncated_details(records):
+    elif details_truncated:
         patrol_issue = 'record_limit'
     return {
         'session': session,
         'mission': start.get('mission', 'unknown'),
         'difficulty': start.get('difficulty', 'unknown'),
         'outcome': outcome,
-        'details_truncated': SCORING.has_truncated_details(records),
+        'details_truncated': details_truncated,
         'critical_objective_failed': None if conflicting_records else bool(critical_failures),
         'objective_failure_evidence_status': 'conflicting_records' if conflicting_records else 'recorded',
         **failure_evidence,
@@ -441,6 +455,8 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
             for scope, counts in sorted(results_by_source.items())},
         'visibility_loss_events': events['visibility_lost'],
         'observed_hp_loss': dict(sorted(observed_losses.items())),
+        'unattributed_damage': DAMAGE.summarize_damage(
+            records, sequence_gaps, details_truncated, invalid_damage_sequences or set()),
         'observed_deaths': dict(sorted(Counter(scope for scope, _ in deaths).items())),
         'confirmed_target_eliminations': dict(sorted(Counter(scope for scope, _ in confirmed_eliminations).items())),
         'low_chance_actions': weak_shots,
@@ -455,10 +471,12 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
 
 
 def analyze_logs(logs: list[tuple[str, str]]) -> dict:
+    """Parse and deduplicate recordings, then derive each session's evidence and score."""
     sessions = {}
     malformed = []
     seen = {}
     conflicting_sessions = set()
+    invalid_damage_sequences = {}
     duplicate_count = 0
     record_count = 0
     for filename, content in logs:
@@ -467,6 +485,9 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 record = parse_record(line)
             except ValueError as error:
                 malformed.append({'file': filename, 'line': number, 'reason': str(error)})
+                session = damaged_record_session(line)
+                if session is not None:
+                    invalid_damage_sequences.setdefault(session, set()).add(None)
                 continue
             if record is None:
                 continue
@@ -478,6 +499,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 duplicate_count += 1
                 if seen[key] != record:
                     conflicting_sessions.add(record['session'])
+                    invalid_damage_sequences.setdefault(record['session'], set()).add(record['seq'])
                     malformed.append({'file': filename, 'line': number,
                                       'reason': 'conflicting record with same session and sequence'})
                 continue
@@ -489,7 +511,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     comparison_profile = SCORING.load_profile()
     summaries = []
     for name, records in sorted(sessions.items()):
-        summary = summarize_session(name, records, name in conflicting_sessions)
+        summary = summarize_session(name, records, name in conflicting_sessions, invalid_damage_sequences.get(name))
         summary['game_scoring'] = SCORING.score_session(
             records, SCORING.native_rules_for_session(records, native_profiles), comparison_profile)
         summary['attempt_verdict'] = SCORING.assess_attempt(
@@ -528,6 +550,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
 
 
 def human_summary(report: dict) -> str:
+    """Render mission, damage and scoring evidence for the command-line report."""
     lines = [f"APXREC records: {report['record_count']}; sessions: {len(report['sessions'])}"]
     for session in report['sessions']:
         points = session['mission_points']
@@ -555,6 +578,7 @@ def human_summary(report: dict) -> str:
         if session['recorded_misses_by_source']:
             lines.append('  Misses by source: ' + ', '.join(
                 f'{scope}={count}' for scope, count in session['recorded_misses_by_source'].items()))
+        lines.extend(DAMAGE.damage_summary_lines(session['unattributed_damage']))
         families = session['action_families']
         lines.append('  ' + ', '.join(f'{name}={families.get(name, 0)}'
                                      for name in ['overwatch', 'hunker', 'grenade', 'reload', 'support', 'evacuation']))
