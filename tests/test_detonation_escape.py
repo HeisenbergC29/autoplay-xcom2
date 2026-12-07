@@ -21,8 +21,8 @@ PLANNER = (CLASSES / "APX_MissionPlanner.uc").read_text(encoding="utf-8-sig")
 class OutlineFixture:
     """Connect the native active-center reader to the real decision view."""
 
-    def __init__(self):
-        """Use a real stage-two contract with deliberately chosen preview tiles."""
+    def __init__(self, read=None):
+        """Use a real stage-two contract, or inject a reader for roster-bound tests."""
         native = detonation.PendingDetonationTests()
         native.setUp()
         self.native = native
@@ -31,12 +31,14 @@ class OutlineFixture:
         self.own = UCArray()
         capture = function_body(native.source_text, "CaptureDecisionDetonations")
         capture = capture.replace("RemainingQueries = 2", "RemainingQueries = [2]")
-        capture = capture.replace("for (Index = 0; Index < Min(32, VisibleEnemies.Length); ++Index)",
-                                  "for Index in range(Min(32, VisibleEnemies.Length))")
+        capture = capture.replace("for (Index = 0; Index < Min(128, VisibleEnemies.Length); ++Index)",
+                                  "for Index in range(Min(128, VisibleEnemies.Length))")
         capture = capture.replace("if (ReadPendingDetonation(", "Field = MakeField(); if (ReadPendingDetonation(")
         capture = capture.replace("return DecisionFields.Length > 0;",
                                   "return (DecisionFields.Length > 0, bDecisionCoverageComplete);")
         env = dict(native.env, **native.helpers, Clamp=lambda n, lo, hi: min(hi, max(lo, n)))
+        if read is not None:
+            env.update(ReadPendingDetonation=read, XComGameState_Unit=lambda source: source)
         self.capture = compile_fragment("capture", "PlayerID,VisibleEnemies,DecisionFields", capture, env)
         estimate = function_body(native.source_text, "EstimateDetonationExposure")
         estimate = estimate.replace("bComplete = bDecisionCoverageComplete;", "Estimate = 0.0; bComplete = bDecisionCoverageComplete;")
@@ -90,21 +92,39 @@ class DetonationOutlineTests(unittest.TestCase):
         native.damage.EffectDamageValue.Damage = 0
         self.assertEqual(-1, fixture.estimate(native.center, fields, True))
 
-    def test_capture_bounds_source_and_preview_work(self):
-        """The third observed center and truncated scan both invalidate negative coverage."""
+    def test_capture_deduplicates_visible_sources(self):
+        """Several squad observers can present the same active caster once per observer."""
         fixture = OutlineFixture()
         fixture.native.offer_preview(fixture.native.center)
-        visible = UCArray([*fixture.visible, *fixture.visible, *fixture.visible, *([ref(999)] * 35)])
+        repeated = UCArray(fixture.visible * 40)
         fields = UCArray([field()])
-        found, complete = fixture.capture(1, visible, fields)
-        self.assertTrue(found)
-        self.assertFalse(complete)
-        self.assertEqual(2, len(fields))
-        self.assertEqual(2, fixture.native.radius.GetValidTilesForLocation.call_count)
-        fixture.native.radius.GetValidTilesForLocation.reset_mock()
-        unknown = UCArray([ref(999)] * 32 + [*fixture.visible])
-        self.assertEqual((False, False), fixture.capture(1, unknown, fields))
-        fixture.native.radius.GetValidTilesForLocation.assert_not_called()
+        self.assertEqual((True, True), fixture.capture(1, repeated, fields))
+        self.assertEqual(1, len(fields))
+        self.assertEqual(1, fixture.native.radius.GetValidTilesForLocation.call_count)
+
+    def test_capture_bounds_source_and_preview_work(self):
+        """A third supported center or a truncated roster invalidates negative coverage."""
+        def read(_player, source, output, budget):
+            """Enforce the already tested reader's query budget and source identity."""
+            if source is None:
+                return False
+            output.SourceID = source.ObjectID
+            if budget[0] > 0:
+                budget[0] -= 1
+                output.PreviewTiles.AddItem(Tile(10, 20, 3))
+            return True
+
+        fixture = OutlineFixture(read)
+        fixture.native.objects.update({999: ref(999), 1000: ref(1000)})
+        visible = UCArray([*fixture.visible, ref(999), ref(1000)])
+        fields = UCArray()
+        self.assertEqual((True, False), fixture.capture(1, visible, fields))
+        self.assertEqual([fixture.native.source.ObjectID, 999], [result.SourceID for result in fields])
+        self.assertTrue(all(result.PreviewTiles.Length == 1 for result in fields))
+        source_truncated = UCArray([ref(i) for i in range(1200, 1232)] + [*fixture.visible])
+        self.assertEqual((False, False), fixture.capture(1, source_truncated, fields))
+        reference_truncated = UCArray([ref(500)] * 128 + [*fixture.visible])
+        self.assertEqual((False, False), fixture.capture(1, reference_truncated, fields))
 
 
 class DetonationDecisionTests(unittest.TestCase):

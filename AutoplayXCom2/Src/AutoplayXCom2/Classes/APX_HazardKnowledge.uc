@@ -30,7 +30,7 @@ var private array<PendingDetonationField> DecisionFields;
 var private bool bDecisionCoverageComplete;
 
 /** Capture currently supported fields from public visible hostiles. Inspect
- * at most 32 source references and request at most two native previews.
+ * at most 128 references and 32 distinct sources, with two native previews.
  * False means there is no witnessed center to compare this decision.
  */
 function bool CaptureDecisionDetonations(int PlayerID,
@@ -38,15 +38,24 @@ function bool CaptureDecisionDetonations(int PlayerID,
 {
     local PendingDetonationField Field;
     local XComGameState_Unit Source;
-    local int Index, RemainingQueries;
+    local array<int> SeenSources;
+    local int Index, SourceID, RemainingQueries;
 
     DecisionFields.Length = 0;
-    bDecisionCoverageComplete = VisibleEnemies.Length <= 32;
+    bDecisionCoverageComplete = VisibleEnemies.Length <= 128;
     RemainingQueries = 2;
-    for (Index = 0; Index < Min(32, VisibleEnemies.Length); ++Index)
+    for (Index = 0; Index < Min(128, VisibleEnemies.Length); ++Index)
     {
-        Source = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
-            VisibleEnemies[Index].ObjectID));
+        SourceID = VisibleEnemies[Index].ObjectID;
+        if (SeenSources.Find(SourceID) != INDEX_NONE)
+            continue;
+        if (SeenSources.Length == 32)
+        {
+            bDecisionCoverageComplete = false;
+            break;
+        }
+        SeenSources.AddItem(SourceID);
+        Source = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(SourceID));
         if (ReadPendingDetonation(PlayerID, Source, Field, RemainingQueries))
         {
             if (DecisionFields.Length == 2)
