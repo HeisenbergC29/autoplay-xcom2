@@ -663,6 +663,7 @@ class PreContactPoisonTests(unittest.TestCase):
         if not trace_enabled:
             helper.update(NotePreparationTrace=lambda *args:args[:4],DescribePreparationTrace=lambda *_:"")
         env=dict(self.env,Poison=NS(**helper),TraceCandidateMove=trace,CanUseMove=endpoint_gate,
+                 bPenalizedMissionMove=False,AllowsDetonationPreparation=lambda *_:True,
                  ReadTrace=lambda proposal:tuple(getattr(getattr(proposal,"prep_trace",previous.preparation_trace()),field)
                                                  for field in ("Rank","Stage","Score")),
                  ReadBudget=lambda proposal:getattr(proposal,"budget_preparation",(UCArray(),0,0)),

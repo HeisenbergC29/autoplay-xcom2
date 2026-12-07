@@ -501,6 +501,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                 dispatch.append(("route_contact_assessment",detail))
 
         env = dict(TraceCandidateMove=trace,CanUseMove=can_use,Log=lambda:None,
+                   bPenalizedMissionMove=False,
                    BuildDispatchedMissionContact=record,Capture=capture,RemainingContactTiles=remaining[1],
                    RemainingRoutineContactChecks=remaining[0],RemainingContactLOS=remaining[2])
         return compile_fragment("Select","Proposals,Initial",body,env)(proposals,initial)
