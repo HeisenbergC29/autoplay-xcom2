@@ -306,14 +306,14 @@ class CivilianRescuePressureTests(unittest.TestCase):
         self.assertIn("|rescue_pressure=0|rescue_phase=1|", emit.call_args.args[1])
         self.assertIn("|rescue_remaining=0|rescue_reason=quota_met_native_pending", emit.call_args.args[1])
 
-    def test_observer_has_no_tactical_consumer_or_state_mutation(self):
-        """Guard the read-only scope and exclude unit/timer/activation dependencies."""
-        for token in ("XComGameState_Unit", "UITimer", "GetAllVisibleEnemies", "GetNumCiviliansKilled",
-                      "ModifyStateObject(", "SubmitGameState(", "DisplayLabelTo", "SetObjectiveDisplay("):
+    def test_counter_observer_remains_independent_and_read_only(self):
+        """Counter reads stay independent of unit and timer forecasts."""
+        for name in ("ReadCivilianCounter", "ReadRescuePressure", "DescribeRescuePressure"):
+            reader = function_body(self.source, name)
+            for token in ("XComGameState_Unit", "UITimer", "GetAllVisibleEnemies", "GetNumCiviliansKilled"):
+                self.assertNotIn(token, reader)
+        for token in ("ModifyStateObject(", "SubmitGameState(", "DisplayLabelTo", "SetObjectiveDisplay("):
             self.assertNotIn(token, self.source)
-        for path in CLASSES.glob("*.uc"):
-            if path not in (SOURCE, RECORDER):
-                self.assertNotIn("APX_CivilianRescueKnowledge", path.read_text(encoding="utf-8-sig"))
         self.assertEqual(1, RECORDER.read_text(encoding="utf-8-sig").count(
             "class'APX_CivilianRescueKnowledge'.static.DescribeRescuePressure("))
 

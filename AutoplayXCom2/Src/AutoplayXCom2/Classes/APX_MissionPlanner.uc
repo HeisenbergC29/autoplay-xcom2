@@ -2650,6 +2650,154 @@ static function bool HasLegalMove(XComGameState_Unit UnitState)
     return false;
 }
 
+/** Value a blue approach in tile units. Reaching the marked ring this turn
+ * has more value than speculative progress. A remaining AP retains flexibility.
+ */
+static function float ScoreCivilianApproach(int Margin, float Progress, bool bReachesRing,
+    float Cost, float ExtraRisk, int RetainedAP)
+{
+    local float Urgency;
+
+    if (Margin < 0 || Progress <= 0.0 || (!bReachesRing && Progress < 1.0)
+        || Cost <= 0.0 || ExtraRisk > 8.0)
+        return -10000.0;
+    Urgency = FMax(6.0, 30.0 - Margin * 7.0);
+    if (bReachesRing)
+        return 73.0 + Urgency - Cost * 0.5 - ExtraRisk * 1.5 + Min(1, RetainedAP) * 4.0;
+    return 17.0 + Urgency + FMin(18.0, Progress * 3.0) - Cost * 0.5 - ExtraRisk * 1.5
+        + Min(1, RetainedAP) * 4.0;
+}
+
+/** Select a current visible rescue marker with the shortest geometric approach.
+ * The caller excludes already probed IDs. Reachability is tested separately.
+ */
+private static function XComGameState_Unit NearestRescueCivilian(TTile Origin,
+    const out array<StateObjectReference> Civilians, const out array<int> Probed)
+{
+    local XComGameState_Unit Civilian, Nearest;
+    local StateObjectReference CivilianRef;
+    local float Distance, BestDistance;
+
+    BestDistance = 1000000.0;
+    foreach Civilians(CivilianRef)
+    {
+        if (Probed.Find(CivilianRef.ObjectID) != INDEX_NONE)
+            continue;
+        Civilian = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(CivilianRef.ObjectID));
+        if (!class'APX_CivilianRescueKnowledge'.static.IsVisibleRescueCivilian(Civilian))
+            continue;
+        Distance = TileDistance(Origin, Civilian.TileLocation);
+        if (Distance < BestDistance)
+        {
+            BestDistance = Distance;
+            Nearest = Civilian;
+        }
+    }
+    return Nearest;
+}
+
+/** Build one affordable blue path toward the native marker or a shorter
+ * intermediate point. Check path shape, hazards, concealment and exposure
+ * before using the projected proximity as a score.
+ */
+private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUnit Visualizer,
+    XComGameState_Unit Civilian, bool bShort, int Margin, int RetainedAP, float StartSupport,
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score)
+{
+    local TTile Origin, Goal, Tile;
+    local float Before, After, Radius, Cost, ExtraRisk;
+    local bool bInRing;
+
+    Path.Length = 0;
+    Score = -10000.0;
+    Origin = Soldier.TileLocation;
+    Goal = Civilian.TileLocation;
+    if (bShort)
+    {
+        Goal.X = (Origin.X + Goal.X) / 2;
+        Goal.Y = (Origin.Y + Goal.Y) / 2;
+        Goal.Z = Origin.Z;
+    }
+    Tile = Visualizer.m_kReachableTilesCache.GetClosestReachableDestination(Goal);
+    if (Tile == Origin || Tile == Civilian.TileLocation || !IsKnownCombatTile(Tile)
+        || !Visualizer.m_kReachableTilesCache.IsTileReachable(Tile)
+        || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(Soldier, Tile)))
+        return false;
+    Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Tile);
+    if (Cost <= 0.0 || Cost > Visualizer.GetMobility())
+        return false;
+
+    Radius = Civilian.RescueRingRadius / float(class'XComWorldData'.const.WORLD_StepSize);
+    Before = TileDistance(Origin, Civilian.TileLocation);
+    After = TileDistance(Tile, Civilian.TileLocation);
+    bInRing = Tile.Z == Civilian.TileLocation.Z && After <= Radius;
+    if (Before <= After || (!bInRing && Before - After < 1.0)
+        || (Origin.Z == Civilian.TileLocation.Z && Before <= Radius))
+        return false;
+    if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) || Path.Length < 2
+        || Path[0] != Origin || Path[Path.Length - 1] != Tile
+        || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
+        return false;
+
+    Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
+    return Score > 0.0;
+}
+
+/** Return at most one candidate for this soldier. Try at most two nearby
+ * recognized civilians and a short prefix for a rejected direct approach.
+ * The controller shares path and terrain budgets across the squad.
+ */
+static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
+    const out array<StateObjectReference> Civilians, int Margin, int HistoryIndex,
+    out int RemainingProbes, out int RemainingConcealment, out int RemainingCover,
+    out array<TTile> Result, out float Score, out int CivilianID)
+{
+    local XGUnit Visualizer;
+    local XComGameState_Unit Civilian;
+    local array<int> Probed;
+    local array<name> RemainingPoints;
+    local array<TTile> Path;
+    local float CandidateScore, StartSupport;
+    local int Probe, Branch;
+
+    Result.Length = 0;
+    Score = -10000.0;
+    CivilianID = 0;
+    if (Margin < 0 || Civilians.Length == 0 || RemainingProbes <= 0 || RemainingCover <= 0
+        || Soldier == none || !Soldier.IsAbleToAct() || !HasLegalMove(Soldier)
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || !ActionPointsAfterBlueMove(Soldier, RemainingPoints))
+        return false;
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    StartSupport = NearestSupportDistance(Soldier, Soldier.TileLocation);
+
+    for (Probe = 0; Probe < 2 && RemainingProbes > 0 && RemainingCover > 0; ++Probe)
+    {
+        Civilian = NearestRescueCivilian(Soldier.TileLocation, Civilians, Probed);
+        if (Civilian == none)
+            break;
+        Probed.AddItem(Civilian.ObjectID);
+        for (Branch = 0; Branch < 2 && RemainingProbes > 0 && RemainingCover > 0; ++Branch)
+        {
+            --RemainingProbes;
+            if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Branch > 0, Margin,
+                RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover, Path, CandidateScore))
+                continue;
+            if (CandidateScore > Score)
+            {
+                Result = Path;
+                Score = CandidateScore;
+                CivilianID = Civilian.ObjectID;
+            }
+            break;
+        }
+    }
+    return CivilianID > 0 && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
+}
+
 /**
  * Conservative one-AP mission progress when the actual SabotageTransmitter
  * timer would otherwise cede the entire turn to obsolete contact search.

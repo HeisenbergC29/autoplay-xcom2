@@ -116,6 +116,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         """Translate native constants/casts and known loop/out boundaries only."""
         body = body.replace("class'X2Ability_Viper'.default.BindSustainedEffectName","BindSustainedName")
         body = body.replace("class'X2Effect_Stasis'.default.EffectName","StasisName")
+        body = body.replace("class'APX_CivilianRescueKnowledge'.static.", "Civilian.")
         for cls in ("APX_MissionPlanner","APX_ActionEconomy","APX_RevealedFocus",
                     "APX_BerserkerFocus","APX_MedicalApproach"):
             alias = {"APX_MissionPlanner":"Mission","APX_ActionEconomy":"Economy",
@@ -151,7 +152,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         run = self.compile("ChooseStasisFixture",
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
-            "bNativeBerserkerStrikeOnly=False",
+            "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=()",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore);"))

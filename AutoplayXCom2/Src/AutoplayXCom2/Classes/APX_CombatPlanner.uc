@@ -46,7 +46,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional const out array<int> ObservedContactUnits, optional int ContactHistoryIndex,
     optional out int MeleeContactChecks, optional out int RemainingContactDetectors,
     optional out int RemainingContactTiles, optional out int RemainingContactLOS,
-    optional out int AdditionalMeleeGroupID)
+    optional out int AdditionalMeleeGroupID, optional int CivilianMargin = -1,
+    optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -159,7 +160,10 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             AttackTile, ReadyExplosionBounds))
                             continue;
                     }
-                    CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true);
+                    CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
+                        CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
+                        CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
+                            TargetUnit.TileLocation, RescueCivilianTiles));
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -1225,17 +1229,18 @@ private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker
         Shield, FullHitChance);
 }
 
-/** Rank an attack with optional release utility only for the current native
- * legal single-target scan, not speculative movement or other consumers.
+/** Rank an attack. Release and civilian stakes apply only to the current
+ * native legal single-target scan. Forecast callers use the ordinary score.
  */
 static function float ScoreAttack(XComGameState_Ability Ability,
-    AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease)
+    AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease,
+    optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
     local X2AbilityMultiTarget_BurstFire BurstFire;
     local XComGameState_Unit SourceUnit;
-    local int HitChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies;
+    local int HitChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies, FullHitChance;
     local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result, KillChance;
 
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
@@ -1294,6 +1299,16 @@ static function float ScoreAttack(XComGameState_Ability Ability,
         || Ability.GetMyTemplateName() == 'HailOfBullets'
         || Ability.GetMyTemplateName() == 'Soulfire')
         Result -= 8.0;
+    if (CivilianMargin >= 0 && Shots == 1 && Target.AdditionalTargets.Length == 0
+        && Ability.GetMyTemplate().AbilityMultiTargetStyle == none
+        && (bFinalCivilianThreat || bNearCivilian))
+    {
+        FullHitChance = Min(HitChance,
+            Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
+        Result = class'APX_CivilianRescueKnowledge'.static.CivilianAttackScore(Result, CivilianMargin,
+            EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance),
+            bNearCivilian, bFinalCivilianThreat);
+    }
     return Result;
 }
 
