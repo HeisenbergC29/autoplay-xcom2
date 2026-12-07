@@ -859,10 +859,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertIn("CandidateContactEvidence, DeferredContactEvidence, RoutineBlockedEndpoints,",budget_flow[call_start:call_end])
         self.assertIn("UnitPreparationRank, UnitPreparationStage, UnitPreparationScore,",budget_flow[call_start:call_end])
         self.assertIn("UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, "
-                      "ExplosionSnapshot, BudgetPreparationObservation)", " ".join(budget_flow[call_start:call_end].split()))
+                      "ExplosionSnapshot, BudgetPreparationObservation,", " ".join(budget_flow[call_start:call_end].split()))
         budget_flow=budget_flow[:call_start]+(
             "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
+            "bCandidateMove = false; FailedSweepGoal = UCArray(); SweepRecoveryUnit = none;"
         )+budget_flow[call_end:]
         budget_flow=('SquadPreparationRank = 0; SquadPreparationUnitID = 0;'
                      'SquadPreparationStage = ""; SquadPreparationScore = 0; BudgetPreparationUnit = none;'+budget_flow)
