@@ -276,7 +276,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      trace_enabled=True,single=None,blue_checks=None,budget_candidate=None,
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
-                     current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False):
+                     current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False,
+                     sweep_failure=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
             """Model UC out parameters and capture the work of each candidate."""
@@ -388,6 +389,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "RiskyContactEvidence = \"\"; CurrentContactEvidence = \"\"; BestContactEvidence = \"\";"
             "LocalContactEvidence = \"\"; MemoryContactEvidence = \"\"; SelectedContactEvidence = \"\"; DeferredContactEvidence = \"\";"
             "DeferredBudgetPrefix = UCArray(); DeferredBudgetScore = 0;"
+            "FailedSweepGoal = UCArray(); FailedSweepReason = '';"
             "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0; bMemoryFallbackFirstClear = false;"
             "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bSingleBlue = FirstBlue;"
             "CoverRisk = 0.0;"
@@ -411,7 +413,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         outputs = ("Path,Score,iAcceptedRoutine,iFirstBlueClear,DeferredBudgetPrefix,DeferredBudgetScore,"
                    "SelectedContactEvidence,DeferredContactEvidence,MoveDiagnostic,SelectedRouteGoal,"
                    "PreparationRank,PreparationUnitID,PreparationStage,PreparationScore,"
-                   "BudgetPreparationPath,BudgetPreparationScore,BudgetPreparationGoal,BudgetPreparationObservation")
+                   "BudgetPreparationPath,BudgetPreparationScore,BudgetPreparationGoal,BudgetPreparationObservation,"
+                   "FailedSweepGoal,FailedSweepReason")
         body = body.replace("return true;",f"return (true,{outputs});")
         body = body.replace("return false;",f"return (false,{outputs});")
         endpoint_risks = local_risk if isinstance(local_risk, dict) else dict.fromkeys(by_destination, local_risk)
@@ -435,6 +438,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
             budget_candidate[:] = result[15:18]
         if budget_observation is not None:
             budget_observation[:] = [result[18]]
+        if sweep_failure is not None:
+            sweep_failure[:] = result[19:21]
         return result[:5]
 
     def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None,
