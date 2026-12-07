@@ -1474,7 +1474,8 @@ function MakeDecision(XComTacticalController PC)
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore, AlternatePreContactScore;
     local float UnitBudgetPreparationScore, BudgetPreparationScore;
     local TTile UnitBudgetPreparationGoal, BudgetPreparationGoal;
-    local XComGameState_Unit BudgetPreparationUnit;
+    local XComGameState_Unit BudgetPreparationUnit, ShortPreparationPartner;
+    local int ShortPreparationShooter, ShortPreparationSteps;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local int iConditionalPaidReload;
     local AvailableAction OrdinaryCombatAction, PendingCombatAction;
@@ -2521,6 +2522,28 @@ function MakeDecision(XComTacticalController PC)
         {
             PreContactReason = "no_clear_blue_alternative";
             PreContactRetryStage = "not_retained";
+            // If the retained path cannot fit, search for one short native
+            // partner move before spending the remaining shared budget.
+            if (PreContactUnit == none && !bSquadReloadPriorityVeto
+                && (BudgetPreparationUnit == none || BudgetPreparationPath.Length - 1 > RemainingContactTiles))
+            {
+                ShortPreparationSteps = Min(8, Min(RemainingContactTiles, RemainingTempoCoverChecks));
+                if (ShortPreparationSteps > 0
+                    && class'APX_ContactEnvelope'.static.HasRoutinePairBudget(1,
+                        ContactSnapshotUnits.Length + ContactSnapshotInteractives.Length, RemainingRoutineContactChecks)
+                    && class'APX_PreContactPoison'.static.FindShortPreparation(BestUnit,
+                        ContactSnapshotUnits, FocusHistoryIndex, ShortPreparationSteps, RouteTempo, PlayerState.PlayerTurnCount,
+                        RemainingContactLOS, RemainingConcealmentChecks, ShortPreparationPartner, UnitBudgetPreparationPath,
+                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ExplosionSnapshot))
+                {
+                    BudgetPreparationUnit = ShortPreparationPartner;
+                    BudgetPreparationPath = UnitBudgetPreparationPath;
+                    BudgetPreparationScore = UnitBudgetPreparationScore;
+                    BudgetPreparationGoal = UnitBudgetPreparationGoal;
+                }
+                else
+                    ShortPreparationShooter = 0;
+            }
             if (BudgetPreparationUnit != none)
             {
                 PreContactRetrySteps = BudgetPreparationPath.Length - 1;
@@ -2603,6 +2626,9 @@ function MakeDecision(XComTacticalController PC)
             BestMissionContactEvidence = BestMissionContactEvidence
                 @ "aoe_retry_stage=" $ PreContactRetryStage @ "aoe_retry_steps=" $ PreContactRetrySteps
                 @ "aoe_retry_tiles_before=" $ PreContactRetryTilesBefore;
+        if (ShortPreparationShooter > 0)
+            BestMissionContactEvidence = BestMissionContactEvidence
+                @ "aoe_retry_source=short_partner preserved_primary_unit=" $ ShortPreparationShooter;
     }
 
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
