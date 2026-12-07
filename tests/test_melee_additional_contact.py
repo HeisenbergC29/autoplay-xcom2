@@ -328,7 +328,7 @@ class MeleeContactSelectionTests(unittest.TestCase):
         self.assertIn("if (bContactSnapshotComplete && !bSquadUrgentHealAvailable)", make_decision)
         self.assertIn("MeleeObservedUnits.AddItem(ObservedContact.UnitID);", make_decision)
         call = make_decision.split(".ChooseAction(", 1)[1].split(") && iConditionalPaidReload", 1)[0]
-        tail = [part.strip() for part in call.split(",")[-10:]]
+        tail = [part.strip() for part in call.split(",")[-13:-3]]
         self.assertEqual([
             "iConditionalPaidReload", "ExplosionSnapshot", "ContactSnapshotUnits",
             "MeleeObservedUnits", "FocusHistoryIndex", "MeleeContactChecks",
@@ -342,7 +342,7 @@ class MeleeContactSelectionTests(unittest.TestCase):
             "ObservedContactUnits", "ContactHistoryIndex", "MeleeContactChecks",
             "RemainingContactDetectors", "RemainingContactTiles", "RemainingContactLOS",
             "AdditionalMeleeGroupID",
-        ], [part.split()[-1] for part in signature.split(",")[-10:]])
+        ], [part.split()[-1] for part in signature.split(",")[-13:-3]])
         self.assertLess(make_decision.index("BuildSnapshot("), make_decision.index("MeleeContactChecks = 1;"))
         self.assertLess(make_decision.index("MeleeContactChecks = 1;"), make_decision.index(".ChooseAction("))
         self.assertIn('MissionRecorder.Marker("melee_route_contact"', make_decision)

@@ -600,7 +600,7 @@ class ReloadReserveTests(unittest.TestCase):
                  PlayerRef=NS(ObjectID=1),
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:self.context.staging),
                  ChooseSelf=lambda unit,routine:self.choose(unit.ObjectID,routine and not legacy_reload,recent),
-                 bCombatThreats=self.context.combat,bPatrolActive=self.context.patrol,
+                 bCombatThreats=self.context.combat,bPatrolActive=self.context.patrol,CivilianMargin=-1,
                  bSquadUrgentHealAvailable=self.context.urgent)
         body=("BestScore = -10000; BestUnit = none; BestAction = MakeAction();"
               "BestPath = UCArray(); BestLocations = UCArray(); bHavePlan = false; bMove = false; bArea = false;"

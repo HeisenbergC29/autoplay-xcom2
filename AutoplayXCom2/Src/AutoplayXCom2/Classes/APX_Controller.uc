@@ -2678,8 +2678,9 @@ function MakeDecision(XComTacticalController PC)
         RecordRoutineOverwatchDecision(PlayerState.PlayerTurnCount, bHavePlan, BestScore,
             MoveStopDiagnostics, MoveStopOmitted);
 
+    // Capture the comparison now. The optional marker yields its slot to the chosen order or stop.
     if (MissionRecorder != none && CivilianEvidence != "")
-        MissionRecorder.Marker("civilian_choice", CivilianEvidence
+        MissionRecorder.QueueRoutineOverwatchMarker("civilian_choice", CivilianEvidence
             @ "eligible=" $ RescueCivilians.Length @ "last_hostile=" $ FinalCivilianThreatID
             @ "approach_target=" $ CivilianApproachID @ "approach_score=" $ CivilianApproachScore
             @ "probes_left=" $ CivilianProbes @ "best_score=" $ BestScore

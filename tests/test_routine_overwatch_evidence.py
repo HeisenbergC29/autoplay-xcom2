@@ -545,7 +545,7 @@ class ControllerWindowTests(unittest.TestCase):
         """Capture the native end-turn request boundary in behavioral fixtures."""
         self.events.append(("end",self.turn))
 
-    def final_gate(self,chosen,meaningful,combat=False,patrol=False,preparations=0,auto=True):
+    def final_gate(self,chosen,meaningful,combat=False,patrol=False,preparations=0,auto=True,civilian_evidence=""):
         """Execute actual final context, diagnostics and no-plan/wait/skip gates."""
         unit_state,action,path,score,move,have=chosen
         start=self.decision.index("bRoutineOverwatchContext = IsRoutineOverwatchContext(")
@@ -573,7 +573,9 @@ class ControllerWindowTests(unittest.TestCase):
                  MoveStopOmitted=0,AutoEndTurn=auto,FocusBattle=None,PatrolScout=unit_state,
                  Mission=NS(HasActiveMissionDeadline=lambda:False,
                             HasBleedingSquadmate=lambda _:False,ShouldEvacuate=lambda _:False),
-                 MissionRecorder=self.recorder,PC=object(),
+                 MissionRecorder=self.recorder,PC=object(),CivilianEvidence=civilian_evidence,
+                 RescueCivilians=UCArray(),FinalCivilianThreatID=0,CivilianApproachID=0,
+                 CivilianApproachScore=0,CivilianProbes=24,bMove=move,BestMovePlanner="",string=str,
                  RequestEndTurn=self.request_end,
                  StopWithStatus=self.stop,StatusNoPlan="NoPlan",bVisibleThreats=combat,
                  RecentContacts=UCArray())
@@ -890,7 +892,7 @@ class RecorderBudgetTests(unittest.TestCase):
         self.h.add(rule("begin"),{1:NS(kind="player",PlayerTurnCount=self.turn),2:unit()})
 
     def test_limit_no_plan_stop_precedes_new_markers(self):
-        """Window and decision both enabled, but the last slot is the real stop."""
+        """Optional routine and civilian records leave the last slot for the real stop."""
         for remaining in (1,8):
             with self.subTest(remaining=remaining):
                 self.setUp()
@@ -902,7 +904,7 @@ class RecorderBudgetTests(unittest.TestCase):
                     self.refresh()
                     self.assertEqual(0,self.tracker.Evidence())
                     self.assertEqual([],logs)
-                    self.assertEqual((False,True),self.final_gate(chosen,0))
+                    self.assertEqual((False,True),self.final_gate(chosen,0,civilian_evidence="margin=0"))
                 self.tick_decision(decide)
                 self.assertIn("|kind=autoplay_stop|",logs[0])
                 self.assertIn(f"|history={self.h.GetCurrentHistoryIndex()}|turn=2",logs[0])
@@ -917,6 +919,7 @@ class RecorderBudgetTests(unittest.TestCase):
                     self.assertFalse(any("routine_overwatch_move_scan" in x for x in logs))
                     self.assertTrue(any("routine_overwatch_window" in x and "evidence=0" in x for x in logs))
                     self.assertTrue(any("routine_overwatch_decision" in x and "reason=no_plan" in x for x in logs))
+                    self.assertTrue(any("|kind=civilian_choice|" in x and "margin=0" in x for x in logs[2:]))
                 self.assertEqual([],uc["PendingRoutineKinds"])
                 self.assertEqual([],uc["PendingRoutineDetails"])
 
