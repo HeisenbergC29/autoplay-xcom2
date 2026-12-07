@@ -59,7 +59,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local array<TTile> ReadyExplosionBounds, MeleePath;
     local TTile AttackTile;
     local name AbilityName;
-    local int Index, SelfIndex;
+    local int Index, SelfIndex, RevivalPoints, RevivalCharges;
     local float CandidateScore, MeleePenalty, RetainedAttackValue;
     local int FollowUpAbilityID, FollowUpTargetID;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
@@ -296,6 +296,25 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 }
             }
         }
+        else if (IsSupportedRevival(AbilityTemplate, RevivalPoints, RevivalCharges))
+        {
+            for (Index = 0; Index < Candidate.AvailableTargets.Length && Index < 32; ++Index)
+            {
+                CandidateScore = ScoreRevivalTarget(History, UnitState, Ability,
+                    Candidate.AvailableTargets[Index], RevivalPoints, RevivalCharges);
+                if (bRoutineReloadPolicy)
+                    KeepOrdinaryAction(Candidate, Index, CandidateScore,
+                        OrdinaryAction, OrdinaryTarget, OrdinaryScore);
+                if (CandidateScore > Score && CandidateScore > -1000.0)
+                {
+                    Action = Candidate;
+                    TargetIndex = Index;
+                    Score = CandidateScore;
+                    bFound = true;
+                    iConditionalPaidReload = 0;
+                }
+            }
+        }
         else if (IsSupportedStasis(AbilityTemplate))
         {
             // Use the unmodified native action/target, not a synthetic dispatch.
@@ -345,6 +364,153 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         }
     }
     return bFound;
+}
+
+/** Read the declared AP and charge spend for a stationary, single-use order.
+ * The native action cache establishes whether the owner can pay these costs.
+ */
+private static function bool ReadRevivalCosts(X2AbilityTemplate Template,
+    out int PointCost, out int ChargeCost)
+{
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ActionPoints Points;
+    local X2AbilityCost_Charges Charges;
+
+    PointCost = 0;
+    ChargeCost = 0;
+    if (Template.AbilityCosts.Length != 2)
+        return false;
+    foreach Template.AbilityCosts(Cost)
+    {
+        if (Cost == none || Cost.bFreeCost)
+            return false;
+        if (Cost.Class == class'X2AbilityCost_ActionPoints')
+        {
+            Points = X2AbilityCost_ActionPoints(Cost);
+            if (Points.bMoveCost || Points.bConsumeAllPoints || Points.bAddWeaponTypicalCost
+                || Points.AllowedTypes.Length == 0)
+                return false;
+            PointCost = Points.iNumPoints;
+        }
+        else if (Cost.Class == class'X2AbilityCost_Charges')
+        {
+            Charges = X2AbilityCost_Charges(Cost);
+            if (Charges.SharedAbilityCharges.Length != 0 || Charges.bAlsoExpendChargesOnSharedBondmateAbility)
+                return false;
+            ChargeCost = Charges.NumCharges;
+        }
+    }
+    return PointCost > 0 && ChargeCost > 0;
+}
+
+/** Match an installed player-input cleanse followed by standard AP restoration.
+ * Accept the stock named-effect cleanse and the stock damage-type extension.
+ * Native conditions and costs stay authoritative for each candidate order.
+ */
+static function bool IsSupportedRevival(X2AbilityTemplate Template,
+    optional out int PointCost, optional out int ChargeCost)
+{
+    local X2Effect_RemoveEffects Removal;
+    local X2Effect_RemoveEffectsByDamageType TypedRemoval;
+    local X2Effect_RestoreActionPoints Restore;
+    local X2AbilityTarget_Single SingleTarget;
+    local delegate<X2Effect.ApplyChanceCheck> StandardRelevance;
+
+    if (Template == none || Template.bIsPassive || Template.Hostility != eHostility_Defensive
+        || Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
+        || Template.AbilityShooterEffects.Length != 0 || Template.AbilityTargetEffects.Length != 2
+        || Template.SecondaryTargetingMethod != none
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
+        || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
+        || Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects
+        || Template.AbilityTriggers.Length != 1 || Template.AbilityTriggers[0] == none
+        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
+        || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return false;
+
+    SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
+    if (SingleTarget == none || SingleTarget.Class != class'X2AbilityTarget_Single'
+        || SingleTarget.bAllowInteractiveObjects || SingleTarget.bAllowDestructibleObjects)
+        return false;
+
+    Removal = X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]);
+    Restore = X2Effect_RestoreActionPoints(Template.AbilityTargetEffects[1]);
+    if (Removal == none || Removal.bCheckSource || !Removal.bCleanse
+        || !Removal.bApplyOnHit || Removal.bAppliesDamage
+        || Removal.TargetConditions.Length != 0 || Removal.DamageTypes.Length != 0
+        || Removal.ApplyChance != 0 || Removal.MinStatContestResult != 0
+        || Removal.MaxStatContestResult != 0
+        || Removal.EffectNamesToRemove.Find(class'X2StatusEffects'.default.UnconsciousName) == INDEX_NONE
+        || Restore == none || Restore.Class != class'X2Effect_RestoreActionPoints'
+        || !IsPlainStasisEffect(Restore) || Restore.DamageTypes.Length != 0)
+        return false;
+
+    TypedRemoval = X2Effect_RemoveEffectsByDamageType(Removal);
+    if (TypedRemoval != none && TypedRemoval.Class == class'X2Effect_RemoveEffectsByDamageType')
+        StandardRelevance = TypedRemoval.DamageTypesRelevant;
+    else if (Removal.Class != class'X2Effect_RemoveEffects')
+        return false;
+    if (Removal.ApplyChanceFn != none && Removal.ApplyChanceFn != StandardRelevance)
+        return false;
+
+    return ReadRevivalCosts(Template, PointCost, ChargeCost);
+}
+
+/** Score recovery of a living ally and its usable standard AP.
+ * Count mobility even with an empty weapon and discount fragile allies.
+ * The value stays below urgent stabilization. No follow-up shot is assumed.
+ */
+static function float ScoreRevivalUtility(float HealthFraction, int StandardPoints,
+    int PointCost, int ChargeCost)
+{
+    if (HealthFraction <= 0.0 || StandardPoints <= 0 || PointCost <= 0 || ChargeCost <= 0)
+        return -10000.0;
+    return 32.0 + FMin(3.0, float(StandardPoints)) * 20.0
+        + FClamp(HealthFraction, 0.0, 1.0) * 16.0 - PointCost * 8.0 - ChargeCost * 6.0;
+}
+
+/** Score the original native target of a confirmed revival ability.
+ * Revalidate live ownership, costs, and the cleanseable condition in this
+ * history frame. An unconscious unit's stored AP are unavailable until revived.
+ */
+private static function float ScoreRevivalTarget(XComGameStateHistory History,
+    XComGameState_Unit SourceUnit, XComGameState_Ability Ability, AvailableTarget Target,
+    int PointCost, int ChargeCost)
+{
+    local XComGameState_Unit Patient;
+    local int HistoryIndex;
+
+    if (History == none || History != `XCOMHISTORY || SourceUnit == none || Ability == none
+        || Ability.OwnerStateObject.ObjectID != SourceUnit.ObjectID || Ability.bRemoved
+        || SourceUnit.GetTeam() != eTeam_XCom || Target.AdditionalTargets.Length != 0
+        || Target.PrimaryTarget.ObjectID <= 0)
+        return -10000.0;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (History.GetGameStateForObjectID(SourceUnit.ObjectID, eReturnType_Reference, HistoryIndex) != SourceUnit
+        || History.GetGameStateForObjectID(Ability.ObjectID, eReturnType_Reference, HistoryIndex) != Ability
+        || Ability.CanActivateAbility(SourceUnit) != 'AA_Success')
+        return -10000.0;
+
+    Patient = XComGameState_Unit(History.GetGameStateForObjectID(
+        Target.PrimaryTarget.ObjectID, eReturnType_Reference, HistoryIndex));
+    if (Patient == none || Patient.ObjectID == SourceUnit.ObjectID
+        || Patient.GetTeam() != eTeam_XCom || !SourceUnit.IsFriendlyUnit(Patient)
+        || Patient.ControllingPlayer.ObjectID != SourceUnit.ControllingPlayer.ObjectID
+        || Patient.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID()
+        || Patient.bRemoved || Patient.bRemovedFromPlay || Patient.IsCivilian()
+        || Patient.GetMyTemplate() == none || Patient.GetMyTemplate().bIsCosmetic
+        || !Patient.IsAlive() || Patient.IsBleedingOut() || Patient.IsBeingCarried()
+        || !Patient.IsUnconscious() || Patient.IsMindControlled()
+        || Patient.IsInStasis() || Patient.IsFrozen() || Patient.IsStunned()
+        || Patient.IsInVoidConduit()
+        || !Patient.IsUnitAffectedByEffectName(class'X2StatusEffects'.default.UnconsciousName)
+        || Ability.GetMyTemplate().CheckTargetConditions(Ability, SourceUnit, Patient) != 'AA_Success'
+        || History.GetCurrentHistoryIndex() != HistoryIndex)
+        return -10000.0;
+
+    return ScoreRevivalUtility(Patient.GetCurrentStat(eStat_HP) / FMax(1.0, Patient.GetMaxStat(eStat_HP)),
+        class'X2CharacterTemplateManager'.default.StandardActionsPerTurn, PointCost, ChargeCost);
 }
 
 /** Confirm deterministic stock-shaped effect application without invoking it.
@@ -1906,7 +2072,7 @@ static function float ScoreAidDefense(float HealthFraction, float RangedRisk, in
 // Stable labels for the mission recorder; action availability and numeric
 // scores are logged separately and remain the evidence for the final choice.
 /** Report the planner's installed-mechanism classification for an owned
- * ability. The name is a native lookup key, never a Stasis allowlist.
+ * ability. The name is a native lookup key for effect-based recognition.
  * This is a handler label, not a promise that a target is qualified.
  */
 static function string GetActionReason(XComGameState_Unit UnitState, name AbilityName)
@@ -1938,9 +2104,13 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
         if (AbilityRef.ObjectID > 0)
         {
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
-            if (Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID
-                && IsSupportedStasis(Ability.GetMyTemplate()))
-                return "temporary_single_target_control";
+            if (Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID)
+            {
+                if (IsSupportedStasis(Ability.GetMyTemplate()))
+                    return "temporary_single_target_control";
+                if (IsSupportedRevival(Ability.GetMyTemplate()))
+                    return "restore_unconscious_ally";
+            }
         }
     }
     return "outside_combat_allowlist";

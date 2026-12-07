@@ -74,7 +74,7 @@ class SingleTargetStasisTests(unittest.TestCase):
                         eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="PlayerTurnBegin",
                         eDupe_Refresh="refresh",
                         BindSustainedName="BindSustained", StasisName="Stasis",
-                        SupportAbilities=UCArray(), float=float)
+                        SupportAbilities=UCArray(), float=float, IsSupportedRevival=lambda _: False)
         self.fx.defaults.SupportAbilities = UCArray()
         self.fx.defaults.HunkerAbilities = UCArray()
         self.fx.defaults.ReloadAbilities = UCArray()
