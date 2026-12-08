@@ -1617,6 +1617,34 @@ function bool AllowsDetonationPreparation(XComGameState_Unit Soldier, const out 
     return Increase <= ReferenceIncrease;
 }
 
+/** Let urgency, forced contact, or an exhausted setup window retain the already legal opening. */
+function string AmbushOpeningReason(XComGameState_Unit Opener, bool bCompleteSnapshot,
+    bool bUrgentHeal, bool bReadyObjective, int CivilianMargin)
+{
+    local name Phase;
+    local int Centers, Coverage;
+    local float Damage;
+
+    if (bUrgentHeal || bReadyObjective || CivilianMargin >= 0
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Opener)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Opener)
+        || class'APX_HazardKnowledge'.static.HasBlockingHazard(Opener, Opener.TileLocation)
+        || (DetonationHazards != none && DetonationDecisionHistory == `XCOMHISTORY.GetCurrentHistoryIndex()
+            && DetonationHazards.ReadDelayedRisk(Opener.TileLocation, Damage, Centers, Coverage) > 0.0))
+        return "pressure";
+    Phase = PatrolAmbushPlanner.CurrentPhase();
+    if (Phase == 'contact' || Phase == 'open')
+        return "forced_contact";
+    if ((Phase == 'abort' && PatrolAmbushPlanner.CurrentGroupID() > 0)
+        || !class'APX_SquadPlanner'.static.CanPrepare(true, true, AmbushPreparationActions,
+            Clamp(class'APX_SquadPlanner'.default.MaxPreparationActionsPerTurn, 0, 12)))
+        return "window_closed";
+    if (!bCompleteSnapshot)
+        return "incomplete_contact";
+    return "";
+}
+
 /** Compare one bounded set of exits against the current winning order. The
  * original order loses value for staying in a measured field if its soldier
  * actually has an exit. Only observed relief (move endpoint) and a verified
@@ -1968,7 +1996,9 @@ function MakeDecision(XComTacticalController PC)
     local bool bVisibleThreats, bContactSearch, bCandidateMove, bGrenadeCandidate;
     local bool bOpeningContact, bFocusedGoal, bRangedFocusGoal, bRangedConcealed;
     local bool bPatrolRefreshed, bPatrolActive, bSelectedPatrolMove, bSelectedPatrolReaction;
-    local bool bPatrolOpener, bPatrolArm;
+    local bool bPatrolOpener, bPatrolArm, bCoordinateOpening;
+    local string AmbushReadiness, AmbushOpenReason, AmbushOutcome;
+    local int AmbushReactionLimit;
     local bool bPostOpeningCheck, bPostOpeningCoverMove;
     local bool bSquadUrgentHealAvailable, bCompareTimedObjective, bTimedMoveFound;
     local int TimedNativeTimer;
@@ -2928,9 +2958,19 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
+    // A concealed offensive order uses one preparation decision. The patrol
+    // arm-only path still serves orders outside this concealed coordinator.
+    if (CoordinateConcealedAmbush && bHavePlan && !bMove && !bArea && BestUnit != none)
+    {
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
+        bCoordinateOpening = Ability != none && Ability.GetMyTemplate() != none
+            && Ability.GetMyTemplate().Hostility == eHostility_Offensive
+            && class'APX_SquadPlanner'.static.SquadIsConcealed(PlayerRef.ObjectID);
+    }
+
     // No reaction is prearmed without an actual native legal single-target
     // ranged opener NOW. Pre-contact variants never manufacture targets.
-    if (bSquadOverwatchSafe && bPatrolActive && bHavePlan && !bMove && !bArea
+    if (!bCoordinateOpening && bSquadOverwatchSafe && bPatrolActive && bHavePlan && !bMove && !bArea
         && BestUnit != none
         && PatrolAmbushPlanner.ChooseReactionSupport(PlayerRef.ObjectID,
             BestUnit, BestAction, BestTargetIndex, BestScore,
@@ -2957,44 +2997,53 @@ function MakeDecision(XComTacticalController PC)
         bSelectedPatrolMove = false;
     }
 
-    // Reserve the chosen opener. Other concealed soldiers can establish firing
-    // lanes and legal reaction shots before an individual attack reveals them.
-    if (CoordinateConcealedAmbush && bHavePlan && !bMove && BestUnit != none)
+    // Keep the native opener unless exactly one action improves participation.
+    if (bCoordinateOpening)
     {
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
-        if (Ability != none && Ability.GetMyTemplate() != none
-            && class'APX_SquadPlanner'.static.CanPrepare(
-                class'APX_SquadPlanner'.static.SquadIsConcealed(PlayerRef.ObjectID),
-                Ability.GetMyTemplate().Hostility == eHostility_Offensive,
-                AmbushPreparationActions, Clamp(class'APX_SquadPlanner'.default.MaxPreparationActionsPerTurn, 0, 12)))
+        AmbushOpenReason = AmbushOpeningReason(BestUnit, bContactSnapshotComplete,
+            bSquadUrgentHealAvailable, bAnyReadyObjective, CivilianMargin);
+        AmbushOutcome = "opening";
+        AmbushReactionLimit = INDEX_NONE;
+        if (bPatrolActive)
+            AmbushReactionLimit = Clamp(PatrolAmbushPlanner.MaxReactionSupport, 1, 3);
+        if (class'APX_SquadPlanner'.static.ChoosePreparation(PlayerRef.ObjectID, BestUnit,
+            AmbushUnit, AmbushAction, AmbushTargetIndex, AmbushPath, AmbushScore,
+            bSquadOverwatchSafe && (!bPatrolActive || PatrolAmbushPlanner.OpeningReactionSlots() > 0),
+            RemainingConcealmentChecks, BestAction, BestTargetIndex,
+            AmbushOpenReason, AmbushReactionLimit, RemainingContactLOS, AmbushReadiness)
+            && ((AmbushPath.Length > 1 && CanUseMove(AmbushUnit, AmbushPath)
+                    && AllowsDetonationPreparation(AmbushUnit, AmbushPath, none, BestPath))
+                || (AmbushPath.Length == 0 && CanUseAction(AmbushUnit, AmbushAction, AmbushTargetIndex))))
         {
-            if (class'APX_SquadPlanner'.static.ChoosePreparation(PlayerRef.ObjectID, BestUnit,
-                AmbushUnit, AmbushAction, AmbushTargetIndex, AmbushPath, AmbushScore,
-                bSquadOverwatchSafe, RemainingConcealmentChecks)
-                && ((AmbushPath.Length > 1 && CanUseMove(AmbushUnit, AmbushPath)
-                        && AllowsDetonationPreparation(AmbushUnit, AmbushPath, none, BestPath))
-                    || (AmbushPath.Length == 0 && CanUseAction(AmbushUnit, AmbushAction, AmbushTargetIndex))))
+            if (MissionRecorder != none)
+                MissionRecorder.Marker("ambush_setup", "opener=" $ BestUnit.ObjectID
+                    @ "unit=" $ AmbushUnit.ObjectID @ "move=" $ string(AmbushPath.Length > 1));
+            BestUnit = AmbushUnit;
+            BestAction = AmbushAction;
+            BestTargetIndex = AmbushTargetIndex;
+            BestPath = AmbushPath;
+            BestMovePlanner = "ambush_preparation";
+            BestScore = AmbushScore;
+            BestLocations.Length = 0;
+            bSelectedRoute = false; // Planner superseded route candidate.
+            bMove = AmbushPath.Length > 1;
+            bArea = false;
+            ++AmbushPreparationActions;
+            if (bPatrolActive && !bMove)
             {
-                if (MissionRecorder != none)
-                    MissionRecorder.Marker("ambush_setup", "opener=" $ BestUnit.ObjectID
-                        @ "unit=" $ AmbushUnit.ObjectID @ "move=" $ string(AmbushPath.Length > 1));
-                BestUnit = AmbushUnit;
-                BestAction = AmbushAction;
-                BestTargetIndex = AmbushTargetIndex;
-                BestPath = AmbushPath;
-                BestMovePlanner = "ambush_preparation";
-                BestScore = AmbushScore;
-                BestLocations.Length = 0;
-                bSelectedRoute = false; // Planner superseded route candidate.
-                bMove = AmbushPath.Length > 1;
-                bArea = false;
-                ++AmbushPreparationActions;
-                RoutineOverwatch.InvalidateTurn();
+                bSelectedPatrolReaction = true;
+                PatrolReactionUnitID = AmbushUnit.ObjectID;
+                PatrolReactionAbilityID = AmbushAction.AbilityObjectRef.ObjectID;
             }
-            else if (MissionRecorder != none)
-                MissionRecorder.Marker("ambush_opening", "unit=" $ BestUnit.ObjectID
-                    @ "preparations=" $ AmbushPreparationActions);
+            AmbushOutcome = "correction";
+            RoutineOverwatch.InvalidateTurn();
         }
+        else if (MissionRecorder != none)
+            MissionRecorder.Marker("ambush_opening", "unit=" $ BestUnit.ObjectID
+                @ "preparations=" $ AmbushPreparationActions);
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("ambush_readiness",
+                AmbushReadiness @ "selection=" $ AmbushOutcome);
     }
 
     // Evaluate the fallback once, after the whole squad's ordinary plans and

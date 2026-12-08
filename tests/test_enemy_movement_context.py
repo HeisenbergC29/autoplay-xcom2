@@ -38,7 +38,7 @@ class EnemyMovementContextTests(unittest.TestCase):
         self.assertFalse(allowed(0, 10))
         prepare = function_body(SQUAD.read_text(), 'ChoosePreparationMove')
         self.assertLess(prepare.index('PreparationRiskAllowed(CurrentRisk, CandidateRisk)'),
-                        prepare.index('bFiringLane = HasFiringLane'))
+                        prepare.index('Shot = ReadAmbushMoveLane'))
 
     def test_tile_searches_take_one_visible_weapon_snapshot_per_contact_list(self):
         text = MISSION.read_text()
