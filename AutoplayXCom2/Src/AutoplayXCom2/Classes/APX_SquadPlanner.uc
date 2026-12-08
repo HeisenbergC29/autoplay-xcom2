@@ -620,6 +620,40 @@ private static function bool ChoosePreparationMove(XComGameState_Unit Soldier, X
     return Path.Length > 1;
 }
 
+/** Read whether another soldier's opening will expose this reaction shooter.
+ * Match the squad reveal rule for individual concealment and active effects.
+ * A confirmed retaining effect suffices. Unreadable effects otherwise leave the result unknown.
+ */
+private static function name ReadAmbushReactionConcealment(XComGameState_Unit Soldier)
+{
+    local StateObjectReference EffectRef;
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent EffectTemplate;
+    local bool bIncomplete;
+
+    if (!Soldier.IsIndividuallyConcealed())
+        return 'revealed';
+    foreach Soldier.AffectedByEffects(EffectRef)
+    {
+        EffectState = XComGameState_Effect(`XCOMHISTORY.GetGameStateForObjectID(EffectRef.ObjectID));
+        if (EffectState == none)
+        {
+            bIncomplete = true;
+            continue;
+        }
+        if (EffectState.bRemoved)
+            continue;
+        EffectTemplate = EffectState.GetX2Effect();
+        if (EffectTemplate == none)
+            bIncomplete = true;
+        else if (EffectTemplate.RetainIndividualConcealment(EffectState, Soldier))
+            return 'retained';
+    }
+    if (bIncomplete)
+        return 'unknown';
+    return 'revealed';
+}
+
 /** Describe exclusions separately from missing native previews. */
 private static function string AmbushExclusion(XComGameState_Unit Soldier)
 {
@@ -634,7 +668,9 @@ private static function string AmbushExclusion(XComGameState_Unit Soldier)
     return "";
 }
 
-/** Assess the whole opening once and propose at most one action for another soldier. */
+/** Assess the whole opening once and propose at most one action for another soldier.
+ * Retained individual concealment rules out a stock reaction, while native shots and support can still count.
+ */
 static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
     out XComGameState_Unit PreparedUnit, out AvailableAction PreparedAction,
     out int PreparedTargetIndex, out array<TTile> PreparedPath, out float PreparedScore,
@@ -648,6 +684,8 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
     local array<XComGameState_Ability> MoveShots;
     local int HistoryIndex, SelfIndex, PointCost, ArmIndex, Available, Ready, Unknown, Armed, Index;
     local string Details, Role, MoveReason;
+    local name ReactionReveal;
+    local bool bCanReact, bCanArm;
 
     PreparedUnit = none;
     PreparedAction = EmptyAction;
@@ -670,23 +708,22 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
             || Soldier.ObjectID == Opener.ObjectID)
             continue;
         Role = AmbushExclusion(Soldier);
-        if (Role == "unknown:unit_template")
-            ++Unknown;
+        ReactionReveal = 'not_checked';
         if (Role == "")
         {
-            if (HasReadyOpeningOverwatch(Soldier, Enemy))
+            ReactionReveal = ReadAmbushReactionConcealment(Soldier);
+            bCanReact = ReactionReveal == 'revealed';
+            bCanArm = bSquadOverwatchSafe && bCanReact;
+            if (bCanReact && HasReadyOpeningOverwatch(Soldier, Enemy))
                 Role = "reaction_reserved";
-            else if (Soldier.NumAllReserveActionPoints() > 0 && Soldier.NumActionPoints() == 0)
+            else if (bCanReact && Soldier.NumAllReserveActionPoints() > 0 && Soldier.NumActionPoints() == 0)
                 Role = "unavailable:reserve_without_lane";
             else if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
-            {
                 Role = "unknown:action_cache";
-                ++Unknown;
-            }
             else
             {
                 Role = ReadAmbushCurrentRole(Soldier, Opener, Enemy, Cache);
-                if (Role == "" && bSquadOverwatchSafe && Soldier.NumAllReserveActionPoints() == 0
+                if (Role == "" && bCanArm && Soldier.NumAllReserveActionPoints() == 0
                     && FindOverwatch(Soldier, CandidateAction, SelfIndex, PointCost, Enemy))
                 {
                     Role = "arm_available";
@@ -706,7 +743,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
                     if (OpenReason == "" && MoveUnit == none && Soldier.NumAllReserveActionPoints() == 0
                         && Soldier.NumActionPoints() >= 2 && class'APX_MissionPlanner'.static.HasLegalMove(Soldier))
                     {
-                        CollectAmbushMoveShots(Soldier, Enemy, Cache, bSquadOverwatchSafe, MoveShots, Role);
+                        CollectAmbushMoveShots(Soldier, Enemy, Cache, bCanArm, MoveShots, Role);
                         if (MoveShots.Length > 0)
                             MoveUnit = Soldier;
                     }
@@ -723,7 +760,13 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
                 && Role != "unavailable:reserve_without_lane")
                 ++Available;
         }
+        if (Role == "unknown:unit_template" || Role == "unknown:action_cache" || ReactionReveal == 'unknown')
+            ++Unknown;
         Details = Details @ "unit=" $ Soldier.ObjectID $ ":" $ Role;
+        if (ReactionReveal == 'retained')
+            Details = Details @ "reaction=" $ Soldier.ObjectID $ ":concealment_retained";
+        else if (ReactionReveal == 'unknown')
+            Details = Details @ "reaction=" $ Soldier.ObjectID $ ":concealment_unknown";
     }
     Evidence = "target=" $ Enemy.ObjectID @ "available=" $ Available @ "ready=" $ Ready
         @ "unknown=" $ Unknown @ Details @ "outcome=";

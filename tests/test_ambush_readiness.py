@@ -32,11 +32,10 @@ def convert_out_calls(body):
     body = re.sub(r'if \(class\x27APX_SquadPlanner\x27\.static\.(ChoosePreparation\(PlayerRef.*?AmbushReadiness\))\s*&&',
                   r'Found, AmbushUnit, AmbushAction, AmbushTargetIndex, AmbushPath, AmbushScore, RemainingConcealmentChecks, RemainingContactLOS, AmbushReadiness = APX_SquadPlanner_static.\1; if (Found &&',
                   body, flags=re.S)
-    body = re.sub(r'if \(Role == "" && bSquadOverwatchSafe && Soldier.NumAllReserveActionPoints\(\) == 0\s*&& (FindOverwatch\([^\n]+\))\)',
-                  r'if (Role == "" && bSquadOverwatchSafe && Soldier.NumAllReserveActionPoints() == 0 && ReadArm(\1))', body)
+    body = re.sub(r'FindOverwatch\(Soldier, CandidateAction, SelfIndex, PointCost, Enemy\)',
+                  r'ReadArm(\g<0>)', body)
     body = body.replace('ArmAction = CandidateAction;', 'ArmAction = ArmProbe.action;').replace('ArmIndex = SelfIndex;', 'ArmIndex = ArmProbe.index;')
-    body = body.replace('CollectAmbushMoveShots(Soldier, Enemy, Cache, bSquadOverwatchSafe, MoveShots, Role);',
-                        'MoveShots, Role = CollectAmbushMoveShots(Soldier, Enemy, Cache, bSquadOverwatchSafe, MoveShots, Role);')
+    body = re.sub(r'CollectAmbushMoveShots\([^;]+\);', r'MoveShots, Role = \g<0>', body)
     body = body.replace('Shot = ReadAmbushMoveLane(', 'Shot, RemainingLOS, ProbeStatus = ReadAmbushMoveLane(')
     body = re.sub(r'if \(!((?:ChoosePreparationMove)\(.*?MoveReason\))\s*\|\|',
                   r'Moved, PreparedPath, RemainingConcealmentChecks, RemainingLOS, MoveReason = \1; if (!Moved ||',
@@ -85,7 +84,7 @@ def bind(function, parameters, body, environment, scalar_outputs=()):
             result += (' + " " + ' if operator == '@' else ' + ') + f'string({value})'
         return match[1] + result
 
-    body = re.sub(r'((?:\breturn\s+|\b[A-Z]\w*\s*(?:\+?=)\s*))([^;{}]*?[@$][^;{}]*)(?=;)', strings, body)
+    body = re.sub(r'((?:\breturn\s+|\b[A-Z]\w*\s*\+?=(?!=)\s*))([^;{}]*?[@$][^;{}]*)(?=;)', strings, body)
     body = re.sub(r'((?:Marker|QueueRoutineOverwatchMarker)\("[^"]+",\s*)(.*?)(?=\)\s*;)',
                   strings, body, flags=re.S)
     if scalar_outputs:
@@ -159,7 +158,8 @@ class AmbushFixture:
             X2AbilityTarget_Single=lambda style: style if style is not None else None,
             X2AbilityToHitCalc_StandardAim=lambda calc: calc,
             X2Condition_Visibility=lambda condition: None, XComGameState_Ability=lambda ability: ability,
-            XComGameState_Unit=lambda unit: unit, XGUnit=lambda visualizer: visualizer,
+            XComGameState_Unit=lambda unit: unit, XComGameState_Effect=lambda effect: effect,
+            XGUnit=lambda visualizer: visualizer,
             Min=min, Max=max, FMax=max, Square=lambda value: value * value, Clamp=lambda val, low, high: max(low, min(high, val)),
             INDEX_NONE=-1, eTeam_XCom=1, eHostility_Offensive='attack', string=str,
             Record=Record, UCArray=UCArray, METERSTOUNITS=lambda radius: radius,
@@ -184,6 +184,7 @@ class AmbushFixture:
             ('CollectAmbushMoveShots', 'Soldier,Enemy,Cache,bCanArm,Shots,Reason', ('Shots', 'Reason')),
             ('ReadAmbushMoveLane', 'Soldier,Enemy,Tile,Shots,RemainingLOS,ProbeStatus', ('RemainingLOS', 'ProbeStatus')),
             ('PreparationRiskAllowed', 'CurrentRisk,CandidateRisk', ()),
+            ('ReadAmbushReactionConcealment', 'Soldier', ()),
             ('AmbushExclusion', 'Soldier', ()),
             ('ChoosePreparationMove', 'Soldier,Opener,Enemy,Shots,Path,RemainingConcealmentChecks,RemainingLOS,Reason',
              ('Path', 'RemainingConcealmentChecks', 'RemainingLOS', 'Reason')),
@@ -203,7 +204,8 @@ class AmbushFixture:
         """Create a local or hostile unit with independent AP, availability and position."""
         tile = Record(Key='start', Z=0, UnitID=unit_id)
         unit = Record(ObjectID=unit_id, UnitSize=1, TileLocation=tile, bRemovedFromPlay=False,
-                      ap=2, disabled=False, reserve=[], installed={})
+                      ap=2, disabled=False, reserve=[], installed={},
+                      individually_concealed=True, AffectedByEffects=UCArray())
         unit.GetAssociatedPlayerID = lambda: owner
         unit.GetTeam = lambda: owner
         unit.GetReference = lambda: reference(unit_id)
@@ -213,6 +215,7 @@ class AmbushFixture:
         unit.IsIncapacitated = lambda: False
         unit.IsAbleToAct = lambda: not unit.disabled
         unit.IsSquadConcealed = lambda: True
+        unit.IsIndividuallyConcealed = lambda: unit.individually_concealed
         unit.GetVisibilityRadius = lambda: 25
         unit.NumActionPoints = lambda: unit.ap
         unit.NumAllReserveActionPoints = lambda: len(unit.reserve)
@@ -224,6 +227,17 @@ class AmbushFixture:
             GetPathCostToTile=lambda pos: self.path_cost[pos.Key],
             BuildPathToTile=lambda pos, path: self.build_path(unit, pos, path)))
         return unit
+
+    def concealment_effect(self, unit, retains=False, missing=None):
+        """Attach an active native effect, optionally leaving its state or template unreadable."""
+        effect_id = 900 + 10 * len(unit.AffectedByEffects) + unit.ObjectID
+        unit.AffectedByEffects.AddItem(reference(effect_id))
+        if missing == 'state':
+            return None
+        template = Record(RetainIndividualConcealment=Mock(return_value=retains))
+        effect = Record(bRemoved=False, GetX2Effect=lambda: None if missing == 'template' else template)
+        self.objects[effect_id] = effect
+        return effect
 
     def ability(self, unit, name, targets=(), code='AA_Success', ap=1, ammo=True, allowed=('standard',)):
         """Install the exact template, costs, and legal targets supplied by the native fixture."""
@@ -509,3 +523,94 @@ class AmbushReadinessTests(unittest.TestCase):
                 arm.reaction, _ = f.ability(f.rear, 'OverwatchShot', code='AA_Unavailable')
                 self.assertIs(f.select()[1], f.opening)
                 self.assertIn('outcome=pressure' if endangered_unit == 1 else 'selection=opening', f.markers[-1][1])
+
+    def test_retained_concealment_blocks_all_three_opening_reaction_paths(self):
+        """Compare a retaining effect with ordinary squad concealment for the same native actions."""
+        for path in ('reserve', 'arm_now', 'arm_after_move'):
+            for retains in (False, True):
+                with self.subTest(path=path, retains=retains):
+                    f = AmbushFixture()
+                    effect = f.concealment_effect(f.rear, retains=retains)
+                    reaction, _ = f.ability(f.rear, 'OverwatchShot', code='AA_Unavailable')
+                    if path == 'reserve':
+                        f.rear.ap = 0
+                        f.rear.reserve = ['ow']
+                        expected = 'unit=2:reaction_reserved'
+                    else:
+                        arm, _ = f.ability(f.rear, 'Overwatch', [2])
+                        arm.reaction = reaction
+                        reaction.current_lane = path == 'arm_now'
+                        expected = 'arm:2' if reaction.current_lane else 'move_role=move:OverwatchShot'
+                    unit, _, _, _, _, details = f.select()
+                    if retains:
+                        self.assertIs(unit, f.opener)
+                        self.assertIn('ready=1', details)
+                        self.assertIn('reaction=2:concealment_retained', details)
+                        self.assertNotIn(expected, details)
+                        self.assertEqual(f.los_reads, [])
+                    else:
+                        self.assertIs(unit, f.opener if path == 'reserve' else f.rear)
+                        self.assertIn(expected, details)
+                    effect.GetX2Effect().RetainIndividualConcealment.assert_called_once_with(effect, f.rear)
+
+    def test_retained_concealment_preserves_ready_direct_roles(self):
+        """Count a native shot or legal support even if the soldier cannot react on reveal."""
+        for ability, recipient, role in [('StandardShot', 90, 'shot'), ('AidProtocol', 1, 'support')]:
+            with self.subTest(role=role):
+                f = AmbushFixture()
+                f.concealment_effect(f.rear, retains=True)
+                f.rear.reserve = ['ow']
+                f.rear.ap = 0
+                f.ability(f.rear, 'OverwatchShot', code='AA_Unavailable')
+                f.ability(f.rear, ability, [recipient], ap=0)
+                _, action, _, _, _, details = f.select()
+                self.assertIs(action, f.opening)
+                self.assertIn('ready=2', details)
+                self.assertIn(f'unit=2:{role}:{ability}', details)
+                self.assertIn('reaction=2:concealment_retained', details)
+
+    def test_retained_concealment_allows_move_for_a_legal_direct_shot(self):
+        """Keep the direct-shot projection when excluding the same soldier's reaction options."""
+        f = AmbushFixture()
+        f.concealment_effect(f.rear, retains=True)
+        arm, _ = f.ability(f.rear, 'Overwatch', [2])
+        arm.reaction, _ = f.ability(f.rear, 'OverwatchShot', code='AA_Unavailable')
+        f.ability(f.rear, 'StandardShot', code='AA_NoTargets')
+        unit, _, _, path, _, details = f.select()
+        self.assertIs(unit, f.rear)
+        self.assertGreater(path.Length, 1)
+        self.assertIn('move_role=move:StandardShot', details)
+        self.assertIn('reaction=2:concealment_retained', details)
+
+    def test_missing_concealment_evidence_preserves_the_native_opening(self):
+        """An unreadable effect keeps the opener even when a different soldier could prepare."""
+        for missing in ('state', 'template'):
+            with self.subTest(missing=missing):
+                f = AmbushFixture()
+                f.concealment_effect(f.rear, missing=missing)
+                f.ability(f.rear, 'AidProtocol', [1])
+                f.ability(f.ally, 'StandardShot', code='AA_NoTargets')
+                unit, action, _, path, preparations, details = f.select()
+                self.assertIs(unit, f.opener)
+                self.assertIs(action, f.opening)
+                self.assertEqual((path, preparations, f.los_reads), ([], 0, []))
+                self.assertIn('ready=2 unknown=1', details)
+                self.assertIn('outcome=incomplete selection=opening', details)
+                self.assertIn('reaction=2:concealment_unknown', details)
+
+    def test_reaction_concealment_read_uses_active_and_relevant_effects_only(self):
+        """A positive effect settles the result despite a missing ref, while inactive effects confer nothing."""
+        f = AmbushFixture()
+        read = f.squad.ReadAmbushReactionConcealment
+        self.assertEqual(read(f.rear), 'revealed')
+        removed = f.concealment_effect(f.rear, retains=True)
+        removed.bRemoved = True
+        self.assertEqual(read(f.rear), 'revealed')
+        removed.GetX2Effect().RetainIndividualConcealment.assert_not_called()
+        f.concealment_effect(f.rear, missing='state')
+        self.assertEqual(read(f.rear), 'unknown')
+        retaining = f.concealment_effect(f.rear, retains=True)
+        self.assertEqual(read(f.rear), 'retained')
+        f.rear.individually_concealed = False
+        self.assertEqual(read(f.rear), 'revealed')
+        retaining.GetX2Effect().RetainIndividualConcealment.assert_called_once_with(retaining, f.rear)
