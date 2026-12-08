@@ -1945,7 +1945,9 @@ function MakeDecision(XComTacticalController PC)
     local array<TTile> FailedSweepGoal, SquadFailedSweepGoal;
     local TTile SweepRecoveryMarker;
     local string FailedSweepReason, SweepRecoveryPrimaryReason;
-    local int ShortPreparationShooter, ShortPreparationSteps;
+    local int ShortPreparationShooter, ShortPreparationSteps, ShortPreparationEndpoints;
+    local string ShortPreparationGate;
+    local bool bShortPreparationCompared;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local int iConditionalPaidReload;
     local AvailableAction OrdinaryCombatAction, PendingCombatAction;
@@ -3133,6 +3135,8 @@ function MakeDecision(XComTacticalController PC)
         && class'APX_PreContactPoison'.static.IsContactOpeningEvidence(BestMissionContactEvidence))
     {
         PreContactReason = "context_not_qualified";
+        ShortPreparationGate = "context_not_qualified";
+        ShortPreparationEndpoints = INDEX_NONE;
         PreContactRetryStage = "";
         // Freeze the retry allowance before assessment can consume it.
         PreContactRetryTilesBefore = RemainingContactTiles;
@@ -3147,6 +3151,9 @@ function MakeDecision(XComTacticalController PC)
         {
             PreContactReason = "no_clear_blue_alternative";
             PreContactRetryStage = "not_retained";
+            ShortPreparationGate = "existing_preparation";
+            if (PreContactUnit == none)
+                ShortPreparationGate = "reload_priority";
             // Give one targeted partner move the retry slot before spending
             // its remaining shared budget. A generic retained path can still
             // use the slot if the short search produces no qualified path.
@@ -3155,19 +3162,28 @@ function MakeDecision(XComTacticalController PC)
                 ShortPreparationSteps = Min(8, Min(RemainingContactTiles, RemainingTempoCoverChecks));
                 ShortPreparationSteps = Min(ShortPreparationSteps, RemainingRoutineContactChecks
                     / Max(1, ContactSnapshotUnits.Length + ContactSnapshotInteractives.Length));
+                ShortPreparationGate = "search_budget";
                 if (ShortPreparationSteps > 0
                     && class'APX_ContactEnvelope'.static.HasRoutinePairBudget(1,
                         ContactSnapshotUnits.Length + ContactSnapshotInteractives.Length, RemainingRoutineContactChecks)
                     && class'APX_PreContactPoison'.static.FindShortPreparation(BestUnit,
                         ContactSnapshotUnits, FocusHistoryIndex, ShortPreparationSteps, RouteTempo, PlayerState.PlayerTurnCount,
                         RemainingContactLOS, RemainingConcealmentChecks, ShortPreparationPartner, UnitBudgetPreparationPath,
-                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ExplosionSnapshot)
-                    && CanUseMove(ShortPreparationPartner, UnitBudgetPreparationPath))
+                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ExplosionSnapshot,
+                        ShortPreparationGate, ShortPreparationEndpoints))
                 {
-                    BudgetPreparationUnit = ShortPreparationPartner;
-                    BudgetPreparationPath = UnitBudgetPreparationPath;
-                    BudgetPreparationScore = UnitBudgetPreparationScore;
-                    BudgetPreparationGoal = UnitBudgetPreparationGoal;
+                    if (CanUseMove(ShortPreparationPartner, UnitBudgetPreparationPath))
+                    {
+                        BudgetPreparationUnit = ShortPreparationPartner;
+                        BudgetPreparationPath = UnitBudgetPreparationPath;
+                        BudgetPreparationScore = UnitBudgetPreparationScore;
+                        BudgetPreparationGoal = UnitBudgetPreparationGoal;
+                    }
+                    else
+                    {
+                        ShortPreparationShooter = 0;
+                        ShortPreparationGate = "visit_policy";
+                    }
                 }
                 else
                     ShortPreparationShooter = 0;
@@ -3203,6 +3219,7 @@ function MakeDecision(XComTacticalController PC)
                     if (AlternatePreContactUnit != none
                         && !CanUseMove(AlternatePreContactUnit, AlternatePreContactPath))
                         AlternatePreContactUnit = none;
+                    bShortPreparationCompared = ShortPreparationShooter > 0;
                     bPreContactChoice = class'APX_PreContactPoison'.static.ComparePreparation(
                         BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
                         ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason,
@@ -3260,8 +3277,16 @@ function MakeDecision(XComTacticalController PC)
                 @ "aoe_retry_stage=" $ PreContactRetryStage @ "aoe_retry_steps=" $ PreContactRetrySteps
                 @ "aoe_retry_tiles_before=" $ PreContactRetryTilesBefore;
         if (ShortPreparationShooter > 0)
+        {
             BestMissionContactEvidence = BestMissionContactEvidence
                 @ "aoe_retry_source=short_partner short_partner_shooter=" $ ShortPreparationShooter;
+            ShortPreparationGate = class'APX_PreContactPoison'.static.ShortPreparationOutcome(
+                PreContactRetryStage, BudgetPreparationScore, bShortPreparationCompared,
+                bPreContactChoice, iUseAlternatePreContact, PreContactReason);
+        }
+        BestMissionContactEvidence = BestMissionContactEvidence
+            @ class'APX_PreContactPoison'.static.DescribeShortPreparation(
+                ShortPreparationGate, ShortPreparationEndpoints);
     }
 
     // Final emergency comparison uses the normal native submission below.

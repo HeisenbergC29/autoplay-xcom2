@@ -3388,19 +3388,26 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
 }
 
 /** Build the full native route to one already ranked endpoint. Keep support,
- * terrain, knowledge and concealment checks before the shared contact retry.
+ * terrain, knowledge and concealment checks before the shared contact retry. Gate identifies the failure.
  */
 private static function bool BuildShortPreparationPath(XComGameState_Unit UnitState,
     XGUnit Visualizer, TTile Destination, int MaxSteps, float StartSupport,
-    out int RemainingConcealment, out array<TTile> Path)
+    out int RemainingConcealment, out array<TTile> Path, out string Gate)
 {
     local int Step;
     local string ConcealmentReason;
 
-    if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Destination, Path)
-        || Path.Length < 2 || Path.Length - 1 > MaxSteps || Path[0] != UnitState.TileLocation
-        || Path[Path.Length - 1] != Destination)
+    Gate = "path_native";
+    if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Destination, Path) || Path.Length < 2)
         return false;
+    if (Path.Length - 1 > MaxSteps)
+    {
+        Gate = "path_limit";
+        return false;
+    }
+    if (Path[0] != UnitState.TileLocation || Path[Path.Length - 1] != Destination)
+        return false;
+    Gate = "path_traversal";
     for (Step = 1; Step < Path.Length; ++Step)
     {
         if (!IsKnownCombatTile(Path[Step])
@@ -3409,18 +3416,24 @@ private static function bool BuildShortPreparationPath(XComGameState_Unit UnitSt
             || !IsSupportedAdvanceStep(StartSupport, NearestSupportDistance(UnitState, Path[Step])))
             return false;
     }
-    return !class'APX_ConcealmentPlanner'.static.InspectPathRisk(
-        UnitState, Path, ConcealmentReason, RemainingConcealment);
+    if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(
+        UnitState, Path, ConcealmentReason, RemainingConcealment))
+    {
+        Gate = "path_concealment_" $ ConcealmentReason;
+        return false;
+    }
+    return true;
 }
 
 /** Rank the bounded, pair-splitting endpoints with ordinary local movement
  * value and memory. Build one path, leaving contact and full-blue checks to
  * TryFinishBudgetPreparation under the controller's remaining allowances.
+ * Report the last filter reached by the bounded sample, or the selected path's failed gate.
  */
 static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
     const out array<TTile> Destinations, int MaxSteps, APX_RouteTempo RouteTempo,
     int CurrentTurn, out int RemainingConcealment, out array<TTile> Path, out float Score, out TTile GoalTile,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out string Gate)
 {
     local XGUnit Visualizer;
     local MissionGoal Goal;
@@ -3431,6 +3444,7 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
     local float CurrentPosition, StartSupport, StartRisk, Cost, Gain, BestGain;
     local bool bFound;
 
+    Gate = "route_context_rejected";
     Visualizer = XGUnit(UnitState.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0
         || Destinations.Length < 1 || Destinations.Length > 48 || ShouldEvacuate(UnitState)
@@ -3446,16 +3460,24 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
         false, Enemies, Reaches, Weights);
     StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
     BestGain = FMax(1.0, default.MinimumPositionGain);
+    Gate = "endpoint_cost";
     foreach Destinations(Tile)
     {
         Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Tile);
-        if (Cost < 0.0 || Cost > Visualizer.GetMobility() || Tile == UnitState.TileLocation
-            || !IsKnownCombatTile(Tile) || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Tile)
-            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Tile)
+        if (Cost < 0.0 || Cost > Visualizer.GetMobility() || Tile == UnitState.TileLocation)
+            continue;
+        if (Gate == "endpoint_cost")
+            Gate = "endpoint_visibility";
+        if (!IsKnownCombatTile(Tile) || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Tile))
+            continue;
+        if (Gate == "endpoint_visibility")
+            Gate = "endpoint_safety";
+        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Tile)
             || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Tile, ReadyExplosionBounds)
             || !IsRoutineBlueExposureAllowed(StartRisk, ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights))
             || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(UnitState, Tile)))
             continue;
+        Gate = "endpoint_rank";
         Gain = PositionScore(UnitState, Tile, Goal.Tile, false, Enemies, Reaches, Weights)
             - CurrentPosition - Cost * 0.25;
         if (RouteTempo != none)
@@ -3467,8 +3489,10 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
             bFound = true;
         }
     }
-    if (!bFound || !BuildShortPreparationPath(UnitState, Visualizer, BestTile, MaxSteps,
-        StartSupport, RemainingConcealment, Path))
+    if (!bFound)
+        return false;
+    if (!BuildShortPreparationPath(UnitState, Visualizer, BestTile, MaxSteps,
+        StartSupport, RemainingConcealment, Path, Gate))
         return false;
     GoalTile = Goal.Tile;
     Score = ScoreOrdinaryRouteCandidate(BestGain);
