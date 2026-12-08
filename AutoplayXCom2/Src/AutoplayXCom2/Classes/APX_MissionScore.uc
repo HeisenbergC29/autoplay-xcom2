@@ -173,31 +173,44 @@ function RememberMission(XComGameStateHistory History, int StartIndex,
         CachedChallengeID = ChallengeData.ObjectID;
 }
 
-function bool ReadLadderBaseline(XComGameStateHistory History,
-    XComGameState_BattleData BattleData, XComGameState_LadderProgress Ladder)
+/** Read the committed starting score of this battle and ladder rung from the supplied history.
+ * Callers must supply the validated tactical start and pass the score-read safety gate.
+ */
+static function bool ReadLadderStartingPoints(XComGameStateHistory History, int StartIndex,
+    XComGameState_BattleData BattleData, XComGameState_LadderProgress Ladder, out int Points)
 {
     local XComGameState_BattleData StartingBattle;
     local XComGameState_LadderProgress StartingLadder;
 
+    Points = 0;
+    if (History == none || BattleData == none || Ladder == none || StartIndex < 0)
+        return false;
     // Use the actual tactical start, including after a mid-mission load.
     // Neither HUD creation nor pressing F8 establishes the mission baseline.
     StartingBattle = XComGameState_BattleData(History.GetGameStateForObjectID(
-        BattleData.ObjectID, eReturnType_Reference, CachedStartIndex));
+        BattleData.ObjectID, eReturnType_Reference, StartIndex));
     StartingLadder = XComGameState_LadderProgress(History.GetGameStateForObjectID(
-        Ladder.ObjectID, eReturnType_Reference, CachedStartIndex));
+        Ladder.ObjectID, eReturnType_Reference, StartIndex));
     if (StartingBattle == none || StartingLadder == none)
         return false;
     if (StartingBattle.ObjectID != BattleData.ObjectID)
         return false;
-    if (StartingBattle.MapData.ActiveMission.sType != CachedMissionType)
+    if (StartingBattle.MapData.ActiveMission.sType != BattleData.MapData.ActiveMission.sType)
         return false;
     if (StartingLadder.ObjectID != Ladder.ObjectID)
         return false;
     if (StartingLadder.LadderIndex != Ladder.LadderIndex || StartingLadder.LadderRung != Ladder.LadderRung)
         return false;
-    CachedBaseline = StartingLadder.CumulativeScore;
-    bHasBaseline = true;
+    Points = StartingLadder.CumulativeScore;
     return true;
+}
+
+/** Cache the verified starting points for repeated HUD reads of this mission. */
+function bool ReadLadderBaseline(XComGameStateHistory History,
+    XComGameState_BattleData BattleData, XComGameState_LadderProgress Ladder)
+{
+    bHasBaseline = ReadLadderStartingPoints(History, CachedStartIndex, BattleData, Ladder, CachedBaseline);
+    return bHasBaseline;
 }
 
 function string GetText()

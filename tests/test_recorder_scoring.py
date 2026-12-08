@@ -27,9 +27,11 @@ class RecorderScoringContracts(unittest.TestCase):
         for field in ('source=legacy_runtime', 'ladder_index=', 'ladder_rung=',
                       'cumulative_score=', 'phase=', 'history='):
             self.assertIn(field, score)
-        self.assertIn('Ladder.LadderIndex != RecordedLadderIndex', score)
-        self.assertIn('Ladder.LadderRung != RecordedLadderRung', score)
-        self.assertIn('Fields == LastGameScore && Phase != "start" && Phase != "finish"', score)
+        self.assertIn('!MatchesRecordedLadder(Ladder)', score)
+        same = function_body(RECORDER.read_text(), 'MatchesRecordedLadder')
+        for field in ('ObjectID == RecordedLadderID', 'LadderIndex == RecordedLadderIndex', 'LadderRung == RecordedLadderRung'):
+            self.assertIn(field, same)
+        self.assertIn('Fields == LastGameScore && Phase != "start"', score)
         self.assertIn('RecordGameScore(Phase)', function_body(RECORDER.read_text(), 'Observe'))
         self.assertNotIn('MaxScore', score)
 
@@ -62,8 +64,7 @@ class RecorderScoringContracts(unittest.TestCase):
         manager = function_body(source, 'RuntimeScoreManager')
         for contract in ('!bHasLadderScore || !IsRecordingMission()',
                          'Manager = `CHALLENGEMODE_MGR', 'Manager == none',
-                         'Ladder.LadderIndex != RecordedLadderIndex',
-                         'Ladder.LadderRung != RecordedLadderRung'):
+                         '!MatchesRecordedLadder(Ladder)'):
             self.assertIn(contract, manager)
         for name in ('RecordBaseScoreRules', 'RecordVisibleEnemyScoreRule', 'RecordObjectiveScoreRule'):
             rule = function_body(source, name)

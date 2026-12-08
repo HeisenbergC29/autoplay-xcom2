@@ -35,6 +35,7 @@ var private int LastEndHistory;
 var private string RecordedMissionType;
 var private string LastGameScore;
 var private string LastHUDScore;
+var private int RecordedLadderID;
 var private int RecordedLadderIndex;
 var private int RecordedLadderRung;
 var private int LastRelayScanTurn;
@@ -47,6 +48,7 @@ var private int RecordingStartHistory;
 var private int LastObservedMissionHistory;
 var private bool bRecordingEpochInvalid;
 var private bool bHasLadderScore;
+var private bool bTerminalScoreWritten;
 var private array<string> RecordedScoreKeys;
 var private array<string> RecordedScoreRules;
 var private array<string> CompletedObjectiveIDs;
@@ -63,8 +65,8 @@ function string Safe(string Value)
     return Value;
 }
 
-/** Write a bounded detail record, or the single terminal record from Finish.
- * The terminal allowance does not restore detail logging or advance the cursor.
+/** Write a bounded detail record or the closing event from Finish.
+ * The closing allowance does not restore detail logging or advance the cursor.
  */
 function Emit(string EventName, string Fields, optional bool bTerminal)
 {
@@ -83,9 +85,24 @@ function Emit(string EventName, string Fields, optional bool bTerminal)
         }
         return;
     }
+    WriteRecord(EventName, Fields);
+}
+
+/** Write one admitted event with a monotonic session sequence. */
+private function WriteRecord(string EventName, string Fields)
+{
     ++Sequence;
     `log("APXREC|v=1|session=" $ SessionID $ "|seq=" $ Sequence
         $ "|event=" $ Safe(EventName) $ "|decision=" $ Decision $ Fields, true, 'AutoplayXCom2');
+}
+
+/** Spend the separate one-record allowance for the closing native score. */
+private function EmitTerminalScore(string Fields)
+{
+    if (!bStarted || bFinished || bTerminalScoreWritten)
+        return;
+    bTerminalScoreWritten = true;
+    WriteRecord("game_score", Fields);
 }
 
 function Start(int PlayerID)
@@ -367,24 +384,29 @@ function EventListenerReturn OnCivilianRescued(Object EventData, Object EventSou
     return ELR_NoInterrupt;
 }
 
+/** Compare the native ladder's object and stage to the session already recorded. */
+private function bool MatchesRecordedLadder(XComGameState_LadderProgress Ladder)
+{
+    return Ladder != none && Ladder.ObjectID == RecordedLadderID
+        && Ladder.LadderIndex == RecordedLadderIndex && Ladder.LadderRung == RecordedLadderRung;
+}
+
+/** Record an ordinary native score under the detail cap. Finish owns the terminal snapshot. */
 function RecordGameScore(string Phase)
 {
     local XComGameState_LadderProgress Ladder;
-    local XComGameState_BattleData BattleData;
     local string Fields, ScorePhase;
     local int MissionPoints;
-    local bool bPointsKnown, bMissionFinal;
+    local bool bPointsKnown;
 
-    if (`XCOMHISTORY == none || !IsRecordingMission())
+    if (Phase == "finish" || `XCOMHISTORY == none || !IsRecordingMission())
         return;
     Ladder = XComGameState_LadderProgress(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_LadderProgress', true));
-    if (Ladder == none)
-        return;
-    if (bHasLadderScore && (Ladder.LadderIndex != RecordedLadderIndex
-        || Ladder.LadderRung != RecordedLadderRung))
+    if (Ladder == none || (bHasLadderScore && !MatchesRecordedLadder(Ladder)))
         return;
     bHasLadderScore = true;
+    RecordedLadderID = Ladder.ObjectID;
     RecordedLadderIndex = Ladder.LadderIndex;
     RecordedLadderRung = Ladder.LadderRung;
     RecordBaseScoreRules();
@@ -393,24 +415,62 @@ function RecordGameScore(string Phase)
     if (NativeScoreProbe == none)
         NativeScoreProbe = new(self) class'APX_MissionScore';
     bPointsKnown = NativeScoreProbe.ReadNativeMissionPoints(MissionPoints);
-    BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
-        class'XComGameState_BattleData', true));
-    // An observed terminal snapshot, after our history cursor has caught up.
-    // This never promises awards that have not yet been committed by the game.
-    bMissionFinal = Phase == "finish" && BattleData != none
-        && BattleData.VictoriousPlayer.ObjectID != 0 && !bLimitReported
-        && HistoryCursor == `XCOMHISTORY.GetCurrentHistoryIndex();
-    Fields $= "|mission_points_known=" $ bPointsKnown $ "|mission_final=" $ bMissionFinal;
+    Fields $= "|mission_points_known=" $ bPointsKnown $ "|mission_final=False";
     if (bPointsKnown)
         Fields $= "|mission_points=" $ MissionPoints;
-    if (Fields == LastGameScore && Phase != "start" && Phase != "finish")
+    if (Fields == LastGameScore && Phase != "start")
         return;
     ScorePhase = "observe";
-    if (Phase == "start" || Phase == "finish")
+    if (Phase == "start")
         ScorePhase = Phase;
     Emit("game_score", Fields $ "|phase=" $ ScorePhase
         $ "|history=" $ `XCOMHISTORY.GetCurrentHistoryIndex());
     LastGameScore = Fields;
+}
+
+/** Record the last committed points for the verified ladder rung, independently of detail coverage.
+ * Use committed ladder state and its tactical-start baseline, without asking the HUD for a score ceiling.
+ * A truncated, undrained, unsafe or unavailable read stays partial in the report.
+ */
+private function RecordTerminalGameScore(bool bNativeTacticalEnd, XComGameState_BattleData BattleData)
+{
+    local XComGameState_LadderProgress Ladder;
+    local string Fields, ReadStatus;
+    local int StartingPoints, HistoryIndex;
+    local bool bPointsKnown, bMissionFinal;
+
+    if (!bHasLadderScore || !IsRecordingMission(true))
+        return;
+    HistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
+    Fields = "|source=legacy_runtime|ladder_index=" $ RecordedLadderIndex
+        $ "|ladder_rung=" $ RecordedLadderRung;
+    ReadStatus = "tactical_end_unverified";
+    if (bNativeTacticalEnd && BattleData != none && BattleData.VictoriousPlayer.ObjectID != 0)
+    {
+        ReadStatus = "unsafe";
+        if (class'APX_MissionScore'.static.CanReadScoreNow())
+        {
+            ReadStatus = "ladder_unverified";
+            Ladder = XComGameState_LadderProgress(RecordedHistory.GetSingleGameStateObjectForClass(
+                class'XComGameState_LadderProgress', true));
+            if (MatchesRecordedLadder(Ladder))
+            {
+                Fields $= "|cumulative_score=" $ Ladder.CumulativeScore;
+                ReadStatus = "baseline_unavailable";
+                bPointsKnown = class'APX_MissionScore'.static.ReadLadderStartingPoints(
+                    RecordedHistory, RecordedStartStateIndex, BattleData, Ladder, StartingPoints);
+                if (bPointsKnown)
+                {
+                    Fields $= "|mission_points="
+                        $ class'APX_MissionScore'.static.MissionPoints(Ladder.CumulativeScore, StartingPoints);
+                    ReadStatus = "points_known";
+                }
+            }
+        }
+    }
+    bMissionFinal = bPointsKnown && !bLimitReported && HistoryCursor == HistoryIndex;
+    EmitTerminalScore(Fields $ "|mission_points_known=" $ bPointsKnown $ "|mission_final=" $ bMissionFinal
+        $ "|phase=finish|history=" $ HistoryIndex $ "|terminal_score_status=" $ ReadStatus);
 }
 
 // Native Get* APIs expose installed configuration without granting any points.
@@ -427,8 +487,7 @@ function XComChallengeModeManager RuntimeScoreManager()
         return none;
     Ladder = XComGameState_LadderProgress(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_LadderProgress', true));
-    if (Ladder == none || Ladder.LadderIndex != RecordedLadderIndex
-        || Ladder.LadderRung != RecordedLadderRung)
+    if (!MatchesRecordedLadder(Ladder))
         return none;
     return Manager;
 }
@@ -1883,8 +1942,8 @@ function ChosenMove(XComGameState_Unit UnitState, const out array<TTile> Path,
         $ ContactFields);
 }
 
-/** Close exactly once; a capped session still records its native winner if
- * the original epoch is intact. Scores remain subject to the existing drain rule.
+/** Close exactly once in the original epoch, with a separate native score snapshot and outcome.
+ * Preserve the actual number of pending detail frames, including after the cap.
  */
 function Finish(string Reason)
 {
@@ -1930,7 +1989,7 @@ function Finish(string Reason)
     Observe("finish");
     if (`XCOMHISTORY != none)
         PendingHistory = Max(0, `XCOMHISTORY.GetCurrentHistoryIndex() - HistoryCursor);
-    RecordGameScore("finish");
+    RecordTerminalGameScore(Reason == "tactical_game_ended", BattleData);
     Outcome = "unknown";
     if (BattleData != none && BattleData.VictoriousPlayer.ObjectID != 0)
         Outcome = BattleData.bLocalPlayerWon ? "win" : "loss";

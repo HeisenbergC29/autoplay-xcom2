@@ -27,13 +27,26 @@ def ladder(identity=20, index=1, rung=2, points=16000):
                            LadderRung=rung, CumulativeScore=points)
 
 
+def compile_ladder_starting_points():
+    """Load the real tactical-start lookup and expose its scalar out value as a tuple."""
+    from test_live_unit_stats import translate_body
+
+    body = function_body(SOURCE.read_text(encoding='utf-8-sig'), 'ReadLadderStartingPoints')
+    body = re.sub(r'return (true|false);', r'return (\1, Points);', body)
+    code = 'def ReadLadderStartingPoints(History, StartIndex, BattleData, Ladder, Points=0):\n' + translate_body(body)
+    env = dict(eReturnType_Reference='reference', XComGameState_BattleData=lambda x: x,
+               XComGameState_LadderProgress=lambda x: x)
+    exec(compile(code, 'APX_MissionScore.uc:ReadLadderStartingPoints', 'exec'), env)
+    return env['ReadLadderStartingPoints']
+
+
 class MissionScoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.source = SOURCE.read_text()
         cls.points = staticmethod(load_uc_function(SOURCE, 'MissionPoints'))
         cls.matches = staticmethod(load_uc_function(SOURCE, 'CacheMatches'))
-        cls.baseline = staticmethod(load_uc_function(SOURCE, 'ReadLadderBaseline'))
+        cls.baseline = staticmethod(compile_ladder_starting_points())
 
     def setUp(self):
         self.history = object()
@@ -135,21 +148,26 @@ class MissionScoreTests(unittest.TestCase):
             calls.append((identity, return_type, history_index))
             return {10: starting_battle, 20: starting_ladder}[identity]
 
-        self.baseline.__globals__.update(
-            none=None, eReturnType_Reference='reference', CachedStartIndex=50,
-            CachedMissionType='ChallengeAbductionCemetery',
-            XComGameState_BattleData=lambda value: value,
-            XComGameState_LadderProgress=lambda value: value)
-        result = self.baseline(SimpleNamespace(GetGameStateForObjectID=get_object),
-                               battle(), ladder(points=19500))
-        return result, calls
+        valid, points = self.baseline(SimpleNamespace(GetGameStateForObjectID=get_object), 50,
+                                     battle(), ladder(points=19500))
+        return valid, points, calls
 
     def test_mid_mission_baseline_reads_the_original_tactical_history(self):
-        valid, calls = self.read_baseline(battle(), ladder(points=16000))
+        valid, points, calls = self.read_baseline(battle(), ladder(points=16000))
         self.assertTrue(valid)
-        self.assertEqual(calls, [(10, 'reference', 50), (20, 'reference', 50)])
-        self.assertIn('CachedBaseline = StartingLadder.CumulativeScore',
-                      function_body(self.source, 'ReadLadderBaseline'))
+        self.assertEqual(16000, points)
+        self.assertEqual([(10, 'reference', 50), (20, 'reference', 50)], calls)
+        from test_live_unit_stats import translate_body
+        wrapper = function_body(self.source, 'ReadLadderBaseline').replace(
+            'bHasBaseline = ReadLadderStartingPoints(', 'bHasBaseline, CachedBaseline = ReadLadderStartingPoints(')
+        code = ('def ReadLadderBaseline(History, BattleData, Ladder):\n'
+                '    global bHasBaseline, CachedBaseline\n' + translate_body(wrapper))
+        env = dict(CachedStartIndex=50, CachedBaseline=0, bHasBaseline=False,
+                   ReadLadderStartingPoints=self.baseline)
+        exec(compile(code, 'APX_MissionScore.uc:ReadLadderBaseline', 'exec'), env)
+        current = SimpleNamespace(GetGameStateForObjectID=lambda identity, *_: {10: battle(), 20: ladder(points=16000)}[identity])
+        self.assertTrue(env['ReadLadderBaseline'](current, battle(), ladder(points=19500)))
+        self.assertEqual(16000, env['CachedBaseline'])
 
     def test_missing_or_different_start_state_never_fabricates_a_baseline(self):
         for initial_battle, initial_ladder in (
@@ -159,7 +177,17 @@ class MissionScoreTests(unittest.TestCase):
                 (battle(), ladder(identity=21)),
                 (battle(), ladder(index=2)), (battle(), ladder(rung=1))):
             with self.subTest(battle=initial_battle, ladder=initial_ladder):
-                self.assertFalse(self.read_baseline(initial_battle, initial_ladder)[0])
+                valid, points, _ = self.read_baseline(initial_battle, initial_ladder)
+                self.assertFalse(valid)
+                self.assertEqual(0, points)
+
+    def test_ladder_start_lookup_requires_validated_inputs(self):
+        """Invalid native inputs return unknown before making any history lookup."""
+        history = SimpleNamespace(GetGameStateForObjectID=lambda *_: self.fail('unexpected history lookup'))
+        for args in ((None, 50, battle(), ladder()), (history, -1, battle(), ladder()),
+                     (history, 50, None, ladder()), (history, 50, battle(), None)):
+            with self.subTest(args=args):
+                self.assertEqual((False, 0), self.baseline(*args, 777))
 
     def test_native_apis_require_a_scored_mode_and_valid_baseline(self):
         text = function_body(self.source, 'GetText')
