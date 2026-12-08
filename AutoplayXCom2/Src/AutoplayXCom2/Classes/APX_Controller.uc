@@ -1826,8 +1826,9 @@ function bool TrySweepAlternativeBeforeStop(XComGameState_Unit Soldier, int Play
 
 /** Compare a native Overwatch order with the one already qualified route.
  * The existing action economy must confirm the same arm cost after blue.
- * Existing danger, unavailable range or geometry, and stale state leave
- * both options in the ordinary ranking.
+ * A hazardous starting tile preserves the ordinary escape decision.
+ * Other existing danger, unavailable geometry and stale state also leave
+ * the ordinary ranking in effect.
  */
 function int EvaluateRoutineOverwatchPosition(XComGameState_Unit Soldier,
     const out RoutineOverwatchPosition Candidate, int HistoryIndex, int VerifiedPatrolGroupID,
@@ -1844,6 +1845,11 @@ function int EvaluateRoutineOverwatchPosition(XComGameState_Unit Soldier,
         || Candidate.Path.Length < 2 || Candidate.Path[0] != Soldier.TileLocation
         || !CanUseMove(Soldier, Candidate.Path) || !CanUseAction(Soldier, Candidate.ArmAction, Candidate.TargetIndex))
         return 0;
+    if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation))
+    {
+        Evidence = "origin_hazard";
+        return 0;
+    }
     Visualizer = XGUnit(Soldier.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none
         || class'APX_MissionPlanner'.static.ReadDetonationPathAP(

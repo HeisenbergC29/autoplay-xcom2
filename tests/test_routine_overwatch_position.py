@@ -45,6 +45,7 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         self.use_move = Mock(return_value=True)
         self.use_action = Mock(return_value=True)
         self.priority = Mock(return_value=False)
+        self.native_hazard = Mock(return_value=False)
         self.moves = Mock()
         self.arms = Mock()
         self.recorder = NS(QueueRoutineOverwatchMarker=Mock())
@@ -139,8 +140,15 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         points.AddItem("standard")
         return True
 
+    def bind_hazard(self):
+        """Run the existing hazard predicate with independent native tile hazards."""
+        source = (CLASSES / "APX_HazardKnowledge.uc").read_text(encoding="utf-8-sig")
+        body = function_body(source, "HasBlockingHazard").replace("class'XComPath'.static.", "Path.")
+        return compile_fragment("HasBlockingHazard", "UnitState,Tile", body,
+            dict(Path=NS(TileContainsHazard=self.native_hazard), IsHarmfulPoisonCloudAtTile=lambda *_: False))
+
     def bind_controller(self):
-        """Run production AP affordability and the controller's comparison entry."""
+        """Run production AP affordability, hazard qualification and the comparison entry."""
         self.controller = CONTROLLER.read_text(encoding="utf-8-sig")
         mission = MISSION.read_text(encoding="utf-8-sig")
         body = function_body(mission, "ReadDetonationPathAP")
@@ -169,6 +177,7 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
                             ShouldEvacuate=lambda _: False, ActionPointsAfterBlueMove=self.project_ap,
                             CanAttackWithActionPoints=can_afford, ReadDetonationPathAP=path_ap),
                  Combat=NS(ResolveStockReactionShot=lambda *_: self.shot), Contact=self.contact_api,
+                 Hazard=NS(HasBlockingHazard=self.bind_hazard()),
                  ReadDetonationMoveIncrease=lambda *_: -1, CanUseMove=self.use_move, CanUseAction=self.use_action))
 
     def position(self):
@@ -299,7 +308,19 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         self.lanes[self.end, 10] = "occluded"
         self.assertEqual((False, 3.0, False, True), self.choose())
         self.arms.assert_called_once_with(self.soldier, self.arm, 0)
+        self.native_hazard.assert_called_once_with(self.soldier, self.start)
         self.assertEqual((True, 24.0, True, False), self.choose(last_hold_turn=6))
+
+    def test_acid_at_origin_keeps_the_selected_safe_exit(self):
+        """A usable reaction lane never substitutes for the chosen escape from acid."""
+        self.lanes[self.end, 10] = "occluded"
+        self.native_hazard.side_effect = lambda soldier, tile: soldier == self.soldier and tile == self.start
+        self.assertEqual((True, 24.0, True, False), self.choose())
+        self.moves.assert_called_once_with(self.soldier, [self.start, self.end])
+        self.arms.assert_not_called()
+        self.native_hazard.assert_called_once_with(self.soldier, self.start)
+        self.trace.assert_not_called()
+        self.assertIn("origin_hazard", self.recorder.QueueRoutineOverwatchMarker.call_args.args[1])
 
     def test_only_accepted_hold_spends_the_consecutive_turn_allowance(self):
         """A native rejection does not consume the optional hold."""
