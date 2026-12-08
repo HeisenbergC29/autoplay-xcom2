@@ -115,9 +115,11 @@ class AmbushFixture:
         self.phase = 'setup'
         self.reaction_limit = 3
         self.reactions_ordered = 0
+        self.delayed_hazard = None
         self.ready_objective = False
         self.deadline = False
         self.block_dispatch = False
+        self.overwatch_safe = True
         self.unsafe = False
         self.path_cost = {'start': 0, 'step': 5, 'destination': 8}
         self.los = (True, True, True)
@@ -199,7 +201,7 @@ class AmbushFixture:
 
     def unit(self, unit_id, owner=1):
         """Create a local or hostile unit with independent AP, availability and position."""
-        tile = Record(Key='start', Z=0)
+        tile = Record(Key='start', Z=0, UnitID=unit_id)
         unit = Record(ObjectID=unit_id, UnitSize=1, TileLocation=tile, bRemovedFromPlay=False,
                       ap=2, disabled=False, reserve=[], installed={})
         unit.GetAssociatedPlayerID = lambda: owner
@@ -284,11 +286,13 @@ class AmbushFixture:
         end = decision.index('    if (FocusBattle != none', start)
         self.environment.update(
             bHavePlan=True, bArea=False, bMove=False, bCoordinateOpening=False,
-            bSquadOverwatchSafe=True, bPatrolActive=True, CoordinateConcealedAmbush=True,
+            bSquadOverwatchSafe=self.overwatch_safe, bPatrolActive=True, CoordinateConcealedAmbush=True,
             PatrolAmbushPlanner=Record(CurrentPhase=lambda: self.phase, CurrentGroupID=lambda: 21,
                                       MaxReactionSupport=self.reaction_limit, OrderedReactions=self.reactions_ordered,
                                       ChooseReactionSupport=Mock(side_effect=AssertionError('second coordinator'))),
-            DetonationHazards=None, AmbushPreparationActions=preparations, MissionRecorder=Record(Marker=lambda *_: None,
+            DetonationHazards=Record(ReadDelayedRisk=lambda tile, *_: 5 if tile.UnitID == self.delayed_hazard else 0),
+            DetonationDecisionHistory=18, AmbushPreparationActions=preparations,
+            MissionRecorder=Record(Marker=lambda *_: None,
                 QueueRoutineOverwatchMarker=lambda *data: self.markers.append(data)),
             PlayerRef=reference(1), CanUseMove=lambda *_: not self.block_dispatch,
             CanUseAction=lambda *_: not self.block_dispatch, AllowsDetonationPreparation=lambda *_: not self.unsafe,
@@ -297,6 +301,8 @@ class AmbushFixture:
         self.environment.update(MaxReactionSupport=self.reaction_limit, OrderedReactions=self.reactions_ordered)
         self.environment['PatrolAmbushPlanner'].OpeningReactionSlots = bind(
             'OpeningReactionSlots', '', function_body(patrol, 'OpeningReactionSlots'), self.environment)
+        bind('HasAmbushStationaryHazard', 'Soldier',
+             function_body(CONTROLLER, 'HasAmbushStationaryHazard'), self.environment)
         bind('AmbushOpeningReason', 'Opener,bCompleteSnapshot,bUrgentHeal,bReadyObjective,CivilianMargin',
                       function_body(CONTROLLER, 'AmbushOpeningReason'), self.environment)
         args = ('BestUnit,BestAction,BestTargetIndex,BestPath,BestLocations,AmbushPath,RemainingContactLOS,'
@@ -320,6 +326,7 @@ class AmbushReadinessTests(unittest.TestCase):
     """Check real planner/dispatch decisions and the independent native eligibility gates."""
 
     def test_only_one_blue_correction_opens_a_lane_to_the_selected_target(self):
+        """Stage one soldier for exactly the selected hostile even when two soldiers could search."""
         f = AmbushFixture()
         f.ability(f.rear, 'StandardShot', code='AA_NoTargets')
         f.ability(f.ally, 'StandardShot', [91])
@@ -333,6 +340,7 @@ class AmbushReadinessTests(unittest.TestCase):
         self.assertIn('move_role=move:StandardShot selection=correction', evidence)
 
     def test_no_gain_at_cover_or_with_a_path_that_costs_two_ap(self):
+        """Reject a peek-only tile and an intermediate step outside the blue range."""
         for grazed, step, evidence in [(False, 5, 'no_safe_lane'), (True, 16, 'no_safe_lane')]:
             with self.subTest(direct=grazed, step_cost=step):
                 f = AmbushFixture()
@@ -345,6 +353,7 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertIn(evidence, text)
 
     def test_sniper_rifle_and_long_watch_need_native_typed_post_move_ap(self):
+        """Test the native costs of the rifle and Long Watch independently of nominal AP count."""
         for remaining in [('standard',), ('move_only', 'move_only')]:
             with self.subTest(remaining=remaining):
                 f = AmbushFixture()
@@ -358,6 +367,7 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertEqual(f.los_reads, [])
 
     def test_native_support_and_exact_reaction_are_ready_without_a_move(self):
+        """Count legal support and ordinary reaction reserves as participation."""
         f = AmbushFixture()
         f.ability(f.rear, 'AidProtocol', [1])
         f.ability(f.rear, 'StandardShot', [91])
@@ -371,6 +381,7 @@ class AmbushReadinessTests(unittest.TestCase):
         self.assertEqual(f.los_reads, [])
 
     def test_current_arm_must_have_a_funded_reaction_on_this_exact_hostile(self):
+        """Feed native arming a known line and ammunition before it can win the decision."""
         for ammo, lane, selected in [(True, True, 2), (False, True, 1), (True, False, 1)]:
             with self.subTest(ammo=ammo, lane=lane):
                 f = AmbushFixture()
@@ -382,6 +393,7 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertIs(action, arm_action if selected == 2 else f.opening)
 
     def test_disabled_unit_and_unavailable_cache_are_distinct(self):
+        """Report incapacitation separately from an unreadable action cache."""
         f = AmbushFixture()
         f.rear.disabled = True
         f.caches[3] = None
@@ -390,6 +402,7 @@ class AmbushReadinessTests(unittest.TestCase):
         self.assertIn('unit=2:unavailable:disabled unit=3:unknown:action_cache outcome=incomplete', f.markers[-1][1])
 
     def test_urgency_forced_contact_window_and_incomplete_snapshot_keep_opener(self):
+        """Exercise each opening gate with a move that would otherwise qualify."""
         for attribute, value, options, expected in [
             ('deadline', True, {}, 'pressure'), ('ready_objective', True, {}, 'pressure'),
             ('phase', 'contact', {}, 'forced_contact'), ('phase', 'abort', {}, 'window_closed'),
@@ -406,6 +419,7 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertIn(expected, f.markers[-1][1])
 
     def test_native_dispatch_rejection_preserves_opener_and_reports_selection(self):
+        """Preserve the selected native action when final movement validation refuses a proposal."""
         f = AmbushFixture()
         f.block_dispatch = True
         f.ability(f.rear, 'StandardShot', [91])
@@ -413,6 +427,7 @@ class AmbushReadinessTests(unittest.TestCase):
         self.assertIn('move_role=move:StandardShot selection=opening', f.markers[-1][1])
 
     def test_compound_or_nonvisible_opening_cannot_prepare(self):
+        """Only a single current visible hostile can anchor a preparation move."""
         for compound in (True, False):
             with self.subTest(compound=compound):
                 f = AmbushFixture()
@@ -422,6 +437,7 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertIn('opening_data_unavailable', f.markers[-1][1])
 
     def test_exact_native_shot_is_ready_even_when_other_enemy_has_the_first_target(self):
+        """Search the native action list for the opener’s target, wherever it appears."""
         f = AmbushFixture()
         f.ability(f.rear, 'StandardShot', [91, 90])
         self.assertIs(f.select()[1], f.opening)
@@ -430,6 +446,7 @@ class AmbushReadinessTests(unittest.TestCase):
         self.assertFalse(f.los_reads)
 
     def test_post_move_weapon_range_ammo_and_native_disabled_state(self):
+        """Confirm the projected firing lane against native ammo, range and availability."""
         for mode, code, ammo, maximum, expected in (
             ('empty', 'AA_NoTargets', False, 20, 'post_move_ammo'),
             ('disabled', 'AA_UnitIsSuppressed', True, 20, 'no_legal_role'),
@@ -445,6 +462,7 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertIn(expected, details)
 
     def test_patrol_reaction_cap_keeps_opening_but_allows_a_direct_shot_correction(self):
+        """Preserve the current reaction ceiling and keep the direct-shot move available."""
         for already_armed, use_direct in [(True, False), (False, False), (True, True)]:
             with self.subTest(already_armed=already_armed, use_direct=use_direct):
                 f = AmbushFixture()
@@ -464,3 +482,30 @@ class AmbushReadinessTests(unittest.TestCase):
                 self.assertIs(unit, f.rear if use_direct else f.opener)
                 if already_armed and not use_direct:
                     self.assertIn('patrol_reaction_limit', details)
+
+    def test_projected_target_requires_supported_native_conditions(self):
+        """Exclude unrecognized conditions and conditions the selected hostile fails."""
+        f = AmbushFixture()
+        shot, _ = f.ability(f.rear, 'StandardShot', code='AA_NoTargets')
+        condition = Record(Class='X2Condition_UnitProperty', MeetsCondition=lambda *_: 'AA_Success',
+                           MeetsConditionWithSource=lambda *_: 'AA_Success',
+                           AbilityMeetsCondition=lambda *_: 'AA_UnitIsImmune')
+        shot.GetMyTemplate().AbilityTargetConditions.AddItem(condition)
+        self.assertFalse(f.squad.AmbushMoveTargetAllowed(shot, f.rear, f.enemy))
+        self.assertIs(f.select()[1], f.opening)
+        condition.AbilityMeetsCondition = lambda *_: 'AA_Success'
+        self.assertTrue(f.squad.AmbushMoveTargetAllowed(shot, f.rear, f.enemy))
+        self.assertIs(f.select()[0], f.rear)
+        condition.Class = 'UnsupportedModCondition'
+        self.assertIs(f.select()[1], f.opening)
+
+    def test_existing_delayed_field_preserves_an_opening_over_stationary_arming(self):
+        """Use current detonation risk for the opener and for the proposed overwatcher."""
+        for endangered_unit in (1, 2):
+            with self.subTest(endangered_unit=endangered_unit):
+                f = AmbushFixture()
+                f.delayed_hazard = endangered_unit
+                arm, _ = f.ability(f.rear, 'Overwatch', [2])
+                arm.reaction, _ = f.ability(f.rear, 'OverwatchShot', code='AA_Unavailable')
+                self.assertIs(f.select()[1], f.opening)
+                self.assertIn('outcome=pressure' if endangered_unit == 1 else 'selection=opening', f.markers[-1][1])

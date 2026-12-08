@@ -1617,21 +1617,28 @@ function bool AllowsDetonationPreparation(XComGameState_Unit Soldier, const out 
     return Increase <= ReferenceIncrease;
 }
 
+/** Flag a current native hazard or known delayed damage on the soldier tile. */
+function bool HasAmbushStationaryHazard(XComGameState_Unit Soldier)
+{
+    local int Centers, Coverage;
+    local float Damage;
+
+    return class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation)
+        || (DetonationHazards != none && DetonationDecisionHistory == `XCOMHISTORY.GetCurrentHistoryIndex()
+            && DetonationHazards.ReadDelayedRisk(Soldier.TileLocation, Damage, Centers, Coverage) > 0.0);
+}
+
 /** Let urgency, forced contact, or an exhausted setup window retain the already legal opening. */
 function string AmbushOpeningReason(XComGameState_Unit Opener, bool bCompleteSnapshot,
     bool bUrgentHeal, bool bReadyObjective, int CivilianMargin)
 {
     local name Phase;
-    local int Centers, Coverage;
-    local float Damage;
 
     if (bUrgentHeal || bReadyObjective || CivilianMargin >= 0
         || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
         || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Opener)
         || class'APX_MissionPlanner'.static.ShouldEvacuate(Opener)
-        || class'APX_HazardKnowledge'.static.HasBlockingHazard(Opener, Opener.TileLocation)
-        || (DetonationHazards != none && DetonationDecisionHistory == `XCOMHISTORY.GetCurrentHistoryIndex()
-            && DetonationHazards.ReadDelayedRisk(Opener.TileLocation, Damage, Centers, Coverage) > 0.0))
+        || HasAmbushStationaryHazard(Opener))
         return "pressure";
     Phase = PatrolAmbushPlanner.CurrentPhase();
     if (Phase == 'contact' || Phase == 'open')
@@ -3013,7 +3020,8 @@ function MakeDecision(XComTacticalController PC)
             AmbushOpenReason, AmbushReactionLimit, RemainingContactLOS, AmbushReadiness)
             && ((AmbushPath.Length > 1 && CanUseMove(AmbushUnit, AmbushPath)
                     && AllowsDetonationPreparation(AmbushUnit, AmbushPath, none, BestPath))
-                || (AmbushPath.Length == 0 && CanUseAction(AmbushUnit, AmbushAction, AmbushTargetIndex))))
+                || (AmbushPath.Length == 0 && !HasAmbushStationaryHazard(AmbushUnit)
+                    && CanUseAction(AmbushUnit, AmbushAction, AmbushTargetIndex))))
         {
             if (MissionRecorder != none)
                 MissionRecorder.Marker("ambush_setup", "opener=" $ BestUnit.ObjectID
