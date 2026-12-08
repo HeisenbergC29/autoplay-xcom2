@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import unittest
 
+from test_ambush_readiness import AmbushFixture
 from test_ui_gating import function_body
 from uc_math import load_uc_function
 
@@ -51,26 +52,29 @@ class OverwatchDispatchTests(unittest.TestCase):
         self.assertLess(guard(22, True), -1000)
         self.assertEqual(22, guard(22, False))
 
-        patrol = self.main.index("if (bSquadOverwatchSafe && bPatrolActive")
-        concealed = self.main.index("if (CoordinateConcealedAmbush")
+        patrol = self.main.index("if (!bCoordinateOpening && bSquadOverwatchSafe && bPatrolActive")
+        concealed = self.main.index("if (bCoordinateOpening)", patrol)
         self.assertRegex(self.main[patrol:concealed], re.compile(
             r"ChooseReactionSupport\(.*?CanUseAction\(PatrolSupporter, PatrolReaction, PatrolReactionIndex\)\)\s*\{.*?BestAction = PatrolReaction;", re.S))
 
     def test_concealed_preparation_keeps_legal_move_with_an_unsafe_reaction(self):
-        """Rank two supporters using the UC policy; only the actual OW drops out."""
-        evaluate = load_uc_function(CLASSES / "APX_SquadPlanner.uc", "PreparationScore")
-        self.assertLess(evaluate(False, True, True, True), 0)
-        self.assertEqual(evaluate(True, False, False, True), evaluate(True, False, False, False))
-        self.assertGreater(evaluate(True, False, False, True), 0)
-        self.assertGreater(evaluate(False, True, True, False), 0)
-        prepare = function_body(self.squad, "ChoosePreparation")
-        self.assertRegex(prepare, re.compile(
-            r"PreparationScore\(Candidate.bMove,.*?!bSquadOverwatchSafe\);\s*if \(Candidate.Score < 0.0\)\s*continue;", re.S))
-        concealed = self.main.index("if (CoordinateConcealedAmbush")
+        """An unsafe reaction leaves the native opener or a qualified direct-shot move."""
+        fixture = AmbushFixture()
+        fixture.overwatch_safe = False
+        arm, _ = fixture.ability(fixture.rear, 'Overwatch', [2])
+        arm.reaction, _ = fixture.ability(fixture.rear, 'OverwatchShot', code='AA_Unavailable')
+        self.assertIs(fixture.select()[1], fixture.opening)
+        fixture.ability(fixture.rear, 'StandardShot', code='AA_NoTargets')
+        unit, _, _, path, preparations, evidence = fixture.select()
+        self.assertIs(unit, fixture.rear)
+        self.assertEqual(preparations, 1)
+        self.assertGreater(path.Length, 1)
+        self.assertIn('move_role=move:StandardShot selection=correction', evidence)
+        concealed = self.main.index("if (bCoordinateOpening)")
         submit = self.main.index("ActivateAbility_ReturnContext(")
         self.assertRegex(self.main[concealed:submit], re.compile(
-            r"ChoosePreparation\(.*?bSquadOverwatchSafe, RemainingConcealmentChecks\).*?"
-            r"CanUseMove\(AmbushUnit, AmbushPath\).*?CanUseAction\(AmbushUnit, AmbushAction, AmbushTargetIndex\)"
+            r"ChoosePreparation\(.*?CanUseMove\(AmbushUnit, AmbushPath\).*?"
+            r"CanUseAction\(AmbushUnit, AmbushAction, AmbushTargetIndex\)"
             r".*?BestAction = AmbushAction;.*?bMove = AmbushPath.Length > 1;", re.S))
 
     def test_native_readiness_owner_and_submission_gate(self):

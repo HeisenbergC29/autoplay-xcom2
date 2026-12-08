@@ -372,6 +372,12 @@ function int CurrentGroupID()
     return GroupID;
 }
 
+/** Retain the patrol reaction limit for a concealed coordinator arm on the active patrol. */
+function int OpeningReactionSlots()
+{
+    return Max(0, Clamp(MaxReactionSupport, 1, 3) - OrderedReactions);
+}
+
 function TTile GetWaypointTile()
 {
     return Waypoint;

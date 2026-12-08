@@ -165,9 +165,9 @@ class SafeContactOpeningTests(unittest.TestCase):
         for expected in ('NumReserveActionPoints(',
                          "class'X2CharacterTemplateManager'.default.OverwatchReserveActionPoint",
                          "class'X2CharacterTemplateManager'.default.PistolOverwatchReserveActionPoint",
-                         "HasAffordableOpeningReaction(Soldier, 'OverwatchShot')",
-                         "HasAffordableOpeningReaction(Soldier, 'LongWatchShot')",
-                         "HasAffordableOpeningReaction(Soldier, 'PistolOverwatchShot')"):
+                         "HasAffordableOpeningReaction(Soldier, 'OverwatchShot', Enemy)",
+                         "HasAffordableOpeningReaction(Soldier, 'LongWatchShot', Enemy)",
+                         "HasAffordableOpeningReaction(Soldier, 'PistolOverwatchShot', Enemy)"):
             self.assertIn(expected, ready)
         self.assertNotIn('NumAllReserveActionPoints()', ready)
         self.assertNotIn('NumAllReserveActionPoints()',
