@@ -488,9 +488,12 @@ private static function bool HasPreparationPointCost(X2AbilityTemplate Template)
     return bHasCost;
 }
 
-/** Return lost/retained primary-action flags, or -1 for incomplete evidence. */
+/** Return lost/retained primary-action flags, or -1 for incomplete evidence.
+ * Report whether a native AP-losing option reached the lane check without a confirmed line.
+ */
 private static function int ReadPreparationWeaponOptions(XComGameState_Unit Soldier, TTile Destination,
-    const out array<StateObjectReference> Enemies, out int RemainingLOS)
+    const out array<StateObjectReference> Enemies, out int RemainingLOS,
+    optional out int UnconfirmedLostLane)
 {
     local XComGameState_Item Primary;
     local X2WeaponTemplate Weapon;
@@ -504,6 +507,7 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
     local bool bFits, bHasLane;
 
     Options = 0;
+    UnconfirmedLostLane = 0;
     Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
     Weapon = none;
     if (Primary != none)
@@ -548,6 +552,8 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
         bHasLane = HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Enemies, RemainingLOS);
         if (bHasLane)
             Options = Options | Option;
+        else if (Option == LosesWeaponAction)
+            UnconfirmedLostLane = 1;
         if (RemainingLOS <= 0)
             return -1;
     }
@@ -570,16 +576,18 @@ private static function bool PreservesPreparationAction(XComGameState_Unit Prepa
 
 /** Select one threatened pair with a primary weapon option lost after blue.
  * The moving partner must have native blue AP and no equivalent loss in place.
+ * On failure, return the furthest completed prerequisite or the missing evidence that limited it.
  */
 private static function XComGameState_Unit FindShortPreparationPartner(XComGameState_Unit Opener,
     const out array<OwnPosition> Positions, const out array<PoisonEnvelope> Envelopes,
     const out array<StateObjectReference> Enemies, out int RemainingLOS, out TTile ShooterTile,
-    out int ShooterID)
+    out int ShooterID, out string Gate)
 {
     local OwnPosition Stationary, Nearby;
     local XComGameState_Unit Shooter, Partner;
-    local int Options, PartnerOptions;
-    local bool bCheckedShooter;
+    local int Options, PartnerOptions, UnconfirmedLostLane;
+    local bool bCheckedShooter, bSharedPair, bBluePartner, bOptionsUnavailable;
+    local bool bShooterLaneUnconfirmed, bPartnerLosesAction;
 
     foreach Positions(Stationary)
     {
@@ -593,14 +601,24 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
         {
             if (Nearby.UnitID == Stationary.UnitID || !SharesPoisonField(Stationary.Tile, Nearby.Tile, Envelopes))
                 continue;
+            bSharedPair = true;
             Partner = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Nearby.UnitID));
             if (!CanPrepareWithBlue(Opener, Partner))
                 continue;
+            bBluePartner = true;
             if (!bCheckedShooter)
             {
-                Options = ReadPreparationWeaponOptions(Shooter, Stationary.Tile, Enemies, RemainingLOS);
-                if (Options < 0 || (Options & LosesWeaponAction) == 0)
+                Options = ReadPreparationWeaponOptions(Shooter, Stationary.Tile, Enemies, RemainingLOS, UnconfirmedLostLane);
+                if (Options < 0)
+                {
+                    bOptionsUnavailable = true;
                     break;
+                }
+                if ((Options & LosesWeaponAction) == 0)
+                {
+                    bShooterLaneUnconfirmed = bShooterLaneUnconfirmed || UnconfirmedLostLane > 0;
+                    break;
+                }
                 bCheckedShooter = true;
             }
             PartnerOptions = ReadPreparationWeaponOptions(Partner, Nearby.Tile, Enemies, RemainingLOS);
@@ -610,17 +628,36 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
                 ShooterID = Stationary.UnitID;
                 return Partner;
             }
+            if (PartnerOptions < 0)
+                bOptionsUnavailable = true;
+            else
+                bPartnerLosesAction = true;
         }
     }
+    if (RemainingLOS <= 0)
+        Gate = "los_budget";
+    else if (bOptionsUnavailable)
+        Gate = "weapon_options_unconfirmed";
+    else if (bPartnerLosesAction)
+        Gate = "partner_action_loss";
+    else if (bShooterLaneUnconfirmed)
+        Gate = "shooter_lane_unconfirmed";
+    else if (bBluePartner)
+        Gate = "shooter_ap_loss_not_observed";
+    else if (bSharedPair)
+        Gate = "partner_blue_not_observed";
+    else
+        Gate = "shared_pair_not_observed";
     return none;
 }
 
 /** Sample the native blue cache for one partner. Each returned endpoint splits
  * the pair and reduces the squad's shared-field count at the current snapshot.
+ * Count sampled slots, including rejected endpoints. An unreadable cache leaves the count unavailable.
  */
 private static function bool CollectShortPreparationTiles(XComGameState_Unit Partner,
     TTile ShooterTile, int MaxSteps, const out array<OwnPosition> Positions,
-    const out array<PoisonEnvelope> Envelopes, out array<TTile> Destinations)
+    const out array<PoisonEnvelope> Envelopes, out array<TTile> Destinations, out int EndpointsChecked)
 {
     local XGUnit Visualizer;
     local array<TTile> Reachable;
@@ -628,6 +665,7 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
     local int Sample, Count, CurrentPairs;
 
     Destinations.Length = 0;
+    EndpointsChecked = INDEX_NONE;
     Visualizer = XGUnit(Partner.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0)
         return false;
@@ -637,6 +675,7 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
         FMin(Visualizer.GetMobility(), float(MaxSteps) * class'XComWorldData'.const.WORLD_StepSize_3D_Diagonal
             / class'XComWorldData'.const.WORLD_StepSize));
     Count = Min(48, Reachable.Length);
+    EndpointsChecked = Count;
     for (Sample = 0; Sample < Count; ++Sample)
     {
         Tile = Reachable[(Sample * (Reachable.Length - 1)) / Max(1, Count - 1)];
@@ -653,13 +692,13 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
 
 /** Propose one short alternative from the existing snapshot and residual work.
  * The controller still checks its visit policy, full contact/exposure and score
- * against the actual opener. The caller uses the proposal outputs on success.
+ * against the actual opener. Report one terminal gate and the number of sampled endpoints if available.
  */
 static function bool FindShortPreparation(XComGameState_Unit Opener,
     const out array<StateObjectReference> Enemies, int HistoryIndex, int MaxSteps,
     APX_RouteTempo RouteTempo, int CurrentTurn, out int RemainingLOS, out int RemainingConcealment,
     out XComGameState_Unit Partner, out array<TTile> Path, out float Score, out TTile Goal, out int ShooterID,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out string Gate, optional out int EndpointsChecked)
 {
     local array<PoisonEnvelope> Envelopes;
     local array<OwnPosition> Positions;
@@ -670,17 +709,92 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     ShooterID = 0;
     Path.Length = 0;
     Score = 0.0;
-    if (MaxSteps <= 0 || RemainingLOS <= 0 || !CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes)
-        || !CollectOwnPositions(Opener, Positions))
+    EndpointsChecked = INDEX_NONE;
+    Gate = "search_budget";
+    if (MaxSteps <= 0 || RemainingLOS <= 0)
+        return false;
+    Gate = "poison_unconfirmed";
+    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes))
+        return false;
+    Gate = "formation_unconfirmed";
+    if (!CollectOwnPositions(Opener, Positions))
         return false;
     Partner = FindShortPreparationPartner(Opener, Positions, Envelopes, Enemies,
-        RemainingLOS, ShooterTile, ShooterID);
-    return Partner != none
-        && CollectShortPreparationTiles(Partner, ShooterTile, MaxSteps, Positions, Envelopes, Destinations)
-        && class'APX_MissionPlanner'.static.ChooseShortPreparationPath(Partner, Destinations,
-            MaxSteps, RouteTempo, CurrentTurn, RemainingConcealment, Path, Score, Goal, ExplosionSnapshot)
-        && IsPreparationBlue(Opener, Partner, Path)
-        && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
+        RemainingLOS, ShooterTile, ShooterID, Gate);
+    if (Partner == none)
+        return false;
+    if (!CollectShortPreparationTiles(Partner, ShooterTile, MaxSteps, Positions, Envelopes,
+        Destinations, EndpointsChecked))
+    {
+        Gate = "pair_splitting_endpoint_not_sampled";
+        if (EndpointsChecked == INDEX_NONE)
+            Gate = "native_tiles_unconfirmed";
+        return false;
+    }
+    if (!class'APX_MissionPlanner'.static.ChooseShortPreparationPath(Partner, Destinations,
+        MaxSteps, RouteTempo, CurrentTurn, RemainingConcealment, Path, Score, Goal, ExplosionSnapshot, Gate))
+        return false;
+    Gate = "native_blue_rejected";
+    if (!IsPreparationBlue(Opener, Partner, Path))
+        return false;
+    Gate = "history_changed";
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Gate = "proposed";
+    return true;
+}
+
+/** Resolve the first failed gate of a short proposal after it reached the controller.
+ * A candidate that never reached retry keeps the original visit/score distinction.
+ */
+static function string ShortPreparationOutcome(string RetryStage, float OrdinaryScore,
+    bool bCompared, bool bChosen, int AlternateChoice, string ComparisonReason)
+{
+    if (RetryStage == "not_attempted")
+    {
+        if (OrdinaryScore <= 2.0)
+            return "retry_score";
+        return "retry_visit_policy";
+    }
+    if (RetryStage != "clear")
+        return "retry_" $ RetryStage;
+    if (!bCompared)
+        return "final_visit_policy";
+    if (AlternateChoice > 0)
+        return "alternate_ranked_first";
+    if (bChosen)
+        return "selected";
+    if (InStr(ComparisonReason, "no_competitive_reduction ") == 0)
+        return "comparison_rank";
+    return ComparisonReason;
+}
+
+/** Format one result for the chosen route. Absence of sampling is distinct from a zero-sized sample.
+ * Observed describes a decision gate, sampled a bounded negative, and unverified a missing proof.
+ */
+static function string DescribeShortPreparation(string Gate, int EndpointsChecked)
+{
+    local string Certainty, Evidence;
+
+    Certainty = "observed";
+    if (InStr(Gate, "unconfirmed") != INDEX_NONE || Gate == "history_changed"
+        || Gate == "no_clear_blue_alternative" || Gate == "retry_invalid_context"
+        || Gate == "retry_history_changed" || Gate == "retry_contact_rejected"
+        || Gate == "no_confirmed_persistent_poison" || Gate == "own_formation_unverified"
+        || Gate == "native_blue_unavailable" || Gate == "path_concealment_world_unavailable"
+        || Gate == "path_concealment_path_traversal_unknown"
+        || InStr(Gate, "path_concealment_decision_budget") == 0
+        || InStr(Gate, "path_concealment_native_los_budget") == 0
+        || InStr(Gate, "path_concealment_detector_sample_limit") == 0
+        || InStr(Gate, "path_concealment_path_sample_limit") == 0)
+        Certainty = "unverified";
+    else if (InStr(Gate, "_not_observed") != INDEX_NONE || InStr(Gate, "endpoint_") != INDEX_NONE
+        || Gate == "partner_action_loss")
+        Certainty = "sampled";
+    Evidence = "short_partner_gate=" $ Gate @ "short_partner_certainty=" $ Certainty;
+    if (EndpointsChecked >= 0)
+        Evidence = Evidence @ "short_partner_endpoints_checked=" $ EndpointsChecked;
+    return Evidence;
 }
 
 /** Compare two existing routes only when the ordinary preparation has a verified rival. */
