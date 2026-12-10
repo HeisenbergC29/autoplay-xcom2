@@ -22,7 +22,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir source-export
-          for sha in 02b84302e40748a73a88b2ec6a119049d598fb0f; do
+          for sha in 5bbab500add36d2a831fba10136f0506bd248998; do
             git cat-file -e "$sha^{commit}"
             git archive --format=zip --prefix="autoplay-xcom2-$sha/" -o "source-export/$sha.zip" "$sha"
           done
