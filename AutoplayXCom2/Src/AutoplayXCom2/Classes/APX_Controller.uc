@@ -1559,6 +1559,19 @@ function bool IsCurrentDetonationDecision(int HistoryIndex)
         && DetonationCaptureHistory.GetGameStateFromHistory(HistoryIndex) == DetonationCaptureFrame;
 }
 
+/** Discard a stale comparison with one diagnostic tied to its old history.
+ * Do not emit an exit comparison when there was no active snapshot.
+ */
+function bool CanCompareCurrentDetonationDecision(int HistoryIndex)
+{
+    if (IsCurrentDetonationDecision(HistoryIndex))
+        return true;
+    if (DetonationDecisionHistory != INDEX_NONE && MissionRecorder != none)
+        MissionRecorder.QueueRoutineOverwatchMarker("detonation_choice",
+            "history=" $ HistoryIndex @ "outcome=stale_history retained_exit=retained_exit_stale_history escape_selected=false");
+    return false;
+}
+
 /** Save at most one observed complete positive-to-zero risk route per unit,
  * up to the existing eight-soldier exit comparison limit. Prefer the larger
  * ordinary score, retain first on a tie. No native query or legality claim.
@@ -1894,7 +1907,7 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
     local string Outcome, Detail, Ordinary, Confidence, RetainedReason;
     local bool bSelectExit, bFound, bRetainedFound;
 
-    if (!IsCurrentDetonationDecision(HistoryIndex))
+    if (!CanCompareCurrentDetonationDecision(HistoryIndex))
         return false;
     OrdinaryScore = BestScore;
     Ordinary = "none";
@@ -1991,7 +2004,7 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
             @ "exit_score=" $ Score @ "outcome=" $ Outcome @ "confidence=" $ Confidence
             @ "retained_exit=" $ RetainedReason);
     }
-    if (!IsCurrentDetonationDecision(HistoryIndex))
+    if (!CanCompareCurrentDetonationDecision(HistoryIndex))
         return false;
     bSelectExit = !bUrgentRescue && ExitUnit != none && ExitScore > FMax(2.0, OrdinaryScore);
     if (MissionRecorder != none)
@@ -3539,6 +3552,15 @@ function MakeDecision(XComTacticalController PC)
         bSelectedPatrolReaction = false;
         bPreContactChoice = false;
         BestMovePlanner = "detonation_escape";
+    }
+
+    // If native verification crossed a committed frame, replan instead of
+    // spending AP on either the now-stale escape or the old ordinary order.
+    if (DetonationDecisionHistory != INDEX_NONE
+        && !IsCurrentDetonationDecision(FocusHistoryIndex))
+    {
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return;
     }
 
     // At most one extra native path before the original NoPlan stop.
