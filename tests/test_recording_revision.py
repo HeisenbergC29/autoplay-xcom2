@@ -16,7 +16,7 @@ from test_mission_log import TOOL, record
 from test_ui_gating import CHECKS, function_body
 
 CLASSES = Path(__file__).resolve().parents[1] / 'AutoplayXCom2/Src/AutoplayXCom2/Classes'
-REVISION = 'mission-report-v66'
+REVISION = 'mission-report-v67'
 
 
 class RecordingRevisionTests(unittest.TestCase):
@@ -77,6 +77,7 @@ class RecordingRevisionTests(unittest.TestCase):
             'mission-report-v63': 'Logs/Launch-backup-63.log',
             'mission-report-v64': 'Logs/Launch-backup-64.log',
             'mission-report-v65': 'Logs/Launch-backup-65.log',
+            'mission-report-v66': 'Logs/Launch-backup-66.log',
             REVISION: 'Logs/Launch.log',
         }
         with tempfile.TemporaryDirectory() as temporary:
