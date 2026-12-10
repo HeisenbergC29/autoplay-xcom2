@@ -3659,11 +3659,13 @@ private static function bool BuildMapSweepFallbackPath(XComGameState_Unit UnitSt
     }
     if (FullPath.Length < 2)
     {
+        Reason = "sweep_native_path_invalid_result";
         QueryDiagnostic = QueryDiagnostic @ "sweep_query=too_short" @ "sweep_path_length=" $ FullPath.Length;
         return false;
     }
     if (FullPath[0] != UnitState.TileLocation)
     {
+        Reason = "sweep_native_path_invalid_result";
         QueryDiagnostic = QueryDiagnostic @ "sweep_query=wrong_start" @ "sweep_path_length=" $ FullPath.Length;
         return false;
     }
@@ -3839,10 +3841,269 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     return true;
 }
 
+/** Progress in tiles toward the closest of the two actually attempted goals.
+ * A move toward the distant goal cannot hide regression from both goals.
+ */
+private static function float SweepLocalProgress(float StartFirst, float StartSecond,
+    float EndFirst, float EndSecond)
+{
+    return FMin(StartFirst, StartSecond) - FMin(EndFirst, EndSecond);
+}
+
+/** Ordinary position gain with travel cost and the original marker's memory.
+ * Progress is in tiles; risk and support use the existing position units.
+ */
+private static function float SweepLocalGain(float Progress, float StartRisk, float EndRisk,
+    float StartSquad, float EndSquad, float Cost, float MemoryPenalty)
+{
+    return 3.0 * Progress - (EndRisk - StartRisk) + EndSquad - StartSquad
+        - 0.25 * Cost - MemoryPenalty;
+}
+
+/** A supplied, current delayed-threat snapshot must certify the tile clear.
+ * None means no active snapshot from the controller, not proof of no hazards;
+ * the independent native tile, poison and explosive-cover gates still apply.
+ */
+private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards, TTile Tile)
+{
+    local float Damage, Risk;
+    local int Centers, Coverage;
+
+    if (Hazards == none)
+        return true;
+    Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);
+    return Risk == 0.0 && Coverage > 0;
+}
+
+/** Sample at most 48 native blue endpoints, rank strictly progressing legal
+ * possibilities by the ordinary gain and retain the original marker memory.
+ * Cache enumeration is native; only the subsequent endpoint work is capped.
+ * No A* query or path build occurs here. All candidates still need validation.
+ */
+private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState,
+    X2ReachableTilesCache Cache, float MaxCost, TTile FirstGoal, TTile SecondGoal, TTile MarkerGoal,
+    const out array<TTile> BlockedEndpoints, const out array<TTile> ReadyExplosionBounds,
+    const out array<StateObjectReference> Enemies, const out array<float> Reaches,
+    const out array<float> Weights, APX_RouteTempo RouteTempo, int CurrentTurn,
+    APX_HazardKnowledge Hazards, out array<LocalRouteCandidate> Candidates,
+    out int Sampled, out string Reason)
+{
+    local array<TTile> Tiles;
+    local LocalRouteCandidate Candidate;
+    local TTile Tile;
+    local int Count, Sample, Index;
+    local float StartFirst, StartSecond, Progress, Cost, StartSupport, StartRisk, StartSquad, Penalty;
+
+    Candidates.Length = 0;
+    Sampled = 0;
+    Reason = "sweep_local_no_progress";
+    StartFirst = TileDistance(UnitState.TileLocation, FirstGoal);
+    StartSecond = TileDistance(UnitState.TileLocation, SecondGoal);
+    StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
+    StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
+    StartSquad = SquadPositionScore(UnitState, UnitState.TileLocation);
+    Cache.GetAllPathableTiles(Tiles, MaxCost);
+    Count = Min(48, Tiles.Length);
+    for (Sample = 0; Sample < Count; ++Sample)
+    {
+        ++Sampled;
+        Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
+        Tile = Tiles[Index];
+        Progress = SweepLocalProgress(StartFirst, StartSecond,
+            TileDistance(Tile, FirstGoal), TileDistance(Tile, SecondGoal));
+        if (Tile == UnitState.TileLocation || Progress < 1.0)
+            continue;
+        Reason = "sweep_local_no_safe_endpoint";
+        if (HasRoutineLocalDestination(Candidates, Tile)
+            || RoutineEndpointBlocked(Tile, BlockedEndpoints, true, 0)
+            || !Cache.IsTileReachable(Tile) || !IsKnownCombatTile(Tile)
+            || !IsSupportedCombatDestination(UnitState, Tile)
+            || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(UnitState, Tile))
+            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Tile)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Tile, ReadyExplosionBounds)
+            || !IsSweepLocalDelayedSafe(Hazards, Tile))
+            continue;
+        Cost = Cache.GetPathCostToTile(Tile);
+        if (Cost <= 0.0 || Cost > MaxCost)
+            continue;
+        Candidate.Risk = ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights);
+        if (!IsRoutineBlueExposureAllowed(StartRisk, Candidate.Risk))
+            continue;
+        Penalty = 0.0;
+        if (RouteTempo != none)
+            Penalty = RouteTempo.PenaltyFor(UnitState.ObjectID, MarkerGoal, Tile, CurrentTurn);
+        Candidate.PositionValue = SweepLocalGain(Progress, StartRisk, Candidate.Risk,
+            StartSquad, SquadPositionScore(UnitState, Tile), Cost, Penalty);
+        if (Candidate.PositionValue < FMax(1.0, default.MinimumPositionGain))
+            continue;
+        Candidate.Destination = Tile;
+        Candidates.AddItem(Candidate);
+    }
+    if (Candidates.Length > 0)
+    {
+        PrioritizeRoutineLocalCandidates(Candidates);
+        Reason = "sweep_local_candidates_ready";
+    }
+}
+
+/** Validate the actual cache path (not just the sampled endpoint).
+ * All steps must fit one blue AP, known safe terrain and squad support.
+ * Reuse the same contact/cover/concealment work pool; Unknown is not Clear.
+ * A rejected path consumes only the checks actually performed.
+ */
+private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
+    X2ReachableTilesCache Cache, float MaxCost, TTile Destination, const out array<TTile> Path,
+    const out array<TTile> ReadyExplosionBounds, const out array<StateObjectReference> Enemies,
+    const out array<float> Reaches, const out array<float> Weights,
+    const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
+    bool bContactSnapshotComplete, string ContactSnapshotReason, APX_HazardKnowledge Hazards,
+    out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
+    out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
+    out string Evidence, out string Reason)
+{
+    local int Step, ContactStatus;
+    local float StartSupport, StartRisk;
+    local string ContactReason, ConcealmentReason;
+
+    Evidence = "";
+    Reason = "sweep_local_native_path_rejected";
+    if (Path.Length < 2 || Path.Length > 64 || Path[0] != UnitState.TileLocation
+        || Path[Path.Length - 1] != Destination || !Cache.IsTileReachable(Destination)
+        || ReadDetonationPathAP(Cache, Path, MaxCost, 1) != 1)
+        return false;
+    StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
+    Reason = "sweep_local_unsafe_step";
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        if (!IsKnownCombatTile(Path[Step])
+            || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Path[Step])
+            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Path[Step])
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Path[Step], ReadyExplosionBounds)
+            || !IsSweepLocalDelayedSafe(Hazards, Path[Step])
+            || !IsSupportedAdvanceStep(StartSupport, NearestSupportDistance(UnitState, Path[Step])))
+            return false;
+    }
+    StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
+    Reason = "sweep_local_exposure_rejected";
+    if (!BlueRouteExposureSafe(UnitState, Path, Enemies, Reaches, Weights, StartRisk))
+        return false;
+    ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(UnitState, Path, ContactUnits,
+        ContactInteractives, bContactSnapshotComplete, ContactSnapshotReason, 0,
+        RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason, true);
+    if (ContactStatus != 0)
+    {
+        Reason = "sweep_local_contact_rejected_" $ ContactStatus $ "_" $ ContactReason;
+        return false;
+    }
+    Reason = "sweep_local_explosive_or_cover_budget";
+    if (!BlueRouteExplosiveSafe(UnitState, Path, Enemies, RemainingTempoCoverChecks))
+        return false;
+    if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(UnitState, Path,
+        ConcealmentReason, RemainingConcealmentChecks))
+    {
+        Reason = "sweep_local_concealment_rejected_" $ ConcealmentReason;
+        return false;
+    }
+    Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
+        ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS);
+    Reason = "sweep_local_clear_progress";
+    return true;
+}
+
+/** One bounded local fallback after two distinct native queries returned false.
+ * Try at most six ranked endpoints using the current cache. On success
+ * preserve a standard AP and publish only the fully checked path. On failure
+ * retain the stop with the actual last rejection and sampled/probed counts.
+ */
+private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGUnit UnitVisualizer,
+    TTile FirstGoal, TTile SecondGoal, TTile MarkerGoal,
+    const out array<TTile> BlockedEndpoints, const out array<TTile> ReadyExplosionBounds,
+    const out array<StateObjectReference> Enemies, const out array<float> Reaches,
+    const out array<float> Weights, const out array<StateObjectReference> ContactUnits,
+    const out array<StateObjectReference> ContactInteractives, bool bContactSnapshotComplete,
+    string ContactSnapshotReason, APX_RouteTempo RouteTempo, int CurrentTurn, APX_HazardKnowledge Hazards,
+    out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
+    out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
+    out array<TTile> Path, out float Score, out string Evidence, out string Reason,
+    out int Sampled, out int Probes)
+{
+    local X2ReachableTilesCache Cache;
+    local TTile Origin, Destination;
+    local float MaxCost;
+    local array<LocalRouteCandidate> Candidates;
+    local array<TTile> CandidatePath;
+    local int Index;
+
+    Path.Length = 0;
+    Score = 0.0;
+    Evidence = "";
+    Sampled = 0;
+    Probes = 0;
+    Reason = "sweep_local_not_qualified";
+    if (UnitState == none || UnitVisualizer == none || !bContactSnapshotComplete
+        || FirstGoal == SecondGoal || !UnitState.IsAbleToAct()
+        || UnitState.NumActionPoints('standard') < 2 || UnitState.NumActionPointsForMoving() < 2
+        || !HasLegalMove(UnitState))
+        return false;
+    Cache = UnitVisualizer.m_kReachableTilesCache;
+    if (Cache == none)
+        return false;
+    Reason = "sweep_local_inspection_budget";
+    if (RemainingContactTiles <= 0 || RemainingContactDetectors <= 0 || RemainingContactLOS <= 0
+        || RemainingTempoCoverChecks <= 0 || (UnitState.IsConcealed() && RemainingConcealmentChecks <= 0))
+        return false;
+    Cache.UpdateTileCacheIfNeeded();
+    Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
+    MaxCost = FMin(MaxCost, UnitVisualizer.GetMobility());
+    Reason = "sweep_local_cache_unavailable";
+    if (Origin != UnitState.TileLocation || MaxCost <= 0.0)
+        return false;
+    CollectSweepLocalCandidates(UnitState, Cache, MaxCost, FirstGoal, SecondGoal, MarkerGoal,
+        BlockedEndpoints, ReadyExplosionBounds, Enemies, Reaches, Weights, RouteTempo, CurrentTurn,
+        Hazards, Candidates, Sampled, Reason);
+    for (Index = 0; Index < Min(6, Candidates.Length); ++Index)
+    {
+        if (RemainingContactTiles <= 0 || RemainingContactDetectors <= 0 || RemainingContactLOS <= 0
+            || RemainingTempoCoverChecks <= 0 || (UnitState.IsConcealed() && RemainingConcealmentChecks <= 0))
+        {
+            Reason = "sweep_local_inspection_budget";
+            break;
+        }
+        Destination = Candidates[Index].Destination;
+        ++Probes;
+        CandidatePath.Length = 0;
+        Reason = "sweep_local_native_path_rejected";
+        if (!Cache.BuildPathToTile(Destination, CandidatePath))
+            continue;
+        if (!CheckSweepLocalPath(UnitState, Cache, MaxCost, Destination, CandidatePath,
+            ReadyExplosionBounds, Enemies, Reaches, Weights, ContactUnits, ContactInteractives,
+            bContactSnapshotComplete, ContactSnapshotReason, Hazards, RemainingContactDetectors,
+            RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
+            RemainingConcealmentChecks, Evidence, Reason))
+            continue;
+        if (!UnitState.IsAbleToAct() || UnitState.NumActionPoints('standard') < 2
+            || UnitState.NumActionPointsForMoving() < 2 || !HasLegalMove(UnitState))
+        {
+            Evidence = "";
+            Reason = "sweep_local_move_no_longer_legal";
+            return false;
+        }
+        Path = CandidatePath;
+        Score = ScoreOrdinaryRouteCandidate(Candidates[Index].PositionValue);
+        Evidence = Evidence @ "goal_source=map_objective_sweep_local"
+            @ "memory_goal_x=" $ MarkerGoal.X @ "memory_goal_y=" $ MarkerGoal.Y @ "memory_goal_z=" $ MarkerGoal.Z
+            @ "sweep_local_end_x=" $ Destination.X @ "sweep_local_end_y=" $ Destination.Y
+            @ "sweep_local_end_z=" $ Destination.Z;
+        return true;
+    }
+    return false;
+}
+
 /** Inspect one distinct Sweep goal for a soldier whose first blue pursuit
  * reached a native query but failed. The controller provides the unchanged
  * history and shared allowances. Reuse the primary pursuit's safety gates
- * and memory key without running another map-marker or local tile search.
+ * and memory key without running another map-marker search. Only two
+ * actual false A* results permit the bounded local blue fallback below.
  */
 static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile MarkerGoal,
     const out array<TTile> FailedSweepGoal, const out array<TTile> BlockedEndpoints,
@@ -3851,12 +4112,15 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
     int CurrentTurn, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
-    out array<TTile> Path, out float Score, out string Evidence, out string Reason, out string QueryDiagnostic)
+    out array<TTile> Path, out float Score, out string Evidence, out string Reason, out string QueryDiagnostic,
+    optional string FirstReason, optional APX_HazardKnowledge LocalHazards)
 {
     local XGUnit UnitVisualizer;
     local array<StateObjectReference> Enemies;
     local array<float> MeleeThreatReaches, ThreatWeights;
     local array<TTile> ReadyExplosionBounds, AttemptedSweepGoal;
+    local int LocalSampled, LocalProbes;
+    local bool bLocalFound;
 
     Path.Length = 0;
     Score = 0.0;
@@ -3886,7 +4150,25 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
         RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
         RemainingConcealmentChecks, Path, Score, MarkerGoal, Evidence, Reason, QueryDiagnostic,
         ReadyExplosionBounds, AttemptedSweepGoal, FailedSweepGoal))
-        return false;
+    {
+        // An invalid returned path, rejected safety check or missing second
+        // goal is not evidence that both native queries failed.
+        if (FirstReason != "sweep_native_path_unavailable" || Reason != "sweep_native_path_unavailable"
+            || AttemptedSweepGoal.Length != 1)
+            return false;
+        bLocalFound = TrySweepLocalStep(UnitState, UnitVisualizer,
+            FailedSweepGoal[0], AttemptedSweepGoal[0], MarkerGoal, BlockedEndpoints, ReadyExplosionBounds,
+            Enemies, MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
+            bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn, LocalHazards,
+            RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, Evidence, Reason,
+            LocalSampled, LocalProbes);
+        QueryDiagnostic = QueryDiagnostic @ "sweep_local_sampled=" $ LocalSampled
+            @ "sweep_local_probes=" $ LocalProbes @ "sweep_local_outcome=" $ Reason;
+        if (bLocalFound)
+            Evidence = DescribeRouteSource(Evidence, 'sweep_stop_local');
+        return bLocalFound;
+    }
     Evidence = DescribeRouteSource(Evidence, 'sweep_stop_alternative');
     return true;
 }

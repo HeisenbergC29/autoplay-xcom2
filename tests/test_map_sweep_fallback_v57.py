@@ -56,8 +56,13 @@ def compile_actual(source, name, args, env, replacements=()):
         if old not in body:
             raise AssertionError(name+": missing fragment "+old)
         body=body.replace(old,new)
+    return compile_diagnostic_body(name,args,body,env)
+
+
+def compile_diagnostic_body(name,args,body,env):
+    """Adapt the real string concatenations in the recovery methods."""
     # The existing adapter handles $/@ in common diagnostic fields. Extend
-    # only these two exact output variables for the recovery methods.
+    # only these output variables for the recovery methods.
     def concat(match):
         """Preserve the actual diagnostic field order."""
         parts=re.split(r"\s*([@$])\s*",match[2])
@@ -100,6 +105,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.concealment_risk=False
         self.native_rejected=False
         self.forced_path=None
+        self.local_tiles=[]
+        self.local_hazards=None
         self.reachability=Mock(side_effect=lambda tile:0<self.cost(tile)<=self.mobility)
         self.cost_read=Mock(side_effect=self.cost)
         self.native_build=Mock(side_effect=self.build_blue)
@@ -417,7 +424,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 self.solver.side_effect=query
                 result=self.recovery()
                 self.assertFalse(result[0])
-                self.assertEqual("sweep_native_path_unavailable",result[-2])
+                self.assertEqual("sweep_native_path_unavailable" if not returned else
+                                 "sweep_native_path_invalid_result",result[-2])
                 detail=result[-1]
                 self.assertIn("sweep_goal_x=1100 sweep_goal_y=0 sweep_goal_z=0",detail)
                 self.assertIn("sweep_query="+expected,detail)
@@ -517,7 +525,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
                     self.assertIn("prefix_found=True",log)
                     self.assertIn("goal=map_objective",log)
                     self.assertIn("gain_risk_rejected=1",log)
-                    self.assertIn("sweep_fallback=sweep_native_path_unavailable",log)
+                    self.assertIn("sweep_fallback="+("sweep_native_path_unavailable" if query=="failed"
+                                  else "sweep_native_path_invalid_result"),log)
                     self.assertIn("sweep_goal_x=1100 sweep_goal_y=0 sweep_goal_z=0",log)
                     self.assertIn("sweep_query="+query,log)
                     if reason=="endpoint":
@@ -640,14 +649,89 @@ class MapSweepRecoveryTests(unittest.TestCase):
                   dispatch=dispatch,stop=stop,remaining=remaining,
                   failed_goal=failure[0],primary_reason=failure[1])
 
+    def fill_local_tiles(self,tiles,max_cost):
+        """Supply the controlled native blue endpoint list without choosing any route."""
+        self.assertLessEqual(max_cost,self.mobility)
+        tiles[:]=self.local_tiles
+
+    def bind_local_step(self,env):
+        """Execute all actual local helpers; adapt UC structs and scalar out parameters."""
+        source=self.source
+        self.local_progress=load_uc_function(previous.MISSION,"SweepLocalProgress")
+        self.local_gain=load_uc_function(previous.MISSION,"SweepLocalGain")
+        self.local_delayed_safe=compile_actual(source,"IsSweepLocalDelayedSafe","Hazards,Tile",{},
+            (("Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);",
+              "Risk, Damage, Centers, Coverage = Hazards.ReadDelayedRisk(Tile);"),))
+        contains=compile_actual(source,"HasRoutineLocalDestination","Candidates,Destination",{})
+        sort=compile_actual(source,"PrioritizeRoutineLocalCandidates","Candidates",dict(Min=min))
+        env=dict(env,SweepLocalProgress=self.local_progress,SweepLocalGain=self.local_gain,
+                 IsSweepLocalDelayedSafe=self.local_delayed_safe,HasRoutineLocalDestination=contains,
+                 PrioritizeRoutineLocalCandidates=sort,MakeCandidate=NS,
+                 CopyCandidate=lambda candidate:NS(**candidate.__dict__),
+                 RouteCandidateArray=previous.RouteCandidateArray,
+                 ReadDetonationPathAP=compile_actual(source,"ReadDetonationPathAP",
+                     "Cache,Path,Mobility,MaxAP",{}),
+                 BlueRouteExposureSafe=self.exposure,BlueRouteExplosiveSafe=self.explosive,
+                 Contact=NS(AssessRoute=self.route.assess,DescribeRouteContact=self.route.describe),
+                 Concealment=NS(InspectPathRisk=self.conceal),
+                 ScoreOrdinaryRouteCandidate=load_uc_function(previous.MISSION,"ScoreOrdinaryRouteCandidate"))
+        collect_args=("UnitState,Cache,MaxCost,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,"
+                      "ReadyExplosionBounds,Enemies,Reaches,Weights,RouteTempo,CurrentTurn,Hazards,"
+                      "Candidates,Sampled,Reason")
+        body=function_body(source,"CollectSweepLocalCandidates")
+        body=body.replace("local LocalRouteCandidate Candidate;","Candidate = MakeCandidate();")
+        body=body.replace("for (Sample = 0; Sample < Count; ++Sample)","for Sample in range(Count)")
+        body=body.replace("(Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1)",
+                          "(Sample * Max(0, Tiles.Length - 1)) // Max(1, Count - 1)")
+        body=body.replace("Candidates.AddItem(Candidate);","Candidates.AddItem(CopyCandidate(Candidate));")
+        self.local_collect=previous.compile_fragment("CollectSweepLocalCandidates",collect_args,
+            body+"return (Sampled,Reason);",env)
+        remaining=("RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,"
+                   "RemainingTempoCoverChecks,RemainingConcealmentChecks")
+        check_args=("UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,Enemies,Reaches,Weights,"
+                    "ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,Hazards,"
+                    +remaining+",Evidence,Reason")
+        body=function_body(source,"CheckSweepLocalPath")
+        body='ContactReason = ""; ConcealmentReason = "";'+body
+        body,count=re.subn(r"if \(!BlueRouteExplosiveSafe\((.*?)\)\)",
+            r"bCoverSafe, RemainingTempoCoverChecks = BlueRouteExplosiveSafe(\1); if (!bCoverSafe)",body,flags=re.S)
+        self.assertEqual(1,count)
+        body,count=re.subn(r"if \(class'APX_ConcealmentPlanner'\.static\.InspectPathRisk\((.*?)\)\)",
+            r"bRisk, ConcealmentReason, RemainingConcealmentChecks = Concealment.InspectPathRisk(\1); if (bRisk)",
+            body,flags=re.S)
+        self.assertEqual(1,count)
+        body=re.sub(r"return (true|false);",rf"return (\1,{remaining},Evidence,Reason);",body)
+        self.local_check=compile_diagnostic_body("CheckSweepLocalPath",check_args,body,env)
+        args=("UnitState,UnitVisualizer,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,ReadyExplosionBounds,"
+              "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
+              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes")
+        body=function_body(source,"TrySweepLocalStep")
+        body=body.replace("local array<LocalRouteCandidate> Candidates;","Candidates = RouteCandidateArray();")
+        body=body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
+                          "Origin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
+        body=body.replace("CollectSweepLocalCandidates(UnitState,", "Sampled, Reason = CollectSweepLocalCandidates(UnitState,")
+        body=body.replace("for (Index = 0; Index < Min(6, Candidates.Length); ++Index)",
+                          "for Index in range(Min(6, Candidates.Length))")
+        body,count=re.subn(r"if \(!CheckSweepLocalPath\((.*?)\)\)",
+            rf"bSafe, {remaining}, Evidence, Reason = CheckSweepLocalPath(\1); if (!bSafe)",body,flags=re.S)
+        self.assertEqual(1,count)
+        outputs=remaining+",Path,Score,Evidence,Reason,Sampled,Probes"
+        body=re.sub(r"return (true|false);",rf"return (\1,{outputs});",body)
+        self.local_step=compile_diagnostic_body("TrySweepLocalStep",args,body,
+            dict(env,CollectSweepLocalCandidates=self.local_collect,CheckSweepLocalPath=self.local_check))
+        return self.local_step
+
     def bind_stop_planner(self):
-        """Execute the retry wrapper with the real original route checks."""
+        """Execute the retry wrapper, both original queries and the new local route checks."""
         self.stop_ap=2
+        self.stop_legal=True
         self.unit.IsAbleToAct=lambda:True
         self.unit.NumActionPoints=lambda *_:self.stop_ap
         self.unit.NumActionPointsForMoving=lambda:self.stop_ap
         self.unit.GetVisualizer=lambda:self.visualizer
         self.cache.UpdateTileCacheIfNeeded=Mock()
+        self.cache.GetCacheOriginAndMaxCost=Mock(side_effect=lambda:(self.unit.TileLocation,self.mobility))
+        self.cache.GetAllPathableTiles=Mock(side_effect=self.fill_local_tiles)
 
         def threats(_unit,enemies):
             """Use the fixture's current authorized enemy snapshot."""
@@ -659,17 +743,22 @@ class MapSweepRecoveryTests(unittest.TestCase):
         tail="Evidence,Reason,QueryDiagnostic"
         body=re.sub(r"if \(!TryMapSweepFallback\((.*?)\)\)",
             rf"Found, {out}, RetainedMarker, {tail} = TryMapSweepFallback(\1); if (!Found)",body,flags=re.S)
-        body=re.sub(r"return (true|false);",rf"return (\1,{out},{tail});",body)
+        body,count=re.subn(r"bLocalFound = TrySweepLocalStep\((.*?)\);",
+            rf"bLocalFound, {out}, Evidence, Reason, LocalSampled, LocalProbes = TrySweepLocalStep(\1);",body,flags=re.S)
+        self.assertEqual(1,count)
+        body=re.sub(r"return (true|false|bLocalFound);",rf"return (\1,{out},{tail});",body)
         body=("Enemies = UCArray(); MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
-              "ReadyExplosionBounds = UCArray(); AttemptedSweepGoal = UCArray();" + body)
-        env=dict(self.env,TryMapSweepFallback=self.recover,HasLegalMove=lambda _:self.stop_ap>0,
+              "ReadyExplosionBounds = UCArray(); AttemptedSweepGoal = UCArray(); LocalSampled = 0; LocalProbes = 0;" + body)
+        env=dict(self.env,TryMapSweepFallback=self.recover,HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
                  XGUnit=lambda visualizer:visualizer,GetVisibleThreats=threats,
                  GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,
-                 Cover=NS(ReadDecisionExplosionBounds=lambda *_:None),DescribeRouteSource=self.route.describe_route_source)
+                 Cover=NS(**self.env["Cover"].__dict__,ReadDecisionExplosionBounds=lambda *_:None),
+                 DescribeRouteSource=self.route.describe_route_source)
         args=("UnitState,MarkerGoal,FailedSweepGoal,BlockedEndpoints,ContactUnits,ContactInteractives,"
               "bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,ExplosionSnapshot,"
-              +out+","+tail)
-        return previous.compile_fragment("ChooseSweepStopAlternative",args,body,env)
+              +out+","+tail+",FirstReason='',LocalHazards=None")
+        env["TrySweepLocalStep"]=self.bind_local_step(env)
+        return compile_diagnostic_body("ChooseSweepStopAlternative",args,body,env)
 
     def bind_controller_probe(self,planner,visited):
         """Execute the real controller's frame claim, diagnosis and endpoint gate."""
@@ -679,13 +768,15 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.history.GetCurrentHistoryIndex=lambda:self.stop_history
         self.history.GetGameStateFromHistory=lambda i:self.stop_frame if i==self.stop_history else None
         self.stop_state=NS(bEnabled=True,SweepProbeHistory=None,SweepProbeFrame=None,
-                           SweepProbeIndex=-1,SweepProbePlayerID=0)
+                           SweepProbeIndex=-1,SweepProbePlayerID=0,
+                           DetonationDecisionHistory=1560 if self.local_hazards is not None else -1,
+                           DetonationHazards=self.local_hazards)
         self.stop_markers=[]
         visits=UCArray(NS(UnitID=self.unit.ObjectID,Tile=t,bLeftWhileConcealed=False) for t in visited)
 
         def bind_state(body):
             """Expose the persistent controller fields shared by both checked functions."""
-            return re.sub(r"\b(bEnabled|SweepProbe\w+)\b",r"State.\1",body)
+            return re.sub(r"\b(bEnabled|SweepProbe\w+|DetonationDecisionHistory|DetonationHazards)\b",r"State.\1",body)
 
         claim=previous.compile_fragment("ClaimSweepStopProbe","PlayerID,HistoryIndex",
             bind_state(function_body(source,"ClaimSweepStopProbe")),dict(self.env,State=self.stop_state))
@@ -703,7 +794,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=re.sub(r"if \(ChooseSweepStopAlternative\((.*?)\)\)",
             rf"Planned, {out}, Reason, QueryDiagnostic = ChooseSweepStopAlternative(\1); if (Planned)",body,flags=re.S)
         body=re.sub(r"return (false|bFound);",rf"return (\1,{out});",body)
-        body="bFound = false; BlockedEndpoints = UCArray();"+body
+        body="bFound = false; LocalHazards = none; BlockedEndpoints = UCArray();"+body
         args=("Soldier,PlayerID,HistoryIndex,CurrentTurn,MarkerGoal,FailedSweepGoal,FirstReason,ContactUnits,ContactInteractives,"
               "bContactSnapshotComplete,ContactSnapshotReason,ExplosionSnapshot,"+out)
         return previous.compile_fragment("TrySweepAlternativeBeforeStop",args,body,
@@ -711,7 +802,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  CollectRoutineBlockedEndpoints=blocked,ChooseSweepStopAlternative=planner,
                  ScoreDetonationMove=lambda _unit,_path,score:score,MissionRecorder=marker,RouteTempo=None))
 
-    def bind_stop_decision(self,primary_reason,visited=()):
+    def bind_stop_decision(self,primary_reason,visited=(),turn=2):
         """Run the actual squad-level selection immediately before the existing stop."""
         probe=self.bind_controller_probe(self.bind_stop_planner(),visited)
         make=self.no_plan.decision
@@ -734,7 +825,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
               "bSquadUrgentHealAvailable=False,CivilianMargin=-1,MeaningfulActionsThisTurn=0")
         return previous.compile_fragment("SweepStopGate",args,init+body+
             "return (bHavePlan,BestPath,BestScore,BestMissionContactEvidence,bSelectedRoute,bSelectedFirstBlue,BestRouteGoal);",
-            dict(TrySweepAlternativeBeforeStop=probe,PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=2),
+            dict(TrySweepAlternativeBeforeStop=probe,PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=turn),
                  SweepRecoveryMarker=Tile(-1200),SweepRecoveryPrimaryReason=primary_reason,
                  ContactSnapshotUnits=self.enemies,ContactSnapshotInteractives=UCArray(),
                  bContactSnapshotComplete=True,ContactSnapshotReason="snapshot",ExplosionSnapshot=None))
@@ -780,12 +871,15 @@ class MapSweepRecoveryTests(unittest.TestCase):
         first=run(*call)
         self.assertTrue(self.no_plan.stop_gate(best=first[2],have=first[0]))
         self.assertFalse(first[1])
-        self.assertIn("outcome=sweep_native_path_unavailable",self.stop_markers[-1][1])
+        self.assertIn("outcome=sweep_local_no_progress",self.stop_markers[-1][1])
+        self.assertIn("sweep_query=failed",self.stop_markers[-1][1])
+        self.cache.GetAllPathableTiles.assert_called_once()
         self.stop_state.bEnabled=False
         run(*call)
         self.stop_state.bEnabled=True
         run(*call)
         self.assertEqual([-1200,1100,12000],[c.args[2] for c in self.solver.call_args_list])
+        self.cache.GetAllPathableTiles.assert_called_once()
         self.assertIn("outcome=sweep_retry_unchanged_or_stale_history",self.stop_markers[-1][1])
         self.stop_history=1561
         self.stop_frame=object()
@@ -793,6 +887,212 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertFalse(self.claim_stop_probe(1,1561))
         self.stop_frame=object()
         self.assertTrue(self.claim_stop_probe(1,1561))
+
+    def test_local_progress_gain_and_delayed_coverage(self):
+        """Actual numeric helpers and delayed-threat gate: no progress or unknown safety credit."""
+        self.bind_stop_planner()
+        self.assertEqual(5,self.local_progress(11,120,6,115))
+        self.assertEqual(-1,self.local_progress(11,120,12,119))
+        self.assertEqual(2,self.local_progress(11,12,13,9))
+        self.assertEqual(9.75,self.local_gain(5,2,3,1,2,5,4))
+        self.assertTrue(self.local_delayed_safe(None,Tile(100)))
+        for risk,coverage,expected in ((0,1,True),(0,0,False),(-1,0,False),(1,1,False)):
+            hazards=NS(ReadDelayedRisk=lambda _:(risk,0,0,coverage))
+            self.assertEqual(expected,self.local_delayed_safe(hazards,Tile(100)))
+
+    def retain_sweep_soldier(self,proposals):
+        """Execute the actual MakeDecision retention block for one or several soldiers."""
+        source=self.no_plan.decision
+        start=source.index("if (!bCandidateMove && SweepRecoveryUnit == none")
+        end=source.index("if (BudgetPreparationUnit == none",start)
+        body=source[start:source.rfind("}",start,end)+1]
+        run=previous.compile_fragment("RetainSweep","Proposals",
+            "SweepRecoveryUnit = none; SquadFailedSweepGoal = UCArray();"
+            "SweepRecoveryMarker = 0; SweepRecoveryPrimaryReason = '';"
+            "for Proposal in Proposals { UnitState = Proposal.unit; bCandidateMove = Proposal.found;"
+            "FailedSweepGoal = Proposal.goal; CandidateRouteGoal = Proposal.marker;"
+            "FailedSweepReason = Proposal.reason;"+body+"}"
+            "return (SweepRecoveryUnit,SquadFailedSweepGoal,SweepRecoveryMarker,SweepRecoveryPrimaryReason);",{})
+        return run(proposals)
+
+    def test_two_failed_queries_choose_one_local_blue_for_squad_or_lone_soldier(self):
+        """Original marker and two distant native goals fail, then one checked local move wins."""
+        for turn,extra_soldiers in ((1,True),(24,False)):
+            with self.subTest(turn=turn):
+                self.setUp()
+                original=self.failed_primary(alternative_available=False)
+                first=NS(unit=self.unit,found=False,goal=original.failed_goal,
+                         marker=Tile(-1200),reason=original.primary_reason)
+                proposals=[first]
+                if extra_soldiers:
+                    proposals += [NS(unit=NS(ObjectID=100),found=False,goal=UCArray([Tile(12000)]),
+                                     marker=Tile(-1300),reason=original.primary_reason),
+                                  NS(unit=NS(ObjectID=101),found=False,goal=UCArray(),
+                                     marker=Tile(-1200),reason="")]
+                retained,failed,marker,reason=self.retain_sweep_soldier(proposals)
+                self.assertIs(retained,self.unit)
+                self.assertEqual((-1200,[1100]),(marker,failed))
+                self.local_tiles=[Tile(t) for t in (100,200,300,400,500)]
+                run=self.bind_stop_decision(reason,turn=turn)
+                call=(retained,failed,1560,2,True,*original.remaining)
+                plan,path,score,evidence,route,second,marker=run(*call)
+                self.assertTrue(plan and route)
+                self.assertFalse(second)
+                self.assertEqual([0,100,200,300,400,500],path)
+                self.assertEqual(33.75,score)
+                self.assertEqual(2,self.stop_ap)
+                self.assertEqual(-1200,marker)
+                self.assertFalse(self.no_plan.stop_gate(best=score,have=plan))
+                self.assertIn("route_source=sweep_stop_local",evidence)
+                self.assertIn("goal_source=map_objective_sweep_local",evidence)
+                self.assertIn("memory_goal_x=-1200",evidence)
+                self.assertEqual([-1200,1100,12000],[c.args[2] for c in self.solver.call_args_list])
+                self.native_build.assert_called_once()
+                self.cache.GetAllPathableTiles.assert_called_once()
+                self.assertIn("sweep_query=failed",self.stop_markers[-1][1])
+                self.assertIn("sweep_local_sampled=5 sweep_local_probes=1",self.stop_markers[-1][1])
+                self.assertIn("outcome=sweep_local_clear_progress",self.stop_markers[-1][1])
+                # Even a successful local proposal does not earn another probe
+                # on the very same history (e.g. if dispatch was not committed).
+                self.assertFalse(run(*call)[1])
+                self.assertIn("outcome=sweep_retry_unchanged_or_stale_history",self.stop_markers[-1][1])
+                self.cache.GetAllPathableTiles.assert_called_once()
+                self.native_build.assert_called_once()
+
+    def test_local_sweep_stop_has_precise_failure_and_no_unsafe_dispatch(self):
+        """No progressing endpoint, hazards, costly paths or unknown contact keep the actual stop."""
+        for case,reason in (
+            ("backward","sweep_local_no_progress"),
+            ("visited","sweep_local_no_safe_endpoint"),
+            ("hazard","sweep_local_no_safe_endpoint"),
+            ("endpoint_risk","sweep_local_no_safe_endpoint"),
+            ("detonation","sweep_local_no_safe_endpoint"),
+            ("unknown_detonation","sweep_local_no_safe_endpoint"),
+            ("step_hazard","sweep_local_unsafe_step"),
+            ("step_risk","sweep_local_exposure_rejected"),
+            ("step_detonation","sweep_local_unsafe_step"),
+            ("step_cost","sweep_local_native_path_rejected"),
+            ("stale_cache","sweep_local_cache_unavailable"),
+            ("contact_unknown","sweep_local_contact_rejected_-1_native_peek_unverified"),
+            ("cover","sweep_local_explosive_or_cover_budget")):
+            with self.subTest(case=case):
+                self.setUp()
+                original=self.failed_primary(alternative_available=False)
+                self.local_tiles=[Tile(500)]
+                visited=()
+                if case=="backward": self.local_tiles=[Tile(-100),Tile(-500)]
+                if case=="visited": visited=(Tile(500),)
+                if case=="hazard": self.hazard_tiles.add(500)
+                if case=="endpoint_risk": self.risk[500]=4
+                if case in ("detonation","unknown_detonation","step_detonation"):
+                    marked=200 if case=="step_detonation" else 500
+                    self.local_hazards=NS(ReadDelayedRisk=lambda tile:(
+                        (0,0,0,0) if case=="unknown_detonation" and tile==marked else
+                        (5,5,0,1) if tile==marked else (0,0,0,1)))
+                run=self.bind_stop_decision(original.primary_reason,visited=visited)
+                if case=="step_hazard": self.hazard_tiles.add(200)
+                if case=="step_risk": self.risk[200]=4
+                if case=="step_cost": self.cost_read.side_effect=lambda tile:6 if tile==200 else self.cost(tile)
+                if case=="stale_cache": self.cache.GetCacheOriginAndMaxCost.side_effect=lambda:(Tile(100),5)
+                if case=="contact_unknown":
+                    self.mobility=8
+                    self.local_tiles=[Tile(800)]
+                    self.route.fixture.unknown_los=True
+                if case=="cover": self.cover[200]=1
+                plan,path,score,*_=run(self.unit,original.failed_goal,1560,2,True,*original.remaining)
+                self.assertEqual([],path)
+                self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
+                self.assertIn("outcome="+reason,self.stop_markers[-1][1])
+                self.assertEqual([-1200,1100,12000],[c.args[2] for c in self.solver.call_args_list])
+                recorder,logs,_=self.no_plan.recorder(5)
+                self.assertTrue(self.no_plan.emit_stop(recorder,self.stop_markers[-1][1],score,plan))
+                self.assertIn("|kind=autoplay_stop|",logs[0])
+                self.assertIn(reason,logs[1])
+
+    def test_local_sweep_sampling_and_probe_caps(self):
+        """A long native cache list and repeated build failures cannot exceed the declared work cap."""
+        original=self.failed_primary(alternative_available=False)
+        self.mobility=200
+        # The cache order need not follow a straight line. Put nine distinct
+        # progressing endpoints at sampled indices, with non-progressing
+        # filler tiles, so the test actually reaches the six-build cap.
+        self.local_tiles=[Tile(-i*100) for i in range(1,151)]
+        for sample in range(9):
+            self.local_tiles[sample*149//47]=Tile((sample+2)*100)
+        run=self.bind_stop_decision(original.primary_reason)
+        self.native_build.side_effect=lambda *_:False
+        plan,path,score,*_=run(self.unit,original.failed_goal,1560,2,True,*original.remaining)
+        self.assertEqual([],path)
+        self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
+        self.assertEqual(6,self.native_build.call_count)
+        self.cache.GetAllPathableTiles.assert_called_once()
+        self.assertIn("sweep_local_sampled=48 sweep_local_probes=6",self.stop_markers[-1][1])
+        self.assertIn("outcome=sweep_local_native_path_rejected",self.stop_markers[-1][1])
+        self.assertEqual(3,self.solver.call_count)
+
+    def test_local_sweep_requires_two_actual_native_failures(self):
+        """A malformed native result or a successful query with rejected safety is not a double failure."""
+        for case in ("first_invalid","second_invalid","second_unsafe"):
+            with self.subTest(case=case):
+                self.setUp()
+                original=self.failed_primary(alternative_available=case=="second_unsafe")
+                self.local_tiles=[Tile(500)]
+                if case=="second_invalid":
+                    def malformed(unit,start,goal,path,flag):
+                        """Controlled successful A* call with no usable path."""
+                        self.assertEqual(12000,goal)
+                        path[:]=[Tile(0)]
+                        return True
+                    self.solver.side_effect=malformed
+                run=self.bind_stop_decision("sweep_native_path_invalid_result" if case=="first_invalid"
+                                            else original.primary_reason)
+                if case=="second_unsafe": self.hazard_tiles.add(200)
+                plan,path,score,*_=run(self.unit,original.failed_goal,1560,2,True,*original.remaining)
+                self.assertEqual([],path)
+                self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
+                self.cache.GetAllPathableTiles.assert_not_called()
+                self.assertNotIn("sweep_local_sampled=",self.stop_markers[-1][1])
+                self.assertEqual(3,self.solver.call_count)
+
+    def test_local_sweep_prefers_ranked_safe_path_and_spends_shared_budget(self):
+        """Best endpoint fails the full path; the next safe option uses the same checks and memory."""
+        self.bind_stop_planner()
+        self.local_tiles=[Tile(t) for t in (300,400,500)]
+        tempo=self.route.tempo_memory(Tile(-1200),Tile(500),unit_id=99)
+        candidates=previous.RouteCandidateArray()
+        sampled,reason=self.local_collect(self.unit,self.cache,5,Tile(1100),Tile(12000),Tile(-1200),
+            UCArray(),UCArray(),self.enemies,UCArray(),UCArray(),tempo,1,None,candidates,0,"")
+        self.assertEqual((3,"sweep_local_candidates_ready"),(sampled,reason))
+        self.assertEqual([400,300],[c.Destination for c in candidates])
+        self.hazard_tiles.add(-100)
+
+        def alternate_path(destination,path):
+            """The top-ranked endpoint is safe but its actual path crosses a hazard."""
+            if destination==400:
+                path[:]=[Tile(0),Tile(100),Tile(-100),Tile(400)]
+                return True
+            return self.build_blue(destination,path)
+
+        self.native_build.side_effect=alternate_path
+        result=self.local_step(self.unit,self.visualizer,Tile(1100),Tile(12000),Tile(-1200),
+            UCArray(),UCArray(),self.enemies,UCArray(),UCArray(),self.enemies,UCArray(),True,"snapshot",
+            tempo,1,None,1024,128,512,64,6,UCArray(),0,"","",0,0)
+        self.assertTrue(result[0])
+        self.assertEqual([0,100,200,300],result[6])
+        self.assertLess(result[1],1024)
+        self.assertLess(result[2],128)
+        self.assertLess(result[4],64)
+        self.assertEqual((3,2),result[-2:])
+        self.assertEqual([400,300],[call.args[0] for call in self.native_build.call_args_list])
+        # An empty work pool is never replenished by a fresh cache scan.
+        self.cache.GetAllPathableTiles.reset_mock()
+        result=self.local_step(self.unit,self.visualizer,Tile(1100),Tile(12000),Tile(-1200),
+            UCArray(),UCArray(),self.enemies,UCArray(),UCArray(),self.enemies,UCArray(),True,"snapshot",
+            tempo,1,None,1024,0,512,64,6,UCArray(),0,"","",0,0)
+        self.assertFalse(result[0])
+        self.assertEqual("sweep_local_inspection_budget",result[-3])
+        self.assertEqual((0,0),result[-2:])
+        self.cache.GetAllPathableTiles.assert_not_called()
 
     def test_squad_retry_rejects_a_native_blue_path_crossing_a_hazard(self):
         """The second A* may succeed while its actual cached route still fails validation."""
