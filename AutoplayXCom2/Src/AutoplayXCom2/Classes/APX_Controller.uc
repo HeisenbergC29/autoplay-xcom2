@@ -1564,11 +1564,16 @@ function bool IsCurrentDetonationDecision(int HistoryIndex)
  */
 function bool CanCompareCurrentDetonationDecision(int HistoryIndex)
 {
+    local string Detail;
+
     if (IsCurrentDetonationDecision(HistoryIndex))
         return true;
     if (DetonationDecisionHistory != INDEX_NONE && MissionRecorder != none)
-        MissionRecorder.QueueRoutineOverwatchMarker("detonation_choice",
-            "history=" $ HistoryIndex @ "outcome=stale_history retained_exit=retained_exit_stale_history escape_selected=false");
+    {
+        Detail = "history=" $ HistoryIndex
+            @ "outcome=stale_history retained_exit=retained_exit_stale_history escape_selected=false";
+        MissionRecorder.QueueRoutineOverwatchMarker("detonation_choice", Detail);
+    }
     return false;
 }
 
