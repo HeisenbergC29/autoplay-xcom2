@@ -141,6 +141,39 @@ function bool CanReduceDelayedRisk(TTile Tile, float Before, out float Relief)
     return true;
 }
 
+/** Certify the geometric part of one retained Psi Bomb exit using only this
+ * decision's existing public outlines. Complete coverage of both ends is
+ * required; a zero ranking estimate alone is not clearance. An overlapping
+ * Psi or Pinions field (or unresolved coverage) vetoes this retained fallback.
+ * Relief is nominal-HP risk units, not an actual damage or movement guarantee.
+ * The caller must independently verify the current native path and AP.
+ * Ordinary Pinions partial-relief policy in CanReduceDelayedRisk is unchanged.
+ */
+function bool CheckRetainedPsiExit(TTile Start, TTile End, out float Relief, out string Reason)
+{
+    local float Before, After, Damage, PsiDamage;
+    local int Centers, Coverage;
+
+    Relief = 0.0;
+    Reason = "retained_exit_origin_unknown";
+    Before = ReadDelayedRisk(Start, Damage, Centers, Coverage, PsiDamage);
+    if (Before < 0.0 || Coverage <= 0)
+        return false;
+    Reason = "retained_exit_no_psi_exposure";
+    if (PsiDamage <= 0.0 || Before <= 0.0)
+        return false;
+    Reason = "retained_exit_endpoint_unknown";
+    After = ReadDelayedRisk(End, Damage, Centers, Coverage, PsiDamage);
+    if (After < 0.0 || Coverage <= 0)
+        return false;
+    Reason = "retained_exit_endpoint_exposed";
+    if (After != 0.0 || PsiDamage != 0.0 || Centers > 0)
+        return false;
+    Relief = Before;
+    Reason = "retained_exit_outline_clear";
+    return true;
+}
+
 /** Return nominal template damage summed over current outlines touching Tile.
  * Zero means no measured exposure in this view. A negative result means the
  * absence of exposure could not be estimated. Positive evidence survives a
