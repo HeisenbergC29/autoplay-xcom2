@@ -677,10 +677,46 @@ private static function string StasisApplicationMismatch(X2Effect Effect)
     return "";
 }
 
-/** Check the exact first native effect declared by Stasis, in the previous
- * bind_cleanup predicate order. Return the first mismatch or empty on success.
- * Do not substitute ability names or loosen the stock cleanup semantics;
- * only the declared BindSustainedEffect may be safely removed here.
+/** Recognize the two verified native cleanup sets: the base Viper link or
+ * the base link plus both Alien Hunters sustained-control links. DLC_2's
+ * X2Helpers_DLC_Day60.OnPostAbilityTemplatesCreated adds both names. Match
+ * effect identities, not the ability name; avoid a hard DLC class import.
+ * X2Effect_RemoveEffects.ShouldRemoveEffect tests membership, so order is
+ * irrelevant. Reject every other count, unknown name or duplicate. Return
+ * the first failing field and observed value without invoking the effect.
+ */
+private static function string StasisCleanupNamesMismatch(const out array<name> Names)
+{
+    local name BindName, EffectName;
+    local int Index;
+    local string Detail, AllowedNames;
+
+    BindName = class'X2Ability_Viper'.default.BindSustainedEffectName;
+    if (Names.Length == 1)
+    {
+        if (Names[0] != BindName)
+            return FormatStasisCleanupMismatch("EffectNamesToRemove[0]", string(BindName), string(Names[0]));
+        return "";
+    }
+    if (Names.Length != 3)
+        return FormatStasisCleanupMismatch("EffectNamesToRemove.Length", "1_or_3", string(Names.Length));
+    AllowedNames = string(BindName) $ ",IcarusDropGrabbeeEffect_Sustained,KingBindSustainedEffect";
+    for (Index = 0; Index < Names.Length; ++Index)
+    {
+        EffectName = Names[Index];
+        Detail = "EffectNamesToRemove[" $ Index $ "]";
+        if (EffectName != BindName && EffectName != 'IcarusDropGrabbeeEffect_Sustained'
+            && EffectName != 'KingBindSustainedEffect')
+            return FormatStasisCleanupMismatch(Detail, AllowedNames, string(EffectName));
+        if (Names.Find(EffectName) != Index)
+            return FormatStasisCleanupMismatch(Detail, "unique_name", string(EffectName));
+    }
+    return "";
+}
+
+/** Check the exact first native effect declared by Stasis, preserving the
+ * previous application/cleanse predicate order. The verified native names
+ * are checked separately; no ability-name shortcut or callback is used.
  */
 private static function string StasisBindCleanupMismatch(X2Effect Cleanup)
 {
@@ -701,12 +737,7 @@ private static function string StasisBindCleanupMismatch(X2Effect Cleanup)
         return FormatStasisCleanupMismatch("bCleanse", "1", "0");
     if (Removal.DamageTypes.Length != 0)
         return FormatStasisCleanupMismatch("DamageTypes.Length", "0", string(Removal.DamageTypes.Length));
-    if (Removal.EffectNamesToRemove.Length != 1)
-        return FormatStasisCleanupMismatch("EffectNamesToRemove.Length", "1", string(Removal.EffectNamesToRemove.Length));
-    if (Removal.EffectNamesToRemove[0] != class'X2Ability_Viper'.default.BindSustainedEffectName)
-        return FormatStasisCleanupMismatch("EffectNamesToRemove[0]",
-            string(class'X2Ability_Viper'.default.BindSustainedEffectName), string(Removal.EffectNamesToRemove[0]));
-    return "";
+    return StasisCleanupNamesMismatch(Removal.EffectNamesToRemove);
 }
 
 /** Recognize the one-AP Stasis mechanism by structure, independently of its ability name. */
