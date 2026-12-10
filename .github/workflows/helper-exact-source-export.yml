@@ -1,0 +1,37 @@
+# Diagnostic source-only export for local SDK-backed verification.
+# This branch is not an implementation PR and must not be merged.
+name: Helper exact source export
+on:
+  push:
+    branches:
+      - helper/source-export-local-audit
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Archive the two immutable review commits
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir source-export
+          for sha in a95bec4faf86e269419e950bb52ee7876bb0b55c acce316d36a11311a70a2de10ca33c8400bd1e89; do
+            git cat-file -e "$sha^{commit}"
+            git archive --format=zip --prefix="autoplay-xcom2-$sha/" -o "source-export/$sha.zip" "$sha"
+          done
+          cd source-export
+          sha256sum *.zip > SHA256SUMS
+      - name: Upload source archives only
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-exact-review-sources
+          path: source-export/
+          retention-days: 1
+          if-no-files-found: error
