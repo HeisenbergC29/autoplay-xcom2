@@ -17,12 +17,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Archive the two immutable review commits
+      - name: Archive the immutable Stasis review commit
         shell: bash
         run: |
           set -euo pipefail
           mkdir source-export
-          for sha in a95bec4faf86e269419e950bb52ee7876bb0b55c acce316d36a11311a70a2de10ca33c8400bd1e89; do
+          for sha in 02b84302e40748a73a88b2ec6a119049d598fb0f; do
             git cat-file -e "$sha^{commit}"
             git archive --format=zip --prefix="autoplay-xcom2-$sha/" -o "source-export/$sha.zip" "$sha"
           done
