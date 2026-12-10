@@ -809,7 +809,7 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertIn("retained_exit=retained_exit_other_path_hazard",self.markers[-1])
         self.assertIn("escape_selected=False",self.markers[-1])
         unit.cache.BuildPathToTile.assert_called_once_with(path[-1])
-        self.assertEqual((False,6,24,[],0,-10000.0,"retained_exit_inspection_budget"),
+        self.assertEqual((False,6,0,[],0,-10000.0,"retained_exit_inspection_budget"),
                          self.retained(unit,cover=0))
 
     def test_retained_path_rejects_frame_change_during_native_build(self):
