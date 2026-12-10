@@ -632,10 +632,81 @@ private static function float ScoreRevivalTarget(XComGameStateHistory History,
  */
 private static function bool IsPlainStasisEffect(X2Effect Effect)
 {
-    return Effect != none && Effect.bApplyOnHit && !Effect.bApplyOnMiss
-        && !Effect.bAppliesDamage && Effect.ApplyChance == 0
-        && Effect.ApplyChanceFn == none && Effect.MinStatContestResult == 0
-        && Effect.MaxStatContestResult == 0 && Effect.TargetConditions.Length == 0;
+    return StasisApplicationMismatch(Effect) == "";
+}
+
+/** Format one read-only mismatch as additional ability-record fields.
+ * Booleans are 0/1, array values are counts, and delegates are present/absent
+ * (never called). Escape record delimiters and line endings in native names.
+ * An empty mismatch is reserved for a recognized effect.
+ */
+private static function string FormatStasisCleanupMismatch(string FieldName, string Expected, string Observed)
+{
+    Expected = Repl(Repl(Repl(Expected, "|", "/"), Chr(13), " "), Chr(10), " ");
+    Observed = Repl(Repl(Repl(Observed, "|", "/"), Chr(13), " "), Chr(10), " ");
+    return "|stasis_cleanup_field=" $ FieldName
+        $ "|stasis_cleanup_expected=" $ Expected
+        $ "|stasis_cleanup_observed=" $ Observed;
+}
+
+/** Preserve the shared plain-effect contract, but identify its first failed
+ * field in the original order. This also backs IsPlainStasisEffect for Revival
+ * and the persistent Stasis effect; those callers use only the empty/nonempty
+ * result. No target, callback, chance roll or game-state operation is executed.
+ */
+private static function string StasisApplicationMismatch(X2Effect Effect)
+{
+    if (Effect == none)
+        return FormatStasisCleanupMismatch("Effect", "present", "absent");
+    if (!Effect.bApplyOnHit)
+        return FormatStasisCleanupMismatch("bApplyOnHit", "1", "0");
+    if (Effect.bApplyOnMiss)
+        return FormatStasisCleanupMismatch("bApplyOnMiss", "0", "1");
+    if (Effect.bAppliesDamage)
+        return FormatStasisCleanupMismatch("bAppliesDamage", "0", "1");
+    if (Effect.ApplyChance != 0)
+        return FormatStasisCleanupMismatch("ApplyChance", "0", string(Effect.ApplyChance));
+    if (Effect.ApplyChanceFn != none)
+        return FormatStasisCleanupMismatch("ApplyChanceFn", "absent", "present");
+    if (Effect.MinStatContestResult != 0)
+        return FormatStasisCleanupMismatch("MinStatContestResult", "0", string(Effect.MinStatContestResult));
+    if (Effect.MaxStatContestResult != 0)
+        return FormatStasisCleanupMismatch("MaxStatContestResult", "0", string(Effect.MaxStatContestResult));
+    if (Effect.TargetConditions.Length != 0)
+        return FormatStasisCleanupMismatch("TargetConditions.Length", "0", string(Effect.TargetConditions.Length));
+    return "";
+}
+
+/** Check the exact first native effect declared by Stasis, in the previous
+ * bind_cleanup predicate order. Return the first mismatch or empty on success.
+ * Do not substitute ability names or loosen the stock cleanup semantics;
+ * only the declared BindSustainedEffect may be safely removed here.
+ */
+private static function string StasisBindCleanupMismatch(X2Effect Cleanup)
+{
+    local X2Effect_RemoveEffects Removal;
+    local string Detail;
+
+    if (Cleanup == none)
+        return FormatStasisCleanupMismatch("Class", string(class'X2Effect_RemoveEffects'), "absent");
+    Removal = X2Effect_RemoveEffects(Cleanup);
+    if (Removal == none || Removal.Class != class'X2Effect_RemoveEffects')
+        return FormatStasisCleanupMismatch("Class", string(class'X2Effect_RemoveEffects'), string(Cleanup.Class));
+    Detail = StasisApplicationMismatch(Removal);
+    if (Detail != "")
+        return Detail;
+    if (Removal.bCheckSource)
+        return FormatStasisCleanupMismatch("bCheckSource", "0", "1");
+    if (!Removal.bCleanse)
+        return FormatStasisCleanupMismatch("bCleanse", "1", "0");
+    if (Removal.DamageTypes.Length != 0)
+        return FormatStasisCleanupMismatch("DamageTypes.Length", "0", string(Removal.DamageTypes.Length));
+    if (Removal.EffectNamesToRemove.Length != 1)
+        return FormatStasisCleanupMismatch("EffectNamesToRemove.Length", "1", string(Removal.EffectNamesToRemove.Length));
+    if (Removal.EffectNamesToRemove[0] != class'X2Ability_Viper'.default.BindSustainedEffectName)
+        return FormatStasisCleanupMismatch("EffectNamesToRemove[0]",
+            string(class'X2Ability_Viper'.default.BindSustainedEffectName), string(Removal.EffectNamesToRemove[0]));
+    return "";
 }
 
 /** Recognize the one-AP Stasis mechanism by structure, independently of its ability name. */
@@ -697,16 +768,11 @@ static function string StasisTemplateGate(X2AbilityTemplate Template)
 /** Verify the ordered cleanup and persistent effect, including duration and immunity behavior. */
 private static function string StasisEffectGate(X2Effect Cleanup, X2Effect Control)
 {
-    local X2Effect_RemoveEffects Removal;
     local X2Effect_Stasis Stasis;
 
-    Removal = X2Effect_RemoveEffects(Cleanup);
-    Stasis = X2Effect_Stasis(Control);
-    if (Removal == none || Removal.Class != class'X2Effect_RemoveEffects'
-        || !IsPlainStasisEffect(Removal) || Removal.bCheckSource || !Removal.bCleanse
-        || Removal.DamageTypes.Length != 0 || Removal.EffectNamesToRemove.Length != 1
-        || Removal.EffectNamesToRemove[0] != class'X2Ability_Viper'.default.BindSustainedEffectName)
+    if (StasisBindCleanupMismatch(Cleanup) != "")
         return "bind_cleanup";
+    Stasis = X2Effect_Stasis(Control);
     if (Stasis == none || Stasis.Class != class'X2Effect_Stasis' || !IsPlainStasisEffect(Stasis))
         return "stasis_effect_application";
     if (Stasis.iNumTurns != 1 || Stasis.bInfiniteDuration
@@ -735,7 +801,7 @@ static function string DescribeStasisAvailability(XComGameState_Unit UnitState, 
     local X2AbilityTemplate Template;
     local X2Effect Effect;
     local bool bRelated;
-    local string Gate;
+    local string Gate, CleanupDetail;
 
     if (Ability == none)
         return "";
@@ -755,9 +821,16 @@ static function string DescribeStasisAvailability(XComGameState_Unit UnitState, 
     if (!bRelated)
         return "";
     Gate = "ability_owner";
+    CleanupDetail = "";
     if (UnitState != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID)
+    {
         Gate = StasisTemplateGate(Template);
-    return "|stasis_ability_id=" $ Ability.ObjectID $ "|stasis_template_gate=" $ Gate;
+        // Only this gate guarantees the template has the ordered effect pair.
+        // Re-read the same pure predicate; never inspect a foreign or missing effect.
+        if (Gate == "bind_cleanup")
+            CleanupDetail = StasisBindCleanupMismatch(Template.AbilityTargetEffects[0]);
+    }
+    return "|stasis_ability_id=" $ Ability.ObjectID $ "|stasis_template_gate=" $ Gate $ CleanupDetail;
 }
 
 /** Value at most one denied enemy turn in the existing action-score units.
