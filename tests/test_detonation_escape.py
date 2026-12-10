@@ -124,6 +124,54 @@ class DetonationOutlineTests(unittest.TestCase):
         native.damage.EffectDamageValue.Damage = 0
         self.assertEqual(-1, fixture.estimate(native.center, fields, True))
 
+    def test_retained_exit_requires_complete_psi_and_all_overlapping_outlines(self):
+        """Actual estimator rejects a second Psi field, incomplete coverage and a Pinions overlap."""
+        fixture=OutlineFixture()
+        native=fixture.native
+        dest=Tile(11,20,3)
+        native.offer_preview(native.center)
+        view=fixture.view()
+        self.assertTrue(view.CaptureDelayedThreats(1,fixture.visible))
+        self.assertEqual((True,5.62,"retained_exit_outline_clear"),
+                         view.CheckRetainedPsiExit(native.center,dest))
+        self.assertEqual((False,0.0,"retained_exit_no_psi_exposure"),
+                         view.CheckRetainedPsiExit(dest,native.center))
+        capture=fixture.capture
+
+        def overlap(player,visible,fields):
+            """Add a second controlled current native outline to the real estimator."""
+            found,complete=capture(player,visible,fields)
+            if found:
+                second=copy(fields[0])
+                second.SourceID=22
+                second.Center=dest
+                second.PreviewTiles=UCArray([dest])
+                fields.AddItem(second)
+            return found,complete
+
+        fixture.capture=overlap
+        self.assertTrue(view.CaptureDelayedThreats(1,fixture.visible))
+        self.assertEqual((False,0.0,"retained_exit_endpoint_exposed"),
+                         view.CheckRetainedPsiExit(native.center,dest))
+        fixture.capture=capture
+        fixture.visible.extend(ref(800+i) for i in range(129))
+        self.assertTrue(view.CaptureDelayedThreats(1,fixture.visible))
+        self.assertEqual((False,0.0,"retained_exit_origin_unknown"),
+                         view.CheckRetainedPsiExit(native.center,dest))
+        fixture.visible=UCArray([ref(native.source.ObjectID)])
+        pinions=NS(PreparePlanningEstimate=lambda *_:True,
+                   ReadPlanningExposure=lambda tile:(4.0,1,1,1) if tile==dest else (0.0,0,0,1))
+        mixed=fixture.view(pinions)
+        self.assertTrue(mixed.CaptureDelayedThreats(1,fixture.visible))
+        self.assertEqual((False,0.0,"retained_exit_endpoint_exposed"),
+                         mixed.CheckRetainedPsiExit(native.center,dest))
+        native.effect.bRemoved=True
+        self.assertTrue(mixed.CaptureDelayedThreats(1,fixture.visible))
+        self.assertEqual((False,0.0,"retained_exit_no_psi_exposure"),
+                         mixed.CheckRetainedPsiExit(dest,native.center))
+        # Pinions-only relief still uses its existing independent witness.
+        self.assertEqual((True,4.0),mixed.CanReduceDelayedRisk(native.center,4.0))
+
     def test_capture_deduplicates_visible_sources(self):
         """Several squad observers can present the same active caster once per observer."""
         fixture = OutlineFixture()
@@ -613,6 +661,178 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertEqual(-1, self.controller.DetonationDecisionHistory)
         self.assertEqual([], self.markers)
         self.assertEqual(1, self.native.radius.GetValidTilesForLocation.call_count)
+
+    def missed_native_exit(self,soldier,cost=4):
+        """Keep a genuine cache path which the bounded endpoint enumeration did not sample."""
+        marked=Tile(10,21,3)
+        destination=Tile(13,21,3)
+        self.route_cache(soldier,(marked,2),(destination,cost,marked))
+        soldier.cache.GetAllPathableTiles=Mock(return_value=UCArray([marked]))
+        return UCArray([soldier.TileLocation,marked,destination])
+
+    def retained(self,soldier,history=42,conceal=6,cover=24):
+        """Run the actual retained-exit wrapper with fresh output arguments."""
+        return self.env["TryRetainedDetonationExit"](soldier,history,self.fixture.visible,conceal,cover,UCArray())
+
+    def test_remember_one_path_per_unit_and_current_epoch(self):
+        """Bound retention, copy paths, keep best score/first tie and reject foreign histories."""
+        first=self.soldier(1)
+        other=self.soldier(2)
+        path=UCArray([first.TileLocation,Tile(11,20,3)])
+        alternative=UCArray([first.TileLocation,Tile(12,20,3)])
+        remember=self.env["RememberDetonationMove"]
+        same=self.env["SameDetonationPath"]
+        current=self.env["IsCurrentDetonationDecision"]
+        capture=self.env["CaptureDetonationDecision"]
+        remember(first,path,20,5.62,0,1,1)
+        self.assertEqual([],self.controller.RetainedDetonationMoves)
+        capture(1,42)
+        self.assertTrue(current(42))
+        for risk_end,coverage in ((5,1),(0,0)):
+            remember(first,path,20,5.62,risk_end,1,coverage)
+        self.assertEqual([],self.controller.RetainedDetonationMoves)
+        remember(first,path,20,5.62,0,1,1)
+        saved=self.controller.RetainedDetonationMoves[0]
+        self.assertTrue(same(saved.Path,path))
+        self.assertFalse(same(path,alternative))
+        self.assertFalse(same(UCArray(),UCArray()))
+        self.assertFalse(same(UCArray([Tile(0)]*65),UCArray([Tile(0)]*65)))
+        path[1]=Tile(99)
+        self.assertEqual(Tile(11,20,3),saved.Path[-1])
+        remember(first,alternative,20,5.62,0,1,1)
+        self.assertEqual(Tile(11,20,3),saved.Path[-1])
+        remember(first,alternative,21,5.62,0,1,1)
+        self.assertTrue(same(saved.Path,alternative))
+        self.assertEqual("retained_exit_no_candidate",self.retained(other)[-1])
+        for oid in range(3,14):
+            unit=self.soldier(oid)
+            remember(unit,alternative,20,5.62,0,1,1)
+        self.assertEqual([1,3,4,5,6,7,8,9],[entry.UnitID for entry in self.controller.RetainedDetonationMoves])
+        self.native.frame=object()
+        self.assertFalse(current(42))
+        self.assertEqual("retained_exit_stale_history",self.retained(first)[-1])
+        capture(1,42)
+        self.assertTrue(current(42))
+        self.assertEqual([],self.controller.RetainedDetonationMoves)
+
+    def test_native_retained_path_verification(self):
+        """Zero endpoint risk cannot certify wrong paths, stale cache, AP or another hazard."""
+        verify=self.env["VerifyRetainedDetonationPath"]
+        for case,reason in (
+            ("valid","retained_exit_path_verified"),
+            ("unreachable","retained_exit_endpoint_unreachable"),
+            ("different_route","retained_exit_native_path_rejected"),
+            ("wrong_origin","retained_exit_cache_unavailable"),
+            ("dash_with_one_ap","retained_exit_cost_or_ap"),
+            ("step_cost_over_cache","retained_exit_cost_or_ap"),
+            ("no_ap","retained_exit_move_unavailable"),
+            ("budget","retained_exit_inspection_budget"),
+            ("fire","retained_exit_other_path_hazard"),
+            ("exposure","retained_exit_other_path_hazard")):
+            with self.subTest(case=case):
+                self.setUp()
+                verify=self.env["VerifyRetainedDetonationPath"]
+                unit=self.soldier(1)
+                path=self.missed_native_exit(unit,11 if case=="dash_with_one_ap" else 4)
+                budget=24
+                if case=="unreachable": unit.cache.IsTileReachable=lambda _:False
+                if case=="different_route":
+                    unit.cache.BuildPathToTile.side_effect=lambda _:(True,UCArray([path[0],path[-1]]))
+                if case=="wrong_origin": unit.cache.GetCacheOriginAndMaxCost=lambda:(Tile(99),16)
+                if case=="dash_with_one_ap": unit.NumActionPointsForMoving=lambda:1
+                if case=="step_cost_over_cache": unit.cache.GetCacheOriginAndMaxCost=lambda:(path[0],3)
+                if case=="no_ap": unit.NumActionPointsForMoving=lambda:0
+                if case=="budget": budget=1
+                if case=="fire": self.hazards.append(path[1])
+                if case=="exposure": self.safety.exposure[(path[1].X,path[1].Y,path[1].Z)]=9
+                result=verify(unit,path,6,budget)
+                self.assertEqual((case=="valid",reason),(result[0],result[-1]))
+                unit.cache.GetAllPathableTiles.assert_not_called()
+                self.assertLessEqual(unit.cache.BuildPathToTile.call_count,1)
+                if case=="valid":
+                    self.assertEqual((1,4,0.0),result[3:6])
+                    self.assertEqual(22,result[2])
+
+    def test_retained_exit_before_reload_when_dash_would_be_lost(self):
+        """Actual controller ranking finds no sampled exit, verifies the retained dash and moves."""
+        unit=self.soldier(1)
+        path=self.missed_native_exit(unit,11)
+        result=self.decision(unit,"Reload",35,proposal=(path,12,(),0,0))
+        self.assertEqual((unit,path,True,"detonation_escape"),result[:4])
+        self.assertEqual((False,)*5,result[4:])
+        self.assertIn("retained_exit=retained_exit_verified",self.markers[-1])
+        self.assertIn("escape_ap=2",self.markers[-1])
+        self.assertIn("escape_selected=True",self.markers[-1])
+        unit.cache.GetAllPathableTiles.assert_called_once()
+        unit.cache.BuildPathToTile.assert_called_once_with(path[-1])
+        self.assertEqual(1,self.native.radius.GetValidTilesForLocation.call_count)
+        self.assertEqual(2,unit.NumActionPointsForMoving())
+
+    def test_retained_blue_is_reverified_after_reload_before_detonation(self):
+        """One legal remaining AP may permit Reload; replan on its committed history before a shot."""
+        unit=self.soldier(1)
+        path=self.missed_native_exit(unit,4)
+        proposal=(path,12,(),0,0)
+        first=self.decision(unit,"Reload",35,proposal=proposal)
+        self.assertEqual("ordinary",first[3])
+        self.assertIn("outcome=reload_retains_exit",self.markers[-1])
+        self.assertIn("retained_exit=retained_exit_verified",self.markers[-1])
+        self.native.history.GetCurrentHistoryIndex.return_value=43
+        self.native.frame=object()
+        unit.NumActionPointsForMoving=lambda:1
+        self.assertEqual("retained_exit_stale_history",self.retained(unit,43)[-1])
+        second=self.decision(unit,"StandardShot",41,proposal=proposal)
+        self.assertEqual((unit,path,True,"detonation_escape"),second[:4])
+        self.assertIn("escape_ap=1",self.markers[-1])
+        self.assertIn("retained_exit=retained_exit_verified",self.markers[-1])
+        self.assertEqual(2,unit.cache.BuildPathToTile.call_count)
+        self.assertEqual(2,self.native.radius.GetValidTilesForLocation.call_count)
+        # Simulate the committed native move, not a game-state mutation by UC.
+        unit.TileLocation=path[-1]
+        unit.NumActionPointsForMoving=lambda:0
+        self.native.history.GetCurrentHistoryIndex.return_value=44
+        self.native.frame=object()
+        self.env["CaptureDetonationDecision"](1,44)
+        self.assertEqual([],self.controller.RetainedDetonationMoves)
+        self.assertEqual((0.0,0.0,0,1,0.0),
+                         self.controller.DetonationHazards.ReadDelayedRisk(unit.TileLocation))
+        self.assertEqual(2,unit.cache.BuildPathToTile.call_count)
+
+    def test_rejected_retained_path_keeps_native_order_and_records_reason(self):
+        """Both planners fail for distinct reasons; an exposed/illegal exit is never substituted."""
+        unit=self.soldier(1)
+        path=self.missed_native_exit(unit,11)
+        self.hazards.append(path[1])
+        result=self.decision(unit,"Reload",35,proposal=(path,12,(),0,0))
+        self.assertEqual("ordinary",result[3])
+        self.assertIn("outcome=no_path",self.markers[-1])
+        self.assertIn("retained_exit=retained_exit_other_path_hazard",self.markers[-1])
+        self.assertIn("escape_selected=False",self.markers[-1])
+        unit.cache.BuildPathToTile.assert_called_once_with(path[-1])
+        self.assertEqual((False,6,24,[],0,-10000.0,"retained_exit_inspection_budget"),
+                         self.retained(unit,cover=0))
+
+    def test_retained_path_rejects_frame_change_during_native_build(self):
+        """A matching history index is insufficient after a native read changes its frame."""
+        unit=self.soldier(1)
+        path=self.missed_native_exit(unit)
+        self.env["CaptureDetonationDecision"](1,42)
+        self.env["ScoreDetonationMove"](unit,path,12)
+        build=unit.cache.BuildPathToTile.side_effect
+
+        def replace_frame(destination):
+            """Return the requested route but replace the committed frame during the read."""
+            result=build(destination)
+            self.native.frame=object()
+            return result
+
+        unit.cache.BuildPathToTile.side_effect=replace_frame
+        result=self.retained(unit)
+        self.assertEqual((False,[],0,-10000.0,"retained_exit_stale_history"),
+                         (result[0],*result[3:]))
+        self.assertEqual(42,self.native.history.GetCurrentHistoryIndex())
+        self.assertFalse(self.env["IsCurrentDetonationDecision"](42))
+        unit.cache.BuildPathToTile.assert_called_once()
 
     def test_capture_invalidates_if_history_advances_during_the_read(self):
         """A snapshot collected in a changing frame is unavailable to both ranking stages."""
