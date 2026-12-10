@@ -138,22 +138,92 @@ static function bool HasPersistentPoisonRow(const out array<float> Values,
         && Values[Start + class'APX_UnitStats'.const.PoisonFieldTurns] > 0.0;
 }
 
-/** Same-level, point-footprint midpoint sample of a potential poison field.
- * Coordinates are meters from current native tiles. No assertion about
- * legal aim, projectile arc, LOS, immunities, cooldown or future motion.
+/** Certify a concrete same-plane cylinder center in meters against both
+ * point footprints and the caster's nominal 3D throw range. The caller has
+ * already checked positive radius/range and a common ground tile level.
+ * This is geometric evidence only, not a native aim, visibility or hit test.
+ */
+private static function bool IsSharedPoisonCenter(vector Candidate, vector FirstMeters,
+    vector SecondMeters, vector CasterMeters, float RadiusMeters, float ThrowMeters)
+{
+    return Candidate.Z == FirstMeters.Z && Candidate.Z == SecondMeters.Z
+        && VSizeSq(Candidate - FirstMeters) <= Square(RadiusMeters)
+        && VSizeSq(Candidate - SecondMeters) <= Square(RadiusMeters)
+        && VSizeSq(Candidate - CasterMeters) <= Square(ThrowMeters);
+}
+
+/** Fast midpoint witness for equal-radius same-level poison footprints.
+ * Failing this single sample does not rule out a shared cylinder center.
  */
 static function bool CanSharePoisonMidpoint(vector FirstMeters, vector SecondMeters,
     vector CasterMeters, bool bSameLevel, float RadiusMeters, float ThrowMeters)
 {
-    local vector Delta, Midpoint;
+    return bSameLevel && RadiusMeters > 0.0 && ThrowMeters > 0.0
+        && IsSharedPoisonCenter((FirstMeters + SecondMeters) * 0.5,
+            FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters);
+}
 
-    if (!bSameLevel || RadiusMeters <= 0.0 || ThrowMeters <= 0.0)
+/** Project an already coplanar caster position onto one closed victim disk.
+ * All coordinates and the positive radius are meters. Avoid division at
+ * coincident positions; the projected point is then already inside the disk.
+ */
+private static function vector ClosestPoisonDiskPoint(vector VictimMeters,
+    vector PlaneCaster, float RadiusMeters)
+{
+    local vector Offset;
+    local float DistanceSquared;
+
+    Offset = PlaneCaster - VictimMeters;
+    DistanceSquared = VSizeSq(Offset);
+    if (DistanceSquared <= Square(RadiusMeters))
+        return PlaneCaster;
+    return VictimMeters + Offset * (RadiusMeters / Sqrt(DistanceSquared));
+}
+
+/** Look for one shared center of two equal-radius ground disks in throw range.
+ * A nearest point of their convex intersection is the projected caster,
+ * a nearest point of either disk, or one of the two circle intersections.
+ * Test those witnesses (plus the fast midpoint) with actual squared bounds,
+ * never merely the pair distance or a radius added to the throw range.
+ * At most six center checks, no tile/LOS/ability query, RNG or readiness read.
+ * Keep the existing common-level/point-footprint contract; other heights and
+ * native tile rasterization/obstructions remain unverified. Roundoff may
+ * conservatively reject a boundary witness; do not extend the native range.
+ */
+static function bool CanSharePoisonFieldGeometry(vector FirstMeters, vector SecondMeters,
+    vector CasterMeters, bool bSameLevel, float RadiusMeters, float ThrowMeters)
+{
+    local vector Separation, Midpoint, PlaneCaster, Candidate, ChordOffset;
+    local float DistanceSquared, HalfChord;
+
+    if (!bSameLevel || FirstMeters.Z != SecondMeters.Z || RadiusMeters <= 0.0 || ThrowMeters <= 0.0)
         return false;
-    Delta = FirstMeters - SecondMeters;
-    if (Delta.X * Delta.X + Delta.Y * Delta.Y > Square(2.0 * RadiusMeters))
+    Separation = SecondMeters - FirstMeters;
+    DistanceSquared = VSizeSq(Separation);
+    if (DistanceSquared > Square(2.0 * RadiusMeters)
+        || Square(FirstMeters.Z - CasterMeters.Z) > Square(ThrowMeters))
+        return false;
+    if (CanSharePoisonMidpoint(FirstMeters, SecondMeters, CasterMeters, true, RadiusMeters, ThrowMeters))
+        return true;
+    PlaneCaster = CasterMeters + vect(0,0,1) * (FirstMeters.Z - CasterMeters.Z);
+    if (IsSharedPoisonCenter(PlaneCaster, FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters))
+        return true;
+    Candidate = ClosestPoisonDiskPoint(FirstMeters, PlaneCaster, RadiusMeters);
+    if (IsSharedPoisonCenter(Candidate, FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters))
+        return true;
+    Candidate = ClosestPoisonDiskPoint(SecondMeters, PlaneCaster, RadiusMeters);
+    if (IsSharedPoisonCenter(Candidate, FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters))
+        return true;
+    // Coincident footprints were covered by the disk projection; no chord.
+    if (DistanceSquared <= 0.0)
         return false;
     Midpoint = (FirstMeters + SecondMeters) * 0.5;
-    return VSizeSq(Midpoint - CasterMeters) <= Square(ThrowMeters);
+    HalfChord = Sqrt(FMax(0.0, Square(RadiusMeters) - 0.25 * DistanceSquared));
+    ChordOffset = (Separation cross vect(0,0,1)) * (HalfChord / Sqrt(DistanceSquared));
+    return IsSharedPoisonCenter(Midpoint + ChordOffset, FirstMeters, SecondMeters,
+            CasterMeters, RadiusMeters, ThrowMeters)
+        || IsSharedPoisonCenter(Midpoint - ChordOffset, FirstMeters, SecondMeters,
+            CasterMeters, RadiusMeters, ThrowMeters);
 }
 
 /** Risk benefit is bounded, competes with the actual ordinary proposal score.
@@ -256,7 +326,9 @@ private static function bool CollectOwnPositions(XComGameState_Unit Observer,
     return Positions.Length >= 2;
 }
 
-/** Check the two tiles against the installed envelopes of the known casters. */
+/** Check both tiles against each known installed envelope, using the same
+ * bounded shared-center predicate for present, opening and prepared counts.
+ */
 private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile,
     const out array<PoisonEnvelope> Envelopes)
 {
@@ -271,7 +343,7 @@ private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile
         * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
     foreach Envelopes(Envelope)
     {
-        if (CanSharePoisonMidpoint(FirstMeters, SecondMeters, Envelope.CasterMeters,
+        if (CanSharePoisonFieldGeometry(FirstMeters, SecondMeters, Envelope.CasterMeters,
             true, Envelope.RadiusMeters, Envelope.ThrowMeters))
             return true;
     }
@@ -691,7 +763,9 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
 }
 
 /** Propose one short alternative from the existing snapshot and residual work.
- * The controller still checks its visit policy, full contact/exposure and score
+ * The moving partner must retain a confirmed primary attack/reaction lane at
+ * the chosen endpoint using only the remaining shared LOS budget. The
+ * controller still checks visit policy, full contact/exposure and score
  * against the actual opener. Report one terminal gate and the number of sampled endpoints if available.
  */
 static function bool FindShortPreparation(XComGameState_Unit Opener,
@@ -704,6 +778,7 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     local array<OwnPosition> Positions;
     local array<TTile> Destinations;
     local TTile ShooterTile;
+    local int PartnerOptions;
 
     Partner = none;
     ShooterID = 0;
@@ -737,6 +812,21 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     Gate = "native_blue_rejected";
     if (!IsPreparationBlue(Opener, Partner, Path))
         return false;
+    // No equivalent loss at the old tile is not evidence that the actual
+    // endpoint retains an attack. Reuse the native-cost/lane reader once,
+    // without restoring any of the LOS allowance already spent on the pair.
+    Gate = "partner_retained_action_unconfirmed";
+    PartnerOptions = ReadPreparationWeaponOptions(Partner, Path[Path.Length - 1], Enemies, RemainingLOS);
+    if (PartnerOptions != RetainsWeaponAction)
+    {
+        if (RemainingLOS <= 0)
+            Gate = "los_budget";
+        else if (PartnerOptions >= 0)
+            Gate = "partner_retained_action_not_observed";
+        Path.Length = 0;
+        Score = 0.0;
+        return false;
+    }
     Gate = "history_changed";
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
