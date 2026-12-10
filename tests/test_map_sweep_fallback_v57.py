@@ -1013,7 +1013,12 @@ class MapSweepRecoveryTests(unittest.TestCase):
         """A long native cache list and repeated build failures cannot exceed the declared work cap."""
         original=self.failed_primary(alternative_available=False)
         self.mobility=200
-        self.local_tiles=[Tile(i*100) for i in range(1,151)]
+        # The cache order need not follow a straight line. Put nine distinct
+        # progressing endpoints at sampled indices, with non-progressing
+        # filler tiles, so the test actually reaches the six-build cap.
+        self.local_tiles=[Tile(-i*100) for i in range(1,151)]
+        for sample in range(9):
+            self.local_tiles[sample*149//47]=Tile((sample+2)*100)
         run=self.bind_stop_decision(original.primary_reason)
         self.native_build.side_effect=lambda *_:False
         plan,path,score,*_=run(self.unit,original.failed_goal,1560,2,True,*original.remaining)
