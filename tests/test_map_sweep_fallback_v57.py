@@ -1058,7 +1058,16 @@ class MapSweepRecoveryTests(unittest.TestCase):
             UCArray(),UCArray(),self.enemies,UCArray(),UCArray(),tempo,1,None,candidates,0,"")
         self.assertEqual((3,"sweep_local_candidates_ready"),(sampled,reason))
         self.assertEqual([400,300],[c.Destination for c in candidates])
-        self.hazard_tiles.add(400)
+        self.hazard_tiles.add(-100)
+
+        def alternate_path(destination,path):
+            """The top-ranked endpoint is safe but its actual path crosses a hazard."""
+            if destination==400:
+                path[:]=[Tile(0),Tile(100),Tile(-100),Tile(400)]
+                return True
+            return self.build_blue(destination,path)
+
+        self.native_build.side_effect=alternate_path
         result=self.local_step(self.unit,self.visualizer,Tile(1100),Tile(12000),Tile(-1200),
             UCArray(),UCArray(),self.enemies,UCArray(),UCArray(),self.enemies,UCArray(),True,"snapshot",
             tempo,1,None,1024,128,512,64,6,UCArray(),0,"","",0,0)
@@ -1067,7 +1076,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertLess(result[1],1024)
         self.assertLess(result[2],128)
         self.assertLess(result[4],64)
-        self.assertEqual((3,1),result[-2:])
+        self.assertEqual((3,2),result[-2:])
+        self.assertEqual([400,300],[call.args[0] for call in self.native_build.call_args_list])
         # An empty work pool is never replenished by a fresh cache scan.
         self.cache.GetAllPathableTiles.reset_mock()
         result=self.local_step(self.unit,self.visualizer,Tile(1100),Tile(12000),Tile(-1200),
