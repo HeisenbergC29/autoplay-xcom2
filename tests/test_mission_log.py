@@ -22,6 +22,41 @@ def record(seq, event, fields='', session='s1'):
 
 
 class MissionLogTests(unittest.TestCase):
+    def test_summarize_stasis_counts_only_recorded_stages(self):
+        """Archived records and ordinary actions contribute no new diagnostic evidence."""
+        old = LOG.parse_record(record(1, 'ability', 'ability=Stasis|handler=unhandled'))
+        unrelated = LOG.parse_record(record(2, 'chosen', 'ability=StandardShot|accepted=True'))
+        self.assertEqual({'template_gates': {}, 'target_gates': {}, 'orders': {}},
+                         LOG.summarize_stasis([old, unrelated]))
+
+    def test_stasis_report_separates_qualification_and_native_dispatch(self):
+        """A qualified target can lose the ranking, and a chosen action can fail natively."""
+        rows = [
+            record(1, 'start'),
+            record(2, 'ability', 'ability=Stasis|code=AA_Success|input=True|handler=unhandled'
+                   '|stasis_template_gate=target_condition_count'),
+            record(3, 'ability', 'ability=RenamedControl|code=AA_Success|input=True|handler=combat'
+                   '|stasis_template_gate=recognized'),
+            record(4, 'marker', 'kind=stasis_evaluation|details=unit=2 target=14 gate=effect_target_rejected score=-10000'),
+            record(5, 'marker', 'kind=stasis_evaluation|details=unit=2 target=15 gate=qualified score=30'),
+            record(6, 'chosen', 'ability=StandardShot|target=15|accepted=True'),
+            record(7, 'chosen', 'ability=RenamedControl|reason=temporary_single_target_control|accepted=False'),
+            record(8, 'chosen', 'ability=RenamedControl|reason=temporary_single_target_control|accepted=True'),
+            record(9, 'chosen', 'ability=RenamedControl|reason=temporary_single_target_control'),
+            record(10, 'end', 'outcome=win'),
+        ]
+        report = LOG.analyze_logs([('Launch.log', '\n'.join(rows))])
+        self.assertEqual([], report['malformed_records'])
+        self.assertEqual({
+            'template_gates': {'recognized': 1, 'target_condition_count': 1},
+            'target_gates': {'effect_target_rejected': 1, 'qualified': 1},
+            'orders': {'accepted': 1, 'native_rejected': 1, 'unconfirmed': 1},
+        }, report['sessions'][0]['stasis_diagnostics'])
+        summary = LOG.human_summary(report)
+        self.assertIn('Stasis template gates recognized=1, target_condition_count=1', summary)
+        self.assertIn('Stasis target gates effect_target_rejected=1, qualified=1', summary)
+        self.assertIn('Stasis orders accepted=1, native_rejected=1, unconfirmed=1', summary)
+
     def test_unclassified_ui_failure_does_not_override_final_native_victory(self):
         for marker in ('', '|critical=false', '|critical=unknown', '|critical=1'):
             with self.subTest(marker=marker):

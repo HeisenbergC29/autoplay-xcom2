@@ -185,6 +185,30 @@ def marker_details(record: dict) -> dict[str, str]:
     return dict(re.findall(r'\b([a-z_]+)=([^\s]+)', str(record.get('details', ''))))
 
 
+def summarize_stasis(records: list[dict]) -> dict:
+    """Count template recognition, target evaluation and actual Stasis orders separately."""
+    template_gates = Counter()
+    target_gates = Counter()
+    orders = Counter()
+    for record in records:
+        event = record['event']
+        if event == 'ability' and record.get('stasis_template_gate'):
+            template_gates[record['stasis_template_gate']] += 1
+        elif event == 'marker' and record.get('kind') == 'stasis_evaluation':
+            target_gates[marker_details(record).get('gate', 'unknown')] += 1
+        elif event == 'chosen' and record.get('reason') == 'temporary_single_target_control':
+            accepted = record.get('accepted')
+            if accepted is True:
+                orders['accepted'] += 1
+            elif accepted is False:
+                orders['native_rejected'] += 1
+            else:
+                orders['unconfirmed'] += 1
+    return {'template_gates': dict(sorted(template_gates.items())),
+            'target_gates': dict(sorted(target_gates.items())),
+            'orders': dict(sorted(orders.items()))}
+
+
 def summarize_overwatch(accepted_orders: int, resolved_results: list[dict]) -> dict:
     """Count accepted autoplay orders and independently observed stock arm and shot results.
 
@@ -461,6 +485,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'confirmed_target_eliminations': dict(sorted(Counter(scope for scope, _ in confirmed_eliminations).items())),
         'low_chance_actions': weak_shots,
         'unsupported_abilities': dict(sorted(unsupported.items())),
+        'stasis_diagnostics': summarize_stasis(records),
         'grenade_diagnostics': {'scans': len(grenade_scans), 'totals': dict(sorted(grenade_totals.items())),
                                 'reason_observations': dict(sorted(grenade_reasons.items()))},
         'grenade_preparation': grenade_preparation,
@@ -598,6 +623,11 @@ def human_summary(report: dict) -> str:
                          f"{len(window['fired_at_patrol'])}/{len(window['armed'])}")
         if session['unsupported_abilities']:
             lines.append('  Recorded unsupported abilities: ' + ', '.join(session['unsupported_abilities']))
+        stasis = session['stasis_diagnostics']
+        for stage, counts in stasis.items():
+            if counts:
+                lines.append('  Stasis ' + stage.replace('_', ' ') + ' ' + ', '.join(
+                    f'{result}={count}' for result, count in counts.items()))
         if session['grenade_diagnostics']['scans']:
             totals = session['grenade_diagnostics']['totals']
             lines.append('  Grenade scan checks: ' + ', '.join(
