@@ -1801,8 +1801,10 @@ function bool ClaimSweepStopProbe(int PlayerID, int HistoryIndex)
     return true;
 }
 
-/** Qualify and trace one alternate approach. An empty path on failure keeps
- * the original stop; on success the caller uses the existing move dispatch.
+/** Qualify and trace one alternate approach, plus a bounded local blue only
+ * after two failed native queries. The same committed-frame claim covers both.
+ * An empty path on failure keeps the original stop; on success the caller uses
+ * the existing move dispatch. Only a current delayed-threat snapshot is used.
  */
 function bool TrySweepAlternativeBeforeStop(XComGameState_Unit Soldier, int PlayerID, int HistoryIndex,
     int CurrentTurn, TTile MarkerGoal, const out array<TTile> FailedSweepGoal, string FirstReason,
@@ -1814,6 +1816,7 @@ function bool TrySweepAlternativeBeforeStop(XComGameState_Unit Soldier, int Play
 {
     local array<TTile> BlockedEndpoints;
     local string Reason, QueryDiagnostic, Detail;
+    local APX_HazardKnowledge LocalHazards;
     local bool bFound;
 
     Path.Length = 0;
@@ -1827,11 +1830,13 @@ function bool TrySweepAlternativeBeforeStop(XComGameState_Unit Soldier, int Play
     if (ClaimSweepStopProbe(PlayerID, HistoryIndex))
     {
         CollectRoutineBlockedEndpoints(Soldier.ObjectID, BlockedEndpoints);
+        if (DetonationDecisionHistory == HistoryIndex)
+            LocalHazards = DetonationHazards;
         if (class'APX_MissionPlanner'.static.ChooseSweepStopAlternative(Soldier, MarkerGoal,
             FailedSweepGoal, BlockedEndpoints, ContactUnits, ContactInteractives, bContactSnapshotComplete,
             ContactSnapshotReason, RouteTempo, CurrentTurn, ExplosionSnapshot, RemainingContactDetectors,
             RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
-            Path, Score, Evidence, Reason, QueryDiagnostic))
+            Path, Score, Evidence, Reason, QueryDiagnostic, FirstReason, LocalHazards))
         {
             Score = ScoreDetonationMove(Soldier, Path, Score);
             bFound = bEnabled && SweepProbeHistory != none && `XCOMHISTORY == SweepProbeHistory
@@ -3307,7 +3312,7 @@ function MakeDecision(XComTacticalController PC)
         BestMovePlanner = "detonation_escape";
     }
 
-    // At most one extra native path before the original NoPlan stop.
+    // One extra native long query, then at most six cached blue probes on two false results.
     if (SweepRecoveryUnit != none && !bCombatThreats && !bPatrolActive
         && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
         && MeaningfulActionsThisTurn == 0 && (!bHavePlan || BestScore <= 2.0)
