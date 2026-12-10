@@ -866,7 +866,8 @@ class DetonationDecisionTests(unittest.TestCase):
         unit.cache.BuildPathToTile.side_effect=replace_frame
         self.assertIsNone(self.decision(unit,"Reload",35,proposal=(path,12,(),0,0)))
         self.assertIn("history=42 outcome=stale_history retained_exit=retained_exit_stale_history",self.markers[-1])
-        self.assertIn("escape_selected=false",self.markers[-1])
+        # The UC-to-Python expression adapter normalizes boolean spellings.
+        self.assertIn("escape_selected=false",self.markers[-1].casefold())
         self.assertEqual(2,unit.NumActionPointsForMoving())
         self.assertEqual(1,unit.cache.BuildPathToTile.call_count)
 
