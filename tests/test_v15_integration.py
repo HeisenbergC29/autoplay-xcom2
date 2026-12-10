@@ -84,11 +84,11 @@ class V15IntegrationTests(unittest.TestCase):
     def test_terminal_points_are_observed_again_after_history_catchup(self):
         source = RECORDER.read_text()
         finish = function_body(source, 'Finish')
-        self.assertLess(finish.index('Observe("finish")'), finish.index('RecordGameScore("finish")'))
-        self.assertLess(finish.index('RecordGameScore("finish")'), finish.index('Emit("end"'))
-        score = function_body(source, 'RecordGameScore')
-        for guard in ('ReadNativeMissionPoints(MissionPoints)', 'BattleData.VictoriousPlayer.ObjectID != 0',
-                      'HistoryCursor == `XCOMHISTORY.GetCurrentHistoryIndex()', '!bLimitReported'):
+        self.assertLess(finish.index('Observe("finish")'), finish.index('RecordTerminalGameScore('))
+        self.assertLess(finish.index('RecordTerminalGameScore('), finish.index('Emit("end"'))
+        score = function_body(source, 'RecordTerminalGameScore')
+        for guard in ('ReadLadderStartingPoints(', 'BattleData.VictoriousPlayer.ObjectID != 0',
+                      'HistoryCursor == HistoryIndex', '!bLimitReported'):
             self.assertIn(guard, score)
         for field in ('mission_points_known', 'mission_final', 'mission_points'):
             self.assertIn('|' + field + '=', score)
