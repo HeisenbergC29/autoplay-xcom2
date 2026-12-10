@@ -84,7 +84,7 @@ class RevivalTests(unittest.TestCase):
                 ("IsSupportedRevival", "Template,PointCost=0,ChargeCost=0"),
                 ("ScoreRevivalTarget", "History,SourceUnit,Ability,Target,PointCost,ChargeCost"),
                 ("FindSelfTarget", "Action,UnitID"),
-                ("GetActionReason", "UnitState,AbilityName")):
+                ("GetActionReason", "UnitState,AbilityName,CachedAbility=None")):
             self.env[name] = self.compile(name, args, function_body(self.source, name))
         self.env["KeepOrdinaryAction"] = self.compile("KeepOrdinaryAction",
             "Candidate,CandidateTarget,CandidateScore,OrdinaryAction,OrdinaryTarget,OrdinaryScore",

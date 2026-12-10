@@ -67,10 +67,22 @@ class MissionRecorderContracts(unittest.TestCase):
         self.assertIn('|code=', available)
         self.assertIn('|input=', available)
         self.assertIn('|handler=', available)
-        self.assertIn('AbilityHandler(UnitState, Ability.GetMyTemplateName())', available)
+        self.assertIn('AbilityHandler(UnitState, Ability.GetMyTemplateName(), Ability)', available)
         handler = function_body(SOURCE, 'AbilityHandler')
         self.assertIn('IsObjectiveAbility(', handler)
         self.assertIn('return "unhandled";', handler)
+
+    def test_stasis_availability_evaluation_and_chosen_use_native_evidence(self):
+        """Template and target gates can be recovered independently of the final decision."""
+        available = function_body(SOURCE, 'RecordAvailability')
+        self.assertIn('DescribeStasisAvailability(UnitState, Ability)', available)
+        action_fields = function_body(SOURCE, 'ActionFields')
+        self.assertIn('GetActionReason(UnitState, Ability.GetMyTemplateName(), Ability)', action_fields)
+        controller = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
+        decision = function_body(controller, 'MakeDecision')
+        self.assertIn('AmbushPatrolRef.ObjectID, StasisEvidence)', decision)
+        self.assertIn('MissionRecorder.Marker("stasis_evaluation",', decision)
+        self.assertIn('MissionRecorder.ChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, bSuccess)', decision)
 
     def test_chosen_preview_is_cached_before_activation(self):
         controller = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')

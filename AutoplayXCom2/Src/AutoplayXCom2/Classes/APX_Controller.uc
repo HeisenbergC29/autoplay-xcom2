@@ -1969,7 +1969,7 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
     local int MeleeContactChecks, AdditionalMeleeGroupID;
-    local string MeleeContactEvidence;
+    local string MeleeContactEvidence, StasisEvidence;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
@@ -2359,7 +2359,8 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
-            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID) && iConditionalPaidReload == 0)
+            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence)
+            && iConditionalPaidReload == 0)
         {
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
             if (Ability != none && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(
@@ -2393,6 +2394,8 @@ function MakeDecision(XComTacticalController PC)
             MissionRecorder.Marker("melee_route_contact",
                 "unit=" $ UnitState.ObjectID @ "group=" $ AdditionalMeleeGroupID
                 @ "history=" $ FocusHistoryIndex @ MeleeContactEvidence);
+        if (StasisEvidence != "" && MissionRecorder != none)
+            MissionRecorder.Marker("stasis_evaluation", "unit=" $ UnitState.ObjectID @ StasisEvidence);
         if (iConditionalPaidReload > 0)
         {
             // Preserve the original winner and the independent ordinary

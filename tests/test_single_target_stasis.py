@@ -3,6 +3,8 @@
 Stock native cache, effect immunity, current exposure and shot previews are
 explicit doubles. This is not a WOTC build or effect execution.
 """
+import os
+from pathlib import Path
 import re
 import unittest
 from types import SimpleNamespace as NS
@@ -48,7 +50,7 @@ def stock_template():
               Hostility="offensive", BuildNewGameStateFn=Mock(side_effect=AssertionError("native builder")),
               AbilityCosts=UCArray([NS(Class="X2AbilityCost_ActionPoints", iNumPoints=1,
                   bFreeCost=False, bConsumeAllPoints=False, bMoveCost=False,
-                  bAddWeaponTypicalCost=False, AllowedTypes=UCArray(["standard"]))]),
+                  bAddWeaponTypicalCost=False, AllowedTypes=UCArray(["standard", "runandgun", "skirmisherinterrupt"]))]),
               AbilityTargetConditions=UCArray([NS(Class="X2Condition_StasisTarget"),
                   NS(Class="X2Condition_Visibility", bRequireGameplayVisible=True,
                      bRequireBasicVisibility=True)]),
@@ -56,7 +58,7 @@ def stock_template():
               AbilityToHitCalc=NS(Class="X2AbilityToHitCalc_DeadEye"),
               AbilityTargetStyle=NS(Class="X2AbilityTarget_Single",
                   bAllowInteractiveObjects=False, bAllowDestructibleObjects=False),
-              TargetingMethod=None)
+              TargetingMethod=NS(default=NS(ProvidesPath=False)))
 
 
 class SingleTargetStasisTests(unittest.TestCase):
@@ -101,15 +103,21 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.fx.objects[126] = self.ability
         self.fx.actions.append(self.action)
         self.env["ScoreStasisUtility"] = load_uc_function(bind.COMBAT,"ScoreStasisUtility")
-        for name, args in (("IsPlainStasisEffect","Effect"),
-                           ("IsSupportedStasis","Template"),
-                           ("ScoreStasisTarget","SourceUnit,Ability,Target,TargetUnit,VisibleEnemies")):
-            self.env[name] = self.compile(name,args,function_body(self.source,name))
+        for name, args in (("IsPlainStasisEffect", "Effect"),
+                           ("StasisEffectGate", "Cleanup,Control"),
+                           ("StasisTemplateGate", "Template"),
+                           ("IsSupportedStasis", "Template"),
+                           ("DescribeStasisAvailability", "UnitState,Ability"),
+                           ("ScoreStasisTarget", "SourceUnit,Ability,Target,TargetUnit,VisibleEnemies")):
+            body = function_body(self.source, name)
+            if name == "ScoreStasisTarget":
+                body = re.sub(r"return (-10000.0|Utility);", r"return (\1, Gate);", body)
+            self.env[name] = self.compile(name, args, body)
         self.env["KeepOrdinaryAction"] = self.compile("KeepOrdinaryAction",
             "Candidate,CandidateTarget,CandidateScore,OrdinaryAction,OrdinaryTarget,OrdinaryScore",
             function_body(self.source,"KeepOrdinaryAction")+
             "return (OrdinaryAction,OrdinaryTarget,OrdinaryScore);")
-        self.env["GetActionReason"] = self.compile("GetActionReason", "UnitState,AbilityName",
+        self.env["GetActionReason"] = self.compile("GetActionReason", "UnitState,AbilityName,CachedAbility=None",
             function_body(self.source,"GetActionReason"))
 
     def compile(self, name, args, body):
@@ -124,6 +132,8 @@ class SingleTargetStasisTests(unittest.TestCase):
                      "APX_MedicalApproach":"Medical"}[cls]
             body = body.replace("class'"+cls+"'.static.",alias+".")
         body = re.sub(r"class'(X2\w+|XComGameState_Effect)'",r"'\1'",body)
+        body = body.replace("StasisEvidence = ", "Detail = ")
+        body = re.sub(r"\bStasisEvidence\b", "Detail", body)
         body = body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
                             "for Index in range(Candidate.AvailableTargets.Length)")
         body = body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length && Index < 32; ++Index)",
@@ -144,6 +154,9 @@ class SingleTargetStasisTests(unittest.TestCase):
         control_end = body.index("else\n        {\n            SelfIndex = FindSelfTarget",control_start)
         scan = body[start:medical_end] + body[control_start:control_end]
         scan = bind.adapt_attack_contact_outputs(scan)
+        scan = scan.replace("CandidateScore = ScoreStasisTarget(",
+                            "CandidateScore, StasisTargetGate = ScoreStasisTarget(")
+        scan = scan.replace("TargetUnit, VisibleEnemies, StasisTargetGate);", "TargetUnit, VisibleEnemies);")
         scan = scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                             "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
         scan = re.sub(r"KeepOrdinaryAction\((.*?)\);",
@@ -154,14 +167,19 @@ class SingleTargetStasisTests(unittest.TestCase):
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=()",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
-             "} return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore);").replace(
-                "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore);"))
+             "} return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);").replace(
+                "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);"))
         return run(self.fx.attacker,routine)
 
+    def target_evaluation(self):
+        """Return the real score and diagnostic for the supplied native target."""
+        return self.env["ScoreStasisTarget"](
+            self.fx.attacker, self.ability, self.target,
+            self.fx.objects[self.target.PrimaryTarget.ObjectID], self.fx.visible)
+
     def score(self):
-        """Call actual target scorer for the currently supplied legal native target."""
-        return self.env["ScoreStasisTarget"](self.fx.attacker,self.ability,self.target,
-                                            self.fx.objects[self.target.PrimaryTarget.ObjectID],self.fx.visible)
+        """Return the real action-ranking score for the supplied native target."""
+        return self.target_evaluation()[0]
 
     def winner(self):
         """Return native identity, actual target and score from the normal rank."""
@@ -209,6 +227,54 @@ class SingleTargetStasisTests(unittest.TestCase):
         template=stock_template()
         template.AbilityCosts[0].iNumPoints=2
         self.assertFalse(supported(template))
+
+    def test_first_template_gate_is_reported_in_order(self):
+        """The first failing prerequisite wins, even with multiple incompatible fields."""
+        gate = self.env["StasisTemplateGate"]
+        self.assertEqual("template_missing", gate(None))
+        self.assertEqual("recognized", gate(self.template))
+        self.template.AbilityShooterEffects.append(object())
+        self.template.AbilityCosts[0].iNumPoints = 2
+        self.assertEqual("activation_shape", gate(self.template))
+        self.template.AbilityShooterEffects.clear()
+        self.assertEqual("action_point_cost", gate(self.template))
+        self.template.AbilityCosts[0].iNumPoints = 1
+        self.template.AbilityTargetConditions[1].bRequireGameplayVisible = False
+        self.assertEqual("visibility_condition", gate(self.template))
+        self.template.AbilityTargetEffects.clear()
+        self.assertEqual("target_effect_count", gate(self.template))
+
+    def test_effect_gate_checks_cleanup_application_clock_and_lifecycle(self):
+        """Exact gameplay properties are tested independently of the template name."""
+        gate = self.env["StasisEffectGate"]
+        for index, field, value, reason in (
+                (0, "bCleanse", False, "bind_cleanup"),
+                (1, "ApplyChance", 50, "stasis_effect_application"),
+                (1, "bUseSourcePlayerState", False, "stasis_effect_clock"),
+                (1, "bRemoveWhenTargetDies", False, "stasis_effect_lifecycle")):
+            with self.subTest(field=field):
+                effects = stock_template().AbilityTargetEffects
+                self.assertEqual("recognized", gate(*effects))
+                setattr(effects[index], field, value)
+                self.assertEqual(reason, gate(*effects))
+
+    def test_availability_uses_the_native_instance_and_labels_rejected_templates(self):
+        """A renamed match and the observed stock name both get a diagnostic for their actual ability."""
+        describe = self.env["DescribeStasisAvailability"]
+        self.assertEqual("", describe(self.fx.attacker, None))
+        self.fx.attacker.FindAbility.return_value = bind.ref(0)
+        self.assertEqual("|stasis_ability_id=126|stasis_template_gate=recognized",
+                         describe(self.fx.attacker, self.ability))
+        reason = self.env["GetActionReason"]
+        self.assertEqual("temporary_single_target_control",
+                         reason(self.fx.attacker, "RenamedControl", self.ability))
+        self.fx.attacker.FindAbility.assert_not_called()
+        self.assertIn("stasis_template_gate=ability_owner", describe(self.fx.victim, self.ability))
+        self.template.AbilityTargetEffects[1].Class = "UnknownControl"
+        self.assertEqual("", describe(self.fx.attacker, self.ability))
+        self.ability.GetMyTemplateName = lambda: "Stasis"
+        self.assertIn("stasis_template_gate=stasis_effect_application", describe(self.fx.attacker, self.ability))
+        self.assertEqual("outside_combat_allowlist", reason(self.fx.attacker, "Stasis", self.ability))
 
     def test_bounded_utility(self):
         """Known one AP and one turn only; immunity opportunity cost penalizes wounded targets."""
@@ -276,6 +342,28 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.template.AbilityTargetEffects[1].Class="Unknown"
         self.assertEqual("outside_combat_allowlist",reason(self.fx.attacker,"Stasis"))
 
+    def test_e2e_stasis_gate_target_rejection_and_final_choice(self):
+        """Trace templates and native target decisions separately from the action that wins."""
+        result = self.choose()
+        self.assertEqual(126, result[1].AbilityObjectRef.ObjectID)
+        self.assertIn("ability_id=126 target=10 gate=qualified score=30", result[7])
+
+        self.fx.preview[10] = (12, 12, 0, 100, 0)
+        result = self.choose()
+        self.assertEqual(120, result[1].AbilityObjectRef.ObjectID)
+        self.assertIn("gate=qualified", result[7])
+
+        self.template.AbilityTargetEffects[1].TargetIsValidForAbility.return_value = False
+        result = self.choose()
+        self.assertEqual(120, result[1].AbilityObjectRef.ObjectID)
+        self.assertIn("gate=effect_target_rejected", result[7])
+
+        self.template.AbilityTargetEffects[1].TargetIsValidForAbility.return_value = True
+        self.risk.return_value = 5.0
+        self.assertIn("gate=utility_rejected", self.choose()[7])
+        self.template.AbilityTargetEffects[1].EffectTickedFn = Mock()
+        self.assertEqual("", self.choose()[7])
+
     def test_e2e_native_rejections_and_urgent_medical(self):
         """Native AA, friendly shield targets, existing impairment and rescue still win correctly."""
         self.action.AvailableCode="AA_CannotAfford_ActionPoints"
@@ -297,3 +385,36 @@ class SingleTargetStasisTests(unittest.TestCase):
             AvailableCode="AA_Success",AvailableTargets=UCArray([NS(PrimaryTarget=bind.ref(2),
             AdditionalTargets=UCArray())])))
         self.assertEqual((125,2,400),self.winner())
+
+
+@unittest.skipUnless(os.getenv("APX_SDK_SOURCE_ROOT") and os.getenv("APX_GAME_DLC_ROOT"),
+                     "requires WOTC SDK and installed TLE configuration")
+class InstalledStasisTests(unittest.TestCase):
+    """Check that TLE grants the ability declared by the SDK-backed fixture."""
+
+    def test_tle_grants_the_stock_one_ap_stasis(self):
+        """Verify the granted template and the native clock, cleanup and payment declarations."""
+        classes = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        tle = Path(os.environ["APX_GAME_DLC_ROOT"]) / "TLE" / "Config" / "XComTQL.ini"
+        self.assertRegex(tle.read_text(encoding="utf-8-sig"), r'EarnedClassAbilities\[\d+\]="Stasis"')
+        factory = (classes / "X2Ability_PsiOperativeAbilitySet.uc").read_text(encoding="utf-8-sig")
+        self.assertIn("Templates.AddItem(Stasis());", factory)
+        body = function_body(factory, "Stasis")
+        for declaration in (
+                "ActionPointCost.iNumPoints = 1;", "Template.AbilityToHitCalc = default.DeadEye;",
+                "AbilityTargetConditions.AddItem(new class'X2Condition_StasisTarget');",
+                "AbilityTargetConditions.AddItem(default.GameplayVisibilityCondition);",
+                "RemoveEffects.EffectNamesToRemove.AddItem(class'X2Ability_Viper'.default.BindSustainedEffectName);",
+                "StasisEffect.BuildPersistentEffect(1, false, false, false, eGameRule_PlayerTurnBegin);",
+                "StasisEffect.bUseSourcePlayerState = true;", "StasisEffect.bRemoveWhenTargetDies = true;",
+                "Template.AbilityTargetStyle = default.SingleTargetWithSelf;"):
+            self.assertIn(declaration, body)
+        self.assertLess(body.index("AddTargetEffect(RemoveEffects)"), body.index("AddTargetEffect(StasisEffect)"))
+
+        effect = (classes / "X2Effect_Stasis.uc").read_text(encoding="utf-8-sig")
+        self.assertRegex(effect, r'(?i)DuplicateResponse\s*=\s*eDupe_Refresh')
+        self.assertRegex(effect, r'(?i)EffectName\s*=\s*"Stasis"')
+        fixture = stock_template()
+        cost = (classes / "X2AbilityCost_ActionPoints.uc").read_text(encoding="utf-8-sig")
+        self.assertEqual(list(fixture.AbilityCosts[0].AllowedTypes),
+                         re.findall(r'AllowedTypes\(\d+\)\s*=\s*"(\w+)"', cost))

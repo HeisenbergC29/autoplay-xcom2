@@ -524,24 +524,28 @@ class MeleeContactSelectionTests(unittest.TestCase):
         self.assertEqual(1, make_decision.count("MeleeContactChecks = 1;"))
         self.assertIn("if (bContactSnapshotComplete && !bSquadUrgentHealAvailable)", make_decision)
         self.assertIn("MeleeObservedUnits.AddItem(ObservedContact.UnitID);", make_decision)
-        call = make_decision.split(".ChooseAction(", 1)[1].split(") && iConditionalPaidReload", 1)[0]
-        tail = [part.strip() for part in call.split(",")[-15:-5]]
+        call = re.search(r"\.ChooseAction\((.*?)\)\s*&& iConditionalPaidReload", make_decision, re.S)
+        self.assertIsNotNone(call)
+        arguments = [part.strip() for part in call[1].split(",")]
+        start = arguments.index("iConditionalPaidReload")
         self.assertEqual([
             "iConditionalPaidReload", "ExplosionSnapshot", "ContactSnapshotUnits",
             "MeleeObservedUnits", "FocusHistoryIndex", "MeleeContactChecks",
             "RemainingRoutineContactChecks", "RemainingContactTiles", "RemainingContactLOS",
             "AdditionalMeleeGroupID",
-        ], tail)
+        ], arguments[start:start + 10])
         planner = (CLASSES / "APX_CombatPlanner.uc").read_text(encoding="utf-8-sig")
         signature = planner.split("static function bool ChooseAction(", 1)[1].split(")", 1)[0]
+        parameters = [part.split()[-1] for part in signature.split(",")]
+        start = parameters.index("iConditionalPaidReload")
         self.assertEqual([
             "iConditionalPaidReload", "ExplosionSnapshot", "ContactUnits",
             "ObservedContactUnits", "ContactHistoryIndex", "MeleeContactChecks",
             "RemainingContactDetectors", "RemainingContactTiles", "RemainingContactLOS",
             "AdditionalMeleeGroupID",
-        ], [part.split()[-1] for part in signature.split(",")[-15:-5]])
-        self.assertEqual(["RescueCivilianTiles", "MeleeContactEvidence", "AmbushPatrolRef.ObjectID"],
-                         [part.strip() for part in call.split(",")[-3:]])
+        ], parameters[start:start + 10])
+        self.assertEqual(["RescueCivilianTiles", "MeleeContactEvidence", "AmbushPatrolRef.ObjectID", "StasisEvidence"],
+                         arguments[-4:])
         self.assertLess(make_decision.index("BuildSnapshot("), make_decision.index("MeleeContactChecks = 1;"))
         self.assertLess(make_decision.index("MeleeContactChecks = 1;"), make_decision.index(".ChooseAction("))
         self.assertIn('MissionRecorder.Marker("melee_route_contact"', make_decision)
