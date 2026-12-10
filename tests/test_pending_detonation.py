@@ -165,7 +165,7 @@ class PendingDetonationTests(unittest.TestCase):
                 ("ReadDetonationRadius","Template,TriggerEvent"),
                 ("HasNativeDetonationListener","Stage2,TriggerEvent"),
                 ("ReadObservedDetonationCenter","World,PlayerID,EffectState,Stage2,Center"),
-                ("ValidateDetonationPreview","World,Center,Tiles"),
+                ("ValidateDetonationPreview","World,PreviewCenter,Tiles"),
                 ("ReadDetonationPreview","History,World,Stage2,Radius,HistoryIndex,Field,RemainingPreviewQueries"),
                 ("IsDetonationPreviewCurrent","History,World,Frame,HistoryIndex,TileCount"),
                 ("ClassifyDetonationPreviewTile","Tile,Fields,bComplete"),
@@ -589,6 +589,17 @@ class PendingDetonationTests(unittest.TestCase):
         self.assertIn("DescribePendingDetonation",function_body(RECORDER.read_text(encoding="utf-8-sig"),"Observe"))
         for name in ("HasBlockingHazard","NeedsPoisonEscape","CanCrossStartingPoisonTile"):
             self.assertNotIn("PendingDetonation",function_body(self.source_text,name))
+
+    def test_preview_center_parameter_compiler_form_and_height_range(self):
+        """Use a distinct parameter and keep the range from the full native outline."""
+        body = function_body(self.source_text, "ValidateDetonationPreview")
+        self.assertNotRegex(body, r"\bCenter\s*\.")
+        validate = self.helpers["ValidateDetonationPreview"]
+        lower = Tile(self.center.X, self.center.Y, self.center.Z - 1)
+        upper = Tile(self.center.X, self.center.Y, self.center.Z + 2)
+        self.assertEqual((True, lower.Z, upper.Z),
+                         validate(self.world, self.center, UCArray([upper, self.center, lower])))
+        self.assertFalse(validate(self.world, self.center, UCArray([upper, lower]))[0])
 
     def test_native_preview_center_border_and_height(self):
         """Use the listener's snapped center and preserve full native tile identity."""

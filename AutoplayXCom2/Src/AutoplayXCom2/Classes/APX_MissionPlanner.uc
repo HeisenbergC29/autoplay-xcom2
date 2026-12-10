@@ -2727,7 +2727,8 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
     if (Cost <= 0.0 || Cost > Visualizer.GetMobility())
         return false;
 
-    Radius = Civilian.RescueRingRadius / float(class'XComWorldData'.const.WORLD_StepSize);
+    // The rescue radius and the SDK tile width are both floats.
+    Radius = Civilian.RescueRingRadius / class'XComWorldData'.const.WORLD_StepSize;
     Before = TileDistance(Origin, Civilian.TileLocation);
     After = TileDistance(Tile, Civilian.TileLocation);
     bInRing = Tile.Z == Civilian.TileLocation.Z && After <= Radius;
