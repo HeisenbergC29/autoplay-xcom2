@@ -814,6 +814,21 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertEqual((False,6,0,[],0,-10000.0,"retained_exit_inspection_budget"),
                          self.retained(unit,cover=0))
 
+    def test_retained_path_rechecks_second_outline_before_cache_build(self):
+        """A saved zero-risk ranking is not clearance when a second field covers its endpoint."""
+        unit=self.soldier(1)
+        path=self.missed_native_exit(unit)
+        self.pinions=NS(PreparePlanningEstimate=lambda *_:True,
+                        ReadPlanningExposure=lambda tile:(4.0,1,1,1) if tile==path[-1] else (0.0,0,0,1))
+        self.env["CaptureDetonationDecision"](1,42)
+        # Simulate the earlier ranking witness rather than trusting its value.
+        # The current actual combined outline reader must veto it independently.
+        self.env["RememberDetonationMove"](unit,path,12,5.62,0,1,1)
+        result=self.retained(unit)
+        self.assertEqual((False,6,24,[],0,-10000.0,"retained_exit_endpoint_exposed"),result)
+        unit.cache.GetAllPathableTiles.assert_not_called()
+        unit.cache.BuildPathToTile.assert_not_called()
+
     def test_retained_path_rejects_frame_change_during_native_build(self):
         """A matching history index is insufficient after a native read changes its frame."""
         unit=self.soldier(1)
