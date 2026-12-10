@@ -237,7 +237,7 @@ class DetonationDecisionTests(unittest.TestCase):
                             function_body(CONTROLLER, "CanUseMove"), dict(VisitedPositions=self.visits,
                             IsPostRevealShotReturn=load_uc_function(CLASSES / "APX_Controller.uc", "IsPostRevealShotReturn"))),
                         NewView=lambda: self.fixture.view(self.pinions),
-                        INDEX_NONE=-1,
+                        INDEX_NONE=-1, DecisionInterval=0.25,
                         ScoreDetonationExit=load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ScoreDetonationExit"))
         self.native.history.IterateOwnedUnits = lambda: self.fixture.own
         self.env["ReadDetonationPathAP"] = compile_fragment("path_ap", "Cache,Path,Mobility,MaxAP",
@@ -251,6 +251,8 @@ class DetonationDecisionTests(unittest.TestCase):
         self.env["CaptureDetonationDecision"] = self.bind_capture()
         self.env["IsCurrentDetonationDecision"] = compile_fragment("current_detonation_decision","HistoryIndex",
             self.bind_controller_state(function_body(CONTROLLER,"IsCurrentDetonationDecision")),self.env)
+        self.env["CanCompareCurrentDetonationDecision"] = compile_fragment("compare_current_epoch","HistoryIndex",
+            self.bind_controller_state(function_body(CONTROLLER,"CanCompareCurrentDetonationDecision")),self.env)
         self.env["SameDetonationPath"] = compile_fragment("same_detonation_path","First,Second",
             function_body(CONTROLLER,"SameDetonationPath").replace(
                 "for (Step = 0; Step < First.Length; ++Step)","for Step in range(First.Length)"),self.env)
@@ -481,7 +483,7 @@ class DetonationDecisionTests(unittest.TestCase):
         gate = "bArea = bSelectedRoute = bSelectedPatrolMove = bSelectedPatrolReaction = bPreContactChoice = true; BestMovePlanner = InitialMovePlanner; bHavePlan = true;" + gate
         rank = ("if (OrdinaryProposal != none) { BestPath, BestScore, bMove, InitialMovePlanner = "
                 "PickOrdinaryMove(BestUnit, *OrdinaryProposal, BestPath, BestScore, bMove, InitialMovePlanner); }")
-        gate = capture + rank + gate
+        gate = capture + rank + self.bind_controller_state(gate)
         gate += "return (BestUnit, BestPath, bMove, BestMovePlanner, bArea, bSelectedRoute, bSelectedPatrolMove, bSelectedPatrolReaction, bPreContactChoice);"
         return compile_fragment("gate", "PlayerRef,FocusHistoryIndex,bMove,BestAction,BestUnit,BestPath,BestScore,RemainingConcealmentChecks,InitialMovePlanner='ordinary',CivilianMargin=-1,OrdinaryProposal=None", gate, self.env)
 
@@ -833,6 +835,25 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertEqual(42,self.native.history.GetCurrentHistoryIndex())
         self.assertFalse(self.env["IsCurrentDetonationDecision"](42))
         unit.cache.BuildPathToTile.assert_called_once()
+
+    def test_stale_retained_verification_defers_both_orders(self):
+        """Actual final MakeDecision guard does not spend AP after same-index frame replacement."""
+        unit=self.soldier(1)
+        path=self.missed_native_exit(unit,11)
+        build=unit.cache.BuildPathToTile.side_effect
+
+        def replace_frame(destination):
+            """Rebuild the path in a now-replaced frame."""
+            result=build(destination)
+            self.native.frame=object()
+            return result
+
+        unit.cache.BuildPathToTile.side_effect=replace_frame
+        self.assertIsNone(self.decision(unit,"Reload",35,proposal=(path,12,(),0,0)))
+        self.assertIn("history=42 outcome=stale_history retained_exit=retained_exit_stale_history",self.markers[-1])
+        self.assertIn("escape_selected=false",self.markers[-1])
+        self.assertEqual(2,unit.NumActionPointsForMoving())
+        self.assertEqual(1,unit.cache.BuildPathToTile.call_count)
 
     def test_capture_invalidates_if_history_advances_during_the_read(self):
         """A snapshot collected in a changing frame is unavailable to both ranking stages."""
