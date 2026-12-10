@@ -748,11 +748,12 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(1,count)
         body=re.sub(r"return (true|false|bLocalFound);",rf"return (\1,{out},{tail});",body)
         body=("Enemies = UCArray(); MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
-              "ReadyExplosionBounds = UCArray(); AttemptedSweepGoal = UCArray();" + body)
+              "ReadyExplosionBounds = UCArray(); AttemptedSweepGoal = UCArray(); LocalSampled = 0; LocalProbes = 0;" + body)
         env=dict(self.env,TryMapSweepFallback=self.recover,HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
                  XGUnit=lambda visualizer:visualizer,GetVisibleThreats=threats,
                  GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,
-                 Cover=NS(ReadDecisionExplosionBounds=lambda *_:None),DescribeRouteSource=self.route.describe_route_source)
+                 Cover=NS(**self.env["Cover"].__dict__,ReadDecisionExplosionBounds=lambda *_:None),
+                 DescribeRouteSource=self.route.describe_route_source)
         args=("UnitState,MarkerGoal,FailedSweepGoal,BlockedEndpoints,ContactUnits,ContactInteractives,"
               "bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,ExplosionSnapshot,"
               +out+","+tail+",FirstReason='',LocalHazards=None")
