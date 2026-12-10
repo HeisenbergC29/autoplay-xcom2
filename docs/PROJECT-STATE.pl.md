@@ -6,6 +6,15 @@ poziom potwierdzenia działania.
 
 ## Baza kodu
 
+- **v67, wspólne źródła do prób Windows.** Rewizja `mission-report-v67` obejmuje
+  ponowne włączenie ustabilizowanego żołnierza do walki, porównanie ratunku cywila z atakiem,
+  rozpoznawanie zapowiedzianych detonacji i ocenę tras wyjścia, gotowość oddziału do zasadzki,
+  ocenę ryzyka dodatkowej grupy i diagnostykę krótkiego ruchu przed kontaktem.
+  Raport zapisuje odczyt punktów po limicie szczegółów, ślad Stasis oraz obserwacje obrażeń
+  bez ustalonego źródła. Weryfikacja kompilacji WOTC i działania w grze jest częścią wspólnej
+  próby na Dowódcy. [Zakres scalonych zmian](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) ·
+  [Paczka i przebieg prób](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4).
+
 - **v66, wspólne źródła do prób Windows.** Rewizja `mission-report-v66` obejmuje
   limit ekspozycji ciężko rannego podczas lokalnego marszu
   [#251](https://github.com/HeisenbergC29/autoplay-xcom2/pull/251),
