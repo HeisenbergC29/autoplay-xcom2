@@ -263,6 +263,19 @@ class CivilianChoiceTests(unittest.TestCase):
         self.assertLess(score(0, 2, True, 2, 9, 1), 0)
         self.assertLess(score(0, 0, True, 2, 1, 1), 0)
 
+    def test_rescue_ring_uses_native_float_tile_width(self):
+        """Use the SDK float directly and distinguish a fractional ring boundary."""
+        body = function_body(MISSION.read_text(), "ScoreCivilianPath")
+        self.assertNotRegex(body, r"float\s*\(\s*class'XComWorldData'\.const\.WORLD_StepSize")
+        self.add_path(self.first.TileLocation, tile(4, 1), 4)
+        self.first.RescueRingRadius = 2.2 * 96.0
+        outside = self.compare(2.0)
+        self.first.RescueRingRadius = 2.3 * 96.0
+        inside = self.compare(2.0)
+        self.assertEqual(("civilian_rescue", 20), (outside[0], outside[2]))
+        self.assertEqual(("civilian_rescue", 20), (inside[0], inside[2]))
+        self.assertGreater(inside[1], outside[1])
+
     def test_native_move_fallback_rejects_bad_tiles_and_compares_two_civilians(self):
         """A blocked near civilian gives way to another legal choice through the controller."""
         self.add_path(self.first.TileLocation, tile(4), 4, tile(2))

@@ -394,22 +394,23 @@ private static function bool ReadObservedDetonationCenter(XComWorldData World,
 /** Validate the native outline without projecting a unit onto a candidate.
  * An empty or truncated outline cannot supply a negative membership result.
  * Return the Z range of the actual list, including any floors it contains.
+ * Use a distinct center parameter for component access in the WOTC compiler.
  */
 private static function bool ValidateDetonationPreview(XComWorldData World,
-    TTile Center, const out array<TTile> Tiles, out int MinZ, out int MaxZ)
+    TTile PreviewCenter, const out array<TTile> Tiles, out int MinZ, out int MaxZ)
 {
     local TTile Tile;
     local bool bHasCenter;
 
-    MinZ = Center.Z;
-    MaxZ = Center.Z;
+    MinZ = PreviewCenter.Z;
+    MaxZ = PreviewCenter.Z;
     if (World == none || Tiles.Length == 0 || Tiles.Length > 2048)
         return false;
     foreach Tiles(Tile)
     {
         if (World.IsTileOutOfRange(Tile))
             return false;
-        if (Tile == Center)
+        if (Tile == PreviewCenter)
             bHasCenter = true;
         MinZ = Min(MinZ, Tile.Z);
         MaxZ = Max(MaxZ, Tile.Z);
