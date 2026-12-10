@@ -122,6 +122,7 @@ static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComG
  * decides which winner to compare using its already planned own blue move.
  * A moving melee candidate may not finish inside a known active blast area.
  * The controller may supply one shared contact assessment for a native melee path.
+ * StasisEvidence reports the best qualified native target or the first rejected target.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -138,7 +139,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out int RemainingContactTiles, optional out int RemainingContactLOS,
     optional out int AdditionalMeleeGroupID, optional int CivilianMargin = -1,
     optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles,
-    optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID)
+    optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
+    optional out string StasisEvidence)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -153,10 +155,11 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local name AbilityName;
     local int Index, SelfIndex, RevivalPoints, RevivalCharges;
     local float CandidateScore, MeleePenalty, RetainedAttackValue, KillChance, ContactPenalty;
+    local float BestStasisEvidenceScore;
     local int FollowUpAbilityID, FollowUpTargetID;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
-    local string Detail;
+    local string Detail, StasisTargetGate;
 
     Action = EmptyAction;
     TargetIndex = INDEX_NONE;
@@ -167,6 +170,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     iConditionalPaidReload = 0;
     AdditionalMeleeGroupID = 0;
     MeleeContactEvidence = "";
+    StasisEvidence = "";
+    BestStasisEvidenceScore = -10000.0;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
         return false;
 
@@ -425,7 +430,14 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
                     Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
                 CandidateScore = ScoreStasisTarget(UnitState, Ability,
-                    Candidate.AvailableTargets[Index], TargetUnit, VisibleEnemies);
+                    Candidate.AvailableTargets[Index], TargetUnit, VisibleEnemies, StasisTargetGate);
+                if (StasisEvidence == "" || CandidateScore > BestStasisEvidenceScore)
+                {
+                    BestStasisEvidenceScore = CandidateScore;
+                    StasisEvidence = "ability_id=" $ Ability.ObjectID
+                        @ "target=" $ Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID
+                        @ "gate=" $ StasisTargetGate @ "score=" $ CandidateScore;
+                }
                 if (CandidateScore > -1000.0 && bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -626,73 +638,126 @@ private static function bool IsPlainStasisEffect(X2Effect Effect)
         && Effect.MaxStatContestResult == 0 && Effect.TargetConditions.Length == 0;
 }
 
-/** Recognize the installed one-AP, one-source-turn stock Stasis mechanism by
- * structure, not the ability name. Return false for unsupported extra effects,
- * target styles, cost models or conditions. Never invoke a builder or RNG.
- */
+/** Recognize the one-AP Stasis mechanism by structure, independently of its ability name. */
 static function bool IsSupportedStasis(X2AbilityTemplate Template)
+{
+    return StasisTemplateGate(Template) == "recognized";
+}
+
+/** Report the first recognition gate that fails on the actual installed ability template. */
+static function string StasisTemplateGate(X2AbilityTemplate Template)
 {
     local X2AbilityCost_ActionPoints Cost;
     local X2AbilityTarget_Single SingleTarget;
-    local X2Effect_RemoveEffects Removal;
-    local X2Effect_Stasis Stasis;
     local X2Condition_Visibility Visibility;
 
-    if (Template == none || Template.AbilityTargetEffects.Length != 2
-        || Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
+    if (Template == none)
+        return "template_missing";
+    if (Template.AbilityTargetEffects.Length != 2)
+        return "target_effect_count";
+    if (Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
         || Template.AbilityShooterEffects.Length != 0 || Template.AbilityMultiTargetConditions.Length != 0
         || Template.AbilityEventListeners.Length != 0 || Template.PostActivationEvents.Length != 0
         || Template.bIsPassive || Template.SecondaryTargetingMethod != none
         || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
         || Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects
-        || Template.Hostility != eHostility_Offensive || Template.BuildNewGameStateFn == none
-        || Template.AbilityCosts.Length != 1 || Template.AbilityTargetConditions.Length != 2
-        || Template.AbilityTriggers.Length != 1 || Template.AbilityTriggers[0] == none
-        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
-        || Template.AbilityToHitCalc == none
-        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
-        return false;
+        || Template.Hostility != eHostility_Offensive || Template.BuildNewGameStateFn == none)
+        return "activation_shape";
+    if (Template.AbilityCosts.Length != 1)
+        return "cost_count";
+    if (Template.AbilityTargetConditions.Length != 2)
+        return "target_condition_count";
+    if (Template.AbilityTriggers.Length != 1 || Template.AbilityTriggers[0] == none
+        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput')
+        return "input_trigger";
+    if (Template.AbilityToHitCalc == none || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return "hit_calc";
 
     SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
-    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
     if (SingleTarget == none || SingleTarget.Class != class'X2AbilityTarget_Single'
         || SingleTarget.bAllowInteractiveObjects || SingleTarget.bAllowDestructibleObjects
-        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
-        || Cost == none || Cost.Class != class'X2AbilityCost_ActionPoints'
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
+        return "target_style";
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    if (Cost == none || Cost.Class != class'X2AbilityCost_ActionPoints'
         || Cost.iNumPoints != 1 || Cost.bFreeCost || Cost.bConsumeAllPoints
         || Cost.bMoveCost || Cost.bAddWeaponTypicalCost || Cost.AllowedTypes.Length == 0)
-        return false;
+        return "action_point_cost";
 
     if (Template.AbilityTargetConditions[0] == none
         || Template.AbilityTargetConditions[0].Class != class'X2Condition_StasisTarget')
-        return false;
+        return "target_condition";
     Visibility = X2Condition_Visibility(Template.AbilityTargetConditions[1]);
     if (Visibility == none || Visibility.Class != class'X2Condition_Visibility'
         || !Visibility.bRequireGameplayVisible || !Visibility.bRequireBasicVisibility)
-        return false;
+        return "visibility_condition";
+    return StasisEffectGate(Template.AbilityTargetEffects[0], Template.AbilityTargetEffects[1]);
+}
 
-    Removal = X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]);
-    Stasis = X2Effect_Stasis(Template.AbilityTargetEffects[1]);
+/** Verify the ordered cleanup and persistent effect, including duration and immunity behavior. */
+private static function string StasisEffectGate(X2Effect Cleanup, X2Effect Control)
+{
+    local X2Effect_RemoveEffects Removal;
+    local X2Effect_Stasis Stasis;
+
+    Removal = X2Effect_RemoveEffects(Cleanup);
+    Stasis = X2Effect_Stasis(Control);
     if (Removal == none || Removal.Class != class'X2Effect_RemoveEffects'
         || !IsPlainStasisEffect(Removal) || Removal.bCheckSource || !Removal.bCleanse
         || Removal.DamageTypes.Length != 0 || Removal.EffectNamesToRemove.Length != 1
-        || Removal.EffectNamesToRemove[0] != class'X2Ability_Viper'.default.BindSustainedEffectName
-        || Stasis == none || Stasis.Class != class'X2Effect_Stasis' || !IsPlainStasisEffect(Stasis))
-        return false;
+        || Removal.EffectNamesToRemove[0] != class'X2Ability_Viper'.default.BindSustainedEffectName)
+        return "bind_cleanup";
+    if (Stasis == none || Stasis.Class != class'X2Effect_Stasis' || !IsPlainStasisEffect(Stasis))
+        return "stasis_effect_application";
+    if (Stasis.iNumTurns != 1 || Stasis.bInfiniteDuration
+        || Stasis.WatchRule != eGameRule_PlayerTurnBegin || !Stasis.bUseSourcePlayerState
+        || Stasis.bIgnorePlayerCheckOnTick || Stasis.bTickWhenApplied
+        || Stasis.bCanTickEveryAction || Stasis.TickTriggers.Length != 0
+        || Stasis.ApplyOnTick.Length != 0 || Stasis.iInitialShedChance != 0
+        || Stasis.iPerTurnShedChance != 0 || Stasis.bUniqueTarget)
+        return "stasis_effect_clock";
+    if (Stasis.bRemoveWhenSourceDies || !Stasis.bRemoveWhenTargetDies
+        || Stasis.bRemoveWhenSourceDamaged || Stasis.bRemoveWhenTargetConcealmentBroken
+        || Stasis.EffectAddedFn != none || Stasis.EffectRemovedFn != none
+        || Stasis.EffectTickedFn != none || Stasis.EffectAppliedEventName != ''
+        || Stasis.GameStateEffectClass != class'XComGameState_Effect'
+        || Stasis.DuplicateResponse != eDupe_Refresh || Stasis.bStackOnRefresh
+        || Stasis.EffectName != class'X2Effect_Stasis'.default.EffectName)
+        return "stasis_effect_lifecycle";
+    return "recognized";
+}
 
-    return Stasis.iNumTurns == 1 && !Stasis.bInfiniteDuration
-        && Stasis.WatchRule == eGameRule_PlayerTurnBegin && Stasis.bUseSourcePlayerState
-        && !Stasis.bIgnorePlayerCheckOnTick && !Stasis.bTickWhenApplied
-        && !Stasis.bCanTickEveryAction && Stasis.TickTriggers.Length == 0
-        && Stasis.ApplyOnTick.Length == 0 && Stasis.iInitialShedChance == 0
-        && Stasis.iPerTurnShedChance == 0 && !Stasis.bUniqueTarget
-        && !Stasis.bRemoveWhenSourceDies && Stasis.bRemoveWhenTargetDies
-        && !Stasis.bRemoveWhenSourceDamaged && !Stasis.bRemoveWhenTargetConcealmentBroken
-        && Stasis.EffectAddedFn == none && Stasis.EffectRemovedFn == none
-        && Stasis.EffectTickedFn == none && Stasis.EffectAppliedEventName == ''
-        && Stasis.GameStateEffectClass == class'XComGameState_Effect'
-        && Stasis.DuplicateResponse == eDupe_Refresh && !Stasis.bStackOnRefresh
-        && Stasis.EffectName == class'X2Effect_Stasis'.default.EffectName;
+/** Identify relevant availability rows, including a named stock entry whose effect is missing.
+ * The stock name is only a logging hint. The effect gate controls all actual recognition.
+ */
+static function string DescribeStasisAvailability(XComGameState_Unit UnitState, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2Effect Effect;
+    local bool bRelated;
+    local string Gate;
+
+    if (Ability == none)
+        return "";
+    Template = Ability.GetMyTemplate();
+    bRelated = Ability.GetMyTemplateName() == 'Stasis';
+    if (!bRelated && Template != none)
+    {
+        foreach Template.AbilityTargetEffects(Effect)
+        {
+            if (X2Effect_Stasis(Effect) != none)
+            {
+                bRelated = true;
+                break;
+            }
+        }
+    }
+    if (!bRelated)
+        return "";
+    Gate = "ability_owner";
+    if (UnitState != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID)
+        Gate = StasisTemplateGate(Template);
+    return "|stasis_ability_id=" $ Ability.ObjectID $ "|stasis_template_gate=" $ Gate;
 }
 
 /** Value at most one denied enemy turn in the existing action-score units.
@@ -717,15 +782,16 @@ static function float ScoreStasisUtility(float Risk, float HealthFraction, int P
 /** Score only a current native primary target of a confirmed Stasis template.
  * StasisShield friendlies, already disabled enemies and reclaimable soldiers
  * are not supported. TargetIsValidForAbility checks effect damage immunities
- * without applying effects. No enemy AP, ammunition or cooldown is consulted.
+ * without applying effects. Gate records qualification or the stage of rejection.
  */
 private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
     XComGameState_Ability Ability, AvailableTarget Target, XComGameState_Unit TargetUnit,
-    const out array<StateObjectReference> VisibleEnemies)
+    const out array<StateObjectReference> VisibleEnemies, out string Gate)
 {
     local X2Effect_Stasis Stasis;
-    local float Risk;
+    local float Risk, Utility;
 
+    Gate = "target_ineligible";
     if (SourceUnit == none || Ability == none || TargetUnit == none
         || SourceUnit.IsConcealed() || TargetUnit.GetMyTemplate() == none
         || Target.AdditionalTargets.Length != 0
@@ -741,12 +807,17 @@ private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
         return -10000.0;
 
     Stasis = X2Effect_Stasis(Ability.GetMyTemplate().AbilityTargetEffects[1]);
+    Gate = "effect_target_rejected";
     if (Stasis == none || !Stasis.TargetIsValidForAbility(TargetUnit, SourceUnit, Ability))
         return -10000.0;
     Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(
         SourceUnit, TargetUnit, SourceUnit.TileLocation);
-    return ScoreStasisUtility(Risk, TargetUnit.GetCurrentStat(eStat_HP)
+    Utility = ScoreStasisUtility(Risk, TargetUnit.GetCurrentStat(eStat_HP)
         / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)), 1);
+    Gate = "utility_rejected";
+    if (Utility > -1000.0)
+        Gate = "qualified";
+    return Utility;
 }
 
 /** Validate the native melee path and expose it without another native search.
@@ -2187,10 +2258,11 @@ static function float ScoreAidDefense(float HealthFraction, float RangedRisk, in
 // Stable labels for the mission recorder; action availability and numeric
 // scores are logged separately and remain the evidence for the final choice.
 /** Report the planner's installed-mechanism classification for an owned
- * ability. The name is a native lookup key for effect-based recognition.
+ * ability. Prefer the actual cached ability when available and use its name for lookup otherwise.
  * This is a handler label, not a promise that a target is qualified.
  */
-static function string GetActionReason(XComGameState_Unit UnitState, name AbilityName)
+static function string GetActionReason(XComGameState_Unit UnitState, name AbilityName,
+    optional XComGameState_Ability CachedAbility)
 {
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
@@ -2213,20 +2285,19 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
         return "restore_ammunition";
     if (default.AttackAbilities.Find(AbilityName) != INDEX_NONE)
         return "damage_and_elimination_chance";
-    if (UnitState != none && `XCOMHISTORY != none)
+    Ability = CachedAbility;
+    if (Ability == none && UnitState != none && `XCOMHISTORY != none)
     {
         AbilityRef = UnitState.FindAbility(AbilityName);
         if (AbilityRef.ObjectID > 0)
-        {
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
-            if (Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID)
-            {
-                if (IsSupportedStasis(Ability.GetMyTemplate()))
-                    return "temporary_single_target_control";
-                if (IsSupportedRevival(Ability.GetMyTemplate()))
-                    return "restore_unconscious_ally";
-            }
-        }
+    }
+    if (UnitState != none && Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID)
+    {
+        if (IsSupportedStasis(Ability.GetMyTemplate()))
+            return "temporary_single_target_control";
+        if (IsSupportedRevival(Ability.GetMyTemplate()))
+            return "restore_unconscious_ally";
     }
     return "outside_combat_allowlist";
 }

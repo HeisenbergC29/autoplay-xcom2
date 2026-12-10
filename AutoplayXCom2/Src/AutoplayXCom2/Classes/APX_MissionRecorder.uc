@@ -796,6 +796,7 @@ function RecordEnemyKnowledge(XComGameState_Unit Enemy)
     }
 }
 
+/** Record native availability changes and the template gate for relevant Stasis entries. */
 function RecordAvailability(XComGameState_Unit UnitState, int Index)
 {
     local GameRulesCache_Unit Cache;
@@ -827,16 +828,17 @@ function RecordAvailability(XComGameState_Unit UnitState, int Index)
         Fields = "|unit=" $ UnitState.ObjectID $ "|ability=" $ Ability.GetMyTemplateName()
             $ "|code=" $ Action.AvailableCode $ "|input=" $ Action.bInputTriggered
             $ "|freeaim=" $ Action.bFreeAim $ "|targets=" $ Action.AvailableTargets.Length
-            $ "|handler=" $ AbilityHandler(UnitState, Ability.GetMyTemplateName());
+            $ "|handler=" $ AbilityHandler(UnitState, Ability.GetMyTemplateName(), Ability)
+            $ class'APX_CombatPlanner'.static.DescribeStasisAvailability(UnitState, Ability);
         Emit("ability", Fields);
     }
 }
 
-// This describes the planner responsible for evaluating an action, not a
-// promise that every target or item variant is safe and will be selected.
-function string AbilityHandler(XComGameState_Unit UnitState, name AbilityName)
+/** Label the planner responsible for the cached native ability. */
+function string AbilityHandler(XComGameState_Unit UnitState, name AbilityName,
+    XComGameState_Ability Ability)
 {
-    if (class'APX_CombatPlanner'.static.GetActionReason(UnitState, AbilityName)
+    if (class'APX_CombatPlanner'.static.GetActionReason(UnitState, AbilityName, Ability)
         != "outside_combat_allowlist")
         return "combat";
     if (AbilityName == 'StandardMove')
@@ -1484,6 +1486,7 @@ function string TargetHealthFields(int TargetID, int HistoryIndex)
         $ "|target_shield_after=" $ AfterUnit.GetCurrentStat(eStat_ShieldHP);
 }
 
+/** Describe a candidate or selected action using its exact native ability and target. */
 function string ActionFields(XComGameState_Unit UnitState, string Kind,
     AvailableAction Action, int TargetIndex, float Score)
 {
@@ -1506,7 +1509,7 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
     if (Ability != none)
     {
         AbilityName = string(Ability.GetMyTemplateName());
-        Reason = class'APX_CombatPlanner'.static.GetActionReason(UnitState, Ability.GetMyTemplateName());
+        Reason = class'APX_CombatPlanner'.static.GetActionReason(UnitState, Ability.GetMyTemplateName(), Ability);
         if (Ability.GetMyTemplateName() == 'ThrowGrenade' || Ability.GetMyTemplateName() == 'LaunchGrenade')
             Reason = "explosive_area_attack";
         if (class'APX_ActionEconomy'.static.IsSupportedPreparation(Ability.GetMyTemplateName()))
