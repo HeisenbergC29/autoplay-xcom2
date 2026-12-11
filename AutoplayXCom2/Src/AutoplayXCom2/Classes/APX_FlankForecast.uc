@@ -486,7 +486,7 @@ static function float EstimateStandingShotDamage(XComGameState_Unit Soldier, XCo
     local XComGameState_Ability Move, Shot;
     local X2WeaponTemplate Weapon;
     local GameRulesCache_VisibilityInfo Visibility;
-    local float Distance, Damage;
+    local float Distance, NominalDamage;
 
     if (`XCOMHISTORY == none || `XWORLD == none || `TACTICALRULES == none
         || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
@@ -511,11 +511,11 @@ static function float EstimateStandingShotDamage(XComGameState_Unit Soldier, XCo
     }
     if (Distance > `METERSTOUNITS(Enemy.GetVisibilityRadius()))
         return -1.0;
-    Damage = float(Weapon.BaseDamage.Damage + Max(0, Weapon.BaseDamage.Spread));
+    NominalDamage = float(Weapon.BaseDamage.Damage + Max(0, Weapon.BaseDamage.Spread));
     if (Weapon.BaseDamage.PlusOne > 0)
-        Damage += 1.0;
-    return class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Damage,
-        float(Soldier.GetArmorMitigationForUnitFlag()), float(Max(0, Weapon.BaseDamage.Pierce)), 1);
+        NominalDamage += 1.0;
+    return class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(NominalDamage,
+        Soldier.GetArmorMitigationForUnitFlag(), float(Max(0, Weapon.BaseDamage.Pierce)), 1);
 }
 
 /**

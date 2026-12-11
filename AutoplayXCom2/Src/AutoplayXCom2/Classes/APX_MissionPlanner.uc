@@ -3223,7 +3223,8 @@ static function bool ChooseControlledGrenadeDispersal(XComGameState_Unit Soldier
         Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
         Tile = Tiles[Index];
         After = Forecast.EstimateRisk(Soldier.ObjectID, Tile);
-        if (After < 0.0 || After >= Before || BlockedEndpoints.Find(Tile) != INDEX_NONE || !Cache.IsTileReachable(Tile)
+        if (After < 0.0 || After >= Before || RoutineEndpointBlocked(Tile, BlockedEndpoints, true, 0)
+            || !Cache.IsTileReachable(Tile)
             || !IsKnownCombatTile(Tile) || !IsSupportedCombatDestination(Soldier, Tile))
             continue;
         Cost = Cache.GetPathCostToTile(Tile);
