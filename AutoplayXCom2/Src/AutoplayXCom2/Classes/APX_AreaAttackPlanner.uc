@@ -1,5 +1,5 @@
-// Conservative stock frag/plasma and verified disorientation grenade targeting. Native trajectory and blast
-// queries are previews only; this object never builds an ability context or rolls RNG.
+/** Plan verified explosive, disorientation and decoy throws using native
+ * trajectory previews. This planner never submits an action or rolls RNG. */
 class APX_AreaAttackPlanner extends Object config(AutoplayXCom2)
     dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, WorldInfo);
 
@@ -27,6 +27,15 @@ struct GrenadeScanDiagnostics
     var int Unsupported;
     var int SingleOpportunities;
     var int SingleRejected;
+};
+
+/** A visible enemy's direct shot opportunity before the next player turn. */
+struct MimicShot
+{
+    var TTile Origin;
+    var float RangeUnits;
+    var float MaximumDamage;
+    var float ProtectionValue;
 };
 
 var private GrenadeScanDiagnostics Scan;
@@ -559,6 +568,339 @@ function bool GetSupportedGrenade(XComGameState_Unit UnitState,
     if (bCollectDiagnostics)
         ++Scan.Supported;
     return true;
+}
+
+/** Read the installed decoy's HP and verify one player-turn of susceptibility
+ * to ordinary shots from the actual spawn's initialization template. */
+private static function float ReadMimicHealth(X2Effect_SpawnMimicBeacon Spawn)
+{
+    local X2CharacterTemplateManager Characters;
+    local X2AbilityTemplateManager Abilities;
+    local X2CharacterTemplate Character;
+    local X2AbilityTemplate Initialize;
+    local X2Effect_MimicBeacon Lifetime;
+
+    Characters = class'X2CharacterTemplateManager'.static.GetCharacterTemplateManager();
+    Abilities = class'X2AbilityTemplateManager'.static.GetAbilityTemplateManager();
+    if (Characters == none || Abilities == none)
+        return 0.0;
+    Character = Characters.FindCharacterTemplate(Spawn.UnitToSpawnName);
+    if (Character == none || !Character.bNeverSelectable || Character.UnitSize != 1
+        || Character.Abilities.Find('MimicBeaconInitialize') == INDEX_NONE
+        || Character.Abilities.Find('GuaranteedToHit') == INDEX_NONE
+        || Character.CharacterBaseStats[eStat_ArmorMitigation] != 0)
+        return 0.0;
+    Initialize = Abilities.FindAbilityTemplate('MimicBeaconInitialize');
+    if (Initialize == none || Initialize.AbilityShooterEffects.Length != 1)
+        return 0.0;
+    Lifetime = X2Effect_MimicBeacon(Initialize.AbilityShooterEffects[0]);
+    if (Lifetime == none || Lifetime.Class != class'X2Effect_MimicBeacon'
+        || Lifetime.iNumTurns != 1 || Lifetime.bInfiniteDuration || Lifetime.bTickWhenApplied
+        || Lifetime.bIgnorePlayerCheckOnTick || Lifetime.WatchRule != eGameRule_PlayerTurnBegin
+        || !Lifetime.CanAbilityHitUnit('StandardShot'))
+        return 0.0;
+    return Character.CharacterBaseStats[eStat_HP];
+}
+
+/** Match an owned, available stock-shaped decoy throw and its actual costs.
+ * The native cache and cost checks establish availability for this soldier. */
+private static function bool GetSupportedMimicBeacon(XComGameState_Unit Soldier, AvailableAction Action,
+    out XComGameState_Ability Ability, out X2AbilityMultiTarget_Radius Radius,
+    out float BeaconHealth, out float ResourceCost)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityTarget_Cursor Cursor;
+    local X2Effect_SpawnMimicBeacon Spawn;
+    local X2AbilityCost_Ammo AmmoCost;
+    local X2AbilityCost_ActionPoints APCost;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+
+    if (!Action.bInputTriggered || Action.AvailableCode != 'AA_Success' || !Action.bFreeAim
+        || Soldier.IsConcealed())
+        return false;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Ability == none || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return false;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.Hostility != eHostility_Neutral
+        || Template.TargetingMethod != class'X2TargetingMethod_MimicBeacon'
+        || Template.AbilityToHitCalc == none || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye'
+        || !Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects
+        || Template.AbilityTargetEffects.Length != 0 || Template.AbilityMultiTargetEffects.Length != 0
+        || Template.AbilityShooterEffects.Length != 2 || Template.AbilityCosts.Length != 2
+        || Template.AbilityShooterEffects[1] == none
+        || Template.AbilityShooterEffects[1].Class != class'X2Effect_BreakUnitConcealment')
+        return false;
+    Cursor = X2AbilityTarget_Cursor(Template.AbilityTargetStyle);
+    Radius = X2AbilityMultiTarget_Radius(Template.AbilityMultiTargetStyle);
+    Spawn = X2Effect_SpawnMimicBeacon(Template.AbilityShooterEffects[0]);
+    if (Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor' || !Cursor.bRestrictToWeaponRange
+        || Radius == none || Radius.Class != class'X2AbilityMultiTarget_Radius' || !Radius.bUseWeaponRadius
+        || Spawn == none || Spawn.Class != class'X2Effect_SpawnMimicBeacon'
+        || !Spawn.bApplyOnHit || Spawn.ApplyChance != 0 || Spawn.ApplyChanceFn != none || Spawn.TargetConditions.Length != 0
+        || Spawn.UnitToSpawnName != 'MimicBeacon' || Spawn.iNumTurns != 1 || Spawn.bInfiniteDuration
+        || Spawn.bTickWhenApplied || Spawn.bIgnorePlayerCheckOnTick || Spawn.WatchRule != eGameRule_PlayerTurnBegin)
+        return false;
+    AmmoCost = X2AbilityCost_Ammo(Template.AbilityCosts[0]);
+    APCost = X2AbilityCost_ActionPoints(Template.AbilityCosts[1]);
+    if (AmmoCost == none || AmmoCost.Class != class'X2AbilityCost_Ammo'
+        || AmmoCost.iAmmo != 1 || AmmoCost.bFreeCost || AmmoCost.bConsumeAllAmmo || AmmoCost.UseLoadedAmmo
+        || APCost == none || APCost.Class != class'X2AbilityCost_ActionPoints'
+        || APCost.iNumPoints != 1 || APCost.bFreeCost || APCost.bMoveCost || APCost.bAddWeaponTypicalCost
+        || AmmoCost.CanAfford(Ability, Soldier) != 'AA_Success' || APCost.CanAfford(Ability, Soldier) != 'AA_Success')
+        return false;
+    Item = Ability.GetSourceWeapon();
+    if (Item == none || Item.bRemoved || Item.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || Item.Ammo < 1 || Ability.GetSourceAmmo() != none)
+        return false;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || Weapon.Class != class'X2WeaponTemplate' || Weapon.iRange <= 0
+        || Weapon.iEnvironmentDamage != 0 || !IsZeroUtilityDamage(Weapon.BaseDamage)
+        || Weapon.ExtraDamage.Length != 0 || Weapon.BonusWeaponEffects.Length != 0)
+        return false;
+    BeaconHealth = ReadMimicHealth(Spawn);
+    ResourceCost = 10.0;
+    if (Item.Ammo == AmmoCost.iAmmo)
+        ResourceCost += 8.0;
+    if (Soldier.NumActionPoints() > 1 && APCost.ConsumeAllPoints(Ability, Soldier))
+        ResourceCost += 6.0;
+    return BeaconHealth > 0.0;
+}
+
+/** A stationary point-to-point opportunity under the known weapon/sight envelope.
+ * This geometric probe is shared by the protected soldier and the proposed decoy. */
+private static function bool HasMimicShotLine(TTile Origin, TTile Target, float RangeUnits)
+{
+    local GameRulesCache_VisibilityInfo Visibility;
+
+    return RangeUnits > 0.0 && VSizeSq(`XWORLD.GetPositionFromTileCoordinates(Origin)
+        - `XWORLD.GetPositionFromTileCoordinates(Target)) <= Square(RangeUnits)
+        && `XWORLD.CanSeeTileToTile(Origin, Target, Visibility);
+}
+
+/** Price one potential hit using HP removed and the chance of losing the soldier.
+ * Values are in planner score units, with one loss bonus per threatening enemy. */
+private static function float MimicProtectionValue(float HitDamage, float Health, float AimPercent)
+{
+    local float Chance, Value;
+
+    if (HitDamage <= 0.0 || Health <= 0.0 || AimPercent <= 0.0)
+        return 0.0;
+    Chance = FMin(100.0, AimPercent) * 0.01;
+    Value = 13.0 * FMin(HitDamage, Health);
+    if (HitDamage >= Health)
+        Value += 32.0;
+    return Value * Chance;
+}
+
+/** Read one ranged enemy's standard shot from public template data. Preserve
+ * shots with zero protection value because they can still destroy the beacon. */
+private static function bool ReadMimicShot(XComGameState_Unit Enemy,
+    const out array<XComGameState_Unit> Soldiers, out MimicShot Shot)
+{
+    local XComGameState_Ability StandardShot;
+    local X2AbilityTemplate Template;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local XComGameState_Unit Soldier;
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local ECoverType Cover;
+    local vector EnemyPosition, SoldierPosition;
+    local float Angle, MinRange, WeaponRange, AimPercent, Health, HitDamage;
+
+    if (Enemy.IsMeleeOnly() || Enemy.IsImpaired() || Enemy.IsPanicked()
+        || Enemy.IsStunned() || Enemy.IsInStasis() || Enemy.IsFrozen()
+        || Enemy.IsDazed() || Enemy.IsInVoidConduit()
+        || Enemy.FindAbility('AlienRulerActionSystem').ObjectID > 0)
+        return false;
+    StandardShot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Enemy.FindAbility('StandardShot').ObjectID));
+    if (StandardShot == none || StandardShot.OwnerStateObject.ObjectID != Enemy.ObjectID)
+        return false;
+    Template = StandardShot.GetMyTemplate();
+    if (Template == none || Template.AbilityMultiTargetStyle != none || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+        return false;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Aim == none || Aim.Class != class'X2AbilityToHitCalc_StandardAim' || Aim.bMeleeAttack || Aim.bIndirectFire)
+        return false;
+    Item = StandardShot.GetSourceWeapon();
+    if (Item == none || Item.bRemoved || Item.OwnerStateObject.ObjectID != Enemy.ObjectID)
+        return false;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none)
+        return false;
+    StandardShot.GetValidWeaponRange(MinRange, WeaponRange);
+    Shot.Origin = Enemy.TileLocation;
+    Shot.RangeUnits = Enemy.GetCurrentStat(eStat_SightRadius) * class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER;
+    if (WeaponRange > 0.0)
+        Shot.RangeUnits = FMin(Shot.RangeUnits, WeaponRange);
+    Shot.MaximumDamage = class'APX_MissionPlanner'.static.CivilianNominalHit(Weapon.BaseDamage.Damage,
+        Weapon.BaseDamage.Spread, Weapon.BaseDamage.PlusOne, Weapon.BaseDamage.Pierce, 0.0);
+    if (MinRange > 0.0 || Shot.RangeUnits <= 0.0 || Shot.MaximumDamage <= 0.0)
+        return false;
+    Shot.MaximumDamage += float(Max(0, Weapon.BaseDamage.Crit));
+    Shot.ProtectionValue = 0.0;
+    foreach Soldiers(Soldier)
+    {
+        if (!HasMimicShotLine(Shot.Origin, Soldier.TileLocation, Shot.RangeUnits))
+            continue;
+        AimPercent = Enemy.GetCurrentStat(eStat_Offense) - Soldier.GetCurrentStat(eStat_Defense);
+        if (Soldier.GetMyTemplate().bCanTakeCover && !Aim.bIgnoreCoverBonus)
+        {
+            EnemyPosition = `XWORLD.GetPositionFromTileCoordinates(Shot.Origin);
+            SoldierPosition = `XWORLD.GetPositionFromTileCoordinates(Soldier.TileLocation);
+            Cover = `XWORLD.GetCoverTypeForTarget(EnemyPosition, SoldierPosition, Angle);
+            if (Cover == CT_Standing)
+                AimPercent -= Aim.HIGH_COVER_BONUS;
+            else if (Cover == CT_MidLevel)
+                AimPercent -= Aim.LOW_COVER_BONUS;
+        }
+        Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+        HitDamage = FMax(1.0, float(Weapon.BaseDamage.Damage)
+            - FMax(0.0, Soldier.GetArmorMitigationForUnitFlag() - float(Weapon.BaseDamage.Pierce)));
+        Shot.ProtectionValue = FMax(Shot.ProtectionValue, MimicProtectionValue(HitDamage, Health, AimPercent));
+    }
+    return true;
+}
+
+/** Snapshot at most 8 exposed soldiers and 12 visible enemies. An existing
+ * friendly decoy takes precedence. Partial snapshots beyond these caps decline. */
+private static function bool CollectMimicShots(XComGameState_Unit SourceUnit,
+    const out array<StateObjectReference> VisibleEnemies, out array<MimicShot> Shots)
+{
+    local XComGameState_Unit Other, Enemy;
+    local array<XComGameState_Unit> Soldiers;
+    local array<int> Seen;
+    local StateObjectReference EnemyRef;
+    local MimicShot Shot;
+    local int Visited;
+    local bool bHasPressure;
+
+    Shots.Length = 0;
+    if (VisibleEnemies.Length > 12)
+        return false;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Other)
+    {
+        if (++Visited > 128)
+            return false;
+        if (Other == none || !Other.IsAlive() || Other.bRemoved || Other.bRemovedFromPlay
+            || !SourceUnit.IsFriendlyUnit(Other))
+            continue;
+        if (Other.GetMyTemplateName() == 'MimicBeacon')
+            return false;
+        if (!Other.IsSoldier() || Other.IsBleedingOut() || Other.IsConcealed() || Other.GetMyTemplate() == none)
+            continue;
+        Soldiers.AddItem(Other);
+        if (Soldiers.Length > 8)
+            return false;
+    }
+    foreach VisibleEnemies(EnemyRef)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
+        if (Seen.Find(EnemyRef.ObjectID) != INDEX_NONE
+            || Enemy == none || Enemy.bRemoved || Enemy.bRemovedFromPlay || Enemy.GetMyTemplate() == none
+            || !class'APX_CombatPlanner'.static.IsVisibleHostile(SourceUnit, Enemy, VisibleEnemies)
+            || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(SourceUnit, Enemy)
+            || !ReadMimicShot(Enemy, Soldiers, Shot))
+            continue;
+        Seen.AddItem(EnemyRef.ObjectID);
+        Shots.AddItem(Shot);
+        if (Shot.ProtectionValue > 0.0)
+            bHasPressure = true;
+    }
+    return bHasPressure;
+}
+
+/** Discount one turn of protection by decoy HP and the real resource costs.
+ * The capacity fraction is a heuristic for unknown attack order, not a count
+ * of guaranteed redirections. Only conservative direct-shot estimates enter. */
+private static function float ScoreMimicOutcome(float Utility, float IncomingDamage, float BeaconHealth,
+    float ResourceCost)
+{
+    local float Score;
+
+    if (Utility <= 0.0 || IncomingDamage <= 0.0 || BeaconHealth <= 0.0)
+        return -10000.0;
+    Score = Utility * FMin(1.0, BeaconHealth / IncomingDamage) - ResourceCost;
+    if (Score <= 0.0)
+        return -10000.0;
+    return FMin(95.0, Score);
+}
+
+/** Check the snapped projectile impact and build the native cursor payload.
+ * An empty additional-target list is legal for a spawn on empty floor. */
+private function bool EvaluateMimicImpact(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    X2AbilityMultiTarget_Radius Radius, vector Impact, const out array<MimicShot> Shots,
+    float BeaconHealth, float ResourceCost,
+    out AvailableTarget Target, out array<vector> Locations, out float Score)
+{
+    local AvailableTarget EmptyTarget;
+    local TTile Floor;
+    local MimicShot Shot;
+    local float Utility, Incoming;
+
+    Target = EmptyTarget;
+    Locations.Length = 0;
+    Score = -10000.0;
+    if (!`XWORLD.GetFloorTileForPosition(Impact, Floor) || Floor == Soldier.TileLocation
+        || !`XWORLD.CanUnitsEnterTile(Floor) || `XWORLD.AreOtherUnitsOnTile(Floor, Soldier)
+        || class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Floor))
+    {
+        RejectScan('targets', "mimic_landing_blocked");
+        return false;
+    }
+    foreach Shots(Shot)
+    {
+        if (HasMimicShotLine(Shot.Origin, Floor, Shot.RangeUnits))
+        {
+            Utility += Shot.ProtectionValue;
+            Incoming += Shot.MaximumDamage;
+        }
+    }
+    Score = ScoreMimicOutcome(Utility, Incoming, BeaconHealth, ResourceCost);
+    if (Score <= 0.0)
+    {
+        RejectScan('score', "mimic_no_worthwhile_protection");
+        return false;
+    }
+    Ability.GatherAdditionalAbilityTargetsForLocation(Impact, Target);
+    if (Target.PrimaryTarget.ObjectID != 0 || Target.AdditionalTargets.Length > 64
+        || Radius.CheckFilteredMultiTargets(Ability, Target) != 'AA_Success')
+    {
+        RejectScan('targets', "mimic_native_target_filter");
+        return false;
+    }
+    Ability.GatherAbilityTargetLocationsForLocation(Impact, Target, Locations);
+    return Locations.Length == 1 && LandingMatches(VSizeSq(Impact - Locations[0]));
+}
+
+/** Sample open floor toward observed firing lines and around the thrower.
+ * At most 12 sampled aims reach the shared native trajectory preview. */
+private function BuildMimicCenters(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    const out array<MimicShot> Shots, out array<vector> Centers)
+{
+    local vector Origin, Delta;
+    local float MinRange, MaxRange, Distance, Step;
+    local MimicShot Shot;
+
+    Centers.Length = 0;
+    Origin = `XWORLD.GetPositionFromTileCoordinates(Soldier.TileLocation);
+    Step = class'XComWorldData'.const.WORLD_StepSize;
+    AddCenter(Origin + vect(1,0,0) * (2.0 * Step), Centers);
+    AddCenter(Origin - vect(1,0,0) * (2.0 * Step), Centers);
+    AddCenter(Origin + vect(0,1,0) * (2.0 * Step), Centers);
+    AddCenter(Origin - vect(0,1,0) * (2.0 * Step), Centers);
+    Ability.GetValidWeaponRange(MinRange, MaxRange);
+    foreach Shots(Shot)
+    {
+        if (Centers.Length >= 12)
+            break;
+        Delta = `XWORLD.GetPositionFromTileCoordinates(Shot.Origin) - Origin;
+        Distance = VSize(Delta);
+        if (Distance >= 3.0 * Step && MaxRange > 0.0)
+            AddCenter(Origin + Normal(Delta) * FMin(Distance * 0.5, MaxRange * 0.8), Centers);
+    }
 }
 
 function bool IsLegalLocation(XComGameState_Unit UnitState,
@@ -1523,6 +1865,7 @@ function BuildCandidateCenters(XComGameState_Unit UnitState,
     }
 }
 
+/** Rank shared native throw proposals for the controller's ordinary comparison. */
 function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out array<vector> Locations,
     out vector AimLocation, out float Score)
@@ -1534,12 +1877,13 @@ function bool ChooseAction(XComGameState_Unit UnitState,
     local X2GrenadeTemplate Grenade;
     local X2AbilityMultiTarget_Radius Radius;
     local array<StateObjectReference> VisibleEnemies;
+    local array<MimicShot> MimicShots;
     local StateObjectReference EnemyRef;
     local XComGameState_Unit Enemy;
     local array<vector> Centers, EnemyCenters, CandidateLocations;
     local vector Center, Impact, EnemyCenter;
-    local float CandidateScore;
-    local bool bFound;
+    local float CandidateScore, BeaconHealth, ResourceCost;
+    local bool bFound, bMimic, bTriedMimic;
     local GrenadeScanDiagnostics EmptyScan;
 
     Scan = EmptyScan;
@@ -1602,17 +1946,44 @@ function bool ChooseAction(XComGameState_Unit UnitState,
     }
     foreach UnitCache.AvailableActions(Candidate)
     {
-        if (!GetSupportedGrenade(UnitState, Candidate, Ability, Grenade, Radius))
-            continue;
-        BuildCandidateCenters(UnitState, Ability, Radius, EnemyCenters, Centers);
+        bMimic = !bTriedMimic && GetSupportedMimicBeacon(UnitState, Candidate, Ability, Radius,
+            BeaconHealth, ResourceCost);
+        if (bMimic)
+        {
+            bTriedMimic = true;
+            ++Scan.Available;
+            ++Scan.Supported;
+            if (!CollectMimicShots(UnitState, VisibleEnemies, MimicShots))
+            {
+                RejectScan('score', "mimic_no_observed_pressure");
+                continue;
+            }
+            BuildMimicCenters(UnitState, Ability, MimicShots, Centers);
+        }
+        else
+        {
+            if (!GetSupportedGrenade(UnitState, Candidate, Ability, Grenade, Radius))
+                continue;
+            BuildCandidateCenters(UnitState, Ability, Radius, EnemyCenters, Centers);
+        }
         Scan.Centers += Centers.Length;
         foreach Centers(Center)
         {
             ++Scan.Evaluated;
-            if (!ComputeImpact(UnitState, Ability, Center, PreviewPath, Impact)
-                || !EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
-                    VisibleEnemies, Target, CandidateLocations, CandidateScore))
+            if (!ComputeImpact(UnitState, Ability, Center, PreviewPath, Impact))
                 continue;
+            if (bMimic)
+            {
+                if (!EvaluateMimicImpact(UnitState, Ability, Radius, Impact, MimicShots,
+                    BeaconHealth, ResourceCost, Target, CandidateLocations, CandidateScore))
+                    continue;
+            }
+            else
+            {
+                if (!EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
+                    VisibleEnemies, Target, CandidateLocations, CandidateScore))
+                    continue;
+            }
             ++Scan.Accepted;
             if (CandidateScore <= Score)
                 continue;
@@ -1629,6 +2000,8 @@ function bool ChooseAction(XComGameState_Unit UnitState,
     return EndScan(bFound);
 }
 
+/** Rebuild the chosen throw with the current cache, shared projectile path
+ * and fresh payload. Refuse changed locations, targets or lost protection. */
 function bool PrepareForActivation(XComGameState_Unit UnitState,
     AvailableAction Action, vector AimLocation, const out array<vector> Locations)
 {
@@ -1638,13 +2011,14 @@ function bool PrepareForActivation(XComGameState_Unit UnitState,
     local X2GrenadeTemplate Grenade;
     local X2AbilityMultiTarget_Radius Radius;
     local array<StateObjectReference> VisibleEnemies;
+    local array<MimicShot> MimicShots;
     local AvailableTarget FreshTarget;
     local StateObjectReference TargetRef;
     local array<int> SeenTargetIDs;
     local array<vector> FreshLocations;
     local vector Impact;
-    local float Score;
-    local bool bAvailable, bFoundAbility;
+    local float Score, BeaconHealth, ResourceCost;
+    local bool bAvailable, bFoundAbility, bMimic;
 
     PreparationReason = "not_validated";
     LastEvaluationStage = "none";
@@ -1675,6 +2049,12 @@ function bool PrepareForActivation(XComGameState_Unit UnitState,
             bFoundAbility = true;
             PreparationAvailableCode = CurrentAction.AvailableCode;
             bAvailable = GetSupportedGrenade(UnitState, CurrentAction, Ability, Grenade, Radius);
+            if (!bAvailable)
+            {
+                bMimic = GetSupportedMimicBeacon(UnitState, CurrentAction, Ability, Radius,
+                    BeaconHealth, ResourceCost);
+                bAvailable = bMimic;
+            }
             break;
         }
     }
@@ -1689,9 +2069,20 @@ function bool PrepareForActivation(XComGameState_Unit UnitState,
         return RejectPreparation("landing_changed");
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
         UnitState.ControllingPlayer.ObjectID, VisibleEnemies);
-    if (!EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
-        VisibleEnemies, FreshTarget, FreshLocations, Score))
-        return RejectPreparation("fresh_impact_rejected");
+    if (bMimic)
+    {
+        if (!CollectMimicShots(UnitState, VisibleEnemies, MimicShots))
+            return RejectPreparation("fresh_mimic_pressure_rejected");
+        if (!EvaluateMimicImpact(UnitState, Ability, Radius, Impact, MimicShots,
+            BeaconHealth, ResourceCost, FreshTarget, FreshLocations, Score))
+            return RejectPreparation("fresh_mimic_protection_rejected");
+    }
+    else
+    {
+        if (!EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
+            VisibleEnemies, FreshTarget, FreshLocations, Score))
+            return RejectPreparation("fresh_impact_rejected");
+    }
     PreparationFreshTargets = FreshTarget.AdditionalTargets.Length;
     if (FreshLocations.Length != 1)
         return RejectPreparation("location_count_changed");
@@ -1700,7 +2091,8 @@ function bool PrepareForActivation(XComGameState_Unit UnitState,
         return RejectPreparation("target_location_changed");
     if (FreshTarget.PrimaryTarget != Action.AvailableTargets[0].PrimaryTarget)
         return RejectPreparation("primary_target_changed");
-    if (!TargetCountsMatch(PreparationExpectedTargets, PreparationFreshTargets))
+    if ((bMimic && PreparationExpectedTargets != PreparationFreshTargets)
+        || (!bMimic && !TargetCountsMatch(PreparationExpectedTargets, PreparationFreshTargets)))
         return RejectPreparation("additional_target_count_changed");
     foreach FreshTarget.AdditionalTargets(TargetRef)
     {

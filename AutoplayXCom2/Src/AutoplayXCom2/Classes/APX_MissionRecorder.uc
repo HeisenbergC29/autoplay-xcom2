@@ -834,7 +834,8 @@ function RecordAvailability(XComGameState_Unit UnitState, int Index)
     }
 }
 
-/** Label the planner responsible for the cached native ability. */
+/** Label the planner responsible for the cached native ability.
+ * The label identifies the handler even when it rejects the current offer. */
 function string AbilityHandler(XComGameState_Unit UnitState, name AbilityName,
     XComGameState_Ability Ability)
 {
@@ -847,6 +848,9 @@ function string AbilityHandler(XComGameState_Unit UnitState, name AbilityName,
         return "loot";
     if (AbilityName == 'ThrowGrenade' || AbilityName == 'LaunchGrenade')
         return "grenade";
+    if (Ability != none && Ability.GetMyTemplate() != none
+        && Ability.GetMyTemplate().TargetingMethod == class'X2TargetingMethod_MimicBeacon')
+        return "decoy";
     if (AbilityName == 'Evac' || AbilityName == 'PlaceEvacZone')
         return "evacuation";
     if (class'APX_MissionPlanner'.static.IsObjectiveAbility(AbilityName)

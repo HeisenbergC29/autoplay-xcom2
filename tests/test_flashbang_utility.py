@@ -175,7 +175,8 @@ class FlashbangTests(unittest.TestCase):
             ReadVisibleObjects=lambda:UCArray(),ReadCache=lambda _:NS(AvailableActions=self.fx.actions),
             EnsurePreviewPath=lambda:True,PreviewPath=self.path,PRECOMPUTEDPATH=self.path,
             EndScan=lambda x:x,CopyAction=self.copy_action,ZeroDamage=damage,
-            EmptyScan=NS(Centers=0,Evaluated=0,Accepted=0))
+            GetSupportedMimicBeacon=lambda *_:(False,None,None,0,0),
+            EmptyScan=NS(Centers=0,Evaluated=0,Accepted=0,Available=0,Supported=0))
         for cls in ("X2GrenadeTemplate","X2Effect_PersistentStatChange","X2Effect_ApplyWeaponDamage",
                     "X2Condition_UnitProperty","X2Condition_AbilitySourceWeapon","X2AbilityTarget_Cursor",
                     "X2AbilityMultiTarget_Radius","X2AbilityToHitCalc_StandardAim","X2AbilityCost_Ammo",
@@ -304,12 +305,30 @@ class FlashbangTests(unittest.TestCase):
                           "bSupported, Ability, Grenade, Radius = GetSupportedGrenade(UnitState,Candidate); if (!bSupported)")
         body=body.replace("bAvailable = GetSupportedGrenade(UnitState, CurrentAction, Ability, Grenade, Radius);",
                           "bAvailable, Ability, Grenade, Radius = GetSupportedGrenade(UnitState,CurrentAction);")
-        body=re.sub(r"if \(!ComputeImpact\(UnitState, Ability, Center, PreviewPath, Impact\)\s*\|\| !EvaluateImpact\(UnitState, Ability, Grenade, Radius, Impact,\s*VisibleEnemies, Target, CandidateLocations, CandidateScore\)\)",
-                    "bImpact, Impact = ComputeImpact(UnitState,Ability,Center,PreviewPath,0); if (!bImpact) continue; bEval, Target, CandidateLocations, CandidateScore = EvaluateImpact(UnitState,Ability,Grenade,Radius,Impact,VisibleEnemies,MakeTarget(),UCArray(),0); if (!bEval)",body)
+        body=re.sub(r"bMimic = !bTriedMimic && GetSupportedMimicBeacon\(UnitState, Candidate, Ability, Radius,\s*BeaconHealth, ResourceCost\);",
+                    "bMimic = false; if (!bTriedMimic) bMimic, Ability, Radius, BeaconHealth, ResourceCost = GetSupportedMimicBeacon(UnitState,Candidate);",body)
+        body=re.sub(r"bMimic = GetSupportedMimicBeacon\(UnitState, CurrentAction, Ability, Radius,\s*BeaconHealth, ResourceCost\);",
+                    "bMimic, Ability, Radius, BeaconHealth, ResourceCost = GetSupportedMimicBeacon(UnitState,CurrentAction);",body)
+        body=body.replace("if (!ComputeImpact(UnitState, Ability, Center, PreviewPath, Impact))",
+                          "bImpact, Impact = ComputeImpact(UnitState,Ability,Center,PreviewPath,0); if (!bImpact)")
+        for action_target,locations,score in (("Target","CandidateLocations","CandidateScore"),
+                                              ("FreshTarget","FreshLocations","Score")):
+            body=re.sub(r"if \(!EvaluateImpact\(UnitState, Ability, Grenade, Radius, Impact,\s*VisibleEnemies, "
+                        +action_target+r", "+locations+r", "+score+r"\)\)",
+                        f"bEval, {action_target}, {locations}, {score} = EvaluateImpact(UnitState,Ability,Grenade,Radius,Impact,"
+                        "VisibleEnemies,MakeTarget(),UCArray(),0); if (!bEval)",
+                        body)
+            body=re.sub(r"if \(!EvaluateMimicImpact\(UnitState, Ability, Radius, Impact, MimicShots,\s*"
+                        r"BeaconHealth, ResourceCost, "+action_target+r", "+locations+r", "+score+r"\)\)",
+                        f"bEval, {action_target}, {locations}, {score} = EvaluateMimicImpact(UnitState,Ability,Radius,Impact,"
+                        "MimicShots,BeaconHealth,ResourceCost,MakeTarget(),UCArray(),0); if (!bEval)",
+                        body)
+        body=body.replace("if (!CollectMimicShots(UnitState, VisibleEnemies, MimicShots))",
+                          "bPressure, MimicShots = CollectMimicShots(UnitState,VisibleEnemies,UCArray()); if (!bPressure)")
+        body=body.replace("BuildMimicCenters(UnitState, Ability, MimicShots, Centers);",
+                          "Centers = BuildMimicCenters(UnitState,Ability,MimicShots,UCArray());")
         body=body.replace("if (!ComputeImpact(UnitState, Ability, AimLocation, `PRECOMPUTEDPATH, Impact))",
                           "bImpact, Impact = ComputeImpact(UnitState,Ability,AimLocation,PRECOMPUTEDPATH,0); if (!bImpact)")
-        body=re.sub(r"if \(!EvaluateImpact\(UnitState, Ability, Grenade, Radius, Impact,\s*VisibleEnemies, FreshTarget, FreshLocations, Score\)\)",
-                    "bEval, FreshTarget, FreshLocations, Score = EvaluateImpact(UnitState,Ability,Grenade,Radius,Impact,VisibleEnemies,MakeTarget(),UCArray(),0); if (!bEval)",body)
         return compile_fragment(name,args,body,self.env)
 
     def bind(self,name,args,body=None):
@@ -337,7 +356,7 @@ class FlashbangTests(unittest.TestCase):
         """Execute normal native area scan through actual qualification, trajectory and safety."""
         body=function_body(self.source,"ChooseAction")
         body=body.replace("|| !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache)","|| UnitCache == none")
-        body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray();"+body
+        body="UnitCache = ReadCache(UnitState); bFound = false; bTriedMimic = false; ScanVisibleObjects = UCArray();"+body
         body=body.replace("return EndScan(false);","return (false,Action,TargetIndex,Locations,AimLocation,Score);")
         body=body.replace("return EndScan(bFound);","return (bFound,Action,TargetIndex,Locations,AimLocation,Score);")
         return self.compile("ChooseAreaFixture","UnitState,Locations,AimLocation",body)(
@@ -348,7 +367,7 @@ class FlashbangTests(unittest.TestCase):
         body=function_body(self.source,"PrepareForActivation")
         body=body.replace("if (!`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))",
                           "UnitCache = ReadCache(UnitState); if (UnitCache == none)")
-        body="bFoundAbility = false; bAvailable = false;"+body
+        body="bFoundAbility = false; bAvailable = false; bMimic = false;"+body
         return self.compile("PrepareFixture","UnitState,Action,AimLocation,Locations",body)(
             self.fx.attacker,plan[1],plan[4],plan[3])
 
