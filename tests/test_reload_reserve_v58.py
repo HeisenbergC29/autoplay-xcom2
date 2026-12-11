@@ -186,6 +186,9 @@ class ReloadReserveTests(unittest.TestCase):
             body=body.replace("return "+value+";","return ("+value+",RetainedTotal,RetainedStandard);")
         self.bind("ReadReloadPointCost","UnitState,Ability,Weapon,RetainedTotal,RetainedStandard",body)
         self.bind("DescribeReloadReserve","UnitState,Ability")
+        self.bind("IsFragileSearcher","Health,Maximum")
+        self.bind("SearchReloadValue","Soldier,Ability,Weapon,LegacyScore",
+                  "RetainedTotal = 0; RetainedStandard = 0;"+function_body(self.source,"SearchReloadValue"))
         self.bind("ScoreReloadReserve",
             "Ammo,ClipSize,PointCost,RetainedTotal,RetainedStandard,StandardBefore,LegacyScore")
         self.bind("IsConditionalPaidPartialReload",
@@ -589,7 +592,8 @@ class ReloadReserveTests(unittest.TestCase):
             function_body(self.controller,"HasQualifiedReloadBlue"),dict(CanUseMove=can_move))
         self.qualified=qualified
         env=dict(CanUseMove=can_move,CanUseAction=can_action,HasQualifiedReloadBlue=qualified,
-                 bPenalizedMissionMove=False,
+                 bPenalizedMissionMove=False,RecentSearch=recent,
+                 ProposedPlanner="contact_search" if recent else "mission",
                  WinsDelayedCombatComparison=load_uc_function(CONTROLLER,"WinsDelayedCombatComparison"),
                  Squad=NS(UnsupportedOpeningPenaltyForAction=lambda *_:0),
                  TraceCandidateMove=lambda *_:True,TraceCandidateAction=lambda *_:True,
@@ -605,8 +609,8 @@ class ReloadReserveTests(unittest.TestCase):
                  bSquadUrgentHealAvailable=self.context.urgent)
         body=("BestScore = -10000; BestUnit = none; BestAction = MakeAction();"
               "BestPath = UCArray(); BestLocations = UCArray(); bHavePlan = false; bMove = false; bArea = false;"
-              "bSelectedFirstBlue = false; bContactSearch = false; BestMissionContactEvidence = \"\";"
-              "BestMovePlanner = \"\"; MissionMovePlanner = \"mission\"; CandidateRouteGoal = 0;"
+              "bSelectedFirstBlue = false; bContactSearch = RecentSearch; BestMissionContactEvidence = \"\";"
+              "BestMovePlanner = \"\"; MissionMovePlanner = ProposedPlanner; CandidateRouteGoal = 0;"
               "bSquadReloadPriorityVeto = false;"+squad_scope+
               "for Proposal in Proposals { UnitState = Proposal.unit;"+scope+
               "Found,Candidate,TargetIndex,Score,OrdinaryCombatAction,OrdinaryCombatTarget,OrdinaryCombatScore,iConditionalPaidReload = ChooseSelf(UnitState,bRoutineReloadPolicy);"
