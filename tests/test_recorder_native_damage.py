@@ -260,6 +260,18 @@ class NativeDamageRecorderTests(unittest.TestCase):
         self.assertNotIn("health_delta_scope", row)
         self.assertIn("patrol_history_gap", [row["event"] for row in rows])
 
+    def test_native_immunity_result_is_kept_with_zero_hp_loss(self):
+        """A committed zero-damage result can explain why HP was unchanged."""
+        frame = NativeContext("other")
+        immune = hit(frame, types=["Acid"])
+        immune.bImmuneToAllDamage = True
+        self.history.put(11, frame, (unit(2, results=[immune]),))
+        row, = self.drain()
+        self.assertEqual("damage_result", row["event"])
+        self.assertTrue(row["immune"])
+        self.assertEqual((0, 0, 6, 6), tuple(row[key] for key in
+            ("native_hp_damage", "native_shield_absorbed", "target_hp_before", "target_hp_after")))
+
     def test_native_entry_and_record_caps_leave_explicit_gaps(self):
         """Bound each target and whole-frame work without reusing net health."""
         frame = NativeContext("other")
