@@ -475,6 +475,44 @@ static function int ReadDirectShot(XComGameState_Unit OwnUnit, XComGameState_Uni
     return Result;
 }
 
+/** Estimate one known direct weapon hit from the enemy's current position.
+ * Zero means no line in the sampled geometry; -1 means incomplete evidence.
+ * A positive value is a nominal high damage roll after known armor, including
+ * a possible peek. It says nothing about readiness or the next enemy action.
+ */
+static function float EstimateStandingShotDamage(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
+    TTile Destination, int HistoryIndex, const out array<StateObjectReference> ObservedEnemies)
+{
+    local XComGameState_Ability Move, Shot;
+    local X2WeaponTemplate Weapon;
+    local GameRulesCache_VisibilityInfo Visibility;
+    local float Distance, Damage;
+
+    if (`XCOMHISTORY == none || `XWORLD == none || `TACTICALRULES == none
+        || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
+        || !AuthorizedPair(Soldier, Enemy, HistoryIndex, ObservedEnemies)
+        || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Destination))
+        return -1.0;
+    if (!`XWORLD.CanSeeTileToTile(Enemy.TileLocation, Destination, Visibility))
+        return 0.0;
+    if (!FindProbeActions(Soldier, Enemy, HistoryIndex, ObservedEnemies, Move, Shot))
+        return -1.0;
+    Weapon = SourceTemplate(Enemy, Shot, HistoryIndex);
+    if (Weapon == none || Weapon.BaseDamage.Damage <= 0 || Weapon.iRange < -1 || Weapon.iRange == 0)
+        return -1.0;
+    Distance = VSize(`XWORLD.GetPositionFromTileCoordinates(Destination)
+        - `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation));
+    if (Weapon.iRange > 0 && Distance > float(Weapon.iRange) * class'XComWorldData'.const.WORLD_StepSize)
+        return 0.0;
+    if (Distance > `METERSTOUNITS(Enemy.GetVisibilityRadius()))
+        return -1.0;
+    Damage = float(Weapon.BaseDamage.Damage + Max(0, Weapon.BaseDamage.Spread));
+    if (Weapon.BaseDamage.PlusOne > 0)
+        Damage += 1.0;
+    return class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Damage,
+        float(Soldier.GetArmorMitigationForUnitFlag()), float(Max(0, Weapon.BaseDamage.Pierce)), 1);
+}
+
 /**
  * Assess one supplied path and one installed follow-up in the same snapshot.
  * Path evidence covers traversal, occupancy and native path cost for the two

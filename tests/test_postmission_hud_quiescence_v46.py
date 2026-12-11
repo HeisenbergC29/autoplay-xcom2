@@ -137,8 +137,8 @@ class QuiescenceIntegrationContracts(unittest.TestCase):
         self.assertLess(pending_reveal, gate)
         self.assertLess(gate, reveal)
         self.assertLess(reveal, observed)
-        self.assertIn("mission-report-v75", init)
-        self.assertIn("mission-report-v75", self.recorder)
+        self.assertIn("mission-report-v76", init)
+        self.assertIn("mission-report-v76", self.recorder)
 
 
 if __name__ == "__main__":

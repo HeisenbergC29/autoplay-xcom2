@@ -3223,6 +3223,8 @@ function MakeDecision(XComTacticalController PC)
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
                 UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
                 ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason);
+            if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " wounded_compare=") != INDEX_NONE)
+                MissionRecorder.Marker("wounded_move_comparison", MissionMoveDiagnostic);
             // Retain the first failed native pursuit for a possible squad-level stop check.
             if (!bCandidateMove && SweepRecoveryUnit == none && FailedSweepGoal.Length == 1)
             {

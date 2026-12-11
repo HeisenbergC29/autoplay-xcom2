@@ -21,6 +21,7 @@ struct AttackForecast
     var int CurrentRangeModifier;
     var int CoverRecovery;
     var float NativeScore;
+    var float NominalMissDamage;
     var bool bIgnoreCover;
     var bool bCurrentNativeHeightAdvantage;
 };
@@ -156,10 +157,74 @@ static function bool HasVisibleRuler(const out array<StateObjectReference> Visib
     return false;
 }
 
+/** Value a declared on-miss damage floor in the same units as ScoreDamage.
+ * Bounded and based on effective remaining target health, independent of the
+ * installed item's name. No kill or effect-state bonus is assumed.
+ */
+static function float MissDamageValue(int HitChance, float MissDamage)
+{
+    return 8.0 * FMax(0.0, MissDamage) * (1.0 - float(Clamp(HitChance, 0, 100)) / 100.0);
+}
+
+/** Read the matching loaded upgrade's miss damage for the stock miss effect.
+ * Unsupported or ambiguous definitions contribute zero. This uses template
+ * fields and known armor/shield, without executing item or effect delegates.
+ */
+private static function float ReadNominalMissDamage(X2AbilityTemplate Template,
+    XComGameState_Item Weapon, XComGameState_Unit Target)
+{
+    local array<name> Names;
+    local name UpgradeName;
+    local X2Effect Effect;
+    local X2Effect_ApplyWeaponDamage Miss;
+    local X2ItemTemplateManager Manager;
+    local X2WeaponUpgradeTemplate Upgrade;
+    local float Damage, Armor, Health;
+
+    foreach Template.AbilityTargetEffects(Effect)
+    {
+        if (Effect == none || Effect.Class != class'X2Effect_ApplyWeaponDamage')
+            continue;
+        Miss = X2Effect_ApplyWeaponDamage(Effect);
+        if (!Miss.bApplyOnHit && Miss.bApplyOnMiss && Miss.bIgnoreBaseDamage
+            && Miss.DamageTag == 'Miss' && Miss.bAllowWeaponUpgrade && Miss.TargetConditions.Length == 0
+            && Miss.ApplyChance == 0 && Miss.ApplyChanceFn == none)
+            break;
+        Miss = none;
+    }
+    if (Miss == none)
+        return 0.0;
+    Names = Weapon.GetMyWeaponUpgradeTemplateNames();
+    Manager = class'X2ItemTemplateManager'.static.GetItemTemplateManager();
+    if (Manager == none || Names.Length > 32)
+        return 0.0;
+    Armor = float(Target.GetArmorMitigationForUnitFlag());
+    if (Miss.bIgnoreArmor)
+        Armor = 0.0;
+    foreach Names(UpgradeName)
+    {
+        if (UpgradeName == '')
+            continue;
+        Upgrade = X2WeaponUpgradeTemplate(Manager.FindItemTemplate(UpgradeName));
+        if (Upgrade == none)
+            return 0.0;
+        if (Upgrade.BonusDamage.Tag != Miss.DamageTag || Upgrade.BonusDamage.Damage <= Upgrade.BonusDamage.Spread)
+            continue;
+        if (Damage > 0.0 || (Upgrade.BonusDamage.DamageType != ''
+            && Target.IsImmuneToDamage(Upgrade.BonusDamage.DamageType)))
+            return 0.0;
+        Damage = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(
+            float(Upgrade.BonusDamage.Damage - Upgrade.BonusDamage.Spread),
+            Armor, float(Max(0, Upgrade.BonusDamage.Pierce)), 1);
+    }
+    Health = Target.GetCurrentStat(eStat_HP) + Target.GetCurrentStat(eStat_ShieldHP);
+    return FClamp(Damage, 0.0, FMax(0.0, Health));
+}
+
 /** Read verified current shots and an optional shot whose only current blocker is no target. */
 static function GatherForecasts(XComGameState_Unit UnitState,
     const out array<StateObjectReference> VisibleEnemies, out array<AttackForecast> Forecasts,
-    optional out XComGameState_Ability OpeningShot)
+    optional out XComGameState_Ability OpeningShot, optional bool bWoundedComparison)
 {
     local GameRulesCache_Unit Cache;
     local GameRulesCache_VisibilityInfo Visibility;
@@ -215,12 +280,14 @@ static function GatherForecasts(XComGameState_Unit UnitState,
                 continue;
             Forecast.NativeChance = Clamp(Ability.GetShotBreakdown(Target, Breakdown), 0, 100);
             if (Forecast.NativeChance < class'APX_CombatPlanner'.default.MinimumHitChance
-                || Forecast.NativeChance > 83 || Breakdown.SpecialGuaranteedHit != ''
+                || (!bWoundedComparison && Forecast.NativeChance > 83) || Breakdown.SpecialGuaranteedHit != ''
                 || Breakdown.Modifiers.Length > 64)
                 continue;
             Forecast.NativeScore = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
             if (Forecast.NativeScore <= 5.0)
                 continue;
+            if (bWoundedComparison)
+                Forecast.NominalMissDamage = ReadNominalMissDamage(Ability.GetMyTemplate(), WeaponState, TargetUnit);
             Forecast.bCurrentNativeHeightAdvantage = UnitState.HasHeightAdvantageOver(
                 TargetUnit, true);
             Forecast.Ability = Ability;
@@ -388,12 +455,12 @@ static function float ScoreOpeningAreaMove(int SharedBefore, int SharedAfter,
 static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
     TTile Tile, const out array<AttackForecast> Forecasts,
     out float NativeScore, out float ProjectedScore,
-    out int NativeChance, out int ProjectedChance)
+    out int NativeChance, out int ProjectedChance, optional bool bWoundedComparison)
 {
     local AttackForecast Forecast;
     local GameRulesCache_VisibilityInfo Visibility, EmptyVisibility;
     local vector Source, Target;
-    local int Distance, RangeModifier, Chance;
+    local int Distance, RangeModifier, Chance, AimDelta;
     local float Value;
 
     ProjectedScore = -10000.0;
@@ -415,7 +482,7 @@ static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
             || !`TACTICALRULES.VisibilityMgr.EvaluateConditions(Visibility,
                 `XCOMHISTORY.GetCurrentHistoryIndex(),
                 class'UITacticalHUD_EnemyPreview'.default.LivingHostileGameplayVisibleFilter)
-            || (!Forecast.bIgnoreCover && Visibility.TargetCover != CT_None)
+            || (!bWoundedComparison && !Forecast.bIgnoreCover && Visibility.TargetCover != CT_None)
             || !X2AbilityTarget_Single(Forecast.Ability.GetMyTemplate().AbilityTargetStyle).
                 ValidatePrimaryTargetOptionFromRemoteLocation(
                     Soldier, Tile, Forecast.TargetUnit))
@@ -428,10 +495,21 @@ static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
                 RangeBandIndex(Distance, Forecast.Weapon.RangeAccuracy.Length)];
         // A new elevation benefit is deliberately omitted in this policy;
         // never promise a higher chance from an unverified future height state.
-        Chance = ProjectedHitChance(Forecast.NativeChance,
-            RangeModifier - Forecast.CurrentRangeModifier, Forecast.CoverRecovery);
+        AimDelta = Forecast.CoverRecovery;
+        if (bWoundedComparison)
+        {
+            if (!Forecast.bIgnoreCover && Visibility.TargetCover == CT_MidLevel)
+                AimDelta -= class'X2AbilityToHitCalc_StandardAim'.default.LOW_COVER_BONUS;
+            if (!Forecast.bIgnoreCover && Visibility.TargetCover == CT_Standing)
+                AimDelta -= class'X2AbilityToHitCalc_StandardAim'.default.HIGH_COVER_BONUS;
+            if (Forecast.bCurrentNativeHeightAdvantage && Tile.Z < Soldier.TileLocation.Z)
+                AimDelta -= class'X2TacticalGameRuleset'.default.UnitHeightAdvantageBonus;
+        }
+        Chance = ProjectedHitChance(Forecast.NativeChance, RangeModifier - Forecast.CurrentRangeModifier, AimDelta);
         Value = ProjectedShotScore(Forecast.NativeScore, Forecast.NativeChance, Chance);
-        if (Chance >= Forecast.NativeChance - 8 && Value > ProjectedScore)
+        if (bWoundedComparison)
+            Value += MissDamageValue(Chance, Forecast.NominalMissDamage);
+        if ((bWoundedComparison || Chance >= Forecast.NativeChance - 8) && Value > ProjectedScore)
         {
             NativeScore = Forecast.NativeScore;
             ProjectedScore = Value;
@@ -440,6 +518,122 @@ static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
         }
     }
     return ProjectedScore > 0.0;
+}
+
+/** Use the largest known standing-hit estimate. Retain uncertainty when it
+ * could change whether the endpoint still exposes the soldier to a lethal hit.
+ */
+private static function float ReadDestinationShotThreat(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> VisibleEnemies, int HistoryIndex, float Health)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local float Damage, Largest;
+    local bool bIncomplete;
+
+    if (VisibleEnemies.Length == 0 || VisibleEnemies.Length > 8)
+        return -1.0;
+    foreach VisibleEnemies(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+            Ref.ObjectID, eReturnType_Reference, HistoryIndex));
+        Damage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
+            Soldier, Enemy, Destination, HistoryIndex, VisibleEnemies);
+        if (Damage < 0.0)
+            bIncomplete = true;
+        Largest = FMax(Largest, Damage);
+    }
+    if (bIncomplete && Largest < Health)
+        return -1.0;
+    return Largest;
+}
+
+/** Balance the ordinary wounded retreat bonus and loss of the current shot.
+ * Keep the full priority for material relief when no current lane is sampled.
+ * Scale back the bonus by damage vs health; unknown danger halves it. An
+ * AP-only retained shot is discounted when no geometric preview is supported.
+ */
+static function float ScoreWoundedMove(float BaseScore, float RiskReduction, float Health,
+    float ThreatDamage, float Now, float AfterAP, float AfterGeometry)
+{
+    local float Loss, RetreatPenalty;
+
+    if (Now <= 0.0 || Health <= 0.0)
+        return BaseScore;
+    if (RiskReduction >= 8.0 && ThreatDamage == 0.0)
+        return BaseScore;
+    RetreatPenalty = 0.0;
+    if (RiskReduction >= 8.0)
+    {
+        RetreatPenalty = 16.0 * FClamp(ThreatDamage / Health, 0.0, 1.0);
+        if (ThreatDamage < 0.0)
+            RetreatPenalty = 8.0;
+    }
+    if (AfterGeometry < 0.0)
+        AfterGeometry = AfterAP * 0.65;
+    Loss = FMax(0.0, Now - AfterGeometry);
+    return class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(BaseScore, Loss + RetreatPenalty);
+}
+
+/** Compare one already-qualified combat endpoint without moving either unit.
+ * AfterAP is the existing AP-only estimate of current legal targets. A remote
+ * preview can downgrade it or increase it, but never becomes a native action.
+ * Unknown damage or missing geometry remains explicit in the decision log.
+ */
+static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> VisibleEnemies, float BaseScore, float CurrentRisk,
+    float DestinationRisk, float BestNow, float AfterAP, out string Evidence)
+{
+    local XComGameStateHistory History;
+    local XComGameState_Ability OpeningShot;
+    local array<AttackForecast> Forecasts;
+    local AttackForecast Forecast;
+    local float Health, Damage, AfterGeometry, PairedNative, Score;
+    local int HistoryIndex, NativeChance, ProjectedChance;
+    local string ShotBasis;
+
+    Evidence = "";
+    History = `XCOMHISTORY;
+    if (History == none || Soldier == none || BestNow <= 0.0)
+        return BaseScore;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+    Damage = ReadDestinationShotThreat(Soldier, Destination, VisibleEnemies, HistoryIndex, Health);
+    AfterGeometry = -1.0;
+    ShotBasis = "unknown";
+    if (AfterAP <= 0.0)
+    {
+        AfterGeometry = 0.0;
+        ShotBasis = "no_current_shot_retained_by_ap";
+    }
+    else
+    {
+        GatherForecasts(Soldier, VisibleEnemies, Forecasts, OpeningShot, true);
+        foreach Forecasts(Forecast)
+        {
+            BestNow = FMax(BestNow, Forecast.NativeScore
+                + MissDamageValue(Forecast.NativeChance, Forecast.NominalMissDamage));
+        }
+        if (ProjectSafeAreaShotAtTile(Soldier, Destination, Forecasts,
+            PairedNative, AfterGeometry, NativeChance, ProjectedChance, true))
+            ShotBasis = "nominal_geometry";
+        else
+            AfterGeometry = -1.0;
+    }
+    if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex())
+    {
+        Evidence = "wounded_compare=stale";
+        return BaseScore;
+    }
+    Score = ScoreWoundedMove(BaseScore, CurrentRisk - DestinationRisk, Health,
+        Damage, BestNow, AfterAP, AfterGeometry);
+    Evidence = "wounded_compare=" $ ShotBasis @ "unit=" $ Soldier.ObjectID @ "shot_now=" $ BestNow
+        @ "shot_after_ap=" $ AfterAP @ "shot_after_geometry=" $ AfterGeometry
+        @ "paired_chance_now=" $ NativeChance @ "estimated_chance_after=" $ ProjectedChance
+        @ "risk_before=" $ CurrentRisk @ "risk_after=" $ DestinationRisk
+        @ "effective_hp=" $ Health @ "nominal_incoming_damage=" $ Damage
+        @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score;
+    return Score;
 }
 
 /**

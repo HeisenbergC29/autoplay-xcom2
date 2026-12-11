@@ -4529,6 +4529,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local TTile GoalTile, Tile, ClosestTile;
     local MissionGoal Goal;
     local bool bCombatGoal, bSafe, bRequireSupport, bRoutineRoute, bSabotageRush;
+    local string WoundedMoveEvidence;
     local bool bConcealmentUrgent, bCoverUrgent, bUsedLocalFallback;
     local bool bTempoCandidate, bSecondBlue, bSingleBlue, bStealthRisk;
     local bool bBestBlueFullyClear, bTempoCurrentPathSafe, bMemoryFallbackFirstClear;
@@ -5328,8 +5329,17 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         Score = ScoreCombatReposition(BestScore - CurrentScore, CurrentRisk, BestRisk,
             HealthFraction, UnitState.NumActionPoints());
         GetMoveAttackOptions(UnitState, VisibleEnemies, BestAttackNow, BestAttackAfterMove);
-        Score -= MoveOpportunityPenalty(BestAttackNow, BestAttackAfterMove,
-            HealthFraction, CurrentRisk - BestRisk);
+        if (HealthFraction < 0.5 && iEmergencyRoute == 0)
+        {
+            Score = class'APX_RepositionPlanner'.static.CompareWoundedMove(UnitState,
+                Path[Path.Length - 1], VisibleEnemies, Score, CurrentRisk, BestRisk,
+                BestAttackNow, BestAttackAfterMove, WoundedMoveEvidence);
+            if (WoundedMoveEvidence != "")
+                MoveDiagnostic = MoveDiagnostic @ WoundedMoveEvidence;
+        }
+        else
+            Score -= MoveOpportunityPenalty(BestAttackNow, BestAttackAfterMove,
+                HealthFraction, CurrentRisk - BestRisk);
     }
     else
         Score = ScoreOrdinaryRouteCandidate(BestScore - CurrentScore);
