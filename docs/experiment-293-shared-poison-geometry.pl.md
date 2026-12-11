@@ -38,27 +38,38 @@ o obce akcje, AP, amunicję, LOS ataku, RNG lub natywny preview.
 
 - `IsSharedPoisonCenter`: konkretny środek w metrach, na tej samej
   płaszczyźnie, oba dystanse do żołnierzy <= radius oraz pełny
-  dystans 3D do castera <= throw. `CanSharePoisonMidpoint` pozostaje
-  szybkim świadkiem; sam brak tego świadka nie wyklucza pary.
+  dystans 3D do castera <= throw. Midpoint jest szybkim świadkiem
+  w lokalnym układzie; `CanSharePoisonMidpoint` zachowano jako
+  historyczny punkt odniesienia testów. Brak midpointu nie wyklucza pary.
 - `ClosestPoisonDiskPoint`: najbliższy punkt zamkniętego dysku do
   rzutu castera na płaszczyznę żołnierzy. Brak dzielenia przez zero.
 - `CanSharePoisonFieldGeometry`: odrzuć różne poziomy, niedodatnie
-  wartości, rozłączne dyski i niemożliwą różnicę wysokości. Punkt
-  najbliższy do rzutu castera w wypukłym przecięciu dwóch dysków
-  jest samym rzutem, punktem jednego brzegu najbliższym rzutowi
-  albo jednym z dwóch przecięć okręgów. Sprawdź każdy rzeczywisty
-  punkt (plus midpoint), maksymalnie sześć sprawdzeń. Przecięcie
-  okręgów liczymy z połowy cięciwy i iloczynu wektorowego z Z.
-  Nie zastępujemy wspólnego świadka osobnymi odległościami od
-  castera. Zbieżne środki nie wymagają cięciwy. Zaokrąglenie może
-  konserwatywnie odrzucić graniczną kandydaturę; brak tolerancji
-  sztucznie zwiększającej zasięg.
+  wartości, rozłączne dyski i niemożliwą różnicę wysokości. Oblicz
+  geometrię w lokalnym układzie o początku w pierwszym footprintcie,
+  zachowując różnicę Z castera. Punkt najbliższy jego rzutowi w
+  wypukłym przecięciu dysków jest samym rzutem, punktem jednego
+  brzegu najbliższym rzutowi albo jednym z dwóch przecięć okręgów.
+  Sprawdź do sześciu świadków (w tym midpoint), bez dodawania
+  tolerancji do któregokolwiek ograniczenia. Zbieżne środki nie
+  wymagają cięciwy.
+- `InteriorPoisonWitness`: przed walidacją kandydatów z brzegu,
+  jeśli jest zapas kwadratu zasięgu, przesuń punkt w kierunku
+  midpointu. Dla C = kwadrat dystansu kandydata, M = kwadrat
+  dystansu midpointu, T = kwadrat zasięgu, wypukłość kwadratu
+  normy daje ograniczenie frakcji t <= (T-C)/(M-C), gdy M>T>C.
+  Użyj połowy zapasu, najwyżej połowy odcinka. Przy C>=T pozostaw
+  kandydat bez zmiany (m.in. styczność). Wynik nadal musi spełnić
+  oba oryginalne promienie, płaszczyznę i pełny zasięg 3D.
+  To stała liczba dodatkowych operacji arytmetycznych, bez
+  dodatkowego sprawdzania środków, ścieżek, pól ani LOS. Przy
+  zerowym zapasie/utracie precyzji możliwe konserwatywne odrzucenie;
+  nie jest to dowód dokładnej natywnej rasteryzacji pola.
 - SharesPoisonField używa jednego predykatu zarówno w wyborze
   pary, jak i dla bieżącej formacji, otwarcia, kandydatów i
   porównania. Zachowujemy <=12 swoich jednostek, <=16 hostiles,
   <=32 koperty, <=48 próbek native blue i dotychczasowe maks.
   osiem kroków. Maks. 66 par * 32 koperty na jedno liczenie,
-  do 6 prostych sprawdzeń punktów na kopertę; więcej arytmetyki,
+  do 6 sprawdzeń punktów na kopertę (maks. 4 korekty wewnętrzne); więcej arytmetyki,
   ale bez nowego skanu terenu, natywnych dróg lub budżetu LOS.
 - Używamy istniejącego native cache i ChooseShortPreparationPath.
   Strzelec ma nadal potwierdzoną opcję tracącą AP po blue
@@ -90,6 +101,21 @@ nowe helper, oba końce cięciwy, projekcje, styczność, różne Z,
 brak wspólnej części mimo zasięgu do osobnych dysków, brak danych,
 deduplikację par, redukcję bieżącej/hipotetycznej formacji oraz
 kontrakt prywatnego SDK (ground, weapon radius, native snap/LOS).
+
+Odbiór LEAD z 11 XII ([regresja PR #306](https://github.com/HeisenbergC29/autoplay-xcom2/pull/306#issuecomment-7613199804)):
+A=(30; 46,5), B=(33; 45), caster=(22,5; 30), wspólna Z=0, r=4 m,
+zasięg 18 m. W oryginalnym HEAD wynik zależał od translacji, mimo
+że środek (30,45) spełniał wszystkie granice ściśle (dystanse
+kwadratowe 2,25; 9; 281,25). Test rzeczywistego kodu UC na starym
+HEAD nie przeszedł dla położenia absolutnego i dodatkowej translacji.
+Nowa regresja wymaga true w obu położeniach wskazanych przez LEAD,
+przy dodatkowej translacji XYZ i zamianie kolejności ofiar, również
+z zaokrąglaniem operacji wektorowych, square i sqrt do binary32.
+Sprawdza też brak pola dla zasięgu 12 m, styczność i dwa przypadki
+minimalnie poza granicą. Osobne testy kontraktu InteriorPoisonWitness,
+niezmienionego limitu 6 sprawdzeń oraz rzeczywistego licznika par
+z wejściem/wyjściem partnera z obszaru. Adapter binary32 nie emuluje
+całej maszyny wirtualnej UnrealScript.
 
 E2E: istniejący normalny ChooseMove, ośmiu znanych hostiles,
 poison caster poza midpointem i osobny detektor Caution w tej

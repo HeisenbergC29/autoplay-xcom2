@@ -180,50 +180,83 @@ private static function vector ClosestPoisonDiskPoint(vector VictimMeters,
     return VictimMeters + Offset * (RadiusMeters / Sqrt(DistanceSquared));
 }
 
+/** Move a boundary candidate toward the midpoint using available throw slack.
+ * Inputs share a local metric frame; midpoint lies in both victim disks.
+ * Convexity of squared distance bounds a safe interpolation fraction by
+ * (throw^2 - candidate distance^2) / (midpoint distance^2 - candidate distance^2).
+ * Spend at most half that slack and at most half the segment. At zero slack
+ * keep the exact candidate (including tangencies). The returned point is only
+ * a witness proposal; the caller must still check all three original bounds.
+ */
+private static function vector InteriorPoisonWitness(vector Candidate, vector Midpoint,
+    vector LocalCaster, float ThrowSquared, float MidpointSquared)
+{
+    local float CandidateSquared, Fraction;
+
+    CandidateSquared = VSizeSq(Candidate - LocalCaster);
+    if (CandidateSquared >= ThrowSquared)
+        return Candidate;
+    Fraction = 0.5;
+    if (MidpointSquared > ThrowSquared)
+        Fraction = FMin(Fraction, 0.5 * (ThrowSquared - CandidateSquared)
+            / (MidpointSquared - CandidateSquared));
+    return Candidate + (Midpoint - Candidate) * Fraction;
+}
+
 /** Look for one shared center of two equal-radius ground disks in throw range.
- * A nearest point of their convex intersection is the projected caster,
+ * Work relative to the first footprint instead of rounding absolute centers.
+ * The nearest point of the convex intersection is the projected caster,
  * a nearest point of either disk, or one of the two circle intersections.
- * Test those witnesses (plus the fast midpoint) with actual squared bounds,
- * never merely the pair distance or a radius added to the throw range.
+ * Use available throw slack to move boundary candidates into the lens, then
+ * certify actual squared bounds; never inflate either radius or throw range.
  * At most six center checks, no tile/LOS/ability query, RNG or readiness read.
- * Keep the existing common-level/point-footprint contract; other heights and
- * native tile rasterization/obstructions remain unverified. Roundoff may
- * conservatively reject a boundary witness; do not extend the native range.
+ * Keep the common-level/point-footprint contract; native rasterization and
+ * obstructions remain unverified. Roundoff at a zero-slack tangent can still
+ * conservatively reject a witness; this is not a native aim guarantee.
  */
 static function bool CanSharePoisonFieldGeometry(vector FirstMeters, vector SecondMeters,
     vector CasterMeters, bool bSameLevel, float RadiusMeters, float ThrowMeters)
 {
-    local vector Separation, Midpoint, PlaneCaster, Candidate, ChordOffset;
-    local float DistanceSquared, HalfChord;
+    local vector Origin, Separation, Midpoint, LocalCaster, PlaneCaster, Candidate, ChordOffset;
+    local float DistanceSquared, HalfChord, ThrowSquared, MidpointSquared;
 
     if (!bSameLevel || FirstMeters.Z != SecondMeters.Z || RadiusMeters <= 0.0 || ThrowMeters <= 0.0)
         return false;
+    Origin = FirstMeters - FirstMeters;
     Separation = SecondMeters - FirstMeters;
+    LocalCaster = CasterMeters - FirstMeters;
     DistanceSquared = VSizeSq(Separation);
+    ThrowSquared = Square(ThrowMeters);
     if (DistanceSquared > Square(2.0 * RadiusMeters)
-        || Square(FirstMeters.Z - CasterMeters.Z) > Square(ThrowMeters))
+        || Square(LocalCaster.Z) > ThrowSquared)
         return false;
-    if (CanSharePoisonMidpoint(FirstMeters, SecondMeters, CasterMeters, true, RadiusMeters, ThrowMeters))
+    Midpoint = Separation * 0.5;
+    if (IsSharedPoisonCenter(Midpoint, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters))
         return true;
-    PlaneCaster = CasterMeters + vect(0,0,1) * (FirstMeters.Z - CasterMeters.Z);
-    if (IsSharedPoisonCenter(PlaneCaster, FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters))
+    MidpointSquared = VSizeSq(Midpoint - LocalCaster);
+    PlaneCaster = LocalCaster + vect(0,0,1) * (0.0 - LocalCaster.Z);
+    if (IsSharedPoisonCenter(PlaneCaster, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters))
         return true;
-    Candidate = ClosestPoisonDiskPoint(FirstMeters, PlaneCaster, RadiusMeters);
-    if (IsSharedPoisonCenter(Candidate, FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters))
+    Candidate = ClosestPoisonDiskPoint(Origin, PlaneCaster, RadiusMeters);
+    Candidate = InteriorPoisonWitness(Candidate, Midpoint, LocalCaster, ThrowSquared, MidpointSquared);
+    if (IsSharedPoisonCenter(Candidate, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters))
         return true;
-    Candidate = ClosestPoisonDiskPoint(SecondMeters, PlaneCaster, RadiusMeters);
-    if (IsSharedPoisonCenter(Candidate, FirstMeters, SecondMeters, CasterMeters, RadiusMeters, ThrowMeters))
+    Candidate = ClosestPoisonDiskPoint(Separation, PlaneCaster, RadiusMeters);
+    Candidate = InteriorPoisonWitness(Candidate, Midpoint, LocalCaster, ThrowSquared, MidpointSquared);
+    if (IsSharedPoisonCenter(Candidate, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters))
         return true;
     // Coincident footprints were covered by the disk projection; no chord.
     if (DistanceSquared <= 0.0)
         return false;
-    Midpoint = (FirstMeters + SecondMeters) * 0.5;
     HalfChord = Sqrt(FMax(0.0, Square(RadiusMeters) - 0.25 * DistanceSquared));
     ChordOffset = (Separation cross vect(0,0,1)) * (HalfChord / Sqrt(DistanceSquared));
-    return IsSharedPoisonCenter(Midpoint + ChordOffset, FirstMeters, SecondMeters,
-            CasterMeters, RadiusMeters, ThrowMeters)
-        || IsSharedPoisonCenter(Midpoint - ChordOffset, FirstMeters, SecondMeters,
-            CasterMeters, RadiusMeters, ThrowMeters);
+    Candidate = InteriorPoisonWitness(Midpoint + ChordOffset, Midpoint,
+        LocalCaster, ThrowSquared, MidpointSquared);
+    if (IsSharedPoisonCenter(Candidate, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters))
+        return true;
+    Candidate = InteriorPoisonWitness(Midpoint - ChordOffset, Midpoint,
+        LocalCaster, ThrowSquared, MidpointSquared);
+    return IsSharedPoisonCenter(Candidate, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters);
 }
 
 /** Risk benefit is bounded, competes with the actual ordinary proposal score.

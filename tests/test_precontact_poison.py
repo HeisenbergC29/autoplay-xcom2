@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 import re
+import struct
 import unittest
 
 import test_poison_field_facts as facts
@@ -31,24 +32,48 @@ class Vector:
 
     def __add__(self, other):
         """Add two positions component by component."""
-        return Vector(self.X+other.X,self.Y+other.Y,self.Z+other.Z)
+        return type(self)(self.X+other.X,self.Y+other.Y,self.Z+other.Z)
 
     def __sub__(self, other):
         """Compute the native displacement."""
-        return Vector(self.X-other.X,self.Y-other.Y,self.Z-other.Z)
+        return type(self)(self.X-other.X,self.Y-other.Y,self.Z-other.Z)
 
     def __mul__(self, scale):
         """Scale world units to meters."""
-        return Vector(self.X*scale,self.Y*scale,self.Z*scale)
+        return type(self)(self.X*scale,self.Y*scale,self.Z*scale)
 
     def cross(self, other):
         """Apply the native vector cross product for the two circle intersections."""
-        return Vector(self.Y*other.Z-self.Z*other.Y, self.Z*other.X-self.X*other.Z,
+        return type(self)(self.Y*other.Z-self.Z*other.Y, self.Z*other.X-self.X*other.Z,
                       self.X*other.Y-self.Y*other.X)
 
     def squared(self):
         """Return the squared Euclidean norm."""
         return self.X**2+self.Y**2+self.Z**2
+
+
+def float32(value):
+    """Round one scalar to IEEE-754 binary32 without a third-party dependency."""
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+@dataclass(frozen=True)
+class Float32Vector(Vector):
+    """Model single-precision vector arithmetic, not the entire native VM."""
+
+    def __post_init__(self):
+        """Round vector inputs and the results of inherited vector operations."""
+        for component in ("X", "Y", "Z"):
+            object.__setattr__(self, component, float32(getattr(self, component)))
+
+    def __mul__(self, scale):
+        """Round the scalar multiplier before native-style component scaling."""
+        return super().__mul__(float32(scale))
+
+    def squared(self):
+        """Round each square and addition as a single-precision dot product."""
+        x,y,z = (float32(v*v) for v in (self.X,self.Y,self.Z))
+        return float32(float32(x+y)+z)
 
 
 class Tile(int):
@@ -228,6 +253,7 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("IsSharedPoisonCenter","Candidate,FirstMeters,SecondMeters,CasterMeters,RadiusMeters,ThrowMeters")
         self.bind("CanSharePoisonMidpoint","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")
         self.bind("ClosestPoisonDiskPoint","VictimMeters,PlaneCaster,RadiusMeters")
+        self.bind("InteriorPoisonWitness","Candidate,Midpoint,LocalCaster,ThrowSquared,MidpointSquared")
         self.bind("CanSharePoisonFieldGeometry","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")
         self.bind("ScorePreparation","CurrentPairs,OpeningPairs,PreparedPairs,OrdinaryScore,OpeningScore")
         self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes")
@@ -569,6 +595,87 @@ class PreContactPoisonTests(unittest.TestCase):
                 (Vector(0), Vector(1), Vector(0), True, 4, 0)):
             with self.subTest(first=first,second=second,caster=caster):
                 self.assertFalse(share(first, second, caster, same, radius, throw))
+
+    def test_interior_poison_witness_spends_only_available_throw_slack(self):
+        """Keep exact tangencies; otherwise move inward without extending throw."""
+        inward = self.helpers["InteriorPoisonWitness"]
+        check = self.helpers["IsSharedPoisonCenter"]
+        first, second = Vector(-3), Vector(3)
+        midpoint, candidate, caster = Vector(0), Vector(0,4), Vector(0,10)
+        # Distances squared to caster are 36 at candidate, 100 at midpoint.
+        self.assertEqual(candidate, inward(candidate,midpoint,caster,36,100))
+        self.assertEqual(candidate, inward(candidate,midpoint,caster,35,100))
+        witness = inward(candidate,midpoint,caster,49,100)
+        self.assertGreater(witness.Y,0)
+        self.assertLess(witness.Y,4)
+        self.assertTrue(check(witness,first,second,caster,5,7))
+        self.assertEqual(Vector(0,2), inward(candidate,midpoint,caster,121,100))
+        self.assertEqual(midpoint, inward(midpoint,midpoint,caster,121,100))
+
+    def test_shared_poison_geometry_is_translation_invariant(self):
+        """#293 review: the same strict interior witness works in both map frames."""
+        source = SOURCE.read_text(encoding="utf-8-sig")
+        for vector,scalar in ((Vector,float),(Float32Vector,float32)):
+            # Bind the actual UC functions again with the selected arithmetic.
+            # Scalar expression evaluation remains Python; this is a rounded
+            # vector/square/sqrt adapter, not an UnrealScript VM emulator.
+            env = dict(self.env, Vector=vector, Square=lambda v:scalar(v*v),
+                       Sqrt=lambda v:scalar(sqrt(v)))
+            for name,args in (
+                    ("IsSharedPoisonCenter","Candidate,FirstMeters,SecondMeters,CasterMeters,RadiusMeters,ThrowMeters"),
+                    ("ClosestPoisonDiskPoint","VictimMeters,PlaneCaster,RadiusMeters"),
+                    ("InteriorPoisonWitness","Candidate,Midpoint,LocalCaster,ThrowSquared,MidpointSquared"),
+                    ("CanSharePoisonFieldGeometry","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")):
+                env[name] = compile_actual(name,args,function_body(source,name),env)
+            share,check = env["CanSharePoisonFieldGeometry"],env["IsSharedPoisonCenter"]
+            for shift in (vector(0,0), vector(30,45), vector(-150,90,12)):
+                first = vector(30,46.5) - shift
+                second = vector(33,45) - shift
+                caster = vector(22.5,30) - shift
+                witness = vector(30,45) - shift
+                self.assertTrue(check(witness, first, second, caster, 4, 18))
+                for a,b in ((first,second),(second,first)):
+                    with self.subTest(precision=vector.__name__,shift=shift,first=a):
+                        self.assertTrue(share(a,b,caster,True,4,18))
+                        self.assertFalse(share(a,b,caster,True,4,12))
+                # Preserve closed tangency, then reject a just-outside throw
+                # and a just-disconnected pair, without any distance epsilon.
+                a,b,c = vector(0)-shift,vector(2)-shift,vector(22)-shift
+                self.assertTrue(share(a,b,c,True,4,18))
+                self.assertFalse(share(a,b,c,True,4,17.999))
+                self.assertFalse(share(a,vector(8.001)-shift,c,True,4,18))
+
+    def test_shared_poison_geometry_preserves_six_witness_budget(self):
+        """The worst-case miss does not add center checks or native queries."""
+        source = SOURCE.read_text(encoding="utf-8-sig")
+        check = Mock(wraps=self.helpers["IsSharedPoisonCenter"])
+        share = compile_actual("CanSharePoisonFieldGeometry",
+            "FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters",
+            function_body(source,"CanSharePoisonFieldGeometry"),
+            dict(self.env, **{**self.helpers,"IsSharedPoisonCenter":check}))
+        self.assertFalse(share(Vector(-3),Vector(3),Vector(0,10),True,5,5.8))
+        self.assertEqual(6,check.call_count)
+        check.reset_mock()
+        self.assertFalse(share(Vector(0),Vector(11),Vector(0,10),True,5,18))
+        check.assert_not_called()
+
+    def test_translated_poison_lens_reaches_actual_pair_counter(self):
+        """The review geometry is used consistently for current and projected counts."""
+        count = self.helpers["CountPotentialPairs"]
+        # Tiles are synthetic integral grid coordinates; the world fixture
+        # supplies metric positions after the existing world-unit conversion.
+        first = NS(X=20,Y=31,Z=0)
+        second = NS(X=22,Y=30,Z=0)
+        safe = NS(X=26,Y=30,Z=0)
+        positions = UCArray([NS(UnitID=11,Tile=first),NS(UnitID=12,Tile=second)])
+        for shift in (Vector(0),Vector(30,45),Vector(-150,90,12)):
+            self.world.GetPositionFromTileCoordinates = lambda tile: (Vector(tile.X*1.5,tile.Y*1.5,tile.Z) - shift)*64
+            caster = Vector(22.5,30)-shift
+            envelopes = UCArray([NS(CasterMeters=caster,RadiusMeters=4,ThrowMeters=18)])
+            self.assertEqual(1,count(positions,envelopes,0,first))
+            self.assertEqual(1,count(positions,UCArray(envelopes*2),0,first))
+            self.assertEqual(0,count(positions,envelopes,12,safe))
+            self.assertEqual([first,second],[p.Tile for p in positions])
 
     def test_off_midpoint_pair_count_uses_one_consistent_geometry(self):
         """Actual metadata and current/projected pair counts agree on the new witness."""
