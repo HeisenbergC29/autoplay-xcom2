@@ -4,9 +4,13 @@ Native history, positions, paths, AP responses and LOS are controlled fixtures;
 no game replay, enemy readiness or forecasted native hit list is asserted.
 """
 from dataclasses import dataclass
+from math import sqrt
+import os
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 import re
+import struct
 import unittest
 
 import test_poison_field_facts as facts
@@ -28,19 +32,48 @@ class Vector:
 
     def __add__(self, other):
         """Add two positions component by component."""
-        return Vector(self.X+other.X,self.Y+other.Y,self.Z+other.Z)
+        return type(self)(self.X+other.X,self.Y+other.Y,self.Z+other.Z)
 
     def __sub__(self, other):
         """Compute the native displacement."""
-        return Vector(self.X-other.X,self.Y-other.Y,self.Z-other.Z)
+        return type(self)(self.X-other.X,self.Y-other.Y,self.Z-other.Z)
 
     def __mul__(self, scale):
         """Scale world units to meters."""
-        return Vector(self.X*scale,self.Y*scale,self.Z*scale)
+        return type(self)(self.X*scale,self.Y*scale,self.Z*scale)
+
+    def cross(self, other):
+        """Apply the native vector cross product for the two circle intersections."""
+        return type(self)(self.Y*other.Z-self.Z*other.Y, self.Z*other.X-self.X*other.Z,
+                      self.X*other.Y-self.Y*other.X)
 
     def squared(self):
         """Return the squared Euclidean norm."""
         return self.X**2+self.Y**2+self.Z**2
+
+
+def float32(value):
+    """Round one scalar to IEEE-754 binary32 without a third-party dependency."""
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+@dataclass(frozen=True)
+class Float32Vector(Vector):
+    """Model single-precision vector arithmetic, not the entire native VM."""
+
+    def __post_init__(self):
+        """Round vector inputs and the results of inherited vector operations."""
+        for component in ("X", "Y", "Z"):
+            object.__setattr__(self, component, float32(getattr(self, component)))
+
+    def __mul__(self, scale):
+        """Round the scalar multiplier before native-style component scaling."""
+        return super().__mul__(float32(scale))
+
+    def squared(self):
+        """Round each square and addition as a single-precision dot product."""
+        x,y,z = (float32(v*v) for v in (self.X,self.Y,self.Z))
+        return float32(float32(x+y)+z)
 
 
 class Tile(int):
@@ -66,6 +99,8 @@ def compile_actual(name,args,body,env):
     """Translate only the real new helper/controller statements and out boundaries."""
     body=re.sub(r"class'APX_UnitStats'\.const\.(\w+)",r"Facts['\1']",body)
     body=body.replace("class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER","WorldUnitsToMeters")
+    body=body.replace("Separation cross vect(0,0,1)", "Separation.cross(Vector(0,0,1))")
+    body=body.replace("vect(0,0,1)", "Vector(0,0,1)")
     for cls,alias in (("APX_UnitStats","Stats"),("APX_CombatPlanner","Combat"),
                       ("APX_MissionPlanner","Mission"),("APX_PreContactPoison","Poison"),
                       ("APX_FlankForecast","Flank"),("APX_FullIntel","Intel")):
@@ -202,8 +237,8 @@ class PreContactPoisonTests(unittest.TestCase):
                       X2WeaponTemplate=lambda item:item, X2AbilityToHitCalc_StandardAim=lambda aim:aim,
                       X2AbilityTarget_Single=lambda style:style, XComGameState_Ability=lambda ability:ability,
                       eTeam_XCom="XCom",InStr=lambda s,part:s.find(part),
-                      Min=min,Max=max,FMin=min,Abs=abs,Square=lambda x:x*x,VSizeSq=lambda v:v.squared(),
-                      MakeStruct=NS)
+                      Min=min,Max=max,FMin=min,FMax=max,Abs=abs,Square=lambda x:x*x,VSizeSq=lambda v:v.squared(),
+                      Sqrt=sqrt,Vector=Vector,MakeStruct=NS)
         for fixture in ("X2Effect_ReserveOverwatchPoints", "X2AbilityCost_ReserveActionPoints",
                         "X2AbilityCost_ActionPoints", "X2AbilityTrigger_EventListener"):
             self.env[fixture] = self.class_cast(fixture)
@@ -215,7 +250,11 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("IsClearPreparationEvidence","Evidence,FirstBlue,EmergencyRoute")
         self.bind("MayPrepare","bAlreadyPrepared,bCombatThreats,bPatrolActive,bUrgent,bSnapshotComplete,MovePlanner,Evidence")
         self.bind("HasPersistentPoisonRow","Values,Status,Start,SourceID")
+        self.bind("IsSharedPoisonCenter","Candidate,FirstMeters,SecondMeters,CasterMeters,RadiusMeters,ThrowMeters")
         self.bind("CanSharePoisonMidpoint","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")
+        self.bind("ClosestPoisonDiskPoint","VictimMeters,PlaneCaster,RadiusMeters")
+        self.bind("InteriorPoisonWitness","Candidate,Midpoint,LocalCaster,ThrowSquared,MidpointSquared")
+        self.bind("CanSharePoisonFieldGeometry","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")
         self.bind("ScorePreparation","CurrentPairs,OpeningPairs,PreparedPairs,OrdinaryScore,OpeningScore")
         self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes")
         self.bind("CollectOwnPositions","Observer,Positions")
@@ -506,6 +545,163 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual(1,count(positions,envs,11,Tile(480)))
         self.assertEqual(0,count(positions,envs,12,Tile(-576)))
         self.assertEqual([0,96],[p.Tile for p in positions])
+
+    def test_shared_poison_center_checks_all_three_bounds(self):
+        """A witness must fit both footprints, plane and 3D throw range."""
+        check = self.helpers["IsSharedPoisonCenter"]
+        first, second, caster = Vector(-3), Vector(3), Vector(0,10)
+        self.assertTrue(check(Vector(0,4), first, second, caster, 5, 6))
+        self.assertFalse(check(Vector(0,4.01), first, second, caster, 5, 6))
+        self.assertFalse(check(Vector(0,4), first, second, caster, 5, 5.99))
+        self.assertFalse(check(Vector(0,4,1), first, second, caster, 5, 6))
+        self.assertFalse(check(first, first, second, caster, 5, 20))
+        self.assertFalse(check(second, first, second, caster, 5, 20))
+
+    def test_closest_poison_disk_point(self):
+        """Project onto a closed disk without dividing at zero or altering the input."""
+        project = self.helpers["ClosestPoisonDiskPoint"]
+        victim = Vector(0,0,2)
+        self.assertEqual(victim, project(victim, victim, 5))
+        inside = Vector(2,1,2)
+        self.assertEqual(inside, project(victim, inside, 5))
+        self.assertEqual(Vector(3,4,2), project(victim, Vector(6,8,2), 5))
+        self.assertEqual(Vector(0,0,2), victim)
+
+    def test_shared_poison_field_geometry_witnesses_and_rejections(self):
+        """Cover projections, both chord ends, elevation, tangency and infeasible lenses."""
+        share = self.helpers["CanSharePoisonFieldGeometry"]
+        midpoint = self.helpers["CanSharePoisonMidpoint"]
+        for first, second, caster, radius, throw in (
+                (Vector(0), Vector(2), Vector(20), 4, 18),
+                (Vector(-3), Vector(3), Vector(0,10), 5, 7),
+                (Vector(-3), Vector(3), Vector(0,-10), 5, 7),
+                (Vector(-3,0,2), Vector(3,0,2), Vector(1,0,5), 5, 3),
+                (Vector(0), Vector(0), Vector(5), 4, 1)):
+            with self.subTest(first=first,second=second,caster=caster):
+                self.assertFalse(midpoint(first, second, caster, True, radius, throw))
+                self.assertTrue(share(first, second, caster, True, radius, throw))
+                self.assertTrue(share(second, first, caster, True, radius, throw))
+        self.assertTrue(share(Vector(0), Vector(8), Vector(22), True, 4, 18))
+        for first, second, caster, same, radius, throw in (
+                (Vector(0), Vector(8.01), Vector(22), True, 4, 18),
+                (Vector(0), Vector(2), Vector(22.01), True, 4, 18),
+                # Both separate disks reach range; the intersection does not.
+                (Vector(-3), Vector(3), Vector(0,10), True, 5, 5.8),
+                (Vector(0), Vector(0), Vector(5), True, 4, 0.9),
+                (Vector(0), Vector(2,0,1), Vector(0), True, 4, 18),
+                (Vector(0), Vector(2), Vector(0,0,19), True, 4, 18),
+                (Vector(0), Vector(1), Vector(0), False, 4, 18),
+                (Vector(0), Vector(1), Vector(0), True, 0, 18),
+                (Vector(0), Vector(1), Vector(0), True, 4, 0)):
+            with self.subTest(first=first,second=second,caster=caster):
+                self.assertFalse(share(first, second, caster, same, radius, throw))
+
+    def test_interior_poison_witness_spends_only_available_throw_slack(self):
+        """Keep exact tangencies; otherwise move inward without extending throw."""
+        inward = self.helpers["InteriorPoisonWitness"]
+        check = self.helpers["IsSharedPoisonCenter"]
+        first, second = Vector(-3), Vector(3)
+        midpoint, candidate, caster = Vector(0), Vector(0,4), Vector(0,10)
+        # Distances squared to caster are 36 at candidate, 100 at midpoint.
+        self.assertEqual(candidate, inward(candidate,midpoint,caster,36,100))
+        self.assertEqual(candidate, inward(candidate,midpoint,caster,35,100))
+        witness = inward(candidate,midpoint,caster,49,100)
+        self.assertGreater(witness.Y,0)
+        self.assertLess(witness.Y,4)
+        self.assertTrue(check(witness,first,second,caster,5,7))
+        self.assertEqual(Vector(0,2), inward(candidate,midpoint,caster,121,100))
+        self.assertEqual(midpoint, inward(midpoint,midpoint,caster,121,100))
+
+    def test_shared_poison_geometry_is_translation_invariant(self):
+        """#293 review: the same strict interior witness works in both map frames."""
+        source = SOURCE.read_text(encoding="utf-8-sig")
+        for vector,scalar in ((Vector,float),(Float32Vector,float32)):
+            # Bind the actual UC functions again with the selected arithmetic.
+            # Scalar expression evaluation remains Python; this is a rounded
+            # vector/square/sqrt adapter, not an UnrealScript VM emulator.
+            env = dict(self.env, Vector=vector, Square=lambda v:scalar(v*v),
+                       Sqrt=lambda v:scalar(sqrt(v)))
+            for name,args in (
+                    ("IsSharedPoisonCenter","Candidate,FirstMeters,SecondMeters,CasterMeters,RadiusMeters,ThrowMeters"),
+                    ("ClosestPoisonDiskPoint","VictimMeters,PlaneCaster,RadiusMeters"),
+                    ("InteriorPoisonWitness","Candidate,Midpoint,LocalCaster,ThrowSquared,MidpointSquared"),
+                    ("CanSharePoisonFieldGeometry","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")):
+                env[name] = compile_actual(name,args,function_body(source,name),env)
+            share,check = env["CanSharePoisonFieldGeometry"],env["IsSharedPoisonCenter"]
+            for shift in (vector(0,0), vector(30,45), vector(-150,90,12)):
+                first = vector(30,46.5) - shift
+                second = vector(33,45) - shift
+                caster = vector(22.5,30) - shift
+                witness = vector(30,45) - shift
+                self.assertTrue(check(witness, first, second, caster, 4, 18))
+                for a,b in ((first,second),(second,first)):
+                    with self.subTest(precision=vector.__name__,shift=shift,first=a):
+                        self.assertTrue(share(a,b,caster,True,4,18))
+                        self.assertFalse(share(a,b,caster,True,4,12))
+                # Preserve closed tangency, then reject a just-outside throw
+                # and a just-disconnected pair, without any distance epsilon.
+                a,b,c = vector(0)-shift,vector(2)-shift,vector(22)-shift
+                self.assertTrue(share(a,b,c,True,4,18))
+                self.assertFalse(share(a,b,c,True,4,17.999))
+                self.assertFalse(share(a,vector(8.001)-shift,c,True,4,18))
+
+    def test_shared_poison_geometry_preserves_six_witness_budget(self):
+        """The worst-case miss does not add center checks or native queries."""
+        source = SOURCE.read_text(encoding="utf-8-sig")
+        check = Mock(wraps=self.helpers["IsSharedPoisonCenter"])
+        share = compile_actual("CanSharePoisonFieldGeometry",
+            "FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters",
+            function_body(source,"CanSharePoisonFieldGeometry"),
+            dict(self.env, **{**self.helpers,"IsSharedPoisonCenter":check}))
+        self.assertFalse(share(Vector(-3),Vector(3),Vector(0,10),True,5,5.8))
+        self.assertEqual(6,check.call_count)
+        check.reset_mock()
+        self.assertFalse(share(Vector(0),Vector(11),Vector(0,10),True,5,18))
+        check.assert_not_called()
+
+    def test_translated_poison_lens_reaches_actual_pair_counter(self):
+        """The review geometry is used consistently for current and projected counts."""
+        count = self.helpers["CountPotentialPairs"]
+        # Tiles are synthetic integral grid coordinates; the world fixture
+        # supplies metric positions after the existing world-unit conversion.
+        first = NS(X=20,Y=31,Z=0)
+        second = NS(X=22,Y=30,Z=0)
+        safe = NS(X=26,Y=30,Z=0)
+        positions = UCArray([NS(UnitID=11,Tile=first),NS(UnitID=12,Tile=second)])
+        for shift in (Vector(0),Vector(30,45),Vector(-150,90,12)):
+            self.world.GetPositionFromTileCoordinates = lambda tile: (Vector(tile.X*1.5,tile.Y*1.5,tile.Z) - shift)*64
+            caster = Vector(22.5,30)-shift
+            envelopes = UCArray([NS(CasterMeters=caster,RadiusMeters=4,ThrowMeters=18)])
+            self.assertEqual(1,count(positions,envelopes,0,first))
+            self.assertEqual(1,count(positions,UCArray(envelopes*2),0,first))
+            self.assertEqual(0,count(positions,envelopes,12,safe))
+            self.assertEqual([first,second],[p.Tile for p in positions])
+
+    def test_off_midpoint_pair_count_uses_one_consistent_geometry(self):
+        """Actual metadata and current/projected pair counts agree on the new witness."""
+        self.opener.TileLocation = Tile(-192)
+        self.preparer.TileLocation = Tile(-96)
+        self.enemy.TileLocation = Tile(1152)
+        envelopes, positions = UCArray(), UCArray()
+        self.assertTrue(self.helpers["CollectPoisonEnvelopes"](
+            self.opener, self.history.index, self.refs, envelopes))
+        self.assertTrue(self.helpers["CollectOwnPositions"](self.opener, positions))
+        envelope = envelopes[0]
+        self.assertEqual((18,4,Vector(18)), (envelope.ThrowMeters,envelope.RadiusMeters,envelope.CasterMeters))
+        old = self.helpers["CanSharePoisonMidpoint"]
+        self.assertFalse(old(Vector(-3),Vector(-1.5),envelope.CasterMeters,True,4,18))
+        share = self.helpers["SharesPoisonField"]
+        self.assertTrue(share(self.opener.TileLocation,self.preparer.TileLocation,envelopes))
+        count = self.helpers["CountPotentialPairs"]
+        self.assertEqual(1,count(positions,UCArray(envelopes*2),0,Tile(0)))
+        self.assertEqual(1,count(positions,envelopes,self.opener.ObjectID,Tile(-96)))
+        self.assertEqual(0,count(positions,envelopes,self.opener.ObjectID,Tile(-672)))
+        self.assertEqual([Tile(-192),Tile(-96)],[position.Tile for position in positions])
+        self.assertEqual(0,count(positions,UCArray(),0,Tile(0)))
+        self.facts.weapon.iRange = 1
+        self.assertTrue(self.helpers["CollectPoisonEnvelopes"](
+            self.opener,self.history.index,self.refs,envelopes))
+        self.assertFalse(share(self.opener.TileLocation,self.preparer.TileLocation,envelopes))
 
     def test_bounded_roster_and_installed_snapshot(self):
         """Oversized roster or invalid source cannot certify an alternative."""
@@ -931,8 +1127,11 @@ class PreContactPoisonTests(unittest.TestCase):
                                        False,*shared,later_units=0)
         return proposals,records,path_calls,[shared[1],shared[2],shared[3],64],path
 
-    def short_preparation_scan(self, clear_contact, opening_gain, include_short=True):
-        """Run the ordinary scan with a risky seven-step path and a later five-step path."""
+    def short_preparation_scan(self, clear_contact, opening_gain, include_short=True, poison_caster=None):
+        """Run the ordinary scan with a risky seven-step path and a later five-step path.
+
+        An optional separate poison caster keeps the nearby detector in the same snapshot.
+        """
         from test_reload_reserve_v58 import ReloadReserveTests
 
         central = UnitFixture(14, "Central")
@@ -943,10 +1142,13 @@ class PreContactPoisonTests(unittest.TestCase):
             self.roster.append(soldier)
             self.history.objects[soldier.ObjectID] = soldier
         central.GetMyTemplate.return_value.bCanTakeCover = True
-        self.enemy.TileLocation = Tile(384)
+        self.enemy.TileLocation = Tile(384) if poison_caster is None else poison_caster
+        if poison_caster is not None:
+            self.reader.other.TileLocation = Tile(384)
         if not clear_contact:
             # Near the short destination, native LOS cannot certify absence of peek LOS.
-            self.reader.other.TileLocation = Tile(-1104)
+            detector = self.reader.other if poison_caster is None else self.history.objects[30]
+            detector.TileLocation = Tile(-1104)
         self.preparer.TileLocation = Tile(-192)
 
         paths = [[Tile(0), Tile(96)], list(map(Tile, range(-864, -1537, -96))),
@@ -1053,6 +1255,8 @@ class PreContactPoisonTests(unittest.TestCase):
         body = body.replace("local TTile ShooterTile;", "ShooterTile = 0;")
         body = body.replace("Partner = FindShortPreparationPartner(",
                             "Partner, RemainingLOS, ShooterTile, ShooterID, Gate = FindShortPreparationPartner(")
+        body = body.replace("PartnerOptions = ReadPreparationWeaponOptions(",
+                            "PartnerOptions, RemainingLOS, _ = ReadPreparationWeaponOptions(")
         for function, outputs, accepted in (
                 ("CollectShortPreparationTiles", "bSampled, EndpointsChecked", "bSampled"),
                 ("class'APX_MissionPlanner'.static.ChooseShortPreparationPath", "bReady, Score, Goal, Gate", "bReady")):
@@ -1131,6 +1335,81 @@ class PreContactPoisonTests(unittest.TestCase):
                 else:
                     finish.assert_not_called()
                     self.assertEqual(5, remaining[1])
+
+    def test_e2e_shifted_poison_center_uses_existing_short_retry(self):
+        """D1-shaped geometry: a shifted witness reaches normal AP/path/contact/rank gates."""
+        for scenario in ("old_midpoint", "rifle", "long_watch", "no_retained_lane", "unknown_contact",
+                         "hazard", "no_field", "out_of_range", "los_exhausted", "stronger_opener"):
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                if scenario == "no_field":
+                    self.facts.item.OwnerStateObject.ObjectID = 999
+                elif scenario == "out_of_range":
+                    self.facts.weapon.iRange = 1
+                opening_gain = 84 if scenario == "stronger_opener" else 45
+                proposals, _, remaining, observation, path = self.short_preparation_scan(
+                    scenario != "unknown_contact", opening_gain, include_short=False, poison_caster=Tile(1152))
+                opener, _, _, shooter = proposals
+                self.assertEqual(5, remaining[1])
+                self.assertIn("steps=7 outcome=risk_rejected", observation)
+                for proposal in proposals:
+                    proposal.unit.GetItemInSlot = lambda _:None
+                self.install_primary(shooter.unit, 2, reaction=scenario == "long_watch")
+                self.install_primary(self.preparer, 1)
+                if scenario == "no_retained_lane":
+                    self.blocked_weapon_positions.add(path[-1])
+                if scenario == "old_midpoint":
+                    self.bind("SharesPoisonField","FirstTile,SecondTile,Envelopes",
+                              (("CanSharePoisonFieldGeometry(","CanSharePoisonMidpoint("),))
+                if scenario == "los_exhausted":
+                    remaining[2] = 3
+                # In the shifted geometry the old -288 sample itself splits the
+                # pair. Use a nearer in-envelope sample and a real path to the
+                # only ranked splitting endpoint instead of mismatching cache paths.
+                find, cache = self.short_search_reader(path, [Tile(-864),Tile(96),path[-1]],
+                    path_hazards=[path[1]] if scenario == "hazard" else [])
+                finish, risk, cover = self.finish_budget_reader()
+                before = remaining[:]
+                chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
+                    run_rejected=False,budget_observation=observation,short_search=find)
+                find.assert_called_once()
+                self.assertEqual(["standard","standard"], shooter.unit.ActionPoints)
+                self.assertEqual(["standard","standard"], self.preparer.ActionPoints)
+                self.assertLessEqual(remaining[2],before[2])
+                self.assertLessEqual(cache.BuildPathToTile.call_count,1)
+                if scenario in ("rifle","long_watch"):
+                    self.assertEqual((self.preparer,path,54,False),chosen[:4])
+                    self.assertIn("short_partner_gate=selected",chosen[4])
+                    self.assertIn("short_partner_shooter=13",chosen[4])
+                    self.assertIn("pairs_current=3 pairs_opening=3 pairs_prepared=1",chosen[4])
+                    self.assertEqual(0,remaining[1])
+                    self.assertEqual(5*len(self.refs),before[0]-remaining[0])
+                    self.assertEqual(5,cover.call_count)
+                    cache.BuildPathToTile.assert_called_once()
+                    self.assertEqual(path[-1],cache.BuildPathToTile.call_args.args[0])
+                    finish.assert_called_once()
+                    self.assertIn(path[-1],[call.args[0] for call in self.weapon_sight.call_args_list])
+                else:
+                    self.assertEqual((self.opener,opener.path,opener.score),chosen[:3])
+                    gate = {"old_midpoint":"shared_pair_not_observed", "no_retained_lane":"partner_retained_action_not_observed",
+                            "unknown_contact":"retry_contact_rejected", "hazard":"path_traversal",
+                            "no_field":"poison_unconfirmed", "out_of_range":"shared_pair_not_observed",
+                            "los_exhausted":"los_budget", "stronger_opener":"comparison_rank"}[scenario]
+                    self.assertIn("short_partner_gate="+gate,chosen[4])
+                    if scenario in ("unknown_contact","stronger_opener"):
+                        finish.assert_called_once()
+                    else:
+                        finish.assert_not_called()
+                        risk.assert_not_called()
+                        cover.assert_not_called()
+                        self.assertEqual(5,remaining[1])
+                    if scenario in ("old_midpoint","no_field","out_of_range"):
+                        cache.GetAllPathableTiles.assert_not_called()
+                        cache.BuildPathToTile.assert_not_called()
+                    if scenario == "no_retained_lane":
+                        self.assertIn(path[-1],[call.args[0] for call in self.weapon_sight.call_args_list])
+                    if scenario == "los_exhausted":
+                        self.assertEqual(0,remaining[2])
 
     def test_short_preparation_decision_gate_distinguishes_budget_and_policy(self):
         """Keep the D1-shaped opening when policy or residual budget stops the search before sampling."""
@@ -1811,3 +2090,28 @@ class PreContactPoisonTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.getenv("APX_SDK_SOURCE_ROOT"), "requires WOTC SDK")
+class InstalledPoisonGeometryTests(unittest.TestCase):
+    """Verify native geometry and the scope not covered by the nominal witness."""
+
+    def test_stock_poison_geometry_and_floor_snap_contract(self):
+        """Stock cylinder uses weapon radius; native floor and LOS still matter."""
+        classes = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        factory = function_body((classes / "X2Ability_Viper.uc").read_text(encoding="utf-8-sig"),
+                                "CreatePoisonSpitAbility")
+        for fragment in ("CursorTarget.bRestrictToWeaponRange = true;",
+                         "CylinderMultiTarget.bUseWeaponRadius = true;",
+                         "CylinderMultiTarget.bUseOnlyGroundTiles = true;",
+                         "CylinderMultiTarget.fTargetHeight = default.POISON_SPIT_CYLINDER_HEIGHT_METERS;",
+                         "Template.TargetingMethod = class'X2TargetingMethod_ViperSpit';"):
+            self.assertIn(fragment,factory)
+        spit = (classes / "X2TargetingMethod_ViperSpit.uc").read_text(encoding="utf-8-sig")
+        self.assertIn("extends X2TargetingMethod_Grenade",spit)
+        self.assertEqual("return false;",function_body(spit,"UseGrenadePath").strip())
+        grenade = (classes / "X2TargetingMethod_Grenade.uc").read_text(encoding="utf-8-sig")
+        self.assertRegex(grenade,r"(?i)SnapToTile\s*=\s*true")
+        self.assertIn("GetFloorPositionForTile(",function_body(grenade,"GetSplashRadiusCenter"))
+        effect = (classes / "X2Effect_ApplyPoisonToWorld.uc").read_text(encoding="utf-8-sig")
+        self.assertIn("FilterForLOS(",function_body(effect,"AddEffectToTiles"))
