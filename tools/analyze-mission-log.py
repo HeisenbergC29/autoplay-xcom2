@@ -43,6 +43,10 @@ LEGACY_UPGRADES_SPEC = importlib.util.spec_from_file_location(
     'apx_legacy_upgrades', Path(__file__).with_name('legacy_upgrades.py'))
 LEGACY_UPGRADES = importlib.util.module_from_spec(LEGACY_UPGRADES_SPEC)
 LEGACY_UPGRADES_SPEC.loader.exec_module(LEGACY_UPGRADES)
+NATIVE_OUTCOME_SPEC = importlib.util.spec_from_file_location(
+    'apx_native_legacy_outcome', Path(__file__).with_name('native_legacy_outcome.py'))
+NATIVE_OUTCOME = importlib.util.module_from_spec(NATIVE_OUTCOME_SPEC)
+NATIVE_OUTCOME_SPEC.loader.exec_module(NATIVE_OUTCOME)
 
 
 def decode_log(data: bytes) -> str:
@@ -323,7 +327,8 @@ def summarize_end_turn(records: list[dict]) -> dict:
 
 
 def summarize_session(session: str, records: list[dict], conflicting_records: bool = False,
-                      invalid_damage_sequences: set | None = None) -> dict:
+                      invalid_damage_sequences: set | None = None,
+                      native_loss: dict | None = None) -> dict:
     """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
@@ -398,6 +403,9 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     start = next((record for record in records if record['event'] == 'start'), {})
     ends = [record for record in records if record['event'] == 'end']
     outcome = ends[-1].get('outcome', 'unknown') if ends else 'unknown'
+    recovered_loss = native_loss if not ends and not conflicting_records else None
+    if recovered_loss:
+        outcome = 'loss'
     failure_evidence = SCORING.objective_failure_evidence(records)
     critical_failures = failure_evidence['critical_failed_objective_ids']
     weak_shots = [record for record in accepted if isinstance(record.get('chance'), (int, float))
@@ -440,7 +448,9 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         warnings.append('A failed objective was observed, but its criticality is unverified.')
     if not start:
         warnings.append('Recording starts mid-session; the start record is missing.')
-    if not ends:
+    if recovered_loss:
+        warnings.append('No end record; the native Legacy log confirms defeat. Recording coverage remains incomplete.')
+    elif not ends:
         warnings.append('No end record; mission outcome is unknown and the recording may be incomplete.')
     elif str(outcome).casefold() not in {'win', 'loss'}:
         warnings.append('The recorder ended without a confirmed native mission result; outcome remains unknown.')
@@ -449,7 +459,9 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     if details_truncated:
         warnings.append('Recorder reached its configured record limit; action and scoring details are incomplete.')
     if events['recording_context_lost']:
-        warnings.append('Recording context was lost; no later battle result may be attributed to this session.')
+        warnings.append('Recording context was lost; recorded actions and score coverage may be incomplete.'
+                        if recovered_loss else
+                        'Recording context was lost; no later battle result may be attributed to this session.')
     if ends and isinstance(ends[-1].get('history_pending'), int) and ends[-1]['history_pending'] > 0:
         warnings.append(f"{ends[-1]['history_pending']} history frames remain unrecorded; action results are incomplete.")
     patrol_issue = None
@@ -469,6 +481,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'mission': start.get('mission', 'unknown'),
         'difficulty': start.get('difficulty', 'unknown'),
         'outcome': outcome,
+        **({'outcome_evidence': recovered_loss} if recovered_loss else {}),
         'details_truncated': details_truncated,
         'critical_objective_failed': None if conflicting_records else bool(critical_failures),
         'objective_failure_evidence_status': 'conflicting_records' if conflicting_records else 'recorded',
@@ -519,18 +532,23 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     invalid_damage_sequences = {}
     duplicate_count = 0
     record_count = 0
+    native_losses = {}
     for filename, content in logs:
+        loss_reader = NATIVE_OUTCOME.LegacyLossReader(filename)
         for number, line in enumerate(content.splitlines(), 1):
             try:
                 record = parse_record(line)
             except ValueError as error:
+                loss_reader.discard_attempt()
                 malformed.append({'file': filename, 'line': number, 'reason': str(error)})
                 session = damaged_record_session(line)
                 if session is not None:
                     invalid_damage_sequences.setdefault(session, set()).add(None)
                 continue
             if record is None:
+                loss_reader.observe_native(line, number)
                 continue
+            loss_reader.observe_record(record, number)
             record_count += 1
             if record_count > MAX_RECORDS:
                 raise ValueError('Recording exceeds the analysis record limit.')
@@ -547,6 +565,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             record['log_file'] = filename
             record['log_line'] = number
             sessions.setdefault(record['session'], []).append(record)
+        for session, evidence in loss_reader.losses.items():
+            native_losses.setdefault(session, evidence)
     native_profiles = SCORING.native_rule_snapshots(logs)
     comparison_profile = SCORING.load_profile()
     summaries = []
@@ -555,7 +575,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
         if name.startswith(LEGACY_UPGRADES.SESSION_PREFIX):
             upgrade_fragments[name] = records
             continue
-        summary = summarize_session(name, records, name in conflicting_sessions, invalid_damage_sequences.get(name))
+        summary = summarize_session(name, records, name in conflicting_sessions,
+                                    invalid_damage_sequences.get(name), native_losses.get(name))
         summary['game_scoring'] = SCORING.score_session(
             records, SCORING.native_rules_for_session(records, native_profiles), comparison_profile)
         summary['attempt_verdict'] = SCORING.assess_attempt(
@@ -608,6 +629,9 @@ def human_summary(report: dict) -> str:
         lines.append(f"Session {session['session']}: mission={session['mission']}, "
                      f"difficulty={session['difficulty']}, outcome={session['outcome']}, "
                      f"mission points={points_label}")
+        if evidence := session.get('outcome_evidence'):
+            lines.append(f"  Native Legacy defeat evidence: {evidence['log_file']}, "
+                         f"tactical end line {evidence['tactical_end_line']}, failure line {evidence['failure_line']}.")
         if session['objective_failure_evidence_status'] == 'conflicting_records':
             lines.append('  Objective failure evidence is unverified because recording records conflict.')
         elif session['critical_objective_failed']:
