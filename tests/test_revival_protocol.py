@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import test_bind_release_attack as bind
 from test_live_unit_stats import UCArray
 from test_routine_contact_budget_v55 import compile_fragment
-from test_single_target_stasis import stock_effect
+from test_single_target_stasis import bind_plain_stasis_effects, stock_effect
 from test_ui_gating import function_body
 from uc_math import load_uc_function
 
@@ -78,8 +78,8 @@ class RevivalTests(unittest.TestCase):
                     "X2Effect_RemoveEffects", "X2Effect_RemoveEffectsByDamageType", "X2Effect_RestoreActionPoints"):
             self.env[cls] = lambda obj, kind=cls: self.native_cast(obj, kind)
         self.env["ScoreRevivalUtility"] = load_uc_function(bind.COMBAT, "ScoreRevivalUtility")
+        bind_plain_stasis_effects(self.source, self.env)
         for name, args in (
-                ("IsPlainStasisEffect", "Effect"),
                 ("ReadRevivalCosts", "Template,PointCost=0,ChargeCost=0"),
                 ("IsSupportedRevival", "Template,PointCost=0,ChargeCost=0"),
                 ("ScoreRevivalTarget", "History,SourceUnit,Ability,Target,PointCost,ChargeCost"),
@@ -190,6 +190,20 @@ class RevivalTests(unittest.TestCase):
         self.removal.ApplyChanceFn = Mock()
         self.assertFalse(self.env["IsSupportedRevival"](self.template)[0])
         self.removal.DamageTypesRelevant.assert_not_called()
+
+    def test_restore_plain_effect_shared_gate_preserved(self):
+        """The refactored Stasis predicate still rejects nonplain Revival AP restoration."""
+        self.assertEqual((True, 1, 1), self.env["IsSupportedRevival"](self.template))
+        callback = Mock(side_effect=AssertionError("restoration callback executed"))
+        for field, value in (("ApplyChance", 80), ("ApplyChanceFn", callback), ("bApplyOnMiss", True)):
+            with self.subTest(field=field):
+                old = getattr(self.restore, field)
+                setattr(self.restore, field, value)
+                self.assertFalse(self.env["IsSupportedRevival"](self.template)[0])
+                self.assertIs(self.choose()[1], self.overwatch)
+                setattr(self.restore, field, old)
+        callback.assert_not_called()
+        self.assertIs(self.choose()[1], self.revival)
 
     def test_usable_points_health_and_spend(self):
         """Value recovery and AP in the ordinary score with separately priced costs."""

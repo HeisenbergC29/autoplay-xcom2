@@ -3,6 +3,7 @@
 Stock native cache, effect immunity, current exposure and shot previews are
 explicit doubles. This is not a WOTC build or effect execution.
 """
+import itertools
 import os
 from pathlib import Path
 import re
@@ -11,10 +12,20 @@ from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import test_bind_release_attack as bind
+import test_mission_log as mission_log
 from test_live_unit_stats import UCArray
 from test_routine_contact_budget_v55 import compile_fragment
 from test_ui_gating import function_body
 from uc_math import load_uc_function
+
+
+def bind_plain_stasis_effects(source, env):
+    """Bind the actual shared application predicate and record formatter for Stasis/Revival."""
+    env.update(Repl=lambda value, old, new: value.replace(old, new), Chr=chr)
+    for name, args in (("FormatStasisCleanupMismatch", "FieldName,Expected,Observed"),
+                       ("StasisApplicationMismatch", "Effect"),
+                       ("IsPlainStasisEffect", "Effect")):
+        env[name] = compile_fragment(name, args, function_body(source, name), env)
 
 
 def stock_effect(cls, **fields):
@@ -23,10 +34,12 @@ def stock_effect(cls, **fields):
                                 DamageTypes=UCArray(), **fields)
 
 
-def stock_template():
-    """Construct the supported SDK declaration, independent of ability identity."""
+def stock_template(alien_hunters=False):
+    """Construct the base or installed DLC Stasis declaration, independent of ability identity."""
     removal = stock_effect("X2Effect_RemoveEffects", bCheckSource=False, bCleanse=True,
-                           EffectNamesToRemove=UCArray(["BindSustained"]))
+                           EffectNamesToRemove=UCArray(["BindSustainedEffect"]))
+    if alien_hunters:
+        removal.EffectNamesToRemove.extend(["IcarusDropGrabbeeEffect_Sustained", "KingBindSustainedEffect"])
     stasis = stock_effect("X2Effect_Stasis", iNumTurns=1, bInfiniteDuration=False,
                           WatchRule="PlayerTurnBegin", bUseSourcePlayerState=True,
                           bIgnorePlayerCheckOnTick=False, bTickWhenApplied=False,
@@ -75,7 +88,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.env.update(XWORLD=object(), Mission=NS(ThreatRiskAtTile=self.risk),
                         eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="PlayerTurnBegin",
                         eDupe_Refresh="refresh",
-                        BindSustainedName="BindSustained", StasisName="Stasis",
+                        BindSustainedName="BindSustainedEffect", StasisName="Stasis",
                         SupportAbilities=UCArray(), float=float, IsSupportedRevival=lambda _: False)
         self.fx.defaults.SupportAbilities = UCArray()
         self.fx.defaults.HunkerAbilities = UCArray()
@@ -103,7 +116,13 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.fx.objects[126] = self.ability
         self.fx.actions.append(self.action)
         self.env["ScoreStasisUtility"] = load_uc_function(bind.COMBAT,"ScoreStasisUtility")
-        for name, args in (("IsPlainStasisEffect", "Effect"),
+        # A cast to the base class succeeds for a derived removal effect, but
+        # the production exact-class guard must still reject it.
+        self.env["X2Effect_RemoveEffects"] = lambda obj: obj if getattr(obj, "Class", None) in (
+            "X2Effect_RemoveEffects", "X2Effect_RemoveEffectsByDamageType") else None
+        bind_plain_stasis_effects(self.source, self.env)
+        for name, args in (("StasisCleanupNamesMismatch", "Names"),
+                           ("StasisBindCleanupMismatch", "Cleanup"),
                            ("StasisEffectGate", "Cleanup,Control"),
                            ("StasisTemplateGate", "Template"),
                            ("IsSupportedStasis", "Template"),
@@ -132,6 +151,11 @@ class SingleTargetStasisTests(unittest.TestCase):
                      "APX_MedicalApproach":"Medical"}[cls]
             body = body.replace("class'"+cls+"'.static.",alias+".")
         body = re.sub(r"class'(X2\w+|XComGameState_Effect)'",r"'\1'",body)
+        # The common diagnostic adapter handles the actual $ assignments
+        # named MoveDiagnostic and Detail; preserve the new allowed-name value.
+        body = re.sub(r"\bAllowedNames\b", "MoveDiagnostic", body)
+        body = body.replace("for (Index = 0; Index < Names.Length; ++Index)",
+                            "for Index in range(Names.Length)")
         body = body.replace("StasisEvidence = ", "Detail = ")
         body = re.sub(r"\bStasisEvidence\b", "Detail", body)
         body = body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
@@ -276,6 +300,159 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.assertIn("stasis_template_gate=stasis_effect_application", describe(self.fx.attacker, self.ability))
         self.assertEqual("outside_combat_allowlist", reason(self.fx.attacker, "Stasis", self.ability))
 
+    def test_cleanup_first_mismatch_fields(self):
+        """All previous rejection conditions identify the actual first field and both values."""
+        mismatch = self.env["StasisBindCleanupMismatch"]
+        describe = self.env["DescribeStasisAvailability"]
+        delegate = Mock(side_effect=AssertionError("effect callback executed"))
+        self.assertEqual("", mismatch(self.template.AbilityTargetEffects[0]))
+        cases = (
+            (None, None, "Class", "X2Effect_RemoveEffects", "absent"),
+            ("Class", "UnknownRemoval", "Class", "X2Effect_RemoveEffects", "UnknownRemoval"),
+            ("Class", "X2Effect_RemoveEffectsByDamageType", "Class", "X2Effect_RemoveEffects", "X2Effect_RemoveEffectsByDamageType"),
+            ("bApplyOnHit", False, "bApplyOnHit", "1", "0"),
+            ("bApplyOnMiss", True, "bApplyOnMiss", "0", "1"),
+            ("bAppliesDamage", True, "bAppliesDamage", "0", "1"),
+            ("ApplyChance", 80, "ApplyChance", "0", "80"),
+            ("ApplyChanceFn", delegate, "ApplyChanceFn", "absent", "present"),
+            ("MinStatContestResult", 2, "MinStatContestResult", "0", "2"),
+            ("MaxStatContestResult", 3, "MaxStatContestResult", "0", "3"),
+            ("TargetConditions", UCArray([object()]), "TargetConditions.Length", "0", "1"),
+            ("bCheckSource", True, "bCheckSource", "0", "1"),
+            ("bCleanse", False, "bCleanse", "1", "0"),
+            ("DamageTypes", UCArray(["Poison"]), "DamageTypes.Length", "0", "1"),
+            ("EffectNamesToRemove", UCArray(), "EffectNamesToRemove.Length", "1_or_3", "0"),
+            ("EffectNamesToRemove", UCArray(["BindSustainedEffect", "Other"]), "EffectNamesToRemove.Length", "1_or_3", "2"),
+            ("EffectNamesToRemove", UCArray(["Unconscious"]), "EffectNamesToRemove[0]", "BindSustainedEffect", "Unconscious"),
+        )
+        for attr, value, field, expected, observed in cases:
+            with self.subTest(field=field, observed=observed):
+                self.template = stock_template()
+                if attr is None:
+                    self.template.AbilityTargetEffects[0] = None
+                else:
+                    setattr(self.template.AbilityTargetEffects[0], attr, value)
+                detail = (f"|stasis_cleanup_field={field}|stasis_cleanup_expected={expected}"
+                          f"|stasis_cleanup_observed={observed}")
+                self.assertEqual(detail, mismatch(self.template.AbilityTargetEffects[0]))
+                self.assertFalse(self.env["IsSupportedStasis"](self.template))
+                self.assertEqual("|stasis_ability_id=126|stasis_template_gate=bind_cleanup" + detail,
+                                 describe(self.fx.attacker, self.ability))
+        delegate.assert_not_called()
+
+    def test_cleanup_names_match_only_verified_native_sets(self):
+        """Actual base and all six DLC orderings pass; extras, missing or duplicate links fail."""
+        mismatch = self.env["StasisCleanupNamesMismatch"]
+        names = stock_template(alien_hunters=True).AbilityTargetEffects[0].EffectNamesToRemove
+        allowed = ",".join(names)
+        self.assertEqual("", mismatch(UCArray([names[0]])))
+        for order in itertools.permutations(names):
+            self.assertEqual("", mismatch(UCArray(order)))
+            self.template = stock_template(alien_hunters=True)
+            self.template.AbilityTargetEffects[0].EffectNamesToRemove = UCArray(order)
+            self.assertTrue(self.env["IsSupportedStasis"](self.template))
+        for missing in range(3):
+            subset = UCArray(name for i, name in enumerate(names) if i != missing)
+            self.assertEqual("|stasis_cleanup_field=EffectNamesToRemove.Length"
+                             "|stasis_cleanup_expected=1_or_3|stasis_cleanup_observed=2", mismatch(subset))
+        self.assertIn("|stasis_cleanup_observed=4", mismatch(UCArray([*names, "Unconscious"])))
+        for slot in range(3):
+            wrong = UCArray(names)
+            wrong[slot] = "Unconscious"
+            self.assertEqual(f"|stasis_cleanup_field=EffectNamesToRemove[{slot}]"
+                             f"|stasis_cleanup_expected={allowed}|stasis_cleanup_observed=Unconscious", mismatch(wrong))
+        duplicate = UCArray([names[1], names[0], names[1]])
+        self.assertEqual("|stasis_cleanup_field=EffectNamesToRemove[2]"
+                         "|stasis_cleanup_expected=unique_name|stasis_cleanup_observed=" + names[1], mismatch(duplicate))
+        for name in names[1:]:
+            self.assertEqual("|stasis_cleanup_field=EffectNamesToRemove[0]"
+                             "|stasis_cleanup_expected=BindSustainedEffect|stasis_cleanup_observed=" + name,
+                             mismatch(UCArray([name])))
+
+    def test_cleanup_diagnostic_preserves_precedence_and_ownership(self):
+        """Multiple failures report one field only; earlier gates and foreign owners win."""
+        removal = self.template.AbilityTargetEffects[0]
+        removal.bApplyOnHit = False
+        removal.bCheckSource = True
+        removal.bCleanse = False
+        removal.EffectNamesToRemove.clear()
+        describe = self.env["DescribeStasisAvailability"]
+        for attr, restored, first in (("bApplyOnHit", True, "bApplyOnHit"),
+                                      ("bCheckSource", False, "bCheckSource"),
+                                      ("bCleanse", True, "bCleanse"),
+                                      ("EffectNamesToRemove", UCArray(["BindSustainedEffect"]), "EffectNamesToRemove.Length")):
+            detail = describe(self.fx.attacker, self.ability)
+            self.assertIn("|stasis_cleanup_field=" + first + "|", detail)
+            self.assertEqual(1, detail.count("|stasis_cleanup_field="))
+            setattr(removal, attr, restored)
+        self.assertEqual("|stasis_ability_id=126|stasis_template_gate=recognized",
+                         describe(self.fx.attacker, self.ability))
+        removal.bCleanse = False
+        self.template.AbilityCosts[0].iNumPoints = 2
+        self.assertEqual("|stasis_ability_id=126|stasis_template_gate=action_point_cost",
+                         describe(self.fx.attacker, self.ability))
+        self.assertEqual("|stasis_ability_id=126|stasis_template_gate=ability_owner",
+                         describe(self.fx.victim, self.ability))
+        self.template.AbilityTargetEffects.clear()
+        self.ability.GetMyTemplateName = lambda: "Stasis"
+        self.assertEqual("|stasis_ability_id=126|stasis_template_gate=target_effect_count",
+                         describe(self.fx.attacker, self.ability))
+
+    def test_cleanup_format_and_record_parser(self):
+        """Actual formatter escapes delimiters and line breaks without changing schema-1 parsing."""
+        detail = self.env["FormatStasisCleanupMismatch"]("EffectNamesToRemove[0]",
+            "Bind|Expected\r\n", "Other|event=chosen\r\nNext")
+        self.assertEqual("|stasis_cleanup_field=EffectNamesToRemove[0]"
+                         "|stasis_cleanup_expected=Bind/Expected  "
+                         "|stasis_cleanup_observed=Other/event=chosen  Next", detail)
+        raw = mission_log.record(2, "ability", "ability=Stasis|stasis_template_gate=bind_cleanup" + detail)
+        parsed = mission_log.LOG.parse_record(raw)
+        self.assertEqual("ability", parsed["event"])
+        self.assertEqual("EffectNamesToRemove[0]", parsed["stasis_cleanup_field"])
+        self.assertEqual("Bind/Expected  ", parsed["stasis_cleanup_expected"])
+        self.assertEqual("Other/event=chosen  Next", parsed["stasis_cleanup_observed"])
+        self.assertEqual({"template_gates": {"bind_cleanup": 1}, "target_gates": {}, "orders": {}},
+                         mission_log.LOG.summarize_stasis([parsed]))
+
+    def test_e2e_cleanup_rejection_vs_native_target_ranking(self):
+        """Two native targets reach ranking for the installed DLC mechanism; bad cleanup/AP/clock do not."""
+        self.action.AvailableTargets.append(NS(PrimaryTarget=bind.ref(11), AdditionalTargets=UCArray()))
+        describe = self.env["DescribeStasisAvailability"]
+        for field, gate in (("cleanup", "bind_cleanup"), ("cost", "action_point_cost"),
+                            ("clock", "stasis_effect_clock")):
+            with self.subTest(field=field):
+                self.template = stock_template(alien_hunters=True)
+                if field == "cleanup":
+                    self.template.AbilityTargetEffects[0].EffectNamesToRemove[0] = "Unconscious"
+                elif field == "cost":
+                    self.template.AbilityCosts[0].iNumPoints = 2
+                else:
+                    self.template.AbilityTargetEffects[1].iNumTurns = 2
+                detail = describe(self.fx.attacker, self.ability)
+                self.assertIn("|stasis_template_gate=" + gate, detail)
+                self.assertEqual(field == "cleanup", "|stasis_cleanup_field=" in detail)
+                result = self.choose()
+                self.assertEqual(120, result[1].AbilityObjectRef.ObjectID)
+                self.assertEqual("", result[7])
+                self.template.AbilityTargetEffects[1].TargetIsValidForAbility.assert_not_called()
+        self.template = stock_template(alien_hunters=True)
+        self.assertEqual("|stasis_ability_id=126|stasis_template_gate=recognized",
+                         describe(self.fx.attacker, self.ability))
+        result = self.choose()
+        self.assertEqual((126, 0, 30), (result[1].AbilityObjectRef.ObjectID, result[2], result[3]))
+        self.assertIn("gate=qualified", result[7])
+        effect = self.template.AbilityTargetEffects[1]
+        self.assertEqual(2, effect.TargetIsValidForAbility.call_count)
+        self.fx.preview[10] = (12, 12, 0, 100, 0)
+        result = self.choose()
+        self.assertEqual(120, result[1].AbilityObjectRef.ObjectID)
+        self.assertIn("gate=qualified", result[7])
+        self.action.AvailableCode = "AA_CannotAfford_ActionPoints"
+        effect.TargetIsValidForAbility.reset_mock()
+        self.assertEqual("", self.choose()[7])
+        effect.TargetIsValidForAbility.assert_not_called()
+        self.template.BuildNewGameStateFn.assert_not_called()
+
     def test_bounded_utility(self):
         """Known one AP and one turn only; immunity opportunity cost penalizes wounded targets."""
         score=self.env["ScoreStasisUtility"]
@@ -418,3 +595,67 @@ class InstalledStasisTests(unittest.TestCase):
         cost = (classes / "X2AbilityCost_ActionPoints.uc").read_text(encoding="utf-8-sig")
         self.assertEqual(list(fixture.AbilityCosts[0].AllowedTypes),
                          re.findall(r'AllowedTypes\(\d+\)\s*=\s*"(\w+)"', cost))
+
+    def test_stock_cleanup_inherited_defaults(self):
+        """Ground the accepted cleanup fields in the factory, inherited defaults and native name."""
+        classes = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        effect = (classes / "X2Effect.uc").read_text(encoding="utf-8-sig")
+        removal = (classes / "X2Effect_RemoveEffects.uc").read_text(encoding="utf-8-sig")
+        viper = (classes / "X2Ability_Viper.uc").read_text(encoding="utf-8-sig")
+        factory = (classes / "X2Ability_PsiOperativeAbilitySet.uc").read_text(encoding="utf-8-sig")
+        template = (classes / "X2AbilityTemplate.uc").read_text(encoding="utf-8-sig")
+        self.assertRegex(effect, r'(?i)class\s+X2Effect\s+extends\s+Object\b')
+        self.assertRegex(removal, r'(?i)class\s+X2Effect_RemoveEffects\s+extends\s+X2Effect\b')
+        base_defaults = re.split(r'(?i)\bdefaultproperties\s*\{', effect)[-1]
+        removal_defaults = re.split(r'(?i)\bdefaultproperties\s*\{', removal)[-1]
+        self.assertRegex(base_defaults, r'(?i)\bbApplyOnHit\s*=\s*true')
+        for field in ("bApplyOnMiss", "bAppliesDamage"):
+            self.assertRegex(base_defaults, rf'(?i)\b{field}\s*=\s*false')
+        self.assertRegex(removal_defaults, r'(?i)\bbCleanse\s*=\s*true')
+        for field in ("ApplyChance", "ApplyChanceFn", "MinStatContestResult", "MaxStatContestResult",
+                      "TargetConditions", "DamageTypes", "bCheckSource", "EffectNamesToRemove"):
+            self.assertNotRegex(base_defaults + removal_defaults, rf'(?im)^\s*{field}\s*(?:[=(])')
+        for field in ("bApplyOnHit", "bApplyOnMiss", "bAppliesDamage"):
+            self.assertNotRegex(removal_defaults, rf'(?im)^\s*{field}\s*=')
+        name = re.search(r'(?i)\bBindSustainedEffectName\s*=\s*"([^"]+)"', viper)[1]
+        self.assertEqual([name], stock_template().AbilityTargetEffects[0].EffectNamesToRemove)
+        body = function_body(factory, "Stasis")
+        self.assertEqual(["RemoveEffects = new class'X2Effect_RemoveEffects';",
+                          "RemoveEffects.EffectNamesToRemove.AddItem(class'X2Ability_Viper'.default.BindSustainedEffectName);"],
+                         re.findall(r'(?m)^\s*(RemoveEffects(?:\.|\s*=)[^;]+;)', body))
+        self.assertIn("SetEffectName(Effect);", function_body(template, "AddTargetEffect"))
+        self.assertIn("AbilityTargetEffects.AddItem(Effect);", function_body(template, "AddTargetEffect"))
+        self.assertIn("Effect.IsA('X2Effect_Persistent')", function_body(template, "SetEffectName"))
+
+    def test_alien_hunters_hook_appends_both_verified_cleanup_names(self):
+        """Run the actual DLC post-template Stasis case and feed its result through the real planner."""
+        root = Path(os.environ["APX_SDK_SOURCE_ROOT"])
+        dlc = root / "DLC_2" / "Classes"
+        info = (dlc / "X2DownloadableContentInfo_DLC_Day60.uc").read_text(encoding="utf-8-sig")
+        helper = (dlc / "X2Helpers_DLC_Day60.uc").read_text(encoding="utf-8-sig")
+        archon = (dlc / "X2Ability_DLC_60ArchonKing.uc").read_text(encoding="utf-8-sig")
+        king = (dlc / "X2Ability_DLC_Day60ViperKing.uc").read_text(encoding="utf-8-sig")
+        self.assertIn("class'X2Helpers_DLC_Day60'.static.OnPostAbilityTemplatesCreated();",
+                      function_body(info, "OnPostTemplatesCreated"))
+        archon_name = re.search(r'(?i)\bIcarusDropGrabbeeEffect_SustainedName\s*=\s*"([^"]+)"', archon)[1]
+        king_name = re.search(r'(?i)\bKingBindSustainedEffectName\s*=\s*"([^"]+)"', king)[1]
+        body = function_body(helper, "OnPostAbilityTemplatesCreated")
+        self.assertIn("FindAbilityTemplateAllDifficulties(AbilityTemplateName, AbilityTemplates);", body)
+        case = body.split("case 'Stasis':", 1)[1].split("case 'Justice':", 1)[0].strip()
+        self.assertTrue(case.endswith("break;"))
+        case = case[:-len("break;")]
+        case = case.replace("class'X2Ability_DLC_60ArchonKing'.default.IcarusDropGrabbeeEffect_SustainedName", "ArchonName")
+        case = case.replace("class'X2Ability_DLC_Day60ViperKing'.default.KingBindSustainedEffectName", "KingName")
+        run = compile_fragment("patch_native_stasis", "AbilityTemplate", case,
+                               dict(ArchonName=archon_name, KingName=king_name,
+                                    X2Effect_RemoveEffects=lambda effect: effect if effect.Class == "X2Effect_RemoveEffects" else None))
+        fixture = SingleTargetStasisTests()
+        fixture.setUp()
+        run(fixture.template)
+        names = fixture.template.AbilityTargetEffects[0].EffectNamesToRemove
+        self.assertEqual(stock_template(alien_hunters=True).AbilityTargetEffects[0].EffectNamesToRemove, names)
+        self.assertTrue(fixture.env["IsSupportedStasis"](fixture.template))
+        self.assertEqual((126, 10, 30), fixture.winner())
+        removal = (root / "XComGame" / "Classes" / "X2Effect_RemoveEffects.uc").read_text(encoding="utf-8-sig")
+        self.assertEqual("return EffectNamesToRemove.Find(PersistentEffect.EffectName) != INDEX_NONE;",
+                         function_body(removal, "ShouldRemoveEffect").strip())
