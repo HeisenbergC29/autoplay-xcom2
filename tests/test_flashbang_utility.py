@@ -356,7 +356,7 @@ class FlashbangTests(unittest.TestCase):
         """Execute normal native area scan through actual qualification, trajectory and safety."""
         body=function_body(self.source,"ChooseAction")
         body=body.replace("|| !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache)","|| UnitCache == none")
-        body="UnitCache = ReadCache(UnitState); bFound = false; bTriedMimic = false; ScanVisibleObjects = UCArray();"+body
+        body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray();"+body
         body=body.replace("return EndScan(false);","return (false,Action,TargetIndex,Locations,AimLocation,Score);")
         body=body.replace("return EndScan(bFound);","return (bFound,Action,TargetIndex,Locations,AimLocation,Score);")
         return self.compile("ChooseAreaFixture","UnitState,Locations,AimLocation",body)(

@@ -1706,6 +1706,7 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
     local int First, Index;
     local string HealthFields;
     local bool bPartial, bSingleHit;
+    local DamageResult Damage;
 
     First = NativeDamageSuffixStart(Target, FrameContext, Min(64, RemainingHits));
     bPartial = First > 0 && Target.DamageResults[First - 1].Context == FrameContext;
@@ -1714,7 +1715,8 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
         HealthFields = "|health_delta_scope=frame" $ ObservedTargetHealthFields(BeforeUnit, Target);
     for (Index = First; Index < Target.DamageResults.Length && !bLimitReported; ++Index)
     {
-        EmitNativeDamage(Target.DamageResults[Index], Target.ObjectID, HistoryIndex, Index,
+        Damage = Target.DamageResults[Index];
+        EmitNativeDamage(Damage, Target.ObjectID, HistoryIndex, Index,
             ContextKind, HealthFields, bSingleHit, VisibleEnemies);
         --RemainingHits;
     }
