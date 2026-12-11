@@ -478,16 +478,19 @@ static function int ReadDirectShot(XComGameState_Unit OwnUnit, XComGameState_Uni
 /** Estimate one known direct weapon hit from the enemy's current position.
  * Zero means no line in the sampled geometry; -1 means incomplete evidence.
  * A positive value is a nominal high damage roll after known armor, including
- * a possible peek. It says nothing about readiness or the next enemy action.
+ * a possible peek. Exposure is the directional risk for that same shot.
+ * Neither output estimates readiness or the next enemy action.
  */
 static function float EstimateStandingShotDamage(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
-    TTile Destination, int HistoryIndex, const out array<StateObjectReference> ObservedEnemies)
+    TTile Destination, int HistoryIndex, const out array<StateObjectReference> ObservedEnemies,
+    optional out float Exposure)
 {
     local XComGameState_Ability Move, Shot;
     local X2WeaponTemplate Weapon;
     local GameRulesCache_VisibilityInfo Visibility;
     local float Distance, NominalDamage;
 
+    Exposure = 0.0;
     if (`XCOMHISTORY == none || `XWORLD == none || `TACTICALRULES == none
         || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
         || !AuthorizedPair(Soldier, Enemy, HistoryIndex, ObservedEnemies)
@@ -511,11 +514,30 @@ static function float EstimateStandingShotDamage(XComGameState_Unit Soldier, XCo
     }
     if (Distance > `METERSTOUNITS(Enemy.GetVisibilityRadius()))
         return -1.0;
+    Exposure = StandingShotExposure(Soldier, Shot, Enemy.TileLocation, Destination, Distance);
     NominalDamage = float(Weapon.BaseDamage.Damage + Max(0, Weapon.BaseDamage.Spread));
     if (Weapon.BaseDamage.PlusOne > 0)
         NominalDamage += 1.0;
     return class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(NominalDamage,
         Soldier.GetArmorMitigationForUnitFlag(), float(Max(0, Weapon.BaseDamage.Pierce)), 1);
+}
+
+/** Use the existing cover and distance scale for the sampled weapon direction.
+ * Distance is in world units. The resulting weight is a heuristic, not aim.
+ */
+private static function float StandingShotExposure(XComGameState_Unit Soldier,
+    XComGameState_Ability Shot, TTile Origin, TTile Destination, float Distance)
+{
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local int CoverLevel;
+    local bool bUsesCover;
+
+    Aim = X2AbilityToHitCalc_StandardAim(Shot.GetMyTemplate().AbilityToHitCalc);
+    bUsesCover = Soldier.GetMyTemplate().bCanTakeCover && Aim != none && !Aim.bIgnoreCoverBonus;
+    if (bUsesCover)
+        CoverLevel = class'APX_MissionPlanner'.static.AdvanceCoverLevel(Soldier, Destination, Origin);
+    return class'APX_MissionPlanner'.static.DirectionalRisk(CoverLevel,
+        Distance / class'XComWorldData'.const.WORLD_StepSize, bUsesCover, false);
 }
 
 /**
