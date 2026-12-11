@@ -116,6 +116,8 @@ def compile_actual(name,args,body,env):
                       "for FriendUnit in Roster")
     body=body.replace("class'APX_FlankForecast'.const.Damage", "Flank.Damage")
     body=body.replace("class'X2Effect_ReserveOverwatchPoints'.default.ReserveType", "DefaultReservePoint")
+    body=body.replace("class'X2CharacterTemplateManager'.default.StandardActionsPerTurn", "StandardActionsPerTurn")
+    body=body.replace("class'X2CharacterTemplateManager'.default.StandardActionPoint", "StandardActionPoint")
     body=re.sub(r"class'(X2\w+)'", r'"\1"', body)
     body=body.replace("local array<int> AbilityIDs, SourceIDs, Status;",
                       "local array<int> AbilityIDs; local array<int> SourceIDs; local array<int> Status;")
@@ -178,7 +180,9 @@ class PreContactPoisonTests(unittest.TestCase):
         self.facts=facts.PoisonFieldTests()
         self.facts.setUp()
         self.reader=self.facts.fixture
-        self.facts.install(101,facts.loaded("RenamedPersistentField"))
+        poison = facts.loaded("RenamedPersistentField")
+        poison.AbilityCosts = UCArray()
+        self.facts.install(101,poison)
         self.enemy=self.reader.enemy
         self.opener=self.reader.own
         self.preparer=UnitFixture(12,"OtherSoldier")
@@ -233,6 +237,8 @@ class PreContactPoisonTests(unittest.TestCase):
                       Intel=NS(CanPlanAtTile=lambda _, tile: not self.world.IsTileOutOfRange(tile)),
                       Flank=NS(Damage=8, ReadEffectFlags=lambda effects, _:8 if effects else 0),
                       LosesWeaponAction=1, RetainsWeaponAction=2, DefaultReservePoint="overwatch",
+                      StandardActionsPerTurn=2, StandardActionPoint="standard",
+                      eReturnType_Reference="reference", eStat_Mobility="eStat_Mobility",
                       eInvSlot_PrimaryWeapon="primary", INDEX_NONE=-1, METERSTOUNITS=lambda meters:meters,
                       X2WeaponTemplate=lambda item:item, X2AbilityToHitCalc_StandardAim=lambda aim:aim,
                       X2AbilityTarget_Single=lambda style:style, XComGameState_Ability=lambda ability:ability,
@@ -255,24 +261,25 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("ClosestPoisonDiskPoint","VictimMeters,PlaneCaster,RadiusMeters")
         self.bind("InteriorPoisonWitness","Candidate,Midpoint,LocalCaster,ThrowSquared,MidpointSquared")
         self.bind("CanSharePoisonFieldGeometry","FirstMeters,SecondMeters,CasterMeters,bSameLevel,RadiusMeters,ThrowMeters")
-        self.bind("ScorePreparation","CurrentPairs,OpeningPairs,PreparedPairs,OrdinaryScore,OpeningScore")
-        self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes")
+        self.bind("ScorePreparation","CurrentPairs,OpeningPairs,PreparedPairs,OrdinaryScore,OpeningScore,PreparedOpeningPairs=-1")
+        self.bind("HasPreparationPointCost", "Template")
+        self.bind("ReadPoisonApproachMeters", "Enemy,AbilityID,HistoryIndex")
+        self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes,bReadApproach=False")
         self.bind("CollectOwnPositions","Observer,Positions")
-        self.bind("SharesPoisonField","FirstTile,SecondTile,Envelopes")
-        self.bind("CountPotentialPairs","Positions,Envelopes,MovingID,Destination")
+        self.bind("SharesPoisonField","FirstTile,SecondTile,Envelopes,bApproachPairs=False")
+        self.bind("CountPotentialPairs","Positions,Envelopes,MovingID,Destination,bApproachPairs=False")
         self.bind("CanPrepareWithBlue", "Opener,Preparer")
         self.bind("IsPreparationBlue", "Opener,Preparer,Path")
         self.bind("IsPreparationShot", "Template,Weapon,bReaction")
         self.bind("FindPreparationReaction", "Soldier,ArmTemplate,WeaponID,Weapon")
         self.bind("HasPreparationWeaponLane", "Soldier,Position,Shot,Weapon,Enemies,RemainingLOS")
-        self.bind("HasPreparationPointCost", "Template")
         self.bind("ReadPreparationWeaponOptions", "Soldier,Destination,Enemies,RemainingLOS,UnconfirmedLostLane=0")
         self.bind("ShortPreparationOutcome", "RetryStage,OrdinaryScore,bCompared,bChosen,AlternateChoice,ComparisonReason")
         self.bind("DescribeShortPreparation", "Gate,EndpointsChecked")
         self.bind("PreservesPreparationAction", "Preparer,Destination,Alternate,AlternateDestination,Enemies,RemainingLOS")
         self.bind("ComparePreparation","Opener,OpeningPath,OpeningScore,Preparer,PreparationPath,OrdinaryScore,"
                   "Enemies,HistoryIndex,Score,Reason,Alternate=None,AlternatePath=UCArray(),AlternateOrdinaryScore=0,"
-                  "RemainingLOS=0,iUseAlternate=0",
+                  "RemainingLOS=0,iUseAlternate=0,ShooterID=0,bApproachPairs=False",
                   (("return false;","return (false,Score,Reason,RemainingLOS,iUseAlternate);"),
                    ("return true;","return (true,Score,Reason,RemainingLOS,iUseAlternate);")))
         self.opening=UCArray([Tile(x) for x in (0,96,192,288,384,480)])
@@ -546,6 +553,39 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual(0,count(positions,envs,12,Tile(-576)))
         self.assertEqual([0,96],[p.Tile for p in positions])
 
+    @staticmethod
+    def poison_action_cost(points=1, **overrides):
+        """Supply only the installed nominal cost properties used by the forecast."""
+        properties = dict(Class="X2AbilityCost_ActionPoints", iNumPoints=points,
+                          bMoveCost=False, bAddWeaponTypicalCost=False, AllowedTypes=UCArray(["standard"]))
+        return NS(**(properties | overrides))
+
+    def test_move_estimate_requires_supported_installed_standard_cast(self):
+        """Read only mobility when the cost fits after one standard move."""
+        read = self.helpers["ReadPoisonApproachMeters"]
+        ability = self.history.objects[101]
+        template = ability.GetMyTemplate.return_value
+        for cost, expected in (
+                (self.poison_action_cost(), 12), (self.poison_action_cost(2), 0),
+                (self.poison_action_cost(0), 0), (self.poison_action_cost(bMoveCost=True), 0),
+                (self.poison_action_cost(bAddWeaponTypicalCost=True), 0),
+                (self.poison_action_cost(AllowedTypes=UCArray(["special"])), 0),
+                (self.poison_action_cost(Class="ModdedAPCost"), 0)):
+            with self.subTest(cost=cost):
+                self.enemy.GetCurrentStat.reset_mock()
+                template.AbilityCosts = UCArray([cost])
+                self.assertEqual(expected, read(self.enemy, 101, self.history.index))
+                if expected:
+                    self.enemy.GetCurrentStat.assert_called_once_with("eStat_Mobility")
+                else:
+                    self.enemy.GetCurrentStat.assert_not_called()
+        template.AbilityCosts = UCArray([self.poison_action_cost()])
+        self.enemy.stats["eStat_Mobility"] = -1
+        self.assertEqual(0, read(self.enemy, 101, self.history.index))
+        ability.bRemoved = True
+        self.assertEqual(0, read(self.enemy, 101, self.history.index))
+        self.assertEqual(0, read(self.enemy, 999, self.history.index))
+
     def test_shared_poison_center_checks_all_three_bounds(self):
         """A witness must fit both footprints, plane and 3D throw range."""
         check = self.helpers["IsSharedPoisonCenter"]
@@ -733,9 +773,11 @@ class PreContactPoisonTests(unittest.TestCase):
         score=self.helpers["ScorePreparation"]
         self.assertEqual(46,score(1,1,0,33,41))
         self.assertEqual(55,score(4,3,0,33,41))
+        self.assertEqual(46,score(3,1,1,33,41,0))
+        self.assertEqual(46,score(2,3,1,33,41,0))
         for args in ((1,1,1,33,41),(0,1,0,33,41),(1,0,0,33,41),
                      (1,1,-1,33,41),(1,1,0,2,41),(1,1,0,33,46),
-                     (1,1,0,33,200)):
+                     (1,1,0,33,200),(3,1,1,33,41,1),(3,1,1,33,41,2),(3,1,3,33,41,0)):
             self.assertEqual(-10000,score(*args))
 
     def test_compare_actual_reader_and_current_native_blue(self):
@@ -820,7 +862,7 @@ class PreContactPoisonTests(unittest.TestCase):
         end=make.index('if (CompareDetonationExits(',start)
         compare=make[start:end]
         compare=re.sub(r"&& class'APX_PreContactPoison'\.static\.FindShortPreparation\((.*?)\)\)\s*\{",
-                       r") { FoundShort, RemainingContactLOS, ShortPreparationPartner, UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ShortPreparationGate, ShortPreparationEndpoints = Poison.FindShortPreparation(\1); } else { FoundShort = false; } if (FoundShort) {",
+                       r") { FoundShort, RemainingContactLOS, ShortPreparationPartner, UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ShortPreparationGate, ShortPreparationEndpoints, ShortPreparationApproach = Poison.FindShortPreparation(\1); } else { FoundShort = false; } if (FoundShort) {",
                        compare,flags=re.S)
         compare=compare.replace("/ Max(1, ContactSnapshotUnits.Length", "// Max(1, ContactSnapshotUnits.Length")
         accept=make[make.index("if (bMove && bPreContactChoice)"):
@@ -854,6 +896,7 @@ class PreContactPoisonTests(unittest.TestCase):
             'PreContactGoal = 0; bPreContactChoice = false; MissionMovePlanner = "mission";'
             "iCandidateEmergencyRoute = 0; CandidateRouteGoal = 0;"
             "ShortPreparationShooter = 0; ShortPreparationPartner = none; bShortPreparationCompared = false;"
+            "ShortPreparationApproach = 0;"
             "UnitBudgetPreparationPath = UCArray(); UnitBudgetPreparationScore = 0; UnitBudgetPreparationGoal = 0;"
             "BudgetPreparationPath = UCArray(); BudgetPreparationScore = 0; BudgetPreparationGoal = 0;"
             'SquadPreparationRank = 0; SquadPreparationUnitID = 0; SquadPreparationStage = ""; SquadPreparationScore = 0;'
@@ -867,7 +910,7 @@ class PreContactPoisonTests(unittest.TestCase):
             +"if (Accepted) {"+accept+"} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue,BestMissionContactEvidence,bPreContactPoisonPrepared,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks);")
         helper=dict(self.helpers)
         helper["FindShortPreparation"]=short_search or (
-            lambda *args: (False, args[6], None, UCArray(), 0, 0, 0, "poison_unconfirmed", -1))
+            lambda *args: (False, args[6], None, UCArray(), 0, 0, 0, "poison_unconfirmed", -1, 0))
         if not trace_enabled:
             helper.update(NotePreparationTrace=lambda *args:args[:4],DescribePreparationTrace=lambda *_:"")
         env=dict(self.env,Poison=NS(**helper),TraceCandidateMove=trace,CanUseMove=endpoint_gate,
@@ -1245,8 +1288,8 @@ class PreContactPoisonTests(unittest.TestCase):
             "ChooseShortPreparationPath",
             "UnitState,Destinations,MaxSteps,RouteTempo,CurrentTurn,RemainingConcealment,Path,Score,GoalTile,ExplosionSnapshot,Gate",
             choose, dict(route_env, MakeStruct=NS))
-        self.bind("FindShortPreparationPartner", "Opener,Positions,Envelopes,Enemies,RemainingLOS,ShooterTile,ShooterID,Gate")
-        self.bind("CollectShortPreparationTiles", "Partner,ShooterTile,MaxSteps,Positions,Envelopes,Destinations,EndpointsChecked", (
+        self.bind("FindShortPreparationPartner", "Opener,OpeningDestination,Positions,Envelopes,Enemies,RemainingLOS,ShooterTile,ShooterID,Gate,bApproachPairs=False")
+        self.bind("CollectShortPreparationTiles", "Partner,ShooterTile,MaxSteps,Positions,Envelopes,Destinations,EndpointsChecked,bApproachPairs=False", (
             ("Abs(Tile.X - Partner.TileLocation.X)", "Abs(Tile - Partner.TileLocation) / 96"),
             ("class'XComWorldData'.const.WORLD_StepSize_3D_Diagonal", "150.0933"),
             ("class'XComWorldData'.const.WORLD_StepSize", "96.0")))
@@ -1262,11 +1305,11 @@ class PreContactPoisonTests(unittest.TestCase):
                 ("class'APX_MissionPlanner'.static.ChooseShortPreparationPath", "bReady, Score, Goal, Gate", "bReady")):
             body = re.sub(r"if \(!" + re.escape(function) + r"\((.*?)\)\)",
                           lambda m: f"{outputs} = {function}({m[1]}); if (!{accepted})", body, flags=re.S)
-        outputs = "RemainingLOS, Partner, Path, Score, Goal, ShooterID, Gate, EndpointsChecked"
+        outputs = "RemainingLOS, Partner, Path, Score, Goal, ShooterID, Gate, EndpointsChecked, ApproachFallback"
         body = re.sub(r"return (true|false);", rf"return (\1, {outputs});", body)
         search = compile_actual("FindShortPreparation",
             "Opener,Enemies,HistoryIndex,MaxSteps,RouteTempo,CurrentTurn,RemainingLOS,RemainingConcealment,"
-            "Partner,Path,Score,Goal,ShooterID,ExplosionSnapshot,Gate,EndpointsChecked", body, dict(self.env, **self.helpers))
+            "Partner,Path,Score,Goal,ShooterID,OpeningDestination,ExplosionSnapshot,Gate,EndpointsChecked,ApproachFallback", body, dict(self.env, **self.helpers))
         return Mock(wraps=search), cache
 
     def test_e2e_discover_short_partner_from_native_samples(self):
@@ -1359,7 +1402,7 @@ class PreContactPoisonTests(unittest.TestCase):
                 if scenario == "no_retained_lane":
                     self.blocked_weapon_positions.add(path[-1])
                 if scenario == "old_midpoint":
-                    self.bind("SharesPoisonField","FirstTile,SecondTile,Envelopes",
+                    self.bind("SharesPoisonField","FirstTile,SecondTile,Envelopes,bApproachPairs=False",
                               (("CanSharePoisonFieldGeometry(","CanSharePoisonMidpoint("),))
                 if scenario == "los_exhausted":
                     remaining[2] = 3
@@ -1411,6 +1454,67 @@ class PreContactPoisonTests(unittest.TestCase):
                     if scenario == "los_exhausted":
                         self.assertEqual(0,remaining[2])
 
+    def test_e2e_move_estimate_splits_pair_outside_the_ordinary_mover(self):
+        """Compare a D1-shaped independent pair through actual selection and retry gates."""
+        for scenario, gate in (("rifle", "selected"), ("long_watch", "selected"),
+                               ("no_split", "pair_splitting_endpoint_not_sampled"),
+                               ("hazard", "path_traversal"), ("lost_lane", "partner_retained_action_not_observed"),
+                               ("stronger_opener", "comparison_rank")):
+            with self.subTest(scenario=scenario):
+                self.setUp()
+                proposals, _, remaining, observation, path = self.short_preparation_scan(
+                    True, 45, include_short=False, poison_caster=Tile(1500))
+                opener, _, _, shooter = proposals
+                opener.path = UCArray(map(Tile, range(0, 673, 96)))
+                if scenario == "stronger_opener":
+                    opener.score = 80
+                self.history.objects[101].GetMyTemplate.return_value.AbilityCosts = UCArray([self.poison_action_cost()])
+                for proposal in proposals:
+                    proposal.unit.GetItemInSlot = lambda _: None
+                # The opener is a tempting but irrelevant moving partner for the sniper.
+                self.install_primary(opener.unit, 1)
+                self.install_primary(shooter.unit, 2, reaction=scenario == "long_watch")
+                self.install_primary(self.preparer, 1)
+                self.assertEqual(5, remaining[1])
+                envelopes = UCArray()
+                self.assertTrue(self.helpers["CollectPoisonEnvelopes"](
+                    self.opener, self.history.index, self.refs, envelopes, True))
+                share = self.helpers["SharesPoisonField"]
+                self.assertFalse(share(shooter.unit.TileLocation, self.preparer.TileLocation, envelopes))
+                self.assertTrue(share(shooter.unit.TileLocation, self.preparer.TileLocation, envelopes, True))
+                self.assertTrue(share(shooter.unit.TileLocation, opener.unit.TileLocation, envelopes, True))
+                self.assertFalse(share(shooter.unit.TileLocation, opener.path[-1], envelopes, True))
+                if scenario == "lost_lane":
+                    self.blocked_weapon_positions.add(path[-1])
+                endpoints = [Tile(-288), path[-1]] if scenario != "no_split" else [Tile(-288)]
+                find, cache = self.short_search_reader(path, endpoints,
+                    path_hazards=[path[1]] if scenario == "hazard" else [])
+                finish, _, _ = self.finish_budget_reader()
+                chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
+                    run_rejected=False, budget_observation=observation, short_search=find)
+                find.assert_called_once()
+                self.assertIn(f"short_partner_gate={gate}", chosen[4])
+                self.assertIn("short_partner_scope=caster_move_estimate", chosen[4])
+                self.assertEqual(["standard", "standard"], shooter.unit.ActionPoints)
+                self.assertEqual(["standard", "standard"], self.preparer.ActionPoints)
+                self.assertEqual(Tile(-192), self.preparer.TileLocation)
+                if scenario in ("rifle", "long_watch", "stronger_opener"):
+                    cache.BuildPathToTile.assert_called_once()
+                    finish.assert_called_once()
+                    self.assertIn("short_partner_shooter=13", chosen[4])
+                    self.assertIn("pairs_current=3 pairs_opening=1 pairs_prepared=1", chosen[4])
+                    self.assertIn("pairs_after_both=0", chosen[4])
+                    self.assertEqual(0, remaining[1])
+                else:
+                    finish.assert_not_called()
+                    self.assertEqual(5, remaining[1])
+                if scenario in ("rifle", "long_watch"):
+                    self.assertEqual((self.preparer, path, 45, False), chosen[:4])
+                else:
+                    self.assertEqual((self.opener, opener.path, opener.score, False), chosen[:4])
+                if scenario == "no_split":
+                    cache.BuildPathToTile.assert_not_called()
+
     def test_short_preparation_decision_gate_distinguishes_budget_and_policy(self):
         """Keep the D1-shaped opening when policy or residual budget stops the search before sampling."""
         for gate in ("search_budget", "reload_priority", "context_not_qualified"):
@@ -1442,7 +1546,7 @@ class PreContactPoisonTests(unittest.TestCase):
 
         def read_field(envelopes=poison):
             """Read the actual pair function with ample LOS and the same two units."""
-            return pair(self.opener, positions, envelopes, self.refs, 64, Tile(0), 0, "")
+            return pair(self.opener, self.opener.TileLocation, positions, envelopes, self.refs, 64, Tile(0), 0, "")
 
         self.assertEqual("shared_pair_not_observed", read_field([])[-1])
         self.legal_move = False
@@ -2083,7 +2187,9 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertIn("bPreContactPoisonPrepared = false;",function_body(source,"StopAutoplay"))
         helper=SOURCE.read_text(encoding="utf-8-sig")
         self.assertEqual(1,make.count("FindShortPreparation("))
-        for forbidden in ("BuildPathToTile(","AssessRoute(","GetCurrentStat(",
+        self.assertEqual(1,helper.count("GetCurrentStat("))
+        self.assertIn("Enemy.GetCurrentStat(eStat_Mobility)",function_body(helper,"ReadPoisonApproachMeters"))
+        for forbidden in ("BuildPathToTile(","AssessRoute(",
                           "GetAmmo", "GetCooldown", "IsEngaged", "HasAbsoluteKnowledge"):
             self.assertNotIn(forbidden,helper)
 
