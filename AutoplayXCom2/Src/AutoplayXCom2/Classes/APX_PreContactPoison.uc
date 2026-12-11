@@ -7,12 +7,13 @@ class APX_PreContactPoison extends Object;
 const LosesWeaponAction = 1;
 const RetainsWeaponAction = 2;
 
-/** Supported installed, persistent poison cylinder and its current caster. */
+/** Supported persistent poison cylinder, caster position and optional movement allowance. */
 struct PoisonEnvelope
 {
     var vector CasterMeters;
     var float ThrowMeters;
     var float RadiusMeters;
+    var float ApproachMeters;
 };
 
 /** One living owned unit's current tile; includes downed potential victims. */
@@ -259,17 +260,19 @@ static function bool CanSharePoisonFieldGeometry(vector FirstMeters, vector Seco
     return IsSharedPoisonCenter(Candidate, Origin, Separation, LocalCaster, RadiusMeters, ThrowMeters);
 }
 
-/** Risk benefit is bounded, competes with the actual ordinary proposal score.
- * Require fewer pairs than BOTH the present formation and projected opener.
- * A move with inadequate ordinary value or a tie cannot replace the opener.
+/** Value a reduction both now and relative to the projected ordinary opener.
+ * With an independent preparation, compare both routes together against the
+ * opener alone. Otherwise compare the single preparation against both baselines.
  */
 static function float ScorePreparation(int CurrentPairs, int OpeningPairs,
-    int PreparedPairs, float OrdinaryScore, float OpeningScore)
+    int PreparedPairs, float OrdinaryScore, float OpeningScore, optional int PreparedOpeningPairs = -1)
 {
     local int Reduction;
     local float Value;
 
-    Reduction = Min(CurrentPairs, OpeningPairs) - PreparedPairs;
+    if (PreparedOpeningPairs < 0)
+        PreparedOpeningPairs = PreparedPairs;
+    Reduction = Min(CurrentPairs - PreparedPairs, OpeningPairs - PreparedOpeningPairs);
     if (PreparedPairs < 0 || Reduction <= 0 || OrdinaryScore <= 2.0)
         return -10000.0;
     Value = OrdinaryScore + FMin(22.0, float(Reduction) * 13.0);
@@ -278,13 +281,46 @@ static function float ScorePreparation(int CurrentPairs, int OpeningPairs,
     return Value;
 }
 
+/** Estimate one standard move from the visible mobility stat and installed cost.
+ * Require a declared standard cast that fits after one move on an ordinary turn.
+ * The expanded radius is an upper bound on move-plus-throw distance. It supplies
+ * no enemy readiness, path, LOS or prediction of an enemy action.
+ */
+private static function float ReadPoisonApproachMeters(XComGameState_Unit Enemy, int AbilityID, int HistoryIndex)
+{
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ActionPoints APCost;
+
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+        AbilityID, eReturnType_Reference, HistoryIndex));
+    if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
+        return 0.0;
+    Template = Ability.GetMyTemplate();
+    if (!HasPreparationPointCost(Template))
+        return 0.0;
+    foreach Template.AbilityCosts(Cost)
+    {
+        APCost = X2AbilityCost_ActionPoints(Cost);
+        if (APCost == none)
+            continue;
+        if (APCost.bAddWeaponTypicalCost || APCost.iNumPoints <= 0
+            || APCost.iNumPoints >= class'X2CharacterTemplateManager'.default.StandardActionsPerTurn
+            || APCost.AllowedTypes.Find(class'X2CharacterTemplateManager'.default.StandardActionPoint) == INDEX_NONE)
+            return 0.0;
+        return FMax(0.0, Enemy.GetCurrentStat(eStat_Mobility));
+    }
+    return 0.0;
+}
+
 /** Read-only, bounded use of the already acquired contact snapshot.
  * Limit 16 enemies, 32 confirmed envelopes, and each reader's existing
  * 128 installed rows. Any overflow aborts preparation, not ordinary travel.
  */
 private static function bool CollectPoisonEnvelopes(XComGameState_Unit Observer,
     int HistoryIndex, const out array<StateObjectReference> Enemies,
-    out array<PoisonEnvelope> Envelopes)
+    out array<PoisonEnvelope> Envelopes, optional bool bReadApproach)
 {
     local StateObjectReference Ref;
     local XComGameState_Unit Enemy;
@@ -325,6 +361,8 @@ private static function bool CollectPoisonEnvelopes(XComGameState_Unit Observer,
                 * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
             Envelope.ThrowMeters = Values[Start + class'APX_UnitStats'.const.PoisonThrowMeters];
             Envelope.RadiusMeters = Values[Start + class'APX_UnitStats'.const.PoisonRadiusMeters];
+            if (bReadApproach)
+                Envelope.ApproachMeters = ReadPoisonApproachMeters(Enemy, AbilityIDs[Index], HistoryIndex);
             Envelopes.AddItem(Envelope);
         }
     }
@@ -363,10 +401,11 @@ private static function bool CollectOwnPositions(XComGameState_Unit Observer,
  * bounded shared-center predicate for present, opening and prepared counts.
  */
 private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile,
-    const out array<PoisonEnvelope> Envelopes)
+    const out array<PoisonEnvelope> Envelopes, optional bool bApproachPairs)
 {
     local vector FirstMeters, SecondMeters;
     local PoisonEnvelope Envelope;
+    local float Reach;
 
     if (FirstTile.Z != SecondTile.Z)
         return false;
@@ -376,8 +415,11 @@ private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile
         * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
     foreach Envelopes(Envelope)
     {
+        Reach = Envelope.ThrowMeters;
+        if (bApproachPairs)
+            Reach += Envelope.ApproachMeters;
         if (CanSharePoisonFieldGeometry(FirstMeters, SecondMeters, Envelope.CasterMeters,
-            true, Envelope.RadiusMeters, Envelope.ThrowMeters))
+            true, Envelope.RadiusMeters, Reach))
             return true;
     }
     return false;
@@ -388,7 +430,7 @@ private static function bool SharesPoisonField(TTile FirstTile, TTile SecondTile
  * is mutated. At most 66 pairs * 32 envelopes per comparison.
  */
 private static function int CountPotentialPairs(const out array<OwnPosition> Positions,
-    const out array<PoisonEnvelope> Envelopes, int MovingID, TTile Destination)
+    const out array<PoisonEnvelope> Envelopes, int MovingID, TTile Destination, optional bool bApproachPairs)
 {
     local int FirstIndex, SecondIndex, Count;
     local TTile FirstTile, SecondTile;
@@ -403,7 +445,7 @@ private static function int CountPotentialPairs(const out array<OwnPosition> Pos
             SecondTile = Positions[SecondIndex].Tile;
             if (Positions[SecondIndex].UnitID == MovingID)
                 SecondTile = Destination;
-            if (SharesPoisonField(FirstTile, SecondTile, Envelopes))
+            if (SharesPoisonField(FirstTile, SecondTile, Envelopes, bApproachPairs))
                 ++Count;
         }
     }
@@ -679,17 +721,20 @@ private static function bool PreservesPreparationAction(XComGameState_Unit Prepa
     return AlternateOptions == RetainsWeaponAction;
 }
 
-/** Select one threatened pair with a primary weapon option lost after blue.
+/** Select a threatened pair that would still share the field after the opener.
+ * The ordinary mover can be outside the pair.
  * The moving partner must have native blue AP and no equivalent loss in place.
  * On failure, return the furthest completed prerequisite or the missing evidence that limited it.
  */
 private static function XComGameState_Unit FindShortPreparationPartner(XComGameState_Unit Opener,
+    TTile OpeningDestination,
     const out array<OwnPosition> Positions, const out array<PoisonEnvelope> Envelopes,
     const out array<StateObjectReference> Enemies, out int RemainingLOS, out TTile ShooterTile,
-    out int ShooterID, out string Gate)
+    out int ShooterID, out string Gate, optional bool bApproachPairs)
 {
     local OwnPosition Stationary, Nearby;
     local XComGameState_Unit Shooter, Partner;
+    local TTile OpeningShooterTile, OpeningPartnerTile;
     local int Options, PartnerOptions, UnconfirmedLostLane;
     local bool bCheckedShooter, bSharedPair, bBluePartner, bOptionsUnavailable;
     local bool bShooterLaneUnconfirmed, bPartnerLosesAction;
@@ -702,9 +747,19 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
         if (Shooter == none || !Shooter.IsAbleToAct())
             continue;
         bCheckedShooter = false;
+        OpeningShooterTile = Stationary.Tile;
+        if (Stationary.UnitID == Opener.ObjectID)
+            OpeningShooterTile = OpeningDestination;
         foreach Positions(Nearby)
         {
-            if (Nearby.UnitID == Stationary.UnitID || !SharesPoisonField(Stationary.Tile, Nearby.Tile, Envelopes))
+            if (Nearby.UnitID == Stationary.UnitID
+                || !SharesPoisonField(Stationary.Tile, Nearby.Tile, Envelopes, bApproachPairs))
+                continue;
+            OpeningPartnerTile = Nearby.Tile;
+            if (Nearby.UnitID == Opener.ObjectID)
+                OpeningPartnerTile = OpeningDestination;
+            if ((OpeningShooterTile != Stationary.Tile || OpeningPartnerTile != Nearby.Tile)
+                && !SharesPoisonField(OpeningShooterTile, OpeningPartnerTile, Envelopes, bApproachPairs))
                 continue;
             bSharedPair = true;
             Partner = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Nearby.UnitID));
@@ -762,7 +817,8 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
  */
 private static function bool CollectShortPreparationTiles(XComGameState_Unit Partner,
     TTile ShooterTile, int MaxSteps, const out array<OwnPosition> Positions,
-    const out array<PoisonEnvelope> Envelopes, out array<TTile> Destinations, out int EndpointsChecked)
+    const out array<PoisonEnvelope> Envelopes, out array<TTile> Destinations, out int EndpointsChecked,
+    optional bool bApproachPairs)
 {
     local XGUnit Visualizer;
     local array<TTile> Reachable;
@@ -774,7 +830,7 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
     Visualizer = XGUnit(Partner.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0)
         return false;
-    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, ShooterTile);
+    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, ShooterTile, bApproachPairs);
     Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
     Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Reachable,
         FMin(Visualizer.GetMobility(), float(MaxSteps) * class'XComWorldData'.const.WORLD_StepSize_3D_Diagonal
@@ -787,8 +843,8 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
         if (Tile == Partner.TileLocation
             || Abs(Tile.X - Partner.TileLocation.X) > MaxSteps
             || Abs(Tile.Y - Partner.TileLocation.Y) > MaxSteps
-            || SharesPoisonField(ShooterTile, Tile, Envelopes)
-            || CountPotentialPairs(Positions, Envelopes, Partner.ObjectID, Tile) >= CurrentPairs)
+            || SharesPoisonField(ShooterTile, Tile, Envelopes, bApproachPairs)
+            || CountPotentialPairs(Positions, Envelopes, Partner.ObjectID, Tile, bApproachPairs) >= CurrentPairs)
             continue;
         Destinations.AddItem(Tile);
     }
@@ -799,13 +855,15 @@ private static function bool CollectShortPreparationTiles(XComGameState_Unit Par
  * The moving partner must retain a confirmed primary attack/reaction lane at
  * the chosen endpoint using only the remaining shared LOS budget. The
  * controller still checks visit policy, full contact/exposure and score
- * against the actual opener. Report one terminal gate and the number of sampled endpoints if available.
+ * against the actual opener. If no pair remains in current throw range, allow
+ * a conservative one-move reach estimate for the same search and comparison.
  */
 static function bool FindShortPreparation(XComGameState_Unit Opener,
     const out array<StateObjectReference> Enemies, int HistoryIndex, int MaxSteps,
     APX_RouteTempo RouteTempo, int CurrentTurn, out int RemainingLOS, out int RemainingConcealment,
     out XComGameState_Unit Partner, out array<TTile> Path, out float Score, out TTile Goal, out int ShooterID,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out string Gate, optional out int EndpointsChecked)
+    TTile OpeningDestination, optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional out string Gate, optional out int EndpointsChecked, optional out int ApproachFallback)
 {
     local array<PoisonEnvelope> Envelopes;
     local array<OwnPosition> Positions;
@@ -818,21 +876,28 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     Path.Length = 0;
     Score = 0.0;
     EndpointsChecked = INDEX_NONE;
+    ApproachFallback = 0;
     Gate = "search_budget";
     if (MaxSteps <= 0 || RemainingLOS <= 0)
         return false;
     Gate = "poison_unconfirmed";
-    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes))
+    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes, true))
         return false;
     Gate = "formation_unconfirmed";
     if (!CollectOwnPositions(Opener, Positions))
         return false;
-    Partner = FindShortPreparationPartner(Opener, Positions, Envelopes, Enemies,
+    Partner = FindShortPreparationPartner(Opener, OpeningDestination, Positions, Envelopes, Enemies,
         RemainingLOS, ShooterTile, ShooterID, Gate);
+    if (Partner == none && Gate == "shared_pair_not_observed")
+    {
+        ApproachFallback = 1;
+        Partner = FindShortPreparationPartner(Opener, OpeningDestination, Positions, Envelopes, Enemies,
+            RemainingLOS, ShooterTile, ShooterID, Gate, true);
+    }
     if (Partner == none)
         return false;
     if (!CollectShortPreparationTiles(Partner, ShooterTile, MaxSteps, Positions, Envelopes,
-        Destinations, EndpointsChecked))
+        Destinations, EndpointsChecked, ApproachFallback > 0))
     {
         Gate = "pair_splitting_endpoint_not_sampled";
         if (EndpointsChecked == INDEX_NONE)
@@ -920,19 +985,20 @@ static function string DescribeShortPreparation(string Gate, int EndpointsChecke
     return Evidence;
 }
 
-/** Compare two existing routes only when the ordinary preparation has a verified rival. */
+/** Compare verified routes using the same threat scope as the short search. */
 static function bool ComparePreparation(XComGameState_Unit Opener,
     const out array<TTile> OpeningPath, float OpeningScore,
     XComGameState_Unit Preparer, const out array<TTile> PreparationPath,
     float OrdinaryScore, const out array<StateObjectReference> Enemies,
     int HistoryIndex, out float Score, out string Reason,
     optional XComGameState_Unit Alternate, optional const out array<TTile> AlternatePath,
-    optional float AlternateOrdinaryScore, optional out int RemainingLOS, optional out int iUseAlternate)
+    optional float AlternateOrdinaryScore, optional out int RemainingLOS, optional out int iUseAlternate,
+    optional int ShooterID, optional bool bApproachPairs)
 {
     local array<PoisonEnvelope> Envelopes;
     local array<OwnPosition> Positions;
-    local int CurrentPairs, OpeningPairs, PreparedPairs;
-    local TTile Destination, AlternateDestination;
+    local int CurrentPairs, OpeningPairs, PreparedPairs, PreparedOpeningPairs, OpenerIndex;
+    local TTile Destination, OpeningDestination, AlternateDestination;
     local float AlternateScore;
 
     Score = -10000.0;
@@ -947,31 +1013,44 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
     if (!IsPreparationBlue(Opener, Preparer, PreparationPath))
         return false;
     Reason = "no_confirmed_persistent_poison";
-    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes))
+    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes, bApproachPairs))
         return false;
     Reason = "own_formation_unverified";
     if (!CollectOwnPositions(Opener, Positions))
         return false;
-    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, Opener.TileLocation);
-    OpeningPairs = CountPotentialPairs(Positions, Envelopes, Opener.ObjectID,
-        OpeningPath[OpeningPath.Length - 1]);
+    OpeningDestination = OpeningPath[OpeningPath.Length - 1];
+    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, Opener.TileLocation, bApproachPairs);
+    OpeningPairs = CountPotentialPairs(Positions, Envelopes, Opener.ObjectID, OpeningDestination, bApproachPairs);
     Destination = PreparationPath[PreparationPath.Length - 1];
-    PreparedPairs = CountPotentialPairs(Positions, Envelopes, Preparer.ObjectID, Destination);
+    PreparedPairs = CountPotentialPairs(Positions, Envelopes, Preparer.ObjectID, Destination, bApproachPairs);
+    PreparedOpeningPairs = INDEX_NONE;
+    if (ShooterID > 0 && ShooterID != Opener.ObjectID && Preparer.ObjectID != Opener.ObjectID)
+    {
+        // Project both endpoints only in the local array. The controller will
+        // reevaluate the next decision from the native position after the blue.
+        OpenerIndex = Positions.Find('UnitID', Opener.ObjectID);
+        if (OpenerIndex == INDEX_NONE)
+            return false;
+        Positions[OpenerIndex].Tile = OpeningDestination;
+        PreparedOpeningPairs = CountPotentialPairs(Positions, Envelopes, Preparer.ObjectID, Destination, bApproachPairs);
+    }
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
     {
         Reason = "history_changed";
         return false;
     }
-    Score = ScorePreparation(CurrentPairs, OpeningPairs, PreparedPairs, OrdinaryScore, OpeningScore);
+    Score = ScorePreparation(CurrentPairs, OpeningPairs, PreparedPairs, OrdinaryScore, OpeningScore, PreparedOpeningPairs);
     Reason = "pairs_current=" $ CurrentPairs @ "pairs_opening=" $ OpeningPairs
         @ "pairs_prepared=" $ PreparedPairs @ "envelopes=" $ Envelopes.Length
         @ "ordinary_score=" $ OrdinaryScore @ "opening_score=" $ OpeningScore;
+    if (PreparedOpeningPairs >= 0)
+        Reason = Reason @ "pairs_after_both=" $ PreparedOpeningPairs;
     if (Score <= OpeningScore)
     {
         Reason = "no_competitive_reduction " $ Reason;
         return false;
     }
-    if (Alternate != none && Alternate.ObjectID != Preparer.ObjectID && RemainingLOS > 0
+    if (ShooterID <= 0 && Alternate != none && Alternate.ObjectID != Preparer.ObjectID && RemainingLOS > 0
         && IsPreparationBlue(Opener, Alternate, AlternatePath))
     {
         AlternateDestination = AlternatePath[AlternatePath.Length - 1];

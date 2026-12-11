@@ -2474,6 +2474,7 @@ function MakeDecision(XComTacticalController PC)
     local int ShortPreparationShooter, ShortPreparationSteps, ShortPreparationEndpoints;
     local string ShortPreparationGate;
     local bool bShortPreparationCompared;
+    local int ShortPreparationApproach;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
     local int iConditionalPaidReload;
     local AvailableAction OrdinaryCombatAction, PendingCombatAction;
@@ -3699,7 +3700,7 @@ function MakeDecision(XComTacticalController PC)
     // Compare just the retained legal blue against the final ordinary opener.
     // Other planners and the native action competition have already won or lost.
     // Keep diagnostic evidence in the existing chosen result, not a new entry.
-    if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"
+    if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission" && BestPath.Length > 1
         && class'APX_PreContactPoison'.static.IsContactOpeningEvidence(BestMissionContactEvidence))
     {
         PreContactReason = "context_not_qualified";
@@ -3737,8 +3738,9 @@ function MakeDecision(XComTacticalController PC)
                     && class'APX_PreContactPoison'.static.FindShortPreparation(BestUnit,
                         ContactSnapshotUnits, FocusHistoryIndex, ShortPreparationSteps, RouteTempo, PlayerState.PlayerTurnCount,
                         RemainingContactLOS, RemainingConcealmentChecks, ShortPreparationPartner, UnitBudgetPreparationPath,
-                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter, ExplosionSnapshot,
-                        ShortPreparationGate, ShortPreparationEndpoints))
+                        UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter,
+                        BestPath[BestPath.Length - 1], ExplosionSnapshot,
+                        ShortPreparationGate, ShortPreparationEndpoints, ShortPreparationApproach))
                 {
                     if (CanUseMove(ShortPreparationPartner, UnitBudgetPreparationPath))
                     {
@@ -3792,7 +3794,8 @@ function MakeDecision(XComTacticalController PC)
                         BestUnit, BestPath, BestScore, PreContactUnit, PreContactPath, PreContactScore,
                         ContactSnapshotUnits, FocusHistoryIndex, PreContactComparedScore, PreContactReason,
                         AlternatePreContactUnit, AlternatePreContactPath, AlternatePreContactScore,
-                        RemainingContactLOS, iUseAlternatePreContact);
+                        RemainingContactLOS, iUseAlternatePreContact, ShortPreparationShooter,
+                        bShortPreparationCompared && ShortPreparationApproach > 0);
                     if (bPreContactChoice && iUseAlternatePreContact > 0)
                     {
                         PreContactUnit = AlternatePreContactUnit;
@@ -3855,6 +3858,8 @@ function MakeDecision(XComTacticalController PC)
         BestMissionContactEvidence = BestMissionContactEvidence
             @ class'APX_PreContactPoison'.static.DescribeShortPreparation(
                 ShortPreparationGate, ShortPreparationEndpoints);
+        if (ShortPreparationApproach > 0)
+            BestMissionContactEvidence = BestMissionContactEvidence @ "short_partner_scope=caster_move_estimate";
     }
 
     // Final emergency comparison uses the normal native submission below.
