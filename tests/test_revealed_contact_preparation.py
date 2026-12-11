@@ -155,11 +155,12 @@ class RevealedContactPreparationTests(unittest.TestCase):
         """Run the production post-planning comparison and return the dispatched kind."""
         recorder = NS(QueueRoutineOverwatchMarker=Mock())
         env = dict(self.environment, CanUseMove=lambda *_: True, MissionRecorder=recorder,
+                   RoutineOverwatch=NS(InvalidateTurn=Mock()),
                    string=str, Join=lambda *parts: "".join(map(str, parts)), CivilianRescueKnowledge=NS(RescueObjectivePhase=lambda _: pressure_phase),
                    MissionPlanner=NS(HasActiveMissionDeadline=lambda: deadline,
                                      HasBleedingSquadmate=lambda _: False, ShouldEvacuate=lambda _: False))
         section = CONTROLLER.split("// A single stationary support order", 1)[1]
-        section = bindings(section[section.index("    if (bHavePlan"):section.index("    bRoutineOverwatchContext")])
+        section = bindings(section[section.index("    if (bHavePlan"):section.index("    // One extra native long query")])
         section = section.replace("bContactReactionSelected = ChooseRevealedContactReaction(",
             "bContactReactionSelected, RemainingContactLOS, AmbushUnit, AmbushAction, AmbushTargetIndex, ReadyContactSupport, ContactArmCost, ContactArmValue = ChooseRevealedContactReaction(")
         section = re.sub(r'(QueueRoutineOverwatchMarker\("revealed_contact_preparation",)\s+(.*?)\);',

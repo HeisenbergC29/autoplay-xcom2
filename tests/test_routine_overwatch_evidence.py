@@ -874,7 +874,7 @@ class RecorderBudgetTests(unittest.TestCase):
         routes.compile_fragment("ChosenResult","",body,
             dict(MissionRecorder=self.recorder,bMove=move,BestUnit=unit_state,
                  BestAction=action,BestTargetIndex=0,BestScore=score,bSuccess=accepted,
-                 StopWithStatus=self.stop,StatusRejected="Rejected"))()
+                 bContactReactionSelected=False, StopWithStatus=self.stop,StatusRejected="Rejected"))()
 
     def tick_decision(self,decision):
         """Execute actual Tick call and flush tail, including early-returned decisions."""

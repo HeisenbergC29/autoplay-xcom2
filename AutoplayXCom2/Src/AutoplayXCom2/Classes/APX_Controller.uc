@@ -3881,35 +3881,6 @@ function MakeDecision(XComTacticalController PC)
         return;
     }
 
-    // One extra native long query, then at most six cached blue probes on two false results.
-    if (SweepRecoveryUnit != none && !bCombatThreats && !bPatrolActive
-        && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
-        && MeaningfulActionsThisTurn == 0 && (!bHavePlan || BestScore <= 2.0)
-        && TrySweepAlternativeBeforeStop(SweepRecoveryUnit, PlayerRef.ObjectID, FocusHistoryIndex,
-            PlayerState.PlayerTurnCount, SweepRecoveryMarker, SquadFailedSweepGoal, SweepRecoveryPrimaryReason,
-            ContactSnapshotUnits, ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
-            ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
-            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, Score, CandidateContactEvidence))
-    {
-        BestUnit = SweepRecoveryUnit;
-        BestPath = CandidatePath;
-        BestMovePlanner = "mission";
-        BestScore = Score;
-        BestMissionContactEvidence = CandidateContactEvidence;
-        BestLocations.Length = 0;
-        BestRouteGoal = SweepRecoveryMarker;
-        SelectedRouteUnitID = SweepRecoveryUnit.ObjectID;
-        SelectedRouteDestination = BestPath[BestPath.Length - 1];
-        bHavePlan = true;
-        bMove = true;
-        bArea = false;
-        bSelectedRoute = true;
-        bSelectedFirstBlue = false;
-        bSelectedPatrolMove = false;
-        bSelectedPatrolReaction = false;
-        bPreContactChoice = false;
-    }
-
     // A single stationary support order may precede the selected contact route.
     // Emergency and safe pre-contact moves have already had their comparison.
     if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"
@@ -3945,11 +3916,41 @@ function MakeDecision(XComTacticalController PC)
                 bSelectedRoute = false;
                 bSelectedPatrolMove = false;
                 bSelectedPatrolReaction = false;
+                RoutineOverwatch.InvalidateTurn();
             }
         }
     }
 
-    bRoutineOverwatchContext = !bContactReactionSelected && IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
+    // One extra native long query, then at most six cached blue probes on two false results.
+    if (SweepRecoveryUnit != none && !bCombatThreats && !bPatrolActive
+        && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
+        && MeaningfulActionsThisTurn == 0 && (!bHavePlan || BestScore <= 2.0)
+        && TrySweepAlternativeBeforeStop(SweepRecoveryUnit, PlayerRef.ObjectID, FocusHistoryIndex,
+            PlayerState.PlayerTurnCount, SweepRecoveryMarker, SquadFailedSweepGoal, SweepRecoveryPrimaryReason,
+            ContactSnapshotUnits, ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
+            ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, Score, CandidateContactEvidence))
+    {
+        BestUnit = SweepRecoveryUnit;
+        BestPath = CandidatePath;
+        BestMovePlanner = "mission";
+        BestScore = Score;
+        BestMissionContactEvidence = CandidateContactEvidence;
+        BestLocations.Length = 0;
+        BestRouteGoal = SweepRecoveryMarker;
+        SelectedRouteUnitID = SweepRecoveryUnit.ObjectID;
+        SelectedRouteDestination = BestPath[BestPath.Length - 1];
+        bHavePlan = true;
+        bMove = true;
+        bArea = false;
+        bSelectedRoute = true;
+        bSelectedFirstBlue = false;
+        bSelectedPatrolMove = false;
+        bSelectedPatrolReaction = false;
+        bPreContactChoice = false;
+    }
+
+    bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
         PatrolAmbushPlanner.HasActiveStaging(), AmbushPreparationActions, bSquadOverwatchSafe);
     if (!bRoutineOverwatchContext)
         RoutineOverwatch.InvalidateTurn();
