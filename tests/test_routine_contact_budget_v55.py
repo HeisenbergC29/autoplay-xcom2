@@ -87,6 +87,15 @@ def compile_fragment(name, params, body, env):
                            ("PreContactPath", "BudgetPreparationPath"), ("VisibleEnemies", "ContactUnits")):
         body = body.replace(f"{target} = {source};", f"{target} = UCArray({source});")
     body = body.replace("bInspectContact ? 1 : 0", "1 if bInspectContact else 0")
+    if "new(self) class'APX_ControlledGrenadeThreat'" in body:
+        # Older decision fixtures supply no controlled grenade observation.
+        # The dedicated grenade scenario exercises the bound capture and comparison.
+        env = dict(env)
+        env.setdefault("DelayedThreatEnemies", UCArray())
+        body = "ControlledGrenades = none;" + body
+        body = body.replace("new(self) class'APX_ControlledGrenadeThreat'", "NewControlledGrenadeView()")
+        body = body.replace("((!bMove && BestUnit == UnitState) ? BestAction.AbilityObjectRef.ObjectID : 0)",
+                            "(BestAction.AbilityObjectRef.ObjectID if (!bMove && BestUnit == UnitState) else 0)")
     # Replace the specific conditional expression used for the first-blue ticket.
     body = re.sub(r"\(bSingleBlue && ContactStatus == 0\s*&& bTempoCurrentPathSafe\) \? 1 : 0",
                   "(1 if (bSingleBlue && ContactStatus == 0 && bTempoCurrentPathSafe) else 0)", body)
