@@ -461,7 +461,7 @@ private static function string DescribeUpgradeItem(X2ItemTemplateManager Manager
     if (Equipment != none)
         return Details $ "|item_kind=equipment|item_slot=" $ string(Equipment.InventorySlot);
     if (X2WeaponUpgradeTemplate(Item) != none)
-        return Details $ "|item_kind=attachment|item_slot=" $ string(eInvSlot_PrimaryWeapon);
+        return Details $ "|item_kind=attachment|item_slot=eInvSlot_PrimaryWeapon";
     return Details $ "|item_kind=unknown";
 }
 

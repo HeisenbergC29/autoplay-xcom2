@@ -814,6 +814,7 @@ function ObserveRecordedDetonationFrame(int PlayerID, XComGameStateHistory Histo
 {
     local XComGameStateContext_Ability Context;
     local array<int> Candidates;
+    local RecordedDetonation Witness;
     local int Index, Verified, VerifiedCount;
 
     Context = XComGameStateContext_Ability(Frame.GetContext());
@@ -822,12 +823,16 @@ function ObserveRecordedDetonationFrame(int PlayerID, XComGameStateHistory Histo
     {
         if (RecordedDetonations[Index].bResolved || Frame.HistoryIndex <= RecordedDetonations[Index].ObservedAt)
             continue;
-        if (RecordedDetonations[Index].RemovalFrame == none && RemovesRecordedPsiEffect(RecordedDetonations[Index], Frame))
+        Witness = RecordedDetonations[Index];
+        if (Witness.RemovalFrame == none && RemovesRecordedPsiEffect(Witness, Frame))
+        {
+            Witness.RemovalFrame = Frame;
             RecordedDetonations[Index].RemovalFrame = Frame;
-        if (!MatchesRecordedPsiStage(RecordedDetonations[Index].Field, Context))
+        }
+        if (!MatchesRecordedPsiStage(Witness.Field, Context))
             continue;
         Candidates.AddItem(Index);
-        if (HasRecordedPsiLink(RecordedDetonations[Index], History, Frame, BeforeIndex, LastGap))
+        if (HasRecordedPsiLink(Witness, History, Frame, BeforeIndex, LastGap))
         {
             Verified = Index;
             ++VerifiedCount;
@@ -836,7 +841,8 @@ function ObserveRecordedDetonationFrame(int PlayerID, XComGameStateHistory Histo
     if (VerifiedCount == 1)
     {
         RecordedDetonations[Verified].bResolved = true;
-        DescribeRecordedPsiResults(PlayerID, History, Frame, BeforeIndex, Context, RecordedDetonations[Verified], Outcomes);
+        Witness = RecordedDetonations[Verified];
+        DescribeRecordedPsiResults(PlayerID, History, Frame, BeforeIndex, Context, Witness, Outcomes);
     }
     foreach Candidates(Index)
     {
@@ -850,7 +856,10 @@ function ObserveRecordedDetonationFrame(int PlayerID, XComGameStateHistory Histo
     {
         if (!RecordedDetonations[Index].bResolved && BeforeIndex >= RecordedDetonations[Index].ObservedAt
             && RecordedDetonations[Index].RemovalFrame == none)
-            DescribeRecordedPsiMoves(PlayerID, History, Frame, BeforeIndex, RecordedDetonations[Index], Moves);
+        {
+            Witness = RecordedDetonations[Index];
+            DescribeRecordedPsiMoves(PlayerID, History, Frame, BeforeIndex, Witness, Moves);
+        }
     }
 }
 

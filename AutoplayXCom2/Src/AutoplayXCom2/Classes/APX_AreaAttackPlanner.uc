@@ -1886,6 +1886,7 @@ function bool ChooseAction(XComGameState_Unit UnitState,
     local bool bFound, bMimic, bTriedMimic;
     local GrenadeScanDiagnostics EmptyScan;
 
+    bTriedMimic = false;
     Scan = EmptyScan;
     LastScanReason = "none";
     ScanRangeReason = "none";
