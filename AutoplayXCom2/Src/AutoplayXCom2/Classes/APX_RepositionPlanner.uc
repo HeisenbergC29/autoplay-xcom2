@@ -520,55 +520,88 @@ static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
     return ProjectedScore > 0.0;
 }
 
-/** Use the largest known standing-hit estimate. Retain uncertainty when it
- * could change whether the endpoint still exposes the soldier to a lethal hit.
+/** Estimate how much of one enemy's standing-shot danger survives the move.
+ * Health includes shield HP and damage is after armor. A new lane or
+ * missing origin sample gets no cover credit. An unknown endpoint keeps
+ * half of the maximum caution. The result is a weight, not a probability.
  */
-private static function float ReadDestinationShotThreat(XComGameState_Unit Soldier, TTile Destination,
-    const out array<StateObjectReference> VisibleEnemies, int HistoryIndex, float Health)
+private static function float RemainingStandingThreat(float EndDamage, float StartExposure,
+    float EndExposure, float Health)
+{
+    local float Severity;
+
+    if (EndDamage == 0.0 || Health <= 0.0)
+        return 0.0;
+    if (EndDamage < 0.0)
+        return 0.5;
+    Severity = FClamp(EndDamage / Health, 0.0, 1.0);
+    if (StartExposure <= 0.0)
+        return Severity;
+    return Severity * FClamp(EndExposure / StartExposure, 0.0, 1.0);
+}
+
+/** Pair each observed ranged enemy's geometry before and after the move.
+ * Take the largest remaining weight so improvement against one shooter
+ * cannot cancel an equally dangerous new or unchanged lane from another.
+ * The damage outputs are the largest nominal samples at each position.
+ */
+private static function float ReadWoundedShotExposure(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> VisibleEnemies, int HistoryIndex, float Health,
+    out float BeforeDamage, out float AfterDamage, out bool bIncomplete)
 {
     local StateObjectReference Ref;
     local XComGameState_Unit Enemy;
-    local float Damage, Largest;
-    local bool bIncomplete;
+    local float StartDamage, EndDamage, StartExposure, EndExposure, LargestWeight;
 
+    BeforeDamage = 0.0;
+    AfterDamage = 0.0;
+    bIncomplete = false;
     if (VisibleEnemies.Length == 0 || VisibleEnemies.Length > 8)
-        return -1.0;
+    {
+        BeforeDamage = -1.0;
+        AfterDamage = -1.0;
+        bIncomplete = true;
+        return 0.5;
+    }
     foreach VisibleEnemies(Ref)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
             Ref.ObjectID, eReturnType_Reference, HistoryIndex));
-        Damage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
-            Soldier, Enemy, Destination, HistoryIndex, VisibleEnemies);
-        if (Damage < 0.0)
+        // The base route already evaluates melee reach. This comparison adds
+        // only standing shots and cannot infer other attacks.
+        if (Enemy != none && Enemy.IsMeleeOnly())
+            continue;
+        StartDamage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
+            Soldier, Enemy, Soldier.TileLocation, HistoryIndex, VisibleEnemies, StartExposure);
+        EndDamage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
+            Soldier, Enemy, Destination, HistoryIndex, VisibleEnemies, EndExposure);
+        if (EndDamage < 0.0 || (StartDamage < 0.0 && EndDamage > 0.0))
             bIncomplete = true;
-        Largest = FMax(Largest, Damage);
+        BeforeDamage = FMax(BeforeDamage, StartDamage);
+        AfterDamage = FMax(AfterDamage, EndDamage);
+        LargestWeight = FMax(LargestWeight,
+            RemainingStandingThreat(EndDamage, StartExposure, EndExposure, Health));
     }
-    if (bIncomplete && Largest < Health)
-        return -1.0;
-    return Largest;
+    return LargestWeight;
 }
 
 /** Balance the ordinary wounded retreat bonus and loss of the current shot.
- * Keep the full priority for material relief when no current lane is sampled.
- * Scale back the bonus by damage vs health; unknown danger halves it. An
- * AP-only retained shot is discounted when no geometric preview is supported.
+ * Keep full priority for material relief with no sampled destination lane.
+ * Otherwise scale back the bonus by the paired standing-shot weight.
+ * Discount an AP-only retained shot when its geometry is unknown.
  */
 static function float ScoreWoundedMove(float BaseScore, float RiskReduction, float Health,
-    float ThreatDamage, float Now, float AfterAP, float AfterGeometry)
+    float ThreatWeight, float Now, float AfterAP, float AfterGeometry)
 {
     local float Loss, RetreatPenalty;
 
     if (Now <= 0.0 || Health <= 0.0)
         return BaseScore;
-    if (RiskReduction >= 8.0 && ThreatDamage == 0.0)
+    if (RiskReduction >= 8.0 && ThreatWeight <= 0.0)
         return BaseScore;
     RetreatPenalty = 0.0;
     if (RiskReduction >= 8.0)
-    {
-        RetreatPenalty = 16.0 * FClamp(ThreatDamage / Health, 0.0, 1.0);
-        if (ThreatDamage < 0.0)
-            RetreatPenalty = 8.0;
-    }
+        RetreatPenalty = 16.0 * FClamp(ThreatWeight, 0.0, 1.0);
     if (AfterGeometry < 0.0)
         AfterGeometry = AfterAP * 0.65;
     Loss = FMax(0.0, Now - AfterGeometry);
@@ -588,9 +621,10 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     local XComGameState_Ability OpeningShot;
     local array<AttackForecast> Forecasts;
     local AttackForecast Forecast;
-    local float Health, Damage, AfterGeometry, PairedNative, Score;
+    local float Health, BeforeDamage, AfterDamage, ThreatWeight, AfterGeometry, PairedNative, Score;
     local int HistoryIndex, NativeChance, ProjectedChance;
     local string ShotBasis;
+    local bool bIncompleteThreat;
 
     Evidence = "";
     History = `XCOMHISTORY;
@@ -598,7 +632,8 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
         return BaseScore;
     HistoryIndex = History.GetCurrentHistoryIndex();
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
-    Damage = ReadDestinationShotThreat(Soldier, Destination, VisibleEnemies, HistoryIndex, Health);
+    ThreatWeight = ReadWoundedShotExposure(Soldier, Destination, VisibleEnemies, HistoryIndex, Health,
+        BeforeDamage, AfterDamage, bIncompleteThreat);
     AfterGeometry = -1.0;
     ShotBasis = "unknown";
     if (AfterAP <= 0.0)
@@ -626,12 +661,14 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
         return BaseScore;
     }
     Score = ScoreWoundedMove(BaseScore, CurrentRisk - DestinationRisk, Health,
-        Damage, BestNow, AfterAP, AfterGeometry);
+        ThreatWeight, BestNow, AfterAP, AfterGeometry);
     Evidence = "wounded_compare=" $ ShotBasis @ "unit=" $ Soldier.ObjectID @ "shot_now=" $ BestNow
         @ "shot_after_ap=" $ AfterAP @ "shot_after_geometry=" $ AfterGeometry
         @ "paired_chance_now=" $ NativeChance @ "estimated_chance_after=" $ ProjectedChance
         @ "risk_before=" $ CurrentRisk @ "risk_after=" $ DestinationRisk
-        @ "effective_hp=" $ Health @ "nominal_incoming_damage=" $ Damage
+        @ "effective_hp=" $ Health @ "nominal_incoming_before=" $ BeforeDamage
+        @ "nominal_incoming_damage=" $ AfterDamage @ "standing_threat_weight=" $ ThreatWeight
+        @ "standing_threat_incomplete=" $ string(bIncompleteThreat)
         @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score;
     return Score;
 }
