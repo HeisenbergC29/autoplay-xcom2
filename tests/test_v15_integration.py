@@ -32,8 +32,11 @@ class V15IntegrationTests(unittest.TestCase):
         for guard in ('NeedsPoisonEscape(UnitState)', 'HasLegalMove(UnitState)',
                       'GetAllPathableTiles(Tiles, Visualizer.GetMobility())',
                       'Cost > Visualizer.GetMobility()', 'HasBlockingHazard(UnitState, Tile)',
-                      'IsSupportedCombatDestination(UnitState, Tile)', 'IsSupportedAdvanceStep(',
-                      'CanSquadSeeLocation(', 'bSafe && bReachedCleanTile'):
+                      'IsSupportedCombatDestination(UnitState, Tile)', 'BuildPathToTile(Tile, CandidatePath)',
+                      '&& IsCleanPoisonExit(UnitState, CandidatePath, Tile, bRequireSupport, Support)'):
+            self.assertIn(guard, body)
+        body = function_body(MISSION.read_text(), 'IsCleanPoisonExit')
+        for guard in ('IsSupportedAdvanceStep(', 'CanSquadSeeLocation(', 'return bReachedCleanTile;'):
             self.assertIn(guard, body)
         self.assertIn('for (Step = 1;', body)
         self.assertIn('CanCrossStartingPoisonTile(', body)

@@ -572,7 +572,7 @@ class ReloadReserveTests(unittest.TestCase):
         start=make.index("if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(")
         end=make.index("if (ChooseCompetitiveReposition(",start)
         poison=make[start:end].replace(
-            "if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score)",
+            "if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score, MissionRecorder)",
             "CandidatePath = Proposal.poison_path; Score = Proposal.poison_score; if (CandidatePath.Length > 1")
         can_move=previous.compile_fragment("CanUseMove",
             "UnitState,Path,bEmergencyRevisit=False,bVerifiedReposition=False,ScanReason=''",
