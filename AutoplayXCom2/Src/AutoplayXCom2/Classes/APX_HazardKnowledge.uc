@@ -25,6 +25,20 @@ struct PendingDetonationField
     var int PreviewMaxZ;
 };
 
+/** Recorder-only witness. The source is needed for an exact match and never leaves this reader. */
+struct RecordedDetonation
+{
+    var PendingDetonationField Field;
+    var array<StateObjectReference> Probes;
+    var int ObservedAt;
+    var XComGameState RemovalFrame;
+    var bool bResolved;
+};
+
+/** Public marks already observed in this recording session. */
+var private array<RecordedDetonation> RecordedDetonations;
+var private bool bRecordedWitnessBudget;
+
 /** Per-decision view of the visible fields supported by this reader. */
 var private array<PendingDetonationField> DecisionFields;
 var private bool bDecisionCoverageComplete, bDecisionPinions;
@@ -642,13 +656,16 @@ static function bool ReadPendingDetonation(int PlayerID, XComGameState_Unit Sour
  * actual damage-geometry confidence are reported in separate fields.
  */
 static function string DescribePendingDetonation(int PlayerID, XComGameState_Unit Source,
-    optional out int RemainingPreviewQueries, optional const out array<StateObjectReference> OwnProbes)
+    optional out int RemainingPreviewQueries, optional const out array<StateObjectReference> OwnProbes,
+    optional APX_HazardKnowledge RecorderWitness, optional out string WitnessReport)
 {
     local PendingDetonationField Field;
     local string Preview;
 
     if (!ReadPendingDetonation(PlayerID, Source, Field, RemainingPreviewQueries))
         return "|pending_detonation=unknown";
+    if (RecorderWitness != none)
+        WitnessReport = RecorderWitness.AddRecordedDetonation(PlayerID, Field, OwnProbes);
     Preview = "|detonation_preview=unknown";
     if (Field.PreviewTiles.Length > 0)
         Preview = "|detonation_preview=native_tiles_estimate|detonation_preview_tiles=" $ Field.PreviewTiles.Length
@@ -660,6 +677,292 @@ static function string DescribePendingDetonation(int PlayerID, XComGameState_Uni
         $ "|detonation_x=" $ Field.Center.X $ "|detonation_y=" $ Field.Center.Y
         $ "|detonation_z=" $ Field.Center.Z $ "|detonation_nominal_radius_m=" $ Field.NominalRadiusMeters
         $ "|detonation_coverage=" $ Field.CoveragePercentage $ Preview;
+}
+
+/** Save a unique public mark and up to eight own soldiers for history comparison.
+ * Ignore currently unseen fields and never consume a second preview query. */
+private function string AddRecordedDetonation(int PlayerID, const out PendingDetonationField Field,
+    const out array<StateObjectReference> OwnProbes)
+{
+    local RecordedDetonation Witness, Existing;
+    local XComGameState_Unit UnitState;
+    local int Index;
+    local string Details;
+
+    foreach RecordedDetonations(Existing)
+    {
+        if (Existing.Field.EffectID == Field.EffectID)
+            return "";
+    }
+    if (RecordedDetonations.Length >= 32)
+    {
+        if (bRecordedWitnessBudget)
+            return "";
+        bRecordedWitnessBudget = true;
+        return "|detonation_effect=" $ Field.EffectID $ "|psi_observation=witness_budget";
+    }
+    Witness.Field = Field;
+    Witness.ObservedAt = `XCOMHISTORY.GetCurrentHistoryIndex();
+    for (Index = 0; Index < Min(8, OwnProbes.Length); ++Index)
+    {
+        UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(OwnProbes[Index].ObjectID));
+        if (!IsRecordedPsiProbe(UnitState, PlayerID) || Witness.Probes.Find('ObjectID', UnitState.ObjectID) != INDEX_NONE)
+            continue;
+        Witness.Probes.AddItem(OwnProbes[Index]);
+        if (Details != "")
+            Details $= ",";
+        Details $= UnitState.ObjectID $ ":" $ RecordedPsiTile(UnitState.TileLocation)
+            $ ":" $ RecordedPsiOutline(Field, UnitState.TileLocation);
+    }
+    RecordedDetonations.AddItem(Witness);
+    return "|detonation_effect=" $ Field.EffectID $ "|detonation_stage2=" $ Field.Stage2ID
+        $ "|psi_observation=witnessed|detonation_preview_own=" $ Details
+        $ "|detonation_x=" $ Field.Center.X $ "|detonation_y=" $ Field.Center.Y $ "|detonation_z=" $ Field.Center.Z;
+}
+
+/** Restrict positions and outcomes to living, present units owned by the local player. */
+private static function bool IsRecordedPsiProbe(XComGameState_Unit UnitState, int PlayerID)
+{
+    return UnitState != none && UnitState.GetAssociatedPlayerID() == PlayerID && UnitState.GetTeam() == eTeam_XCom
+        && UnitState.IsAlive() && !UnitState.bRemoved && !UnitState.bRemovedFromPlay
+        && UnitState.GetMyTemplate() != none && !UnitState.GetMyTemplate().bIsCosmetic;
+}
+
+/** Serialize a full 3D tile in one field, preserving native coordinates. */
+private static function string RecordedPsiTile(TTile Tile)
+{
+    return string(Tile.X) $ ":" $ Tile.Y $ ":" $ Tile.Z;
+}
+
+/** Test against the stored outline estimate from the observed mark, not a hit mask. */
+private static function int RecordedPsiOutline(const out PendingDetonationField Field, TTile Tile)
+{
+    local TTile OutlineTile;
+
+    if (Field.PreviewTiles.Length == 0)
+        return -1;
+    foreach Field.PreviewTiles(OutlineTile)
+    {
+        if (OutlineTile == Tile)
+            return 1;
+    }
+    return 0;
+}
+
+/** A completed stage must reuse the witnessed ability, source and exact 3D center. */
+private static function bool MatchesRecordedPsiStage(const out PendingDetonationField Field,
+    XComGameStateContext_Ability Context)
+{
+    local vector Location;
+
+    if (Context == none || `XWORLD == none || Context.InterruptionStatus == eInterruptionStatus_Interrupt
+        || Context.InputContext.SourceObject.ObjectID != Field.SourceID
+        || Context.InputContext.AbilityRef.ObjectID != Field.Stage2ID
+        || Context.InputContext.TargetLocations.Length != 1)
+        return false;
+    Location = Context.InputContext.TargetLocations[0];
+    return `XWORLD.GetTileCoordinatesFromPosition(Location) == Field.Center;
+}
+
+/** Prove the exact still-active witnessed effect, or its committed removal in
+ * the same native event chain. A prior gap invalidates the association. */
+private static function bool HasRecordedPsiLink(const out RecordedDetonation Witness, XComGameStateHistory History,
+    XComGameState Frame, int BeforeIndex, int LastGap)
+{
+    local XComGameState_Effect EffectState;
+    local XComGameStateContext Context, RemovalContext;
+    local vector Location;
+
+    if (LastGap > Witness.ObservedAt || BeforeIndex < Witness.ObservedAt
+        || History.GetGameStateFromHistory(BeforeIndex) == none)
+        return false;
+    EffectState = XComGameState_Effect(History.GetGameStateForObjectID(
+        Witness.Field.EffectID, eReturnType_Reference, BeforeIndex));
+    if (EffectState != none && !EffectState.bRemoved && EffectState.iTurnsRemaining == 1
+        && EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID == Witness.Field.SourceID
+        && EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID == Witness.Field.SourceID
+        && EffectState.ApplyEffectParameters.AbilityInputContext.TargetLocations.Length == 1)
+    {
+        Location = EffectState.ApplyEffectParameters.AbilityInputContext.TargetLocations[0];
+        return `XWORLD.GetTileCoordinatesFromPosition(Location) == Witness.Field.Center;
+    }
+    if (Witness.RemovalFrame == none || Witness.RemovalFrame.HistoryIndex > BeforeIndex)
+        return false;
+    if (Frame.ParentGameState == Witness.RemovalFrame)
+        return true;
+    Context = Frame.GetContext();
+    RemovalContext = Witness.RemovalFrame.GetContext();
+    return Context != none && RemovalContext != none && Context.EventChainStartIndex >= 0
+        && Context.EventChainStartIndex == RemovalContext.EventChainStartIndex;
+}
+
+/** Observe removal only for this known effect and this committed delta. */
+private static function bool RemovesRecordedPsiEffect(const out RecordedDetonation Witness, XComGameState Frame)
+{
+    local XComGameState_Effect EffectState;
+
+    EffectState = XComGameState_Effect(Frame.GetGameStateForObjectID(Witness.Field.EffectID));
+    return EffectState != none && EffectState.bRemoved
+        && EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID == Witness.Field.SourceID
+        && EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID == Witness.Field.SourceID;
+}
+
+/** Inspect one committed delta per witnessed mark. Positions are actual own
+ * states. Resolve only one unambiguous linked effect for the activation. */
+function ObserveRecordedDetonationFrame(int PlayerID, XComGameStateHistory History, XComGameState Frame,
+    int BeforeIndex, int LastGap, out array<string> Moves, out array<string> Outcomes)
+{
+    local XComGameStateContext_Ability Context;
+    local array<int> Candidates;
+    local int Index, Verified, VerifiedCount;
+
+    Context = XComGameStateContext_Ability(Frame.GetContext());
+    Verified = INDEX_NONE;
+    for (Index = 0; Index < RecordedDetonations.Length; ++Index)
+    {
+        if (RecordedDetonations[Index].bResolved || Frame.HistoryIndex <= RecordedDetonations[Index].ObservedAt)
+            continue;
+        if (RecordedDetonations[Index].RemovalFrame == none && RemovesRecordedPsiEffect(RecordedDetonations[Index], Frame))
+            RecordedDetonations[Index].RemovalFrame = Frame;
+        if (!MatchesRecordedPsiStage(RecordedDetonations[Index].Field, Context))
+            continue;
+        Candidates.AddItem(Index);
+        if (HasRecordedPsiLink(RecordedDetonations[Index], History, Frame, BeforeIndex, LastGap))
+        {
+            Verified = Index;
+            ++VerifiedCount;
+        }
+    }
+    if (VerifiedCount == 1)
+    {
+        RecordedDetonations[Verified].bResolved = true;
+        DescribeRecordedPsiResults(PlayerID, History, Frame, BeforeIndex, Context, RecordedDetonations[Verified], Outcomes);
+    }
+    foreach Candidates(Index)
+    {
+        if (VerifiedCount != 1)
+            Outcomes.AddItem("|detonation_effect=" $ RecordedDetonations[Index].Field.EffectID
+                $ "|psi_resolution=unverified_effect_link");
+    }
+    if (BeforeIndex < 0 || LastGap >= BeforeIndex || History.GetGameStateFromHistory(BeforeIndex) == none)
+        return;
+    for (Index = 0; Index < RecordedDetonations.Length; ++Index)
+    {
+        if (!RecordedDetonations[Index].bResolved && BeforeIndex >= RecordedDetonations[Index].ObservedAt
+            && RecordedDetonations[Index].RemovalFrame == none)
+            DescribeRecordedPsiMoves(PlayerID, History, Frame, BeforeIndex, RecordedDetonations[Index], Moves);
+    }
+}
+
+/** Report changed soldier tiles from adjacent committed states, including re-entry. */
+private static function DescribeRecordedPsiMoves(int PlayerID, XComGameStateHistory History, XComGameState Frame,
+    int BeforeIndex, const out RecordedDetonation Witness, out array<string> Moves)
+{
+    local StateObjectReference Probe;
+    local XComGameState_Unit BeforeUnit, UnitState;
+
+    foreach Witness.Probes(Probe)
+    {
+        UnitState = XComGameState_Unit(Frame.GetGameStateForObjectID(Probe.ObjectID));
+        if (UnitState == none)
+            continue;
+        BeforeUnit = XComGameState_Unit(History.GetGameStateForObjectID(Probe.ObjectID, eReturnType_Reference, BeforeIndex));
+        if (!IsRecordedPsiProbe(BeforeUnit, PlayerID) || !IsRecordedPsiProbe(UnitState, PlayerID))
+        {
+            Moves.AddItem("|detonation_effect=" $ Witness.Field.EffectID $ "|target=" $ Probe.ObjectID
+                $ "|psi_position=unknown");
+            continue;
+        }
+        if (BeforeUnit.TileLocation == UnitState.TileLocation)
+            continue;
+        Moves.AddItem("|detonation_effect=" $ Witness.Field.EffectID $ "|target=" $ Probe.ObjectID
+            $ "|psi_tile=" $ RecordedPsiTile(UnitState.TileLocation)
+            $ "|psi_preview=" $ RecordedPsiOutline(Witness.Field, UnitState.TileLocation));
+    }
+}
+
+/** Report the native selected target and single effect application when known.
+ * Absence of a hit at a location is never derived from the preview. */
+private static function string RecordedPsiTargetResult(XComGameStateContext_Ability Context, int UnitID)
+{
+    local int Index, TargetIndex, TargetCount;
+    local string Fields;
+
+    if (Context.InputContext.MultiTargets.Length > 256)
+        return "|psi_target_result=unknown";
+    for (Index = 0; Index < Context.InputContext.MultiTargets.Length; ++Index)
+    {
+        if (Context.InputContext.MultiTargets[Index].ObjectID == UnitID)
+        {
+            TargetIndex = Index;
+            ++TargetCount;
+        }
+    }
+    if (TargetCount == 0 && Context.ResultContext.EffectRedirects.Length == 0)
+        return "|psi_target_result=not_selected";
+    if (TargetCount != 1 || TargetIndex >= Context.ResultContext.MultiTargetHitResults.Length)
+        return "|psi_target_result=unknown";
+    Fields = "|psi_target_result=selected|psi_hit=" $ string(Context.ResultContext.MultiTargetHitResults[TargetIndex]);
+    if (TargetIndex < Context.ResultContext.MultiTargetEffectResults.Length
+        && Context.ResultContext.MultiTargetEffectResults[TargetIndex].ApplyResults.Length == 1)
+        Fields $= "|psi_apply=" $ string(Context.ResultContext.MultiTargetEffectResults[TargetIndex].ApplyResults[0]);
+    return Fields;
+}
+
+/** Return indices of native results from the exact multi-target damage effect.
+ * This remains usable when the generic damage recorder masks the caster. */
+private static function string RecordedPsiDamageIndices(XComGameState_Unit UnitState, XComGameStateContext_Ability Context)
+{
+    local int Index, First;
+    local string Indices;
+
+    if (UnitState == none)
+        return "";
+    First = Max(0, UnitState.DamageResults.Length - 64);
+    for (Index = First; Index < UnitState.DamageResults.Length; ++Index)
+    {
+        if (UnitState.DamageResults[Index].Context != Context
+            || UnitState.DamageResults[Index].SourceEffect.AbilityStateObjectRef.ObjectID != Context.InputContext.AbilityRef.ObjectID
+            || UnitState.DamageResults[Index].SourceEffect.SourceStateObjectRef.ObjectID != Context.InputContext.SourceObject.ObjectID
+            || UnitState.DamageResults[Index].SourceEffect.TargetStateObjectRef.ObjectID != UnitState.ObjectID
+            || UnitState.DamageResults[Index].SourceEffect.EffectRef.SourceTemplateName != Context.InputContext.AbilityTemplateName
+            || UnitState.DamageResults[Index].SourceEffect.EffectRef.LookupType != TELT_AbilityMultiTargetEffects
+            || UnitState.DamageResults[Index].SourceEffect.EffectRef.TemplateEffectLookupArrayIndex != 0)
+            continue;
+        if (Indices != "")
+            Indices $= ",";
+        Indices $= string(Index);
+    }
+    if (Indices == "")
+        return "";
+    return "|psi_damage_indices=" $ Indices;
+}
+
+/** Emit one verified detonation and each originally observed own soldier's
+ * pre-detonation position, native target result, and exact damage references. */
+private static function DescribeRecordedPsiResults(int PlayerID, XComGameStateHistory History, XComGameState Frame,
+    int BeforeIndex, XComGameStateContext_Ability Context, const out RecordedDetonation Witness, out array<string> Outcomes)
+{
+    local StateObjectReference Probe;
+    local XComGameState_Unit BeforeUnit, AfterUnit;
+    local string Shared, Position;
+
+    Shared = "|detonation_effect=" $ Witness.Field.EffectID $ "|psi_resolution=committed";
+    Outcomes.AddItem(Shared);
+    foreach Witness.Probes(Probe)
+    {
+        BeforeUnit = XComGameState_Unit(History.GetGameStateForObjectID(Probe.ObjectID, eReturnType_Reference, BeforeIndex));
+        if (!IsRecordedPsiProbe(BeforeUnit, PlayerID))
+        {
+            Outcomes.AddItem(Shared $ "|target=" $ Probe.ObjectID $ "|psi_target_result=unknown");
+            continue;
+        }
+        AfterUnit = XComGameState_Unit(Frame.GetGameStateForObjectID(Probe.ObjectID));
+        Position = "|psi_tile=" $ RecordedPsiTile(BeforeUnit.TileLocation)
+            $ "|psi_preview=" $ RecordedPsiOutline(Witness.Field, BeforeUnit.TileLocation);
+        Outcomes.AddItem(Shared $ "|target=" $ Probe.ObjectID $ Position $ RecordedPsiTargetResult(Context, Probe.ObjectID)
+            $ RecordedPsiDamageIndices(AfterUnit, Context));
+    }
 }
 
 /** Record the preview classification of up to eight current local soldiers.

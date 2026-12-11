@@ -23,6 +23,8 @@ var private int Sequence;
 var private int Decision;
 var private int HistoryCursor;
 var private int LastNativeDamageHistory;
+var private int LastPsiGap;
+var private APX_HazardKnowledge PsiBombWitness;
 var private string SessionID;
 var private string LastPhase;
 var private string PreparedChoiceFields;
@@ -131,6 +133,7 @@ function Start(int PlayerID)
     RecordedRules = class'APX_MissionScore'.static.CurrentTacticalScoreRules();
     HistoryCursor = RecordedHistory.GetCurrentHistoryIndex();
     LastNativeDamageHistory = HistoryCursor;
+    LastPsiGap = INDEX_NONE;
     RecordingStartHistory = HistoryCursor;
     LastObservedMissionHistory = HistoryCursor;
     BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
@@ -148,7 +151,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v69|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v70|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1122,6 +1125,23 @@ private function RecordPinionsObservation(const out array<StateObjectReference> 
         Emit("pinions_field", "|history=" $ RecordedHistory.GetCurrentHistoryIndex() $ Report);
 }
 
+/** Record public witness movement and linked detonations in the normal detail budget. */
+private function RecordPsiBombFrame(XComGameState Frame, int BeforeIndex)
+{
+    local array<string> Moves, Outcomes;
+    local string Report, Clock;
+
+    PsiBombWitness.ObserveRecordedDetonationFrame(OwnerPlayerID, RecordedHistory, Frame,
+        BeforeIndex, LastPsiGap, Moves, Outcomes);
+    if (Moves.Length == 0 && Outcomes.Length == 0)
+        return;
+    Clock = "|history=" $ Frame.HistoryIndex $ "|turn=" $ TurnAtHistory(Frame.HistoryIndex);
+    foreach Moves(Report)
+        Emit("psi_bomb_move", Clock $ Report);
+    foreach Outcomes(Report)
+        Emit("psi_bomb_result", Clock $ Report);
+}
+
 function Observe(string Phase)
 {
     local XComGameState_Unit UnitState;
@@ -1130,7 +1150,7 @@ function Observe(string Phase)
     local array<StateObjectReference> DetonationProbeUnits;
     local array<int> VisibleIDs;
     local StateObjectReference EnemyRef;
-    local string PhaseState, DelayedFieldDiagnostic;
+    local string PhaseState, DelayedFieldDiagnostic, PsiWitnessReport;
     local int Index, PhaseHistoryIndex, DelayedSourcesRead, DelayedPreviewQueries;
 
     if (!IsRecordingMission())
@@ -1181,7 +1201,11 @@ function Observe(string Phase)
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
         OwnerPlayerID, VisibleEnemies);
     if (!bLimitReported)
+    {
         DelayedPreviewQueries = 2; // Shared across witnessed active fields in this observation.
+        if (PsiBombWitness == none)
+            PsiBombWitness = new(self) class'APX_HazardKnowledge';
+    }
     foreach VisibleEnemies(EnemyRef)
     {
         UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
@@ -1193,8 +1217,11 @@ function Observe(string Phase)
         if (DelayedSourcesRead < 32)
         {
             ++DelayedSourcesRead;
+            PsiWitnessReport = "";
             DelayedFieldDiagnostic = class'APX_HazardKnowledge'.static.DescribePendingDetonation(
-                OwnerPlayerID, UnitState, DelayedPreviewQueries, DetonationProbeUnits);
+                OwnerPlayerID, UnitState, DelayedPreviewQueries, DetonationProbeUnits, PsiBombWitness, PsiWitnessReport);
+            if (PsiWitnessReport != "")
+                Emit("psi_bomb_mark", "|history=" $ RecordedHistory.GetCurrentHistoryIndex() $ PsiWitnessReport);
         }
         RecordUnit(UnitState, false, PreviousVisibleIDs.Find(UnitState.ObjectID) == INDEX_NONE,
             DelayedFieldDiagnostic);
@@ -1793,6 +1820,7 @@ function RecordResults()
         HistoryState = `XCOMHISTORY.GetGameStateFromHistory(HistoryCursor);
         if (HistoryState == none)
         {
+            LastPsiGap = HistoryCursor;
             if (GapStart == INDEX_NONE)
                 GapStart = HistoryCursor;
             continue;
@@ -1807,6 +1835,10 @@ function RecordResults()
             PinionsKnowledge.ObserveFrame(HistoryState);
         BeforeHistoryIndex = ResultPreviousHistoryIndex(HistoryCursor, RecordedStartStateIndex);
         RecordNativeDamageFrame(HistoryState, BeforeHistoryIndex);
+        if (bLimitReported)
+            break;
+        if (PsiBombWitness != none)
+            RecordPsiBombFrame(HistoryState, BeforeHistoryIndex);
         if (bLimitReported)
             break;
         Context = XComGameStateContext_Ability(HistoryState.GetContext());
