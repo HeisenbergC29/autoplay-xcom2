@@ -116,6 +116,16 @@ W JSON pojawia się `sessions[].mission_points` z `value`,
 `confirmed`, `source` i `status`. Niezmieniony
 `attempt_verdict` nadal wymaga `win` oraz pewnych punktów > 0.
 
+W Legacy analizator może odzyskać porażkę po utracie kontekstu zapisu.
+Wymaga rozpoczęcia reguł wyzwania oraz zapisu punktacji Legacy, po których
+następują błąd celu danej misji, sąsiedni rekord utraty kontekstu,
+`EndTacticalGame` tego samego zestawu reguł i `Failed; returning to Entry`.
+Dowody muszą pochodzić z jednego pliku i wystąpić przed kolejnym
+ładowaniem lub rozpoczęciem bitwy. Pole `outcome_evidence` podaje źródło
+`native_legacy_log`, nazwę loga i numery wierszy. Ostatnie zaobserwowane
+punkty nadal mają status częściowy, a wynik końcowy pozostaje nieustalony.
+[Przypadek Gas Station](https://github.com/HeisenbergC29/autoplay-xcom2/issues/319).
+
 Analizator odróżnia teraz `grenade_preparation.preview_rejections`
 i powody odmowy podczas `area_revalidation_rejected` od
 `rejected_actions` (rzeczywiste `chosen.accepted=false`).
