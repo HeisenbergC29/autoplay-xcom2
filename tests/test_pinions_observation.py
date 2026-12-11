@@ -422,7 +422,7 @@ class PinionsObservationTests(unittest.TestCase):
         observe = compile_fragment("record_pinions", "VisibleEnemies", body, env)
         results = function_body(RECORDER, "RecordResults")
         start = results.index("if (PinionsKnowledge != none)")
-        stop = results.index("Context = XComGameStateContext_Ability", start)
+        stop = results.index("BeforeHistoryIndex = ResultPreviousHistoryIndex", start)
         drain = compile_fragment("drain_pinions", "HistoryState", results[start:stop].replace("PinionsKnowledge", "Recorder.PinionsKnowledge"), env)
         normal = function_body(RECORDER, "Observe")
         begin = normal.index("RecordResults();")

@@ -22,6 +22,7 @@ var private int OwnerPlayerID;
 var private int Sequence;
 var private int Decision;
 var private int HistoryCursor;
+var private int LastNativeDamageHistory;
 var private string SessionID;
 var private string LastPhase;
 var private string PreparedChoiceFields;
@@ -129,6 +130,7 @@ function Start(int PlayerID)
         RecordedStartFrame = RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex);
     RecordedRules = class'APX_MissionScore'.static.CurrentTacticalScoreRules();
     HistoryCursor = RecordedHistory.GetCurrentHistoryIndex();
+    LastNativeDamageHistory = HistoryCursor;
     RecordingStartHistory = HistoryCursor;
     LastObservedMissionHistory = HistoryCursor;
     BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
@@ -1364,6 +1366,204 @@ function string PatrolReactionFields(bool bOwnAction, name AbilityName, int Sour
         $ ShotReserveSpent(AbilityName, SourceID, BeforeIndex, ResultIndex);
 }
 
+/** Join native damage with the existing ability report by exact frame and target. */
+private static function string DamageGroupKey(int HistoryIndex, int TargetID)
+{
+    return string(HistoryIndex) $ ":" $ TargetID;
+}
+
+/** Keep generalized injury types even when the perpetrator or ability is hidden. */
+private static function bool IsPublicDamageType(name DamageType)
+{
+    return DamageType == 'Poison' || DamageType == 'Acid' || DamageType == 'Fire'
+        || DamageType == 'Bleeding' || DamageType == 'Falling' || DamageType == 'Explosion'
+        || DamageType == 'NonFlammableExplosion' || DamageType == 'Psi' || DamageType == 'Melee'
+        || DamageType == 'Electrical' || DamageType == 'Knockback'
+        || DamageType == 'DefaultProjectile' || DamageType == 'Projectile_Conventional';
+}
+
+/** Format types from the victim's result. Custom or source-specific names
+ * require the same disclosure as the ability itself. */
+private function string NativeDamageTypes(const out array<name> Types, bool bSourceDisclosed)
+{
+    local int Index;
+    local string Names;
+    local bool bRedacted;
+
+    for (Index = 0; Index < Min(Types.Length, 16); ++Index)
+    {
+        if (!bSourceDisclosed && !IsPublicDamageType(Types[Index]))
+        {
+            bRedacted = true;
+            continue;
+        }
+        if (Names != "")
+            Names $= ",";
+        Names $= Repl(Safe(string(Types[Index])), ",", "/");
+    }
+    return "|damage_types=" $ Names $ "|damage_types_redacted=" $ bRedacted
+        $ "|damage_types_truncated=" $ (Types.Length > 16);
+}
+
+/** Record one new native result. The source of a delayed effect comes from
+ * that result's metadata, even if the frame itself is an ability context. */
+private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
+    int HistoryIndex, int ResultIndex, string ContextKind, string HealthFields,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local int SourceID;
+    local string SourceScope, SourceFields, Group;
+    local bool bSourceDisclosed;
+
+    SourceID = Damage.SourceEffect.SourceStateObjectRef.ObjectID;
+    SourceScope = "unattributed";
+    if (SourceID > 0)
+    {
+        SourceScope = "unseen_other";
+        if (IsOwnUnitAt(SourceID, HistoryIndex))
+        {
+            SourceScope = "friendly";
+            bSourceDisclosed = true;
+        }
+        else if (VisibleEnemies.Find('ObjectID', SourceID) != INDEX_NONE)
+        {
+            SourceScope = "visible_enemy";
+            bSourceDisclosed = true;
+        }
+    }
+    if (bSourceDisclosed)
+    {
+        SourceFields = "|ability=" $ Safe(string(Damage.SourceEffect.AbilityInputContext.AbilityTemplateName))
+            $ "|ability_id=" $ Damage.SourceEffect.AbilityStateObjectRef.ObjectID
+            $ "|item_id=" $ Damage.SourceEffect.ItemStateObjectRef.ObjectID;
+        if (Damage.SourceEffect.EffectRef.SourceTemplateName != '')
+        {
+            SourceFields $= "|effect_template=" $ Safe(string(Damage.SourceEffect.EffectRef.SourceTemplateName))
+                $ "|effect_lookup=" $ string(Damage.SourceEffect.EffectRef.LookupType)
+                $ "|effect_index=" $ Damage.SourceEffect.EffectRef.TemplateEffectLookupArrayIndex
+                $ "|effect_tick_index=" $ Damage.SourceEffect.EffectRef.ApplyOnTickIndex;
+        }
+    }
+    else
+        SourceID = 0;
+    Group = DamageGroupKey(HistoryIndex, TargetID);
+    Emit("damage_result", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+        $ "|target=" $ TargetID $ "|target_scope=friendly|damage_group=" $ Group
+        $ "|damage_key=" $ Group $ ":" $ ResultIndex $ "|result_index=" $ ResultIndex
+        $ "|damage_context=" $ ContextKind $ "|source=" $ SourceID $ "|source_scope=" $ SourceScope
+        $ "|native_hp_damage=" $ Damage.DamageAmount $ "|native_shield_absorbed=" $ Damage.ShieldHP
+        $ "|native_mitigated=" $ Damage.MitigationAmount $ "|native_shred=" $ Damage.Shred
+        $ "|immune=" $ Damage.bImmuneToAllDamage $ "|free_kill=" $ Damage.bFreeKill
+        $ NativeDamageTypes(Damage.DamageTypes, bSourceDisclosed) $ SourceFields $ HealthFields);
+}
+
+/** Walk only the newest entries appended in this context. Native effects
+ * can retain earlier entries, clear the list, or merge their own same-frame
+ * hits. The remaining records in the committed frame define this suffix. */
+private static function int NativeDamageSuffixStart(XComGameState_Unit Target,
+    XComGameStateContext FrameContext, int Limit)
+{
+    local int First, Earliest;
+
+    First = Target.DamageResults.Length;
+    Earliest = Max(0, First - Limit);
+    while (First > Earliest && Target.DamageResults[First - 1].Context == FrameContext)
+    {
+        --First;
+    }
+    return First;
+}
+
+/** Write the bounded suffix for one friendly target. Report net frame health
+ * only for a complete singleton suffix with an adjacent observed unit state. */
+private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState_Unit BeforeUnit,
+    XComGameStateContext FrameContext, int HistoryIndex, string ContextKind,
+    const out array<StateObjectReference> VisibleEnemies, out int RemainingHits)
+{
+    local int First, Index;
+    local string HealthFields;
+    local bool bPartial;
+
+    First = NativeDamageSuffixStart(Target, FrameContext, Min(64, RemainingHits));
+    bPartial = First > 0 && Target.DamageResults[First - 1].Context == FrameContext;
+    if (!bPartial && Target.DamageResults.Length - First == 1 && BeforeUnit != none)
+        HealthFields = "|health_delta_scope=frame" $ ObservedTargetHealthFields(BeforeUnit, Target);
+    for (Index = First; Index < Target.DamageResults.Length && !bLimitReported; ++Index)
+    {
+        EmitNativeDamage(Target.DamageResults[Index], Target.ObjectID, HistoryIndex, Index,
+            ContextKind, HealthFields, VisibleEnemies);
+        --RemainingHits;
+    }
+    if (bPartial && !bLimitReported)
+        Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID $ "|reason=entry_budget");
+}
+
+/** Read the delta frame once, including non-ability contexts. Matching the
+ * exact native context excludes carried entries even after F8 or a reset. */
+private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeHistoryIndex)
+{
+    local XComGameStateContext FrameContext;
+    local XComGameState_Unit Target, BeforeUnit;
+    local array<StateObjectReference> VisibleEnemies;
+    local bool bSawVisibility, bCheckedBeforeFrame, bHasBeforeFrame;
+    local int HistoryIndex, Visited, RemainingHits, LastResult;
+    local string ContextKind;
+
+    HistoryIndex = HistoryState.HistoryIndex;
+    if (bLimitReported || HistoryIndex != HistoryCursor
+        || HistoryIndex <= LastNativeDamageHistory || HistoryIndex <= RecordingStartHistory)
+        return;
+    LastNativeDamageHistory = HistoryIndex;
+    FrameContext = HistoryState.GetContext();
+    if (FrameContext == none)
+        return;
+    ContextKind = "other";
+    if (XComGameStateContext_Falling(FrameContext) != none)
+        ContextKind = "falling";
+    else if (XComGameStateContext_Ability(FrameContext) != none)
+        ContextKind = "ability";
+    RemainingHits = 128;
+    foreach HistoryState.IterateByClassType(class'XComGameState_Unit', Target)
+    {
+        if (bLimitReported)
+            break;
+        if (++Visited > 256)
+        {
+            Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|reason=changed_unit_budget");
+            break;
+        }
+        LastResult = Target.DamageResults.Length - 1;
+        if (LastResult < 0 || Target.DamageResults[LastResult].Context != FrameContext)
+            continue;
+        if (!bCheckedBeforeFrame)
+        {
+            bHasBeforeFrame = BeforeHistoryIndex >= RecordingStartHistory && BeforeHistoryIndex >= 0
+                && RecordedHistory.GetGameStateFromHistory(BeforeHistoryIndex) != none;
+            bCheckedBeforeFrame = true;
+        }
+        BeforeUnit = none;
+        if (bHasBeforeFrame)
+            BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
+                Target.ObjectID, eReturnType_Reference, BeforeHistoryIndex));
+        if (Target.GetAssociatedPlayerID() != OwnerPlayerID
+            && (BeforeUnit == none || BeforeUnit.GetAssociatedPlayerID() != OwnerPlayerID))
+            continue;
+        if (RemainingHits <= 0)
+        {
+            Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|reason=frame_entry_budget");
+            break;
+        }
+        if (!bSawVisibility)
+        {
+            class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
+                OwnerPlayerID, VisibleEnemies, HistoryIndex);
+            bSawVisibility = true;
+        }
+        RecordNativeUnitDamage(Target, BeforeUnit, FrameContext, HistoryIndex,
+            ContextKind, VisibleEnemies, RemainingHits);
+    }
+}
+
 /** Drain bounded native frames, reporting unreadable history and resolved results with redacted targets. */
 function RecordResults()
 {
@@ -1398,12 +1598,15 @@ function RecordResults()
         RecordScoreDeltas(HistoryState);
         if (PinionsKnowledge != none)
             PinionsKnowledge.ObserveFrame(HistoryState);
+        BeforeHistoryIndex = ResultPreviousHistoryIndex(HistoryCursor, RecordedStartStateIndex);
+        RecordNativeDamageFrame(HistoryState, BeforeHistoryIndex);
+        if (bLimitReported)
+            break;
         Context = XComGameStateContext_Ability(HistoryState.GetContext());
         if (Context == none)
             continue;
         SourceID = Context.InputContext.SourceObject.ObjectID;
         TargetID = Context.InputContext.PrimaryTarget.ObjectID;
-        BeforeHistoryIndex = ResultPreviousHistoryIndex(HistoryCursor, RecordedStartStateIndex);
         bOwnAction = IsOwnUnitAt(SourceID, HistoryCursor);
         bOwnActionBefore = false;
         if (!bOwnAction && BeforeHistoryIndex >= 0)
@@ -1486,9 +1689,12 @@ function RecordResults()
         Emit("patrol_history_gap", "|first=" $ GapStart $ "|last=" $ HistoryCursor);
 }
 
+/** Add exact adjacent health observations and a join key for a friendly
+ * ability result. The key identifies a group, never one hit within it. */
 function string TargetHealthFields(int TargetID, int HistoryIndex)
 {
     local XComGameState_Unit BeforeUnit, AfterUnit;
+    local string GroupField;
 
     if (TargetID <= 0 || HistoryIndex <= 0)
         return "";
@@ -1496,8 +1702,17 @@ function string TargetHealthFields(int TargetID, int HistoryIndex)
         TargetID, eReturnType_Reference, HistoryIndex - 1));
     AfterUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
         TargetID, eReturnType_Reference, HistoryIndex));
+    if ((BeforeUnit != none && BeforeUnit.GetAssociatedPlayerID() == OwnerPlayerID)
+        || (AfterUnit != none && AfterUnit.GetAssociatedPlayerID() == OwnerPlayerID))
+        GroupField = "|damage_group=" $ DamageGroupKey(HistoryIndex, TargetID);
     if (BeforeUnit == none || AfterUnit == none)
-        return "";
+        return GroupField;
+    return ObservedTargetHealthFields(BeforeUnit, AfterUnit) $ GroupField;
+}
+
+/** Format a known adjacent health pair shared by the ability and damage trace. */
+private static function string ObservedTargetHealthFields(XComGameState_Unit BeforeUnit, XComGameState_Unit AfterUnit)
+{
     return "|target_hp_before=" $ BeforeUnit.GetCurrentStat(eStat_HP)
         $ "|target_hp_after=" $ AfterUnit.GetCurrentStat(eStat_HP)
         $ "|target_alive_after=" $ AfterUnit.IsAlive()
