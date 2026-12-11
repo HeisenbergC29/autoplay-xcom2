@@ -95,9 +95,16 @@ def compile_fragment(name, params, body, env):
                         "(1 if (bInspectContact && !bUsedLocalFallback) else 0)")
     body = body.replace("(iAcceptedRoutine > 0 && bSingleBlue && bBestBlueFullyClear) ? 1 : 0",
                         "(1 if (iAcceptedRoutine > 0 && bSingleBlue && bBestBlueFullyClear) else 0)")
-    body = re.sub(r"ContactStatus = Contact.AssessRoute\((.*?)\);",
-                  r"ContactStatus, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason = Contact.AssessRoute(\1);",
-                  body, flags=re.S)
+    def assess_outputs(match):
+        """Forward the optional revealed-contact slot only for callers that ask for it."""
+        args = match[1]
+        outputs = "ContactStatus, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason"
+        if args.endswith(", RevealedContactSlot"):
+            outputs += ", RevealedContactSlot"
+            args = args.removesuffix(", RevealedContactSlot") + ", 0"
+        return f"{outputs} = Contact.AssessRoute({args});"
+
+    body = re.sub(r"ContactStatus = Contact.AssessRoute\((.*?)\);", assess_outputs, body, flags=re.S)
     def concat(match):
         """Adapt the real diagnostic's UC string operators, preserving field order."""
         parts=re.split(r"\s*([@$])\s*",match[2])
@@ -105,7 +112,7 @@ def compile_fragment(name, params, body, env):
         for op,part in zip(parts[1::2],parts[2::2]):
             value+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
         return match[1]+value+";"
-    body=re.sub(r"((?:MoveDiagnostic|Detail)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
+    body=re.sub(r"((?:MoveDiagnostic|Detail|CurrentContactEvidence)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
     body=re.sub(r"\+\+(\w+);",r"\1 += 1;",body)
     translated = re.sub(r"\bif __UC_ELIF__\s+and\s+", "elif ", translate_body(body))
     translated = translated.replace("if __UC_ELSE__:", "else:")
@@ -212,10 +219,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
         body = function_body(self.contact,"AssessRoute")
         body = body.replace("Reason = SnapshotReason;", "Visibility = MakeVisibility();\nReason = SnapshotReason;")
         body = re.sub(r"return (-1|0|1|Status);",
-                      r"return (\1,RemainingDetectors,RemainingTiles,RemainingLOS,Reason);", body)
-        self.assess = compile_fragment("Assess",
-            "Soldier,Path,KnownUnits,KnownInteractives,bSnapshotComplete,SnapshotReason,HorizonAITurns,RemainingDetectors,RemainingTiles,RemainingLOS,Reason,bRequireFullPairBudget",
+                      r"return (\1,RemainingDetectors,RemainingTiles,RemainingLOS,Reason,RevealedContactSlot);", body)
+        self.assess_with_slot = compile_fragment("Assess",
+            "Soldier,Path,KnownUnits,KnownInteractives,bSnapshotComplete,SnapshotReason,HorizonAITurns,RemainingDetectors,RemainingTiles,RemainingLOS,Reason,bRequireFullPairBudget,RevealedContactSlot=0",
             body,self.env)
+        self.assess = lambda *args: self.assess_with_slot(*args)[:5]
 
     def test_budget_and_preflight_boundaries(self):
         """Separate snapshot cap from the bounded routine pair-work limit."""
@@ -279,14 +287,14 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False,
                      sweep_failure=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
-        def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require):
+        def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require,slot=None):
             """Model UC out parameters and capture the work of each candidate."""
             before = self.fixture.pair_reads
-            result = self.assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require)
+            result = self.assess_with_slot(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require)
             remaining[:] = result[1:4]
-            results.append((unit.ObjectID,result[0],self.fixture.pair_reads-before,result[-1],path[-1],
+            results.append((unit.ObjectID,result[0],self.fixture.pair_reads-before,result[4],path[-1],
                             tiles-result[2],los-result[3],tiles))
-            return result
+            return result[:5] if slot is None else result
         by_destination={p[-1]:p for p in candidates}
         def build(tile, output):
             """Synthetic native path cache; execute the production path gate."""
@@ -926,7 +934,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",make)
         self.assertIn("RemainingContactDetectors = RoutineContactAllowance",make)
         self.assertIn("RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS",make)
-        self.assertEqual(2,self.choose.count("RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget)"))
+        self.assertEqual(2,self.choose.count("RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget, RevealedContactSlot)"))
         self.assertIn("bInspectContact = !bCoverUrgent && !Goal.bImmediateThreats",self.choose)
         self.assertIn("bSecondBlue && ContactStatus != 0",self.choose)
         self.assertIn("if (!bSecondBlue && Path.Length < 2 && RiskyRoute.Length > 1)",self.choose)

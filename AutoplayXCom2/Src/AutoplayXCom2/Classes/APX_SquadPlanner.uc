@@ -188,7 +188,8 @@ static function float UnsupportedOpeningPenaltyForAction(
 /** Select a native, currently available, self-targeted Overwatch ability owned by this soldier. */
 static function bool FindOverwatch(XComGameState_Unit Soldier,
     out AvailableAction Action, out int TargetIndex, out int PointCost,
-    optional XComGameState_Unit Enemy)
+    optional XComGameState_Unit Enemy, optional bool bContactPreview, optional out int RemainingLOS,
+    optional out float ReactionValue)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate;
@@ -196,10 +197,13 @@ static function bool FindOverwatch(XComGameState_Unit Soldier,
     local X2AbilityCost Cost;
     local X2AbilityCost_ActionPoints APCost;
     local int SelfIndex, CostPoints;
+    local float Value;
 
+    ReactionValue = 0.0;
     PointCost = 100;
     TargetIndex = INDEX_NONE;
-    if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
+    if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || (bContactPreview && (Enemy == none || Cache.AvailableActions.Length > 80)))
         return false;
     foreach Cache.AvailableActions(Candidate)
     {
@@ -217,7 +221,7 @@ static function bool FindOverwatch(XComGameState_Unit Soldier,
         {
             Reaction = class'APX_CombatPlanner'.static.ResolveStockReactionShot(Soldier, Ability);
             if (!HasAmbushShotAmmo(Soldier, Reaction)
-                || !IsAmbushReactionTarget(Reaction, Soldier, Enemy))
+                || (!bContactPreview && !IsAmbushReactionTarget(Reaction, Soldier, Enemy)))
                 continue;
         }
         CostPoints = 1;
@@ -227,12 +231,18 @@ static function bool FindOverwatch(XComGameState_Unit Soldier,
             if (APCost != none)
                 CostPoints = Max(CostPoints, APCost.GetPointCost(Ability, Soldier));
         }
-        if (CostPoints < PointCost)
+        if (bContactPreview)
         {
-            Action = Candidate;
-            TargetIndex = SelfIndex;
-            PointCost = CostPoints;
+            Value = RevealedContactReactionValue(Soldier, Enemy, Reaction, CostPoints, RemainingLOS);
+            if (Value <= ReactionValue)
+                continue;
+            ReactionValue = Value;
         }
+        else if (CostPoints >= PointCost)
+            continue;
+        Action = Candidate;
+        TargetIndex = SelfIndex;
+        PointCost = CostPoints;
     }
     return PointCost < 100;
 }
@@ -535,6 +545,31 @@ private static function XComGameState_Ability ReadAmbushMoveLane(XComGameState_U
             return Shot;
     }
     return none;
+}
+
+/** Rank an affordable, loaded reaction by the weapon's nominal damage per arming AP.
+ * Require a direct current lane. Movement after contact and actual hits remain unknown. */
+private static function float RevealedContactReactionValue(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
+    XComGameState_Ability Shot, int PointCost, out int RemainingLOS)
+{
+    local X2WeaponTemplate Weapon;
+    local XComGameState_Item Item;
+    local array<XComGameState_Ability> Shots;
+    local int ProbeStatus;
+
+    if (RemainingLOS <= 0 || PointCost > Soldier.NumActionPoints()
+        || !AmbushMoveTargetAllowed(Shot, Soldier, Enemy))
+        return 0.0;
+    Item = Shot.GetSourceWeapon();
+    if (Item == none)
+        return 0.0;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || Weapon.BaseDamage.Damage <= 0)
+        return 0.0;
+    Shots.AddItem(Shot);
+    if (ReadAmbushMoveLane(Soldier, Enemy, Soldier.TileLocation, Shots, RemainingLOS, ProbeStatus) == none)
+        return 0.0;
+    return float(Weapon.BaseDamage.Damage) / float(Max(1, PointCost));
 }
 
 /** Search the existing bounded map positions for one safe blue path with a usable opening lane. */
