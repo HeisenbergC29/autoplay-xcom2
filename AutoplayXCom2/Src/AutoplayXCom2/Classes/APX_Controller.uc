@@ -2179,6 +2179,203 @@ function int EvaluateRoutineOverwatchPosition(XComGameState_Unit Soldier,
         ContactUnits, RemainingDetectors, RemainingLOS, Evidence);
 }
 
+/** Read one currently legal self-heal from this soldier's native action cache.
+ * Only stock heal names with a recognized HP effect participate. Keep actual
+ * action/target indices and project AP from native cost declarations; neither
+ * after-heal blue nor after-blue heal is a promise of future target legality.
+ * Bounded scan: 80 actions / 128 heal targets, never spend charges or AP here.
+ */
+private function bool FindCivilianSelfHeal(XComGameState_Unit Soldier,
+    out AvailableAction HealAction, out int HealTarget, out float HealHP,
+    out int HealRetainsBlue, out int MoveRetainsHeal)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local XComGameState_Ability Heal, Move;
+    local array<name> AfterMove, AfterHeal;
+    local int Actions, Targets, Index, Blue, Retained;
+    local float HP;
+    local name AbilityName;
+
+    HealTarget = INDEX_NONE;
+    HealHP = 0.0;
+    HealRetainsBlue = 0;
+    MoveRetainsHeal = 0;
+    if (Soldier == none || !Soldier.IsAbleToAct() || !Soldier.IsAlive()
+        || Soldier.IsBleedingOut() || Soldier.bRemoved || Soldier.bRemovedFromPlay
+        || Soldier.GetCurrentStat(eStat_HP) >= Soldier.GetMaxStat(eStat_HP)
+        || `TACTICALRULES == none || `XCOMHISTORY == none
+        || !class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, AfterMove)
+        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
+        return false;
+    Move = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('StandardMove').ObjectID));
+    if (Move == none)
+        return false;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (++Actions > 80)
+            return false;
+        if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
+            continue;
+        Heal = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Heal == none || Heal.OwnerStateObject.ObjectID != Soldier.ObjectID)
+            continue;
+        AbilityName = Heal.GetMyTemplateName();
+        if ((AbilityName != 'MedikitHeal' && AbilityName != 'NanoMedikitHeal' && AbilityName != 'GremlinHeal')
+            || class'APX_CombatPlanner'.default.HealAbilities.Find(AbilityName) == INDEX_NONE)
+            continue;
+        HP = class'APX_MissionPlanner'.static.CivilianSelfHealHP(Soldier, Heal);
+        if (HP <= 0.0 || !class'APX_ActionEconomy'.static.ProjectAfterAction(Heal, Soldier, AfterHeal))
+            continue;
+        Blue = 0;
+        Retained = 0;
+        if (class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Move, Soldier, AfterHeal))
+            Blue = 1;
+        if (class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Heal, Soldier, AfterMove))
+            Retained = 1;
+        for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)
+        {
+            if (++Targets > 128)
+                return false;
+            if (Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID != Soldier.ObjectID
+                || Candidate.AvailableTargets[Index].AdditionalTargets.Length != 0
+                || !CanUseAction(Soldier, Candidate, Index))
+                continue;
+            if (HealTarget == INDEX_NONE || HP > HealHP || (HP == HealHP && Blue > HealRetainsBlue))
+            {
+                HealAction = Candidate;
+                HealTarget = Index;
+                HealHP = HP;
+                HealRetainsBlue = Blue;
+                MoveRetainsHeal = Retained;
+            }
+        }
+    }
+    return HealTarget != INDEX_NONE;
+}
+
+/** Inspect only the already competing legal, stationary single-target attack.
+ * Use the existing native damage/armour preview, not a new target or aim query
+ * against hidden units. Limit credit by full-hit chance (grazes are not kills).
+ * Zero target/chance means no qualifying alternative; normal ranking remains.
+ */
+private function float CivilianAttackOpportunity(XComGameState_Unit Soldier,
+    AvailableAction Action, int TargetIndex, out int AttackTargetID)
+{
+    local XComGameState_Ability Ability;
+    local XComGameState_Unit Enemy;
+    local X2AbilityTemplate Template;
+    local AvailableTarget Target;
+    local array<StateObjectReference> Enemies;
+    local ShotBreakdown Breakdown;
+    local float KillChance;
+    local int HitChance, FullHitChance;
+
+    AttackTargetID = 0;
+    if (Soldier == none || TargetIndex < 0 || TargetIndex >= Action.AvailableTargets.Length
+        || !Action.bInputTriggered || Action.bFreeAim || !CanUseAction(Soldier, Action, TargetIndex))
+        return 0.0;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Ability == none || class'APX_CombatPlanner'.default.AttackAbilities.Find(Ability.GetMyTemplateName()) == INDEX_NONE)
+        return 0.0;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityToHitCalc == none || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || Template.AbilityToHitCalc.IsA('X2AbilityToHitCalc_StandardMelee')
+        || Template.AbilityMultiTargetStyle != none
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
+        return 0.0;
+    Target = Action.AvailableTargets[TargetIndex];
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Target.PrimaryTarget.ObjectID));
+    class'APX_MissionPlanner'.static.GetImmediateThreats(Soldier, Enemies);
+    if (Target.AdditionalTargets.Length != 0 || Enemies.Length > 16
+        || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Enemies))
+        return 0.0;
+    if (class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, Enemy, false, -1, false, false, KillChance) <= 0.0)
+        return 0.0;
+    HitChance = Clamp(Ability.GetShotBreakdown(Target, Breakdown), 0, 100);
+    if (HitChance <= 0)
+        return 0.0;
+    FullHitChance = Clamp(Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit], 0, HitChance);
+    AttackTargetID = Enemy.ObjectID;
+    return KillChance * float(FullHitChance) / float(HitChance);
+}
+
+/** Compare this soldier's verified self-heal, legal rescue path and the
+ * already selected legal attack (if any). One shared decision budget, no
+ * second path search or action execution. 0 normal ranking, 1 heal, 2 attack.
+ * Unknown/stale data always leaves the existing ranking unchanged.
+ */
+private function int CompareCivilianSelfHeal(XComGameState_Unit Soldier,
+    const out array<TTile> Path, int CivilianID, int Margin, int HistoryIndex, float RescueScore,
+    bool bCompetingAttack, AvailableAction CompetingAction, int CompetingTarget,
+    out int RemainingComparisons, out int RemainingChecks,
+    out AvailableAction HealAction, out int HealTarget, out float HealScore, out string Evidence)
+{
+    local XComGameState_Unit Civilian;
+    local array<StateObjectReference> Enemies;
+    local float HP, HealHP, StartDamage, EndDamage, RemovedDamage, KillChance;
+    local int HealRetainsBlue, MoveRetainsHeal, AttackID, Threats, RemovedThreats, Choice;
+    local bool bInRing;
+    local TTile Destination;
+
+    HealScore = -10000.0;
+    HealTarget = INDEX_NONE;
+    Evidence = "medical_choice=not_applicable";
+    if (Soldier == none || Margin < 0 || Path.Length < 2 || Path[0] != Soldier.TileLocation
+        || `XCOMHISTORY == none || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || Soldier.GetCurrentStat(eStat_HP) >= Soldier.GetMaxStat(eStat_HP))
+        return 0;
+    Evidence = "medical_choice=budget";
+    if (RemainingComparisons <= 0 || RemainingChecks < 3)
+        return 0;
+    --RemainingComparisons;
+    // Do not increase the priority of a stationary action on a known hazard.
+    Evidence = "medical_choice=stationary_hazard";
+    if (HasAmbushStationaryHazard(Soldier))
+        return 0;
+    Evidence = "medical_choice=no_native_self_heal";
+    if (!FindCivilianSelfHeal(Soldier, HealAction, HealTarget, HealHP, HealRetainsBlue, MoveRetainsHeal))
+        return 0;
+    Evidence = "medical_choice=risk_unknown";
+    Civilian = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(CivilianID));
+    if (!class'APX_CivilianRescueKnowledge'.static.IsVisibleRescueCivilian(Civilian))
+        return 0;
+    if (bCompetingAttack)
+        KillChance = CivilianAttackOpportunity(Soldier, CompetingAction, CompetingTarget, AttackID);
+    Destination = Path[Path.Length - 1];
+    if (!class'APX_MissionPlanner'.static.ReadCivilianMedicalRisk(Soldier, Civilian, Destination,
+        HistoryIndex, AttackID, RemainingChecks, Enemies, StartDamage, EndDamage, RemovedDamage, Threats, RemovedThreats))
+        return 0;
+    // Alien Ruler reactions can occur before any subsequent own action; no
+    // AP-only projection can promise a two-action sequence in this case.
+    if (class'APX_ActionEconomy'.static.HasVisibleRulerReaction(Soldier, Enemies))
+    {
+        HealRetainsBlue = 0;
+        MoveRetainsHeal = 0;
+    }
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return 0;
+    bInRing = Destination.Z == Civilian.TileLocation.Z
+        && class'APX_MissionPlanner'.static.TileDistance(Destination, Civilian.TileLocation)
+            <= Civilian.RescueRingRadius / class'XComWorldData'.const.WORLD_StepSize;
+    HP = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+    Choice = class'APX_MissionPlanner'.static.CivilianMedicalPreference(Margin, bInRing, Threats,
+        HP, HealHP, StartDamage, EndDamage, HealRetainsBlue > 0, MoveRetainsHeal > 0,
+        KillChance, RemovedDamage, RemovedThreats);
+    if (Choice == 1)
+        HealScore = class'APX_MissionPlanner'.static.CivilianMedicalCompetitionScore(
+            class'APX_CombatPlanner'.static.ScoreMedical(Soldier, Soldier, false), RescueScore);
+    Evidence = "medical_choice=" $ Choice @ "medical_unit=" $ Soldier.ObjectID
+        @ "medical_civilian=" $ CivilianID @ "medical_health_shield=" $ HP @ "medical_heal_hp=" $ HealHP
+        @ "medical_nominal_origin=" $ StartDamage @ "medical_nominal_endpoint=" $ EndDamage
+        @ "medical_in_ring=" $ string(bInRing) @ "medical_civilian_threats=" $ Threats
+        @ "medical_blue_after_heal=" $ HealRetainsBlue @ "medical_heal_after_blue=" $ MoveRetainsHeal
+        @ "medical_attack_target=" $ AttackID @ "medical_kill_estimate=" $ KillChance
+        @ "medical_heal_score=" $ HealScore;
+    return Choice;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -2250,7 +2447,10 @@ function MakeDecision(XComTacticalController PC)
     local int FocusHistoryIndex, FocusStartIndex, FocusPlantPhase, FocusPreviousGroupID;
     local int NativeStrikeAttackerID;
     local int CivilianMargin, FinalCivilianThreatID, CivilianProbes, CivilianCandidateID, CivilianApproachID;
-    local float CivilianApproachScore;
+    local float CivilianApproachScore, CivilianHealScore;
+    local AvailableAction CivilianHealAction;
+    local int CivilianHealTarget, CivilianMedicalChoice, CivilianMedicalComparisons, CivilianMedicalChecks;
+    local string CivilianMedicalEvidence;
     local array<StateObjectReference> RescueCivilians;
     local array<TTile> RescueCivilianTiles;
     local string CivilianEvidence;
@@ -2287,6 +2487,8 @@ function MakeDecision(XComTacticalController PC)
     // Prefix and local cover inspections share one decision budget across units.
     RemainingCoverChecks = 6;
     RemainingMedicalSamples = 128;
+    CivilianMedicalComparisons = 6;
+    CivilianMedicalChecks = 48;
     RemainingContactGroups = Clamp(class'APX_ContactEnvelope'.default.MaxGroups, 1, 32);
     RemainingContactMembers = Clamp(class'APX_ContactEnvelope'.default.MaxMembers, 1, 128);
     RemainingContactDetectors = Clamp(class'APX_ContactEnvelope'.default.MaxDetectors, 1, 64);
@@ -2765,15 +2967,43 @@ function MakeDecision(XComTacticalController PC)
             }
             if (TraceCandidateMove(UnitState, CandidatePath, Score) && Score > BestScore)
             {
-                BestPath = CandidatePath;
-                BestMovePlanner = "civilian_rescue";
-                BestScore = Score;
-                BestUnit = UnitState;
-                bMove = true;
-                bArea = false;
-                BestLocations.Length = 0;
-                bHavePlan = true;
-                bSelectedRoute = false;
+                CivilianMedicalChoice = CompareCivilianSelfHeal(UnitState, CandidatePath,
+                    CivilianCandidateID, CivilianMargin, FocusHistoryIndex, Score,
+                    bHavePlan && !bMove && !bArea && BestUnit == UnitState, BestAction, BestTargetIndex,
+                    CivilianMedicalComparisons, CivilianMedicalChecks,
+                    CivilianHealAction, CivilianHealTarget, CivilianHealScore, CivilianMedicalEvidence);
+                if (`XCOMHISTORY.GetCurrentHistoryIndex() != FocusHistoryIndex)
+                {
+                    UntilDecision = FMax(0.25, DecisionInterval);
+                    return;
+                }
+                if (CivilianMedicalChoice == 1 && CivilianHealScore > BestScore
+                    && CanUseAction(UnitState, CivilianHealAction, CivilianHealTarget)
+                    && TraceCandidateAction(UnitState, "civilian_self_heal", CivilianHealAction,
+                        CivilianHealTarget, CivilianHealScore))
+                {
+                    BestAction = CivilianHealAction;
+                    BestTargetIndex = CivilianHealTarget;
+                    BestScore = CivilianHealScore;
+                    BestUnit = UnitState;
+                    bMove = false;
+                    bArea = false;
+                    BestLocations.Length = 0;
+                    bHavePlan = true;
+                    bSelectedRoute = false;
+                }
+                else if (CivilianMedicalChoice != 2)
+                {
+                    BestPath = CandidatePath;
+                    BestMovePlanner = "civilian_rescue";
+                    BestScore = Score;
+                    BestUnit = UnitState;
+                    bMove = true;
+                    bArea = false;
+                    BestLocations.Length = 0;
+                    bHavePlan = true;
+                    bSelectedRoute = false;
+                }
             }
         }
         if (ChooseCompetitiveReposition(UnitState, BestScore,
@@ -3616,7 +3846,8 @@ function MakeDecision(XComTacticalController PC)
             @ "eligible=" $ RescueCivilians.Length @ "last_hostile=" $ FinalCivilianThreatID
             @ "approach_target=" $ CivilianApproachID @ "approach_score=" $ CivilianApproachScore
             @ "probes_left=" $ CivilianProbes @ "best_score=" $ BestScore
-            @ "rescue_move_selected=" $ string(bMove && BestMovePlanner == "civilian_rescue"));
+            @ "rescue_move_selected=" $ string(bMove && BestMovePlanner == "civilian_rescue")
+            @ CivilianMedicalEvidence);
 
     // Avoid burning whole turns on overwatch forever when no objective, attack
     // or useful move can be found. An unknown scripted objective needs a human.
