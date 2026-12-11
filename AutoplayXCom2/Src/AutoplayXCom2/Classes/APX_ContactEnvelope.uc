@@ -263,7 +263,7 @@ static function int AssessRoute(XComGameState_Unit Soldier, const out array<TTil
     const out array<StateObjectReference> KnownInteractives,
     bool bSnapshotComplete, string SnapshotReason, int HorizonAITurns,
     out int RemainingDetectors, out int RemainingTiles, out int RemainingLOS,
-    out string Reason, optional bool bRequireFullPairBudget)
+    out string Reason, optional bool bRequireFullPairBudget, optional out int RevealedContactSlot)
 {
     local XComGameState_Unit Detector;
     local XComGameState_InteractiveObject Interactive;
@@ -277,6 +277,7 @@ static function int AssessRoute(XComGameState_Unit Soldier, const out array<TTil
     local array<PathPoint> Points;
     local PathPoint Point;
 
+    RevealedContactSlot = 0;
     Reason = SnapshotReason;
     if (!bSnapshotComplete || Soldier == none || `XWORLD == none
         || `XCOMHISTORY == none || Path.Length < 2
@@ -440,6 +441,7 @@ static function int AssessRoute(XComGameState_Unit Soldier, const out array<TTil
             }
             if (!Soldier.IsConcealed())
             {
+                RevealedContactSlot = Index + 1; // Slot in the shared decision snapshot, not an enemy ID.
                 Reason = "revealed_native_geometry_los";
                 return 1;
             }

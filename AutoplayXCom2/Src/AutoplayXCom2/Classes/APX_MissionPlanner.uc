@@ -4454,6 +4454,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local string ConcealmentRiskReason, ContactReason;
     local int ContactStatus;
     local bool bInspectContact, bPrioritizeRoutineContact, bLimitLocalExposure;
+    local int RevealedContactSlot;
     local string CurrentContactEvidence, RiskyContactEvidence, BestContactEvidence;
     local string LocalContactEvidence, MemoryContactEvidence;
     local int Index, PathIndex, SampleIndex, SampleCount;
@@ -4662,10 +4663,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         UnitState, Path, ContactUnits, ContactInteractives,
                         bContactSnapshotComplete, ContactSnapshotReason, 0,
                         RemainingContactDetectors, RemainingContactTiles,
-                        RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget);
+                        RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget, RevealedContactSlot);
                     CurrentContactEvidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
                         ContactStatus, ContactReason, RemainingContactDetectors,
-                        RemainingContactTiles, RemainingContactLOS);
+                        RemainingContactTiles, RemainingContactLOS) @ "opening_slot=" $ RevealedContactSlot;
                     if (bSingleBlue)
                         class'APX_PreContactPoison'.static.NotePreparationBudget(
                             PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
@@ -4979,10 +4980,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     UnitState, CandidatePath, ContactUnits, ContactInteractives,
                     bContactSnapshotComplete, ContactSnapshotReason, 0,
                     RemainingContactDetectors, RemainingContactTiles,
-                    RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget);
+                    RemainingContactLOS, ContactReason, !bPreservePatrolContactBudget, RevealedContactSlot);
                 CurrentContactEvidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
                     ContactStatus, ContactReason, RemainingContactDetectors,
-                    RemainingContactTiles, RemainingContactLOS);
+                    RemainingContactTiles, RemainingContactLOS) @ "opening_slot=" $ RevealedContactSlot;
                 if (bSingleBlue)
                     class'APX_PreContactPoison'.static.NotePreparationBudget(
                         PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
