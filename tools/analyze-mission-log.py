@@ -35,6 +35,10 @@ DAMAGE_SPEC = importlib.util.spec_from_file_location(
     'apx_mission_damage', Path(__file__).with_name('mission_damage.py'))
 DAMAGE = importlib.util.module_from_spec(DAMAGE_SPEC)
 DAMAGE_SPEC.loader.exec_module(DAMAGE)
+PSI_BOMB_SPEC = importlib.util.spec_from_file_location(
+    'apx_mission_psi_bomb', Path(__file__).with_name('mission_psi_bomb.py'))
+PSI_BOMB = importlib.util.module_from_spec(PSI_BOMB_SPEC)
+PSI_BOMB_SPEC.loader.exec_module(PSI_BOMB)
 
 
 def decode_log(data: bytes) -> str:
@@ -451,6 +455,11 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         patrol_issue = 'sequence_gaps'
     elif details_truncated:
         patrol_issue = 'record_limit'
+    psi_coverage = [reason for present, reason in (
+        (sequence_gaps, 'sequence_gap'), (details_truncated, 'record_limit'),
+        (ends and ends[-1].get('history_pending', 0), 'pending_history'),
+        (not ends, 'missing_end'), (events['recording_context_lost'], 'recording_context_lost'),
+    ) if present]
     return {
         'session': session,
         'mission': start.get('mission', 'unknown'),
@@ -481,6 +490,8 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'observed_hp_loss': dict(sorted(observed_losses.items())),
         'unattributed_damage': DAMAGE.summarize_damage(
             records, sequence_gaps, details_truncated, invalid_damage_sequences or set()),
+        'psi_bomb': PSI_BOMB.summarize_marks(records, DAMAGE.native_damage_frames,
+                                             invalid_damage_sequences or set(), psi_coverage),
         'observed_deaths': dict(sorted(Counter(scope for scope, _ in deaths).items())),
         'confirmed_target_eliminations': dict(sorted(Counter(scope for scope, _ in confirmed_eliminations).items())),
         'low_chance_actions': weak_shots,
@@ -604,6 +615,7 @@ def human_summary(report: dict) -> str:
             lines.append('  Misses by source: ' + ', '.join(
                 f'{scope}={count}' for scope, count in session['recorded_misses_by_source'].items()))
         lines.extend(DAMAGE.damage_summary_lines(session['unattributed_damage']))
+        lines.extend(PSI_BOMB.summary_lines(session.get('psi_bomb', [])))
         families = session['action_families']
         lines.append('  ' + ', '.join(f'{name}={families.get(name, 0)}'
                                      for name in ['overwatch', 'hunker', 'grenade', 'reload', 'support', 'evacuation']))

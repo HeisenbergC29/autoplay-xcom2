@@ -199,7 +199,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             HistoryCursor=10, LastNativeDamageHistory=10, RecordingStartHistory=10,
             RecordedStartStateIndex=2, RecordedHistory=self.history, XCOMHISTORY=self.history,
             OwnerPlayerID=7, MaxHistoryFramesPerObserve=64, eReturnType_Reference="reference",
-            PinionsKnowledge=None, eStat_HP="HP", eStat_ShieldHP="ShieldHP",
+            PinionsKnowledge=None, PsiBombWitness=None, eStat_HP="HP", eStat_ShieldHP="ShieldHP",
             eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
             Max=max, Min=min, While=while_condition, UCArray=UCArray, Clamp=lambda val, lo, hi: max(lo,min(hi,val)),
             XComGameState_Unit=lambda value: value if hasattr(value, "DamageResults") else None,
@@ -250,7 +250,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             body = setup + function_body(recorder.SOURCE, name)
             if name == "RecordNativeUnitDamage":
                 body += "return RemainingHits;"
-            code = (f"def {name}({args}):\n    global HistoryCursor, LastNativeDamageHistory\n"
+            code = (f"def {name}({args}):\n    global HistoryCursor, LastNativeDamageHistory, LastPsiGap\n"
                     + translate_body(adapt_uc(body)))
             exec(compile(code, f"APX_MissionRecorder.uc:{name}", "exec"), self.uc)
 

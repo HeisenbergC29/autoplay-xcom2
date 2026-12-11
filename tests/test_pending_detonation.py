@@ -171,7 +171,7 @@ class PendingDetonationTests(unittest.TestCase):
                 ("ClassifyDetonationPreviewTile","Tile,Fields,bComplete"),
                 ("ReadPendingDetonation","PlayerID,Source,Field,RemainingPreviewQueries=None"),
                 ("DescribeDetonationPreviewProbes","PlayerID,Field,OwnProbes"),
-                ("DescribePendingDetonation","PlayerID,Source,RemainingPreviewQueries=None,OwnProbes=None")):
+                ("DescribePendingDetonation","PlayerID,Source,RemainingPreviewQueries=None,OwnProbes=None,RecorderWitness=None,WitnessReport=None")):
             self.bind(name,args)
 
     def bind(self,name,args):
@@ -504,14 +504,18 @@ class PendingDetonationTests(unittest.TestCase):
     def visible_observe(self,record_unit,describe,own_probes=(),limit_reported=False):
         """Execute the actual existing visible-unit loop, including its new fixed read cap."""
         body=function_body(RECORDER.read_text(encoding="utf-8-sig"),"Observe")
-        start=body.index("if (!bLimitReported)\n        DelayedPreviewQueries = 2;")
+        start=body.index("if (!bLimitReported)\n    {\n        DelayedPreviewQueries = 2;")
         end=body.index("for (Index = 0; Index < PreviousVisibleIDs.Length",start)
         body=body[start:end].replace("DelayedPreviewQueries = 2;", "DelayedPreviewQueries[0] = 2;")
+        body=body.replace("new(self) class'APX_HazardKnowledge'", "MakeWitness()")
+        body=re.sub(r'Emit\("psi_bomb_mark",\s*([^;]+)\);',
+                    lambda match: 'Emit("psi_bomb_mark", ' + uc_concat(match[1]) + ');', body)
         return compile_fragment("VisibleObserve","VisibleEnemies",
-            "DelayedSourcesRead = 0; DelayedPreviewQueries = [0]; VisibleIDs = UCArray();"+body,
+            "DelayedSourcesRead = 0; DelayedPreviewQueries = [0]; VisibleIDs = UCArray(); PsiBombWitness = none;"+body,
             dict(self.env,OwnerPlayerID=1,PreviousVisibleIDs=UCArray([21]),
                  Hazard=NS(DescribePendingDetonation=describe),RecordUnit=record_unit,
                  DetonationProbeUnits=UCArray(own_probes),bLimitReported=limit_reported,
+                 MakeWitness=lambda: NS(AddRecordedDetonation=lambda *_: ""),
                  RecordVisibleEnemyScoreRule=lambda *_:None,RecordEnemyKnowledge=lambda *_:None))
 
     def test_e2e_active_center_expiry_and_existing_recorder_cap(self):
