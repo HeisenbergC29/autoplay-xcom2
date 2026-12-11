@@ -472,7 +472,7 @@ class DetonationDecisionTests(unittest.TestCase):
         """Run MakeDecision's real final replacement and assert it precedes native dispatch."""
         body = function_body(CONTROLLER, "MakeDecision")
         start = body.index("if (CompareDetonationExits(")
-        stop = body.index("// A single stationary support order", start)
+        stop = body.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"', start)
         sweep = body.index("if (SweepRecoveryUnit != none", stop)
         self.assertLess(stop, sweep)
         self.assertLess(sweep, body.index("PC.GameStateMoveUnitSingle(", sweep))
