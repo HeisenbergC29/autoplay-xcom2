@@ -59,6 +59,97 @@ def frame_health(before, after, shield=(0, 0)):
             f'|target_shield_before={shield[0]}|target_shield_after={shield[1]}')
 
 
+def blast(seq, history=11, slot=0, hp=3, health='', link='object_ref', extra=''):
+    """Emit one keyed area-damage hit with independent environmental evidence."""
+    line = native(seq, history=history, slot=slot, hp=hp, status='', health=health,
+                  extra=f'|environment_link={link}' + extra)
+    return line.replace('damage_context=effect_tick', 'damage_context=area_damage')
+
+
+def bleedout(seq, history=12, effect=73):
+    """Emit the stock terminal status evidence with a distinct native frame."""
+    return record(seq, 'bleedout_death', f'target=1|target_scope=friendly|history={history}|damage_group={history}:1'
+                  f'|bleedout_effect_id={effect}|target_hp_before=1|target_hp_after=0'
+                  '|target_alive_after=False|target_bleeding_out_after=False')
+
+
+class EnvironmentDamageTests(unittest.TestCase):
+    """Verify distinct blast, hidden initiator, and terminal bleedout evidence."""
+
+    def test_environment_loss_exposes_the_object_and_hides_an_unseen_initiator(self):
+        """An exact, public blast source can coexist with a masked initiator."""
+        line = blast(1, extra='|environment_event=31|environment_object=41|environment_object_name=Car'
+                             '|environment_cause_scope=unseen_other|environment_cause=99')
+        hit = DAMAGE.environmental_loss(LOG.parse_record(line))
+        self.assertEqual((31, 41, None, ['masked_environment_initiator']),
+                         (hit['environment_event'], hit['environment_object'], hit['environment_cause'], hit['reasons']))
+        public = LOG.parse_record(line.replace('environment_cause_scope=unseen_other', 'environment_cause_scope=friendly'))
+        self.assertEqual(99, DAMAGE.environmental_loss(public)['environment_cause'])
+        bad = public | {'environment_event': 0}
+        self.assertIsNone(DAMAGE.environmental_loss(bad)['environment_object'])
+        hidden = public | {'environment_link': 'hidden_object'}
+        self.assertIsNone(DAMAGE.environmental_loss(hidden)['environment_cause'])
+
+    def test_ambiguous_environment_does_not_inherit_the_object_from_another_hit(self):
+        """Competing objects and mutually conflicting key copies remain explicit."""
+        report = analyze(record(1, 'start', 'history=10'), unit(2, 1, 6, 10),
+                         blast(3, slot=0, hp=1, link='event_ref', extra='|environment_object=41|environment_event=31'),
+                         blast(4, slot=1, hp=1, link='ambiguous'),
+                         blast(5, slot=2, hp=1, link='event_ref', extra='|environment_object=42|environment_event=32'),
+                         blast(6, slot=2, hp=1, link='event_ref', extra='|environment_object=43|environment_event=32'),
+                         record(7, 'end', 'outcome=win|history=11'))
+        damage = damage_of(report)
+        known, ambiguous = damage['environmental_damage']
+        self.assertEqual((41, None), (known['environment_object'], ambiguous['environment_object']))
+        self.assertEqual(['environment_explosion'], ambiguous['hypotheses'])
+        self.assertIn('invalid_native_damage', damage['coverage']['reasons'])
+        self.assertIn('unidentified environmental source=1', LOG.human_summary(report))
+        self.assertIn('possible explosion of an object', LOG.human_summary(report))
+
+    def test_bleedout_join_requires_terminal_friendly_evidence_and_deduplicates(self):
+        """Copies of the same expiry merge, while contradictory evidence cannot certify death."""
+        rows = [LOG.parse_record(line) for line in (bleedout(1), bleedout(2),
+                bleedout(3, history=13).replace('target_alive_after=False', 'target_alive_after=True'),
+                bleedout(4, history=14), bleedout(5, history=14, effect=74))]
+        results = {1: []}
+        deaths, conflict = DAMAGE.bleedout_deaths(rows, {}, {}, results)
+        self.assertTrue(conflict)
+        self.assertEqual(['12:1'], [row['damage_group'] for row in deaths])
+        self.assertEqual(deaths, results[1])
+        self.assertEqual(([], True), DAMAGE.bleedout_deaths(rows[:1], {(1, 12): {}}, {}, {1: []}))
+        gap = LOG.parse_record(record(6, 'patrol_history_gap', 'first=11|last=11'))
+        self.assertEqual({12}, DAMAGE.history_after_gap([gap]))
+        self.assertEqual(([], True), DAMAGE.bleedout_deaths(rows[:1] + [gap], {}, {}, {1: []}))
+
+    def test_report_lists_blast_once_and_does_not_assign_later_death_to_the_car(self):
+        """Run the supported CLI with native events, ability evidence and HP snapshots."""
+        lines = (record(1, 'start', 'mission=TerrorBar|history=10'), unit(2, 1, 4, 10),
+                 blast(3, health=frame_health(4, 1), extra='|environment_object=41|environment_event=31'
+                       '|environment_object_name=Car|environment_cause_scope=friendly|environment_cause=7'),
+                 result(4, 1, 11, (4, 1), source=0, ability='unseen_attack', extra='|damage_group=11:1'),
+                 unit(5, 1, 1, 11), bleedout(6), unit(7, 1, 0, 12),
+                 record(8, 'end', 'outcome=win|history=12'))
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / 'Launch.log'
+            parsed = Path(temporary) / 'mission.json'
+            log.write_text('\n'.join(lines), encoding='utf-8')
+            cli = subprocess.run([sys.executable, str(TOOL), str(log), '--json', str(parsed)],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, cli.returncode, cli.stderr)
+            report = json.loads(parsed.read_text(encoding='utf-8'))
+        damage = damage_of(report)
+        self.assertFalse(damage['unexplained_hp_drops'])
+        self.assertFalse(damage['resolved_target_losses'])
+        wound, = damage['environmental_damage']
+        death, = damage['bleedout_deaths']
+        self.assertEqual(('11:1:0', 3), (wound['damage_key'], wound['hp_loss']))
+        self.assertEqual(('12:1', 1), (death['damage_group'], death['hp_loss']))
+        text = LOG.human_summary(report)
+        self.assertEqual(1, text.count('Environmental damage ('))
+        self.assertIn('object=41, object name=Car, initiator=7', text)
+        self.assertIn('Bleedout death (unit=1, history=12', text)
+
+
 class PeriodicDamageTests(unittest.TestCase):
     """Exercise native proof, independent hit keys and older report compatibility."""
 

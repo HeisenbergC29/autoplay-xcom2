@@ -32,12 +32,12 @@ class NativeContext:
         self.AssociatedState = None
 
 
-def unit(identity, owner=7, hp=6, shield=0, results=()):
+def unit(identity, owner=7, hp=6, shield=0, results=(), bleeding=False):
     """Expose the committed target stats and its carried native damage list."""
     stats = {"HP": hp, "ShieldHP": shield}
     return NS(ObjectID=identity, DamageResults=UCArray(results),
               GetAssociatedPlayerID=lambda: owner, GetCurrentStat=stats.__getitem__,
-              IsAlive=lambda: hp > 0, IsIncapacitated=lambda: False, IsBleedingOut=lambda: False)
+              IsAlive=lambda: hp > 0, IsIncapacitated=lambda: False, IsBleedingOut=lambda: bleeding)
 
 
 def hit(context, hp=0, shield=0, source=0, types=(), target=2):
@@ -56,12 +56,23 @@ def tick_fixture(context, damage, status_name="Poisoned", success="AA_Success"):
 
     applied = deepcopy(damage.SourceEffect)
     applied.EffectRef.ApplyOnTickIndex = -1
-    effect = NS(ApplyEffectParameters=applied, bRemoved=True, GetX2Effect=lambda: NS(
+    effect = NS(ApplyEffectParameters=applied, bRemoved=True, iTurnsRemaining=0, GetX2Effect=lambda: NS(
         EffectName=status_name, ApplyOnTick=UCArray([None, NS(bAppliesDamage=True)])))
     context.TickedEffect = ref(701)
     context.arrTickSuccess = UCArray(["AA_Success", success])
     context.AssociatedState = NS(GetGameStateForObjectID=lambda identity: effect if identity == 701 else None)
     return effect
+
+
+def destructible(identity, name="TerrorBarCar"):
+    """Model a native destructible's historical state without consulting its visualizer."""
+    return NS(ObjectID=identity, ActorId=NS(ActorName=name))
+
+
+def explosion(identity, source, target=0, cause=0, damages_units=True, radial=True):
+    """Describe a native environmental event independently of the unit damage result."""
+    return NS(ObjectID=identity, DamageSource=ref(source), DamageTarget=ref(target), DamageCause=ref(cause),
+              DamageTypeTemplateName="Explosion", bDamagesUnits=damages_units, bRadialDamage=radial)
 
 
 def while_condition(condition):
@@ -78,13 +89,20 @@ class History:
         self.frames = {}
         self.current = 10
         self.visibility = {}
+        self.object_viewers = {}
+        self.object_visibility_reads = []
         self.visibility_reads = []
         self.transition_reads = []
         self.put(10, NativeContext("other"), (unit(2), unit(3)))
 
-    def put(self, index, context, changed):
+    def put(self, index, context, changed, events=(), objects=()):
         """Store only objects changed by this native frame."""
-        self.frames[index] = NS(HistoryIndex=index, GetContext=lambda: context, ChangedUnits=list(changed))
+        frame = NS(HistoryIndex=index, GetContext=lambda: context, ChangedUnits=list(changed),
+                   EnvironmentEvents=list(events), OtherObjects=list(objects))
+        previous = context.AssociatedState
+        frame.GetGameStateForObjectID = lambda identity: previous.GetGameStateForObjectID(identity) if previous else None
+        context.AssociatedState = frame
+        self.frames[index] = frame
         self.current = max(self.current, index)
 
     def GetCurrentHistoryIndex(self):
@@ -102,7 +120,8 @@ class History:
         assert index >= 0 and return_type == "reference"
         for frame in sorted(self.frames, reverse=True):
             if frame <= index:
-                match = next((item for item in self.frames[frame].ChangedUnits
+                changed = self.frames[frame]
+                match = next((item for item in changed.ChangedUnits + changed.OtherObjects
                               if item.ObjectID == identity), None)
                 if match is not None:
                     return match
@@ -113,6 +132,11 @@ class History:
         self.visibility_reads.append((owner, index))
         return UCArray(map(ref, self.visibility.get(index, ())))
 
+    def viewers_at(self, identity, index):
+        """Provide historical gameplay viewers of only the requested destructible."""
+        self.object_visibility_reads.append((identity, index))
+        return UCArray(map(ref, self.object_viewers.get((identity, index), ())))
+
 
 def adapt_uc(body):
     """Translate strings, bounded loops, and the fixture's native out boundaries."""
@@ -120,15 +144,23 @@ def adapt_uc(body):
                         "local array<StateObjectReference> VisibleEnemies; local array<StateObjectReference> BeforeActionEnemies;")
     body = body.replace("foreach HistoryState.IterateByClassType(class'XComGameState_Unit', Target)",
                         "for Target in HistoryState.ChangedUnits")
+    body = body.replace("foreach Damage.Context.AssociatedState.IterateByClassType(class'XComGameState_EnvironmentDamage', EventState)",
+                        "for EventState in Damage.Context.AssociatedState.EnvironmentEvents")
+    body = body.replace("class'X2TacticalVisibilityHelpers'.static.GetVisibilityMgr()", 'VisibilityManager')
     body = body.replace("class'X2StatusEffects'.default.BurningName", '"Burning"')
     body = body.replace("class'X2StatusEffects'.default.AcidBurningName", '"Acid"')
     body = body.replace("if (++Visited > 256)", "Visited += 1; if (Visited > 256)")
+    body = body.replace("if (++Visited > 64)", "Visited += 1; if (Visited > 64)")
     body = body.replace("while (First > Earliest && Target.DamageResults[First - 1].Context == FrameContext)",
                         "for _ in While(lambda: First > Earliest and Target.DamageResults[First - 1].Context == FrameContext)")
     body = body.replace("while (HistoryCursor < EndIndex && !bLimitReported)",
                         "for _ in While(lambda: HistoryCursor < EndIndex and not bLimitReported)")
     body = body.replace("for (Index = 0; Index < Min(Types.Length, 16); ++Index)",
                         "for Index in range(Min(Types.Length,16))")
+    body = body.replace("for (FrameIndex = HistoryIndex; FrameIndex >= Max(RecordingStartHistory, HistoryIndex - 1); --FrameIndex)",
+                        "for FrameIndex in range(HistoryIndex,Max(RecordingStartHistory,HistoryIndex-1)-1,-1)")
+    body = body.replace("for (ViewerIndex = 0; ViewerIndex < Min(Viewers.Length, 64); ++ViewerIndex)",
+                        "for ViewerIndex in range(Min(Viewers.Length,64))")
     body = body.replace("for (TargetIndex = 0; TargetIndex < Context.InputContext.MultiTargets.Length; ++TargetIndex)",
                         "for TargetIndex in range(Context.InputContext.MultiTargets.Length)")
     body = re.sub(r"(foreach Context.InputContext.MultiTargets\(TargetRef\))\s*(bOwnTarget = [^;]+;)",
@@ -140,6 +172,9 @@ def adapt_uc(body):
                         'RemainingHits = RecordNativeUnitDamage(Target, BeforeUnit, FrameContext, HistoryIndex,')
     body = re.sub(r"class'X2TacticalVisibilityHelpers'\.static\.GetAllVisibleEnemiesForPlayer\(\s*"
                   r"OwnerPlayerID, (\w+), ([\w]+)\);", r"\1 = ReadVisibility(OwnerPlayerID, \2);", body)
+    body = re.sub(r"VisibilityMgr.GetAllViewersOfTarget\(ObjectID, Viewers, class'XComGameState_Unit', FrameIndex,\s*"
+                  r"class'X2TacticalVisibilityHelpers'.default.GameplayVisibleFilter\);",
+                  "Viewers = VisibilityMgr.viewers_at(ObjectID, FrameIndex);", body)
     body = re.sub(r'(\b\w+)\s*\$=\s*([^;]+);',
                   lambda m: m[1] + " = " + recorder.uc_concat(m[1] + " $ " + m[2]) + ";", body)
     body = re.sub(r'(\b(?:HealthFields|GroupField|Group|SourceFields)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
@@ -167,12 +202,16 @@ class NativeDamageRecorderTests(unittest.TestCase):
             PinionsKnowledge=None, eStat_HP="HP", eStat_ShieldHP="ShieldHP",
             eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
             Max=max, Min=min, While=while_condition, UCArray=UCArray, Clamp=lambda val, lo, hi: max(lo,min(hi,val)),
-            XComGameState_Unit=lambda value: value, Repl=lambda text, old, new: text.replace(old, new),
+            XComGameState_Unit=lambda value: value if hasattr(value, "DamageResults") else None,
+            XComGameState_Destructible=lambda value: value if hasattr(value, "ActorId") else None,
+            Repl=lambda text, old, new: text.replace(old, new), VisibilityManager=self.history,
             Chr=chr, string=str, TurnAtHistory=lambda _: 4, ReadVisibility=self.history.visible_at,
             XComGameStateContext_Falling=lambda c: c if c.kind == "falling" else None,
             XComGameStateContext_Ability=lambda c: c if c.kind == "ability" else None,
+            XComGameStateContext_AreaDamage=lambda c: c if c.kind == "area_damage" else None,
             XComGameStateContext_TickEffect=lambda c: c if c.kind == "effect_tick" else None,
             XComGameState_Effect=lambda value: value, PoisonStatusName="Poisoned",
+            X2Effect_BleedingOut=lambda value: value if value.EffectName == "BleedingOut" else None,
             PatrolReactionFields=lambda *_: "", RecordScoreDeltas=lambda _: None,
         ))
         self.methods()
@@ -186,8 +225,15 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("NativeDamageTypes", "Types,bSourceDisclosed", 'Names = ""; bRedacted = false;'),
             ("MatchesTickDamage", "Hit,Applied,TargetID", ""),
             ("TickedDamageStatusFields", "Damage,TargetID,bSourceDisclosed", ""),
-            ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,VisibleEnemies",
-             'SourceFields = ""; bSourceDisclosed = false;'),
+            ("TickedEffectInFrame", "TickContext", ""),
+            ("RecordBleedoutDeath", "Target,BeforeUnit,TickContext,HistoryIndex", ""),
+            ("EnvironmentReferenceStrength", "Damage,EventState,TargetID,bSingleHit", ""),
+            ("ObservedEnvironmentObject", "ObjectID,HistoryIndex", ""),
+            ("EnvironmentCauseFields", "CauseID,HistoryIndex,VisibleEnemies", ""),
+            ("EnvironmentDamageFields", "Damage,TargetID,HistoryIndex,bSingleHit,VisibleEnemies",
+             "Visited = 0; Potential = 0; PotentialObjects = 0; BestStrength = 0; BestCount = 0; Match = none;"),
+            ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,bSingleHit,VisibleEnemies",
+             'SourceFields = ""; EnvironmentFields = ""; bSourceDisclosed = false;'),
             ("NativeDamageSuffixStart", "Target,FrameContext,Limit", ""),
             ("RecordNativeUnitDamage", "Target,BeforeUnit,FrameContext,HistoryIndex,ContextKind,VisibleEnemies,RemainingHits",
              'HealthFields = "";'),
@@ -384,6 +430,94 @@ class NativeDamageRecorderTests(unittest.TestCase):
         self.assertNotIn("tick_effect_id", row)
         self.assertEqual(1, row["native_hp_damage"])
 
+    def test_environment_damage_and_bleedout_run_through_the_mission_analyzer(self):
+        """The primary attack, actual blast and later bleedout are distinct native frames."""
+        setup = NativeContext("ability", source=7, primary=51)
+        blast = NativeContext("area_damage")
+        bleed = NativeContext("effect_tick")
+        self.history.put(10, NativeContext("other"), (unit(2, hp=4), unit(7), unit(90, owner=8)),
+                         objects=[destructible(51)])
+        self.history.put(11, setup, (unit(2, hp=4),), events=[explosion(310, 7, target=51, damages_units=False)])
+        injury = hit(blast, 3, source=311, types=["Explosion"])
+        self.history.put(12, blast, (unit(2, hp=1, results=[injury], bleeding=True),),
+                         events=[explosion(311, 51, target=2, cause=90)])
+        self.history.visibility[11] = [90]
+        self.history.object_viewers[51, 11] = [7]
+        tick_fixture(bleed, hit(bleed), status_name="BleedingOut")
+        self.history.put(13, bleed, (unit(2, hp=0, results=[injury]),))
+        self.uc["Emit"]("start", "|history=10")
+        rows = self.drain()
+        wound, = [row for row in rows if row['event'] == 'damage_result']
+        self.assertEqual(("12:2:0", "event_ref", 51, "unseen_other"), tuple(wound[key] for key in (
+            "damage_key", "environment_link", "environment_object", "environment_cause_scope")))
+        self.assertNotIn("environment_cause", wound)
+        self.assertEqual([(51, 12), (51, 11)], self.history.object_visibility_reads)
+        self.uc["Emit"]("end", "|history=13|outcome=win")
+        report = LOG.analyze_logs([('Launch.log', '\n'.join(self.logs))])['sessions'][0]['unattributed_damage']
+        damage, = report['environmental_damage']
+        death, = report['bleedout_deaths']
+        self.assertEqual((12, 3, "TerrorBarCar", ['masked_environment_initiator']),
+                         (damage['history'], damage['hp_loss'], damage['environment_object_name'], damage['reasons']))
+        self.assertEqual((13, 1, 0), (death['history'], death['hp_before'], death['hp_after']))
+        self.assertFalse(report['resolved_target_losses'])
+
+    def test_shooting_the_car_never_matches_the_soldier_and_hidden_objects_stay_hidden(self):
+        """Require a unit-affecting blast rather than a terrain event in the same context."""
+        frame = NativeContext("area_damage")
+        damage = hit(frame, 2, source=51, types=["Explosion"])
+        self.history.put(11, frame, (unit(2, hp=4, results=[damage]),), objects=[destructible(51)],
+                         events=[explosion(301, 51, target=51), explosion(302, 51, target=2, damages_units=False)])
+        fields = self.uc["EnvironmentDamageFields"]
+        self.assertIn("unmatched", fields(damage, 2, 11, True, UCArray()))
+        frame.AssociatedState.EnvironmentEvents = [explosion(303, 51)]
+        row, = self.drain()
+        self.assertEqual("hidden_object", row['environment_link'])
+        self.assertFalse({'environment_object', 'environment_event', 'environment_object_name'} & row.keys())
+
+    def test_overlapping_blasts_require_a_native_reference_and_keep_each_key(self):
+        """Distinguish two exact sources while leaving an unlinked same-frame hit ambiguous."""
+        frame = NativeContext("area_damage")
+        hits = [hit(frame, 1, source=source, types=["Explosion"]) for source in (301, 52, 0)]
+        self.history.put(11, frame, (unit(2, hp=3, results=hits),),
+                         events=[explosion(301, 51, cause=7), explosion(302, 52, cause=90)],
+                         objects=[destructible(51), destructible(52, "SecondCar")])
+        self.history.visibility[11] = [90]
+        for object_id in (51, 52):
+            self.history.object_viewers[object_id, 11] = [2]
+        rows = self.drain()
+        self.assertEqual(["event_ref", "object_ref", "ambiguous"], [row['environment_link'] for row in rows])
+        self.assertEqual(["11:2:0", "11:2:1", "11:2:2"], [row['damage_key'] for row in rows])
+        self.assertEqual(90, rows[1]['environment_cause'])
+        self.assertNotIn('environment_object', rows[2])
+
+    def test_exact_environment_target_requires_one_compatible_native_loss(self):
+        """A sole typed, targeted blast can bind an omitted source, while proximity cannot."""
+        frame = NativeContext("area_damage")
+        damage = hit(frame, 2, types=["Explosion"])
+        targeted = explosion(301, 51, target=2)
+        self.history.put(11, frame, (unit(2, hp=4, results=[damage]),), events=[targeted], objects=[destructible(51)])
+        self.history.object_viewers[51, 11] = [2]
+        fields = self.uc["EnvironmentDamageFields"]
+        self.assertIn('target_ref', fields(damage, 2, 11, True, UCArray()))
+        self.assertIn('candidate', fields(damage, 2, 11, False, UCArray()))
+        self.assertEqual('|environment_link=unmatched', fields(damage, 2, 12, True, UCArray()))
+        targeted.DamageTarget = ref(0)
+        self.assertIn('candidate', fields(damage, 2, 11, True, UCArray()))
+        frame.AssociatedState.EnvironmentEvents = [targeted] * 65
+        self.assertIn('entry_budget', fields(damage, 2, 11, True, UCArray()))
+
+    def test_bleedout_death_requires_expiry_in_an_adjacent_frame(self):
+        """Missing history and unrelated removal cannot identify a terminal tick."""
+        bleed = NativeContext("effect_tick")
+        effect = tick_fixture(bleed, hit(bleed), status_name="BleedingOut")
+        effect.iTurnsRemaining = 1
+        before, dead = unit(2, hp=1, bleeding=True), unit(2, hp=0)
+        self.history.put(12, bleed, (dead,))
+        self.uc['RecordBleedoutDeath'](dead, before, bleed, 12)
+        self.assertEqual([], self.logs)
+        effect.iTurnsRemaining = 0
+        self.assertEqual(['patrol_history_gap'], [row['event'] for row in self.drain()])
+
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
 class NativeDamageSDKTests(unittest.TestCase):
@@ -420,3 +554,20 @@ class NativeDamageSDKTests(unittest.TestCase):
         self.assertIn("POISONED_DAMAGE", poison)
         cloud = (sdk / "X2Effect_ApplyPoisonToWorld.uc").read_text(encoding="cp1252")
         self.assertIn("CreatePoisonedStatusEffect()", cloud)
+
+    def test_sdk_environment_fields_and_bleedout_are_distinct(self):
+        """Verify native field definitions and a bleedout death without a hit record."""
+        sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        events = (sdk / "XComGameState_EnvironmentDamage.uc").read_text(encoding="cp1252")
+        for field in ('DamageCause', 'DamageSource', 'DamageTarget', 'bDamagesUnits', 'bRadialDamage'):
+            self.assertIn(field, events)
+        terrain = (sdk / "XComGameState_Destructible.uc").read_text(encoding="cp1252")
+        self.assertIn('DamageEvent.DamageTarget = GetReference', terrain)
+        self.assertIn('DamageEvent.DamageSource = DamageEvent.DamageCause', terrain)
+        radial = (sdk / "XComDestructibleActor_Action_RadialDamage.uc").read_text(encoding="cp1252")
+        self.assertIn('native function NativePreActivateResponse', radial)
+        statuses = (sdk / "X2StatusEffects.uc").read_text(encoding="cp1252")
+        bleed = function_body(statuses, 'BleedingOutEffectRemoved')
+        self.assertIn('UnitState.SetCurrentStat(eStat_HP, 0)', bleed)
+        self.assertIn('UnitState.OnUnitBledOut', bleed)
+        self.assertNotIn('TakeDamage', bleed)

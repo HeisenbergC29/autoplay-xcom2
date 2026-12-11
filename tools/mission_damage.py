@@ -7,6 +7,14 @@ from math import isfinite
 
 RESULT_EVENTS = {'result', 'result_target'}
 NATIVE_DAMAGE_EVENT = 'damage_result'
+BLEEDOUT_EVENT = 'bleedout_death'
+ENVIRONMENT_PROOF = {'event_ref', 'object_ref', 'target_ref'}
+ENVIRONMENT_UNRESOLVED = {
+    'ambiguous': 'ambiguous_environment_source', 'candidate': 'unverified_environment_source',
+    'hidden_object': 'masked_environment_source', 'entry_budget': 'environment_entry_budget',
+    'unmatched': 'unverified_environment_source',
+}
+PUBLIC_UNIT_SCOPES = {'friendly', 'visible_enemy'}
 UNKNOWN_ABILITIES = {'', 'none', 'unknown', 'unseen_attack'}
 PUBLIC_TICK_STATUSES = {'poisoned', 'burning', 'acid'}
 LANDED_HITS = {'ehit_success', 'ehit_crit', 'ehit_graze', 'success', 'crit', 'graze', '0', '1', '2'}
@@ -23,6 +31,12 @@ def health_pair(before, after):
            for value in (before, after)):
         return before, after
     return None
+
+
+def history_after_gap(records):
+    """Return readable boundaries whose previous native frame was unavailable."""
+    return {last + 1 for row in records if row['event'] == 'patrol_history_gap'
+            and (last := index(row.get('last'))) is not None}
 
 
 def resolved_targets(records, friendly_ids):
@@ -73,6 +87,8 @@ def native_damage_frames(records):
             'native_hp_damage', 'native_shield_absorbed', 'damage_context', 'source_scope', 'source', 'ability',
             'tick_status', 'tick_effect_id', 'health_delta_scope', 'target_hp_before', 'target_hp_after',
             'target_shield_before', 'target_shield_after',
+            'environment_link', 'environment_event', 'environment_object', 'environment_object_name',
+            'environment_cause_scope', 'environment_cause',
         )):
             del entries[key]
             conflicts[target, history].add(key)
@@ -128,14 +144,38 @@ def has_periodic_proof(row):
     if row.get('damage_context') != 'effect_tick' or not index(row.get('tick_effect_id')) or not isinstance(name, str):
         return False
     name = name.strip().casefold()
-    public_source = row.get('source_scope') in {'friendly', 'visible_enemy'} and index(row.get('source'))
+    public_source = row.get('source_scope') in PUBLIC_UNIT_SCOPES and index(row.get('source'))
     return name not in UNKNOWN_ABILITIES and (name in PUBLIC_TICK_STATUSES or bool(public_source))
+
+
+def environmental_loss(row):
+    """Return guarded, independent object and initiator evidence for an area damage result."""
+    link = row.get('environment_link')
+    object_id = index(row.get('environment_object'))
+    event_id = index(row.get('environment_event'))
+    if link not in ENVIRONMENT_PROOF or not object_id or not event_id:
+        if link not in ENVIRONMENT_UNRESOLVED:
+            link = 'unmatched'
+        return {'environment_link': link, 'environment_object': None, 'environment_event': None,
+                'environment_cause': None, 'environment_cause_scope': 'unresolved',
+                'reasons': [ENVIRONMENT_UNRESOLVED[link]],
+                'hypotheses': ['environment_explosion'] if link in {'ambiguous', 'candidate'} else []}
+    scope = row.get('environment_cause_scope')
+    cause = index(row.get('environment_cause')) if scope in PUBLIC_UNIT_SCOPES else None
+    reason = 'masked_environment_initiator' if scope == 'unseen_other' else 'missing_environment_initiator'
+    if not cause and scope != 'unseen_other':
+        scope = 'unattributed'
+    name = row.get('environment_object_name')
+    return {'environment_link': link, 'environment_object': object_id, 'environment_event': event_id,
+            'environment_object_name': name if isinstance(name, str) else None,
+            'environment_cause': cause or None, 'environment_cause_scope': scope,
+            'reasons': [] if cause else [reason], 'hypotheses': []}
 
 
 def native_loss(row, transition):
     """Describe one native loss, keeping original source visibility and measured HP separate."""
     periodic = has_periodic_proof(row)
-    source_is_public = row.get('source_scope') in {'friendly', 'visible_enemy'}
+    source_is_public = row.get('source_scope') in PUBLIC_UNIT_SCOPES
     source = index(row.get('source')) if source_is_public else None
     ability = row.get('ability') if source else None
     reasons = []
@@ -150,7 +190,7 @@ def native_loss(row, transition):
     result = {key: transition.get(key) if transition else None for key in (
         'hp_before', 'hp_after', 'shield_before', 'shield_after', 'hp_loss', 'shield_loss',
     )}
-    return result | {
+    result |= {
         'unit': row['target'], 'history': row['history'], 'seq': row['seq'],
         'decision': index(row.get('decision')), 'turn': index(row.get('turn')),
         'damage_key': row['damage_key'], 'damage_group': row['damage_group'],
@@ -159,6 +199,49 @@ def native_loss(row, transition):
         'tick_effect_id': row['tick_effect_id'] if periodic else None,
         'source': source, 'ability': ability, 'reasons': reasons,
     }
+    if row.get('damage_context') == 'area_damage':
+        result |= environmental_loss(row)
+        result['source'] = None
+        result['ability'] = None
+    return result
+
+
+def bleedout_deaths(records, native_frames, legacy_frames, results):
+    """Accept one proven terminal stock bleedout per exact friendly frame and target."""
+    grouped = defaultdict(list)
+    invalid_frames = set()
+    after_gap = history_after_gap(records)
+    conflicts = False
+    for row in records:
+        if row['event'] != BLEEDOUT_EVENT or row.get('target_scope') != 'friendly':
+            continue
+        target, history, effect = (index(row.get(field)) for field in ('target', 'history', 'bleedout_effect_id'))
+        hp = health_pair(row.get('target_hp_before'), row.get('target_hp_after'))
+        if not target or history is None or row.get('damage_group') != f'{history}:{target}':
+            conflicts = True
+            continue
+        if (not effect or hp is None or not hp[0] > hp[1] == 0 or row.get('target_alive_after') is not False
+                or row.get('target_bleeding_out_after') is not False or (target, history) in native_frames
+                or history in after_gap):
+            invalid_frames.add((target, history))
+            conflicts = True
+            continue
+        grouped[target, history].append(row)
+    deaths = []
+    for (target, history), rows in grouped.items():
+        if (target, history) in invalid_frames:
+            continue
+        transition = target_result(rows, target, history)
+        if transition is None or len({row['bleedout_effect_id'] for row in rows}) != 1:
+            conflicts = True
+            continue
+        legacy_frames.pop((target, history, None), None)
+        transition['reasons'] = []
+        transition['damage_group'] = rows[0]['damage_group']
+        transition['bleedout_effect_id'] = rows[0]['bleedout_effect_id']
+        results[target].append(transition)
+        deaths.append(transition)
+    return deaths, conflicts
 
 
 def native_frame_transition(legacy, native, target, history):
@@ -205,7 +288,7 @@ def friendly_snapshots(records, friendly_ids):
     turn = None
     for row in records:
         history = live_history(row)
-        if history is None and row['event'] in RESULT_EVENTS | {'patrol_drain', NATIVE_DAMAGE_EVENT}:
+        if history is None and row['event'] in RESULT_EVENTS | {'patrol_drain', NATIVE_DAMAGE_EVENT, BLEEDOUT_EVENT}:
             history = index(row.get('history'))
         if history is not None:
             lower = max(lower, history)
@@ -315,7 +398,7 @@ def damage_coverage(records, sequence_gaps, truncated, invalid_records, result_c
         if row['event'] == 'damage_history_gap':
             damage_gaps.append({'history': index(row.get('history')), 'unit': index(row.get('target')),
                                 'reason': row.get('reason')})
-        if row['event'] in RESULT_EVENTS | {NATIVE_DAMAGE_EVENT}:
+        if row['event'] in RESULT_EVENTS | {NATIVE_DAMAGE_EVENT, BLEEDOUT_EVENT}:
             history = index(row.get('history'))
             if history is not None and (last_result is None or history > last_result):
                 last_result = history
@@ -354,12 +437,12 @@ def damage_coverage(records, sequence_gaps, truncated, invalid_records, result_c
 def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, results):
     """Route each native hit once, and use only measured transitions for snapshot reconciliation."""
     periodic = []
+    environment = []
     unknown = []
     unmatched = []
     gaps = {(index(row.get('target')), index(row.get('history'))) for row in records
             if row['event'] == 'damage_history_gap'}
-    after_gap = {last + 1 for row in records if row['event'] == 'patrol_history_gap'
-                 and (last := index(row.get('last'))) is not None}
+    after_gap = history_after_gap(records)
     conflicts = False
     incomplete = False
     for (target, history), entries in frames.items():
@@ -383,11 +466,13 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
         incomplete |= bool(hits and (not transition or transition['hp_before'] is None))
         for row in hits:
             hit = native_loss(row, transition if complete and len(native) == 1 else None)
-            if hit['tick_status'] is not None:
+            if 'environment_link' in hit:
+                environment.append(hit)
+            elif hit['tick_status'] is not None:
                 periodic.append(hit)
             elif hit['reasons']:
                 unknown.append(hit)
-    return periodic, unknown, unmatched, conflicts, incomplete
+    return periodic, environment, unknown, unmatched, conflicts, incomplete
 
 
 def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
@@ -399,8 +484,10 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
                     and row.get('scope') == 'friendly' and index(row.get('id'))}
     legacy = resolved_targets(records, friendly_ids)
     native, conflicted_native, invalid = native_damage_frames(records)
-    periodic, unattributed, unmatched, conflicts, incomplete = reconcile_native_damage(
+    periodic, environment, unattributed, unmatched, conflicts, incomplete = reconcile_native_damage(
         records, native, conflicted_native, legacy, results)
+    bleedout, bleedout_conflicts = bleedout_deaths(records, native, legacy, results)
+    conflicts |= bleedout_conflicts
     for (target, history, _), group in legacy.items():
         row = target_result(group, target, history)
         if row is None:
@@ -414,6 +501,8 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
     return {
         'resolved_target_losses': sorted(unattributed, key=lambda row: row['seq']),
         'periodic_damage': sorted(periodic, key=lambda row: row['seq']),
+        'environmental_damage': sorted(environment, key=lambda row: row['seq']),
+        'bleedout_deaths': sorted(bleedout, key=lambda row: row['seq']),
         'unexplained_hp_drops': snapshot_losses(friendly_snapshots(records, friendly_ids), results, native.items()),
         'coverage': damage_coverage(records, sequence_gaps, truncated, invalid_sequences, conflicts, incomplete,
                                     invalid, unmatched),
@@ -425,13 +514,17 @@ def damage_summary_lines(damage):
     hits = damage['resolved_target_losses']
     drops = damage['unexplained_hp_drops']
     periodic = damage['periodic_damage']
+    environment = damage['environmental_damage']
     coverage = damage['coverage']
     unresolved_sources = sum(bool(hit['reasons']) for hit in periodic)
+    unresolved_environment = sum(hit['environment_object'] is None for hit in environment)
     unmatched = coverage['unmatched_damage_frames']
-    if hits or drops or unresolved_sources or unmatched:
+    if hits or drops or unresolved_sources or unmatched or unresolved_environment:
         detail = ''
         if unresolved_sources or unmatched:
             detail = f', periodic with unidentified original source={unresolved_sources}, unmatched frames={len(unmatched)}'
+        if unresolved_environment:
+            detail += f', unidentified environmental source={unresolved_environment}'
         yield (f'  Damage with unidentified source in the recorded portion '
                f'(resolved target losses={len(hits)}, unexplained HP drops={len(drops)}{detail}).')
     else:
@@ -440,6 +533,11 @@ def damage_summary_lines(damage):
         yield (f"    Periodic damage (unit={row['unit']}, key={row['damage_key']}, status={row['tick_status']}, "
                f"effect={row['tick_effect_id']}, {native_amounts(row)}, "
                + (', '.join(row['reasons']) if row['reasons'] else f"source={row['source']}") + ')')
+    for row in environment:
+        yield environment_summary_line(row)
+    for row in damage['bleedout_deaths']:
+        yield (f"    Bleedout death (unit={row['unit']}, history={row['history']}, "
+               f"effect={row['bleedout_effect_id']}, HP {row['hp_before']}->{row['hp_after']}).")
     for title, entries in (('Resolved target loss', hits), ('Unexplained HP drop between snapshots', drops)):
         for row in entries:
             values = {key: value if value is not None else '?' for key, value in row.items()}
@@ -477,3 +575,18 @@ def damage_summary_lines(damage):
 def native_amounts(row):
     """Render native per-hit amounts, which need not equal a measured loss."""
     return f"native HP damage={row['native_hp_damage']}, native shield absorption={row['native_shield_absorbed']}"
+
+
+def environment_summary_line(row):
+    """Render a blast loss with separate object, initiator and uncertainty fields."""
+    parts = [f"unit={row['unit']}", f"key={row['damage_key']}", native_amounts(row)]
+    if row['environment_object'] is not None:
+        parts.append(f"object={row['environment_object']}")
+        if row['environment_object_name']:
+            parts.append(f"object name={row['environment_object_name']}")
+        if row['environment_cause'] is not None:
+            parts.append(f"initiator={row['environment_cause']}")
+    if row['hypotheses']:
+        parts.append('possible explosion of an object')
+    parts.extend(row['reasons'])
+    return '    Environmental damage (' + ', '.join(parts) + ').'

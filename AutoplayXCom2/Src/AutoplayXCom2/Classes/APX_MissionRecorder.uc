@@ -148,7 +148,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v68|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v69|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1430,9 +1430,7 @@ private function string TickedDamageStatusFields(const out DamageResult Damage, 
     local int Slot;
 
     TickContext = XComGameStateContext_TickEffect(Damage.Context);
-    if (TickContext == none || TickContext.AssociatedState == none || TickContext.TickedEffect.ObjectID <= 0)
-        return "";
-    EffectState = XComGameState_Effect(TickContext.AssociatedState.GetGameStateForObjectID(TickContext.TickedEffect.ObjectID));
+    EffectState = TickedEffectInFrame(TickContext);
     if (EffectState == none || !MatchesTickDamage(Damage.SourceEffect, EffectState.ApplyEffectParameters, TargetID))
         return "";
     Slot = Damage.SourceEffect.EffectRef.ApplyOnTickIndex;
@@ -1449,14 +1447,165 @@ private function string TickedDamageStatusFields(const out DamageResult Damage, 
     return "|tick_status=" $ Safe(string(StatusName)) $ "|tick_effect_id=" $ TickContext.TickedEffect.ObjectID;
 }
 
+/** Resolve the exact native effect object revised by the tick, even when it expires. */
+private static function XComGameState_Effect TickedEffectInFrame(XComGameStateContext_TickEffect TickContext)
+{
+    if (TickContext == none || TickContext.AssociatedState == none || TickContext.TickedEffect.ObjectID <= 0)
+        return none;
+    return XComGameState_Effect(TickContext.AssociatedState.GetGameStateForObjectID(TickContext.TickedEffect.ObjectID));
+}
+
+/** Observe stock terminal bleeding separately from hits, which log via TakeDamage.
+ * Require adjacent friendly states and the expired native instance in this frame. */
+private function RecordBleedoutDeath(XComGameState_Unit Target, XComGameState_Unit BeforeUnit,
+    XComGameStateContext_TickEffect TickContext, int HistoryIndex)
+{
+    local XComGameState_Effect EffectState;
+
+    if (BeforeUnit == none || !BeforeUnit.IsBleedingOut() || !BeforeUnit.IsAlive()
+        || Target.IsBleedingOut() || Target.IsAlive() || Target.GetCurrentStat(eStat_HP) != 0)
+        return;
+    EffectState = TickedEffectInFrame(TickContext);
+    if (EffectState == none || !EffectState.bRemoved || EffectState.iTurnsRemaining != 0
+        || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Target.ObjectID
+        || X2Effect_BleedingOut(EffectState.GetX2Effect()) == none)
+        return;
+    Emit("bleedout_death", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+        $ "|target=" $ Target.ObjectID $ "|target_scope=friendly|damage_group=" $ DamageGroupKey(HistoryIndex, Target.ObjectID)
+        $ "|bleedout_effect_id=" $ TickContext.TickedEffect.ObjectID $ ObservedTargetHealthFields(BeforeUnit, Target));
+}
+
+/** Compare a native hit with a unit-affecting blast in its committed area frame.
+ * Prefer a direct event reference, then an immediate object reference. Exact
+ * recipient evidence is usable only for a sole compatible event and hit. */
+private static function int EnvironmentReferenceStrength(const out DamageResult Damage,
+    XComGameState_EnvironmentDamage EventState, int TargetID, bool bSingleHit)
+{
+    local int SourceID;
+
+    SourceID = Damage.SourceEffect.SourceStateObjectRef.ObjectID;
+    if (SourceID > 0 && SourceID == EventState.ObjectID)
+        return 3;
+    if (SourceID > 0 && SourceID == EventState.DamageSource.ObjectID)
+        return 2;
+    if (bSingleHit && EventState.DamageTarget.ObjectID == TargetID
+        && (SourceID == 0 || SourceID == EventState.DamageCause.ObjectID)
+        && EventState.DamageTypeTemplateName != '' && Damage.DamageTypes.Find(EventState.DamageTypeTemplateName) != INDEX_NONE)
+        return 1;
+    return 0;
+}
+
+/** Check historic gameplay visibility of a destructible without using full intel.
+ * The preceding committed frame is useful when an explosion removes visibility. */
+private function bool ObservedEnvironmentObject(int ObjectID, int HistoryIndex)
+{
+    local X2GameRulesetVisibilityManager VisibilityMgr;
+    local array<StateObjectReference> Viewers;
+    local int FrameIndex, ViewerIndex;
+
+    VisibilityMgr = class'X2TacticalVisibilityHelpers'.static.GetVisibilityMgr();
+    if (VisibilityMgr == none)
+        return false;
+    for (FrameIndex = HistoryIndex; FrameIndex >= Max(RecordingStartHistory, HistoryIndex - 1); --FrameIndex)
+    {
+        if (RecordedHistory.GetGameStateFromHistory(FrameIndex) == none
+            || XComGameState_Destructible(RecordedHistory.GetGameStateForObjectID(
+                ObjectID, eReturnType_Reference, FrameIndex)) == none)
+            continue;
+        Viewers.Length = 0;
+        VisibilityMgr.GetAllViewersOfTarget(ObjectID, Viewers, class'XComGameState_Unit', FrameIndex,
+            class'X2TacticalVisibilityHelpers'.default.GameplayVisibleFilter);
+        for (ViewerIndex = 0; ViewerIndex < Min(Viewers.Length, 64); ++ViewerIndex)
+        {
+            if (IsOwnUnitAt(Viewers[ViewerIndex].ObjectID, FrameIndex))
+                return true;
+        }
+    }
+    return false;
+}
+
+/** Disclose the initiating unit only when owned or visible in the hit frame. */
+private function string EnvironmentCauseFields(int CauseID, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    if (CauseID <= 0)
+        return "|environment_cause_scope=unattributed";
+    if (IsOwnUnitAt(CauseID, HistoryIndex))
+        return "|environment_cause_scope=friendly|environment_cause=" $ CauseID;
+    if (VisibleEnemies.Find('ObjectID', CauseID) != INDEX_NONE)
+        return "|environment_cause_scope=visible_enemy|environment_cause=" $ CauseID;
+    return "|environment_cause_scope=unseen_other";
+}
+
+/** Resolve a bounded set of native environment events in this exact damage frame.
+ * Keep competing events, object-only damage and concealed identities distinct. */
+private function string EnvironmentDamageFields(const out DamageResult Damage, int TargetID,
+    int HistoryIndex, bool bSingleHit, const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameState_EnvironmentDamage EventState, Match;
+    local XComGameState_Destructible ObjectState, MatchObject;
+    local int Visited, Potential, PotentialObjects, Strength, BestStrength, BestCount;
+    local string Link;
+
+    if (Damage.Context.AssociatedState == none || Damage.Context.AssociatedState.HistoryIndex != HistoryIndex
+        || (Damage.SourceEffect.TargetStateObjectRef.ObjectID > 0
+            && Damage.SourceEffect.TargetStateObjectRef.ObjectID != TargetID))
+        return "|environment_link=unmatched";
+    foreach Damage.Context.AssociatedState.IterateByClassType(class'XComGameState_EnvironmentDamage', EventState)
+    {
+        if (++Visited > 64)
+            return "|environment_link=entry_budget";
+        if (!EventState.bDamagesUnits || !EventState.bRadialDamage
+            || (EventState.DamageTarget.ObjectID > 0 && EventState.DamageTarget.ObjectID != TargetID))
+            continue;
+        ++Potential;
+        if (EventState.DamageSource.ObjectID <= 0)
+            continue;
+        ObjectState = XComGameState_Destructible(RecordedHistory.GetGameStateForObjectID(
+            EventState.DamageSource.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (ObjectState == none)
+            continue;
+        ++PotentialObjects;
+        Strength = EnvironmentReferenceStrength(Damage, EventState, TargetID, bSingleHit);
+        if (Strength > BestStrength)
+        {
+            BestStrength = Strength;
+            BestCount = 1;
+            Match = EventState;
+            MatchObject = ObjectState;
+        }
+        else if (Strength > 0 && Strength == BestStrength)
+            ++BestCount;
+    }
+    if (BestCount > 1 || (Potential > 1 && PotentialObjects > 0 && BestStrength < 2))
+        return "|environment_link=ambiguous";
+    if (Match == none)
+    {
+        if (PotentialObjects > 0)
+            return "|environment_link=candidate";
+        return "|environment_link=unmatched";
+    }
+    if (!ObservedEnvironmentObject(MatchObject.ObjectID, HistoryIndex))
+        return "|environment_link=hidden_object";
+    Link = "target_ref";
+    if (BestStrength == 3)
+        Link = "event_ref";
+    else if (BestStrength == 2)
+        Link = "object_ref";
+    return "|environment_link=" $ Link $ "|environment_event=" $ Match.ObjectID
+        $ "|environment_object=" $ MatchObject.ObjectID
+        $ "|environment_object_name=" $ Safe(string(MatchObject.ActorId.ActorName))
+        $ EnvironmentCauseFields(Match.DamageCause.ObjectID, HistoryIndex, VisibleEnemies);
+}
+
 /** Record one new native result. The source of a delayed effect comes from
  * that result's metadata, even if the frame itself is an ability context. */
 private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
-    int HistoryIndex, int ResultIndex, string ContextKind, string HealthFields,
+    int HistoryIndex, int ResultIndex, string ContextKind, string HealthFields, bool bSingleHit,
     const out array<StateObjectReference> VisibleEnemies)
 {
     local int SourceID;
-    local string SourceScope, SourceFields, Group;
+    local string SourceScope, SourceFields, EnvironmentFields, Group;
     local bool bSourceDisclosed;
 
     SourceID = Damage.SourceEffect.SourceStateObjectRef.ObjectID;
@@ -1490,6 +1639,8 @@ private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
     }
     else
         SourceID = 0;
+    if (ContextKind == "area_damage")
+        EnvironmentFields = EnvironmentDamageFields(Damage, TargetID, HistoryIndex, bSingleHit, VisibleEnemies);
     Group = DamageGroupKey(HistoryIndex, TargetID);
     Emit("damage_result", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
         $ "|target=" $ TargetID $ "|target_scope=friendly|damage_group=" $ Group
@@ -1498,7 +1649,7 @@ private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
         $ "|native_hp_damage=" $ Damage.DamageAmount $ "|native_shield_absorbed=" $ Damage.ShieldHP
         $ "|native_mitigated=" $ Damage.MitigationAmount $ "|native_shred=" $ Damage.Shred
         $ "|immune=" $ Damage.bImmuneToAllDamage $ "|free_kill=" $ Damage.bFreeKill
-        $ NativeDamageTypes(Damage.DamageTypes, bSourceDisclosed) $ SourceFields
+        $ NativeDamageTypes(Damage.DamageTypes, bSourceDisclosed) $ SourceFields $ EnvironmentFields
         $ TickedDamageStatusFields(Damage, TargetID, bSourceDisclosed) $ HealthFields);
 }
 
@@ -1527,16 +1678,17 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
 {
     local int First, Index;
     local string HealthFields;
-    local bool bPartial;
+    local bool bPartial, bSingleHit;
 
     First = NativeDamageSuffixStart(Target, FrameContext, Min(64, RemainingHits));
     bPartial = First > 0 && Target.DamageResults[First - 1].Context == FrameContext;
-    if (!bPartial && Target.DamageResults.Length - First == 1 && BeforeUnit != none)
+    bSingleHit = !bPartial && Target.DamageResults.Length - First == 1;
+    if (bSingleHit && BeforeUnit != none)
         HealthFields = "|health_delta_scope=frame" $ ObservedTargetHealthFields(BeforeUnit, Target);
     for (Index = First; Index < Target.DamageResults.Length && !bLimitReported; ++Index)
     {
         EmitNativeDamage(Target.DamageResults[Index], Target.ObjectID, HistoryIndex, Index,
-            ContextKind, HealthFields, VisibleEnemies);
+            ContextKind, HealthFields, bSingleHit, VisibleEnemies);
         --RemainingHits;
     }
     if (bPartial && !bLimitReported)
@@ -1550,7 +1702,7 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
     local XComGameStateContext FrameContext;
     local XComGameState_Unit Target, BeforeUnit;
     local array<StateObjectReference> VisibleEnemies;
-    local bool bSawVisibility, bCheckedBeforeFrame, bHasBeforeFrame;
+    local bool bSawVisibility, bCheckedBeforeFrame, bHasBeforeFrame, bHasFreshDamage;
     local int HistoryIndex, Visited, RemainingHits, LastResult;
     local string ContextKind;
 
@@ -1567,6 +1719,8 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
         ContextKind = "falling";
     else if (XComGameStateContext_TickEffect(FrameContext) != none)
         ContextKind = "effect_tick";
+    else if (XComGameStateContext_AreaDamage(FrameContext) != none)
+        ContextKind = "area_damage";
     else if (XComGameStateContext_Ability(FrameContext) != none)
         ContextKind = "ability";
     RemainingHits = 128;
@@ -1580,7 +1734,8 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
             break;
         }
         LastResult = Target.DamageResults.Length - 1;
-        if (LastResult < 0 || Target.DamageResults[LastResult].Context != FrameContext)
+        bHasFreshDamage = LastResult >= 0 && Target.DamageResults[LastResult].Context == FrameContext;
+        if (!bHasFreshDamage && ContextKind != "effect_tick")
             continue;
         if (!bCheckedBeforeFrame)
         {
@@ -1595,6 +1750,11 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
         if (Target.GetAssociatedPlayerID() != OwnerPlayerID
             && (BeforeUnit == none || BeforeUnit.GetAssociatedPlayerID() != OwnerPlayerID))
             continue;
+        if (!bHasFreshDamage)
+        {
+            RecordBleedoutDeath(Target, BeforeUnit, XComGameStateContext_TickEffect(FrameContext), HistoryIndex);
+            continue;
+        }
         if (RemainingHits <= 0)
         {
             Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|reason=frame_entry_budget");
