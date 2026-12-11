@@ -39,6 +39,10 @@ PSI_BOMB_SPEC = importlib.util.spec_from_file_location(
     'apx_mission_psi_bomb', Path(__file__).with_name('mission_psi_bomb.py'))
 PSI_BOMB = importlib.util.module_from_spec(PSI_BOMB_SPEC)
 PSI_BOMB_SPEC.loader.exec_module(PSI_BOMB)
+LEGACY_UPGRADES_SPEC = importlib.util.spec_from_file_location(
+    'apx_legacy_upgrades', Path(__file__).with_name('legacy_upgrades.py'))
+LEGACY_UPGRADES = importlib.util.module_from_spec(LEGACY_UPGRADES_SPEC)
+LEGACY_UPGRADES_SPEC.loader.exec_module(LEGACY_UPGRADES)
 
 
 def decode_log(data: bytes) -> str:
@@ -546,7 +550,11 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     native_profiles = SCORING.native_rule_snapshots(logs)
     comparison_profile = SCORING.load_profile()
     summaries = []
+    upgrade_fragments = {}
     for name, records in sorted(sessions.items()):
+        if name.startswith(LEGACY_UPGRADES.SESSION_PREFIX):
+            upgrade_fragments[name] = records
+            continue
         summary = summarize_session(name, records, name in conflicting_sessions, invalid_damage_sequences.get(name))
         summary['game_scoring'] = SCORING.score_session(
             records, SCORING.native_rules_for_session(records, native_profiles), comparison_profile)
@@ -568,6 +576,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
         'duplicate_records': duplicate_count,
         'malformed_records': malformed,
         'sessions': summaries,
+        'legacy_upgrades': LEGACY_UPGRADES.summarize_legacy_upgrades(upgrade_fragments, invalid_damage_sequences),
         'native_scoring_profiles': native_profiles,
         'attempt_criterion': SCORING.ATTEMPT_CRITERION,
         'limitations': [
@@ -698,9 +707,10 @@ def human_summary(report: dict) -> str:
             lines.append(f"  Provisional observed mission points={verdict['observed_score']}; not a final acceptance score.")
         for warning in session['warnings']:
             lines.append('  Warning: ' + warning)
+    lines.extend(LEGACY_UPGRADES.upgrade_summary_lines(report.get('legacy_upgrades', [])))
     if report['malformed_records']:
         lines.append(f"Warning: {len(report['malformed_records'])} malformed/conflicting records.")
-    if not report['sessions']:
+    if not report['sessions'] and not report.get('legacy_upgrades'):
         lines.append('No APXREC mission recording found. Enable recording and use a newly compiled mod.')
     lines.append('This is an observation summary, not a replay or proof of tactical correctness.')
     return '\n'.join(lines)
@@ -723,7 +733,7 @@ def main() -> int:
     except (OSError, ValueError, zipfile.BadZipFile) as error:
         parser.error(str(error))
     print(human_summary(report))
-    return 0 if report['sessions'] else 1
+    return 0 if report['sessions'] or report['legacy_upgrades'] else 1
 
 
 if __name__ == '__main__':
