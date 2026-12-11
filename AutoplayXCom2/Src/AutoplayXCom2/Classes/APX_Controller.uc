@@ -1961,6 +1961,55 @@ function string AmbushOpeningReason(XComGameState_Unit Opener, bool bCompleteSna
     return "";
 }
 
+/** Compare nominal grenade relief with the current legal candidate, including
+ * Hunker Down when the same soldier is about to use it. Its normal defensive
+ * value is retained. The candidate must still pass the ordinary visit gate.
+ */
+function bool CompareControlledGrenadeMove(XComGameState_Unit Soldier, APX_ControlledGrenadeThreat Forecast,
+    const out array<StateObjectReference> VisibleEnemies, float WinningScore, int WinningAbilityID,
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score)
+{
+    local XComGameState_Ability Ordinary;
+    local array<TTile> BlockedEndpoints;
+    local float Before, After;
+    local bool bCompetitive;
+    local string Outcome, Detail;
+
+    Before = Forecast.EstimateRisk(Soldier.ObjectID, Soldier.TileLocation);
+    if (Before <= 0.0)
+        return false;
+    After = -1.0;
+    Outcome = "no_verified_improvement";
+    CollectRoutineBlockedEndpoints(Soldier.ObjectID, BlockedEndpoints);
+    if (class'APX_MissionPlanner'.static.ChooseControlledGrenadeDispersal(Soldier, Forecast,
+        Before, VisibleEnemies, BlockedEndpoints, RemainingConcealment, RemainingCover, Path, Score))
+    {
+        After = Forecast.EstimateRisk(Soldier.ObjectID, Path[Path.Length - 1]);
+        Outcome = "existing_order_preferred";
+        if (After >= 0.0 && After < Before && Score > WinningScore && CanUseMove(Soldier, Path)
+            && AllowsDetonationPreparation(Soldier, Path, none, Path))
+        {
+            bCompetitive = TraceCandidateMove(Soldier, Path, Score);
+            if (bCompetitive)
+                Outcome = "move_competes";
+        }
+    }
+    if (MissionRecorder != none)
+    {
+        Detail = "unit=" $ Soldier.ObjectID @ "certainty=nominal_geometry readiness=unknown"
+            @ "risk_before=" $ Before @ "risk_after=" $ After
+            @ "order_score=" $ WinningScore @ "move_score=" $ Score @ "outcome=" $ Outcome;
+        if (WinningAbilityID > 0)
+        {
+            Ordinary = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(WinningAbilityID));
+            if (Ordinary != none)
+                Detail = Detail @ "ability=" $ string(Ordinary.GetMyTemplateName());
+        }
+        MissionRecorder.Marker("controlled_grenade_comparison", Detail);
+    }
+    return bCompetitive && Forecast.IsCurrent();
+}
+
 /** Compare one bounded set of exits against the current winning order. The
  * original order loses value for staying in a measured field if its soldier
  * actually has an exit. If the bounded search fails, verify one retained
@@ -2463,6 +2512,7 @@ function MakeDecision(XComTacticalController PC)
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath, AlternatePreContactPath;
     local array<StateObjectReference> DelayedThreatEnemies;
+    local APX_ControlledGrenadeThreat ControlledGrenades;
     local array<TTile> UnitBudgetPreparationPath, BudgetPreparationPath;
     local float DeferredBudgetScore, PreContactScore, PreContactComparedScore, AlternatePreContactScore;
     local float UnitBudgetPreparationScore, BudgetPreparationScore;
@@ -3024,6 +3074,26 @@ function MakeDecision(XComTacticalController PC)
         {
             BestPath = CandidatePath;
             BestMovePlanner = "poison_escape";
+            BestScore = Score;
+            BestUnit = UnitState;
+            bMove = true;
+            bArea = false;
+            BestLocations.Length = 0;
+            bHavePlan = true;
+            bSelectedRoute = false;
+        }
+        if (ControlledGrenades == none && DelayedThreatEnemies.Length > 0)
+        {
+            ControlledGrenades = new(self) class'APX_ControlledGrenadeThreat';
+            ControlledGrenades.Capture(UnitState, FocusHistoryIndex, DelayedThreatEnemies);
+        }
+        if (ControlledGrenades != none && ControlledGrenades.IsCurrent()
+            && CompareControlledGrenadeMove(UnitState, ControlledGrenades, DelayedThreatEnemies, BestScore,
+                (!bMove && BestUnit == UnitState ? BestAction.AbilityObjectRef.ObjectID : 0),
+                RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score))
+        {
+            BestPath = CandidatePath;
+            BestMovePlanner = "controlled_grenade_disperse";
             BestScore = Score;
             BestUnit = UnitState;
             bMove = true;

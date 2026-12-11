@@ -67,7 +67,8 @@ def expression(source):
                 "X2Effect_ApplyDirectionalWorldDamage", "X2Effect_GrantActionPoints",
                 "X2Effect_Knockback", "X2Condition_UnitProperty", "X2Condition_Visibility",
                 "X2Condition_UnitEffects", "X2Condition_UnblockedNeighborTile",
-                "X2AbilityTarget_Single", "XComGameState_Effect"):
+                "X2AbilityTarget_Single", "XComGameState_Effect",
+                "X2TargetingMethod_Grenade", "X2AbilityMultiTarget_Radius"):
         source = source.replace("class'" + cls + "'", "NativeClasses['" + cls + "']")
     source = source.replace("class'APX_EnemyKnowledge'.static.", "EnemyKnowledge.")
     source = source.replace("class'X2ItemTemplateManager'.static.GetItemTemplateManager()",
@@ -162,7 +163,14 @@ def compile_reader(source, environment):
                              clean, flags=re.S)
     for name, params in definitions:
         arguments = ", ".join(part.strip().split()[-1] for part in params.split(","))
-        code = f"def {name}({arguments}):\n" + translate_body(function_body(clean, name))
+        body = function_body(clean, name)
+        if name == "ReadDeclaredGrenade":
+            body = re.sub(r"return ([^;]+);", r"return (\1, Throw, Radius, Damage);", body)
+        if name == "ReadKnownThrownGrenades":
+            body = re.sub(r"if \(!ReadDeclaredGrenade\((.*?)\)\)",
+                          r"Known, Throw, Radius, Damage = ReadDeclaredGrenade(\1); if (!Known)",
+                          body, flags=re.S).replace("Grenade, Throw, Radius, Damage);", "Grenade, 0, 0, 0);")
+        code = f"def {name}({arguments}):\n" + translate_body(body)
         exec(compile(code, f"{SOURCE.name}:{name}", "exec"), namespace)
     return namespace
 

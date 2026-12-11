@@ -3172,6 +3172,89 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
     return ExitAP > 0;
 }
 
+/** Value a strictly lower nominal grenade exposure. Discount this forecast
+ * relative to the same relief from a confirmed delayed detonation.
+ */
+static function float ScoreControlledGrenadeDispersal(float Before, float After,
+    float Health, float LostAttack, float MoveCost, float ExtraRisk)
+{
+    if (After < 0.0 || After >= Before)
+        return -10000.0;
+    return FMin(100.0, 0.85 * ScoreDetonationExit(Before - After, Health, LostAttack, MoveCost, ExtraRisk));
+}
+
+/** Score up to 64 available endpoints and verify up to six native paths.
+ * Legal blue and dash moves compete on nominal relief and retained own attacks.
+ * Check every step for existing route hazards, exposure and concealment.
+ */
+static function bool ChooseControlledGrenadeDispersal(XComGameState_Unit Soldier,
+    APX_ControlledGrenadeThreat Forecast, float Before,
+    const out array<StateObjectReference> VisibleEnemies, const out array<TTile> BlockedEndpoints,
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Result, out float Score)
+{
+    local XGUnit Visualizer;
+    local X2ReachableTilesCache Cache;
+    local array<TTile> Tiles, Path;
+    local TTile CacheOrigin, Tile;
+    local float Mobility, MaxCost, Cost, Health, BestNow, BestAfter, After, LostAttack, ExtraRisk, Value;
+    local int Count, Sample, Index, MaxAP, MoveAP, Probes;
+
+    Result.Length = 0;
+    Score = -10000.0;
+    if (Before <= 0.0 || !Soldier.IsAbleToAct() || !HasLegalMove(Soldier) || RemainingCover <= 0)
+        return false;
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Mobility = Visualizer.GetMobility();
+    MaxAP = Min(2, Soldier.NumActionPointsForMoving());
+    Cache.UpdateTileCacheIfNeeded();
+    Cache.GetCacheOriginAndMaxCost(CacheOrigin, MaxCost);
+    MaxCost = FMin(MaxCost, Mobility * float(MaxAP));
+    if (CacheOrigin != Soldier.TileLocation || MaxCost <= 0.0)
+        return false;
+    Cache.GetAllPathableTiles(Tiles, MaxCost);
+    Count = Min(64, Tiles.Length);
+    Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+    GetMoveAttackOptions(Soldier, VisibleEnemies, BestNow, BestAfter);
+    for (Sample = 0; Sample < Count && Probes < 6 && RemainingCover > 0; ++Sample)
+    {
+        Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
+        Tile = Tiles[Index];
+        After = Forecast.EstimateRisk(Soldier.ObjectID, Tile);
+        if (After < 0.0 || After >= Before || BlockedEndpoints.Find(Tile) != INDEX_NONE || !Cache.IsTileReachable(Tile)
+            || !IsKnownCombatTile(Tile) || !IsSupportedCombatDestination(Soldier, Tile))
+            continue;
+        Cost = Cache.GetPathCostToTile(Tile);
+        if (Cost <= 0.0 || Cost > MaxCost)
+            continue;
+        LostAttack = BestNow - BestAfter;
+        if (Cost > Mobility)
+            LostAttack = BestNow;
+        if (ScoreControlledGrenadeDispersal(Before, After, Health, LostAttack, Cost, 0.0) <= Score)
+            continue;
+        ++Probes;
+        Path.Length = 0;
+        if (!Cache.BuildPathToTile(Tile, Path) || Path.Length < 2 || Path.Length > 64
+            || Path[0] != CacheOrigin || Path[Path.Length - 1] != Tile)
+            continue;
+        MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP);
+        if (MoveAP == 0
+            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
+            continue;
+        if (MoveAP == 2)
+            LostAttack = BestNow;
+        Value = ScoreControlledGrenadeDispersal(Before, After, Health, LostAttack, Cost, ExtraRisk);
+        if (Value > Score)
+        {
+            Result = Path;
+            Score = Value;
+        }
+    }
+    return Result.Length > 1 && Forecast.IsCurrent();
+}
+
 /**
  * Return an affordable blue prefix toward the unplanted X4 site.
  * Battle and timer are read by the controller during this decision.

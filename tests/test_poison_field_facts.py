@@ -239,7 +239,7 @@ class PoisonFieldTests(unittest.TestCase):
 
     def test_nominal_range_radius_boundaries(self):
         """Check tile-meter conversion, melee, sight, offsets and unsupported shape."""
-        throw=self.uc["NominalPoisonThrow"]
+        throw=self.uc["NominalCursorThrow"]
         radius=self.uc["NominalPoisonRadius"]
         self.assertEqual(18,throw(cursor(),self.weapon))
         self.assertEqual(8,throw(cursor(False,8),None))

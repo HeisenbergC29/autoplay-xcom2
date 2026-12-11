@@ -1128,7 +1128,7 @@ private static function int CombinePoisonDuration(int TargetTurns, int MultiTurn
  * Recheck the installed ability's explicit reference and current snapshot;
  * never guess a weapon slot or call a native effective-range calculation.
  */
-private static function X2WeaponTemplate PoisonSourceWeapon(XComGameStateHistory History,
+private static function X2WeaponTemplate InstalledSourceWeapon(XComGameStateHistory History,
     int HistoryIndex, XComGameState_Ability Ability, int SourceID)
 {
     local XComGameState_Item Item;
@@ -1154,7 +1154,7 @@ private static function X2WeaponTemplate PoisonSourceWeapon(XComGameStateHistory
  * IncreaseWeaponRange; only the weapon-dependent branch rejects that modifier.
  * Other cursor restrictions (including squadsight) remain unsupported.
  */
-private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
+private static function float NominalCursorThrow(X2AbilityTarget_Cursor Cursor,
     X2WeaponTemplate Weapon)
 {
     if (Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor'
@@ -1168,6 +1168,96 @@ private static function float NominalPoisonThrow(X2AbilityTarget_Cursor Cursor,
         return class'XComWorldData'.const.WORLD_Melee_Range_Meters;
     return float(Weapon.iRange) * class'XComWorldData'.const.WORLD_StepSize
         * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
+}
+
+/** Recognize an immediate stock-shaped weapon damage effect on a thrown item. */
+private static function bool HasDirectThrownDamage(X2GrenadeTemplate Grenade)
+{
+    local X2Effect Effect;
+
+    if (Grenade.ThrownGrenadeEffects.Length > 32)
+        return false;
+    foreach Grenade.ThrownGrenadeEffects(Effect)
+    {
+        if (Effect != none && Effect.Class == class'X2Effect_ApplyWeaponDamage'
+            && !X2Effect_ApplyWeaponDamage(Effect).bIgnoreBaseDamage)
+            return true;
+    }
+    return false;
+}
+
+/** Read the declared radius/throw in meters and base damage points for a
+ * supported thrown grenade. Bounds and ownership are verified by the caller.
+ * No effective range or live ability readiness query is made.
+ */
+private static function bool ReadDeclaredGrenade(X2AbilityTemplate Template,
+    X2GrenadeTemplate Grenade, out float Throw, out float Radius, out float Damage)
+{
+    local X2AbilityMultiTarget_Radius Shape;
+
+    Throw = 0.0;
+    Radius = 0.0;
+    Damage = 0.0;
+    if (Template == none || Grenade == none || !Template.bUseThrownGrenadeEffects
+        || Template.TargetingMethod != class'X2TargetingMethod_Grenade'
+        || Template.Hostility != eHostility_Offensive
+        || ReadAbilityInputStatus(Template) != EquipmentPresent
+        || Grenade.BaseDamage.Damage <= 0 || !HasDirectThrownDamage(Grenade))
+        return false;
+    Shape = X2AbilityMultiTarget_Radius(Template.AbilityMultiTargetStyle);
+    if (Shape == none || Shape.Class != class'X2AbilityMultiTarget_Radius'
+        || Shape.AbilityBonusRadii.Length > 0)
+        return false;
+    Throw = NominalCursorThrow(X2AbilityTarget_Cursor(Template.AbilityTargetStyle), Grenade);
+    Radius = Shape.fTargetRadius;
+    if (Shape.bUseWeaponRadius)
+        Radius += float(Grenade.iRadius);
+    Damage = float(Grenade.BaseDamage.Damage);
+    return Throw > 0.0 && Radius > 0.0;
+}
+
+/** Read at most eight installed damaging throw abilities from an authorized
+ * current unit. The arrays share one row per confirmed ability and item.
+ * Empty/unsupported equipment gives no rows. The caller must discard rows
+ * on false (stale snapshot or overflow). Never inspect remaining charges.
+ */
+static function bool ReadKnownThrownGrenades(XComGameStateHistory History, int HistoryIndex,
+    int ObserverID, int SubjectID, out array<float> Throws, out array<float> Radii, out array<float> Damages)
+{
+    local XComGameState_Unit Subject;
+    local XComGameState_Ability Ability;
+    local X2GrenadeTemplate Grenade;
+    local StateObjectReference Ref;
+    local int SourceID;
+    local float Throw, Radius, Damage;
+
+    Throws.Length = 0;
+    Radii.Length = 0;
+    Damages.Length = 0;
+    Subject = ResolveAuthorizedSubject(History, HistoryIndex, ObserverID, SubjectID);
+    if (Subject == none || Subject.Abilities.Length > 128 || Subject.InventoryItems.Length > 64)
+        return false;
+    foreach Subject.Abilities(Ref)
+    {
+        if (!IsCurrentSnapshot(History, HistoryIndex))
+            return false;
+        Ability = XComGameState_Ability(History.GetGameStateForObjectID(
+            Ref.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != SubjectID)
+            continue;
+        SourceID = Ability.SourceWeapon.ObjectID;
+        if (SourceID <= 0 || Subject.InventoryItems.Find('ObjectID', SourceID) == INDEX_NONE)
+            continue;
+        Grenade = X2GrenadeTemplate(InstalledSourceWeapon(History, HistoryIndex, Ability, SourceID));
+        if (!ReadDeclaredGrenade(Ability.GetMyTemplate(), Grenade, Throw, Radius, Damage))
+            continue;
+        if (Throws.Length >= 8)
+            return false;
+        Throws.AddItem(Throw);
+        Radii.AddItem(Radius);
+        Damages.AddItem(Damage);
+    }
+    return IsCurrentSnapshot(History, HistoryIndex);
 }
 
 /**
@@ -1226,7 +1316,7 @@ private static function PopulatePoisonField(X2AbilityTemplate Template, X2Weapon
         Status[Start + PoisonStatusTurns] = EquipmentAbsent;
 
     StoreFact(Values, Status, Start + PoisonThrowMeters,
-        NominalPoisonThrow(X2AbilityTarget_Cursor(Template.AbilityTargetStyle), Weapon), true, false);
+        NominalCursorThrow(X2AbilityTarget_Cursor(Template.AbilityTargetStyle), Weapon), true, false);
     CylinderStyle = X2AbilityMultiTarget_Cylinder(Template.AbilityMultiTargetStyle);
     if (CylinderStyle == none)
     {
@@ -1273,7 +1363,7 @@ private static function ReadPoisonFieldRow(XComGameStateHistory History, int His
     Template = Ability.GetMyTemplate();
     if (!IsCurrentSnapshot(History, HistoryIndex))
         return;
-    Weapon = PoisonSourceWeapon(History, HistoryIndex, Ability, SourceID);
+    Weapon = InstalledSourceWeapon(History, HistoryIndex, Ability, SourceID);
     if (!IsCurrentSnapshot(History, HistoryIndex))
         return;
     PopulatePoisonField(Template, Weapon, Start, Values, Status);
