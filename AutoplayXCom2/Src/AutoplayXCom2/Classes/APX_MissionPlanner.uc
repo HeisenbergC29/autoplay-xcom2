@@ -2799,6 +2799,216 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
     return CivilianID > 0 && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
 }
 
+/** Nominal HP from the installed stock self-heal effect (not a future cast).
+ * Match the SDK's tech and gremlin modifiers, cap by missing health, and
+ * decline an unfamiliar effect shape rather than guessing a heal amount.
+ */
+static function float CivilianSelfHealHP(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2Effect Effect;
+    local X2Effect_ApplyMedikitHeal Heal;
+    local XComGameState_HeadquartersXCom HQ;
+    local XComGameState_Item Item;
+    local X2GremlinTemplate Gremlin;
+    local int Amount, Matches;
+
+    if (Soldier == none || Ability == none || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return 0.0;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityTargetEffects.Length > 16
+        || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return 0.0;
+    foreach Template.AbilityTargetEffects(Effect)
+    {
+        Heal = X2Effect_ApplyMedikitHeal(Effect);
+        if (Heal == none)
+            continue;
+        if (++Matches != 1 || Heal.Class != class'X2Effect_ApplyMedikitHeal'
+            || !Heal.bApplyOnHit || Heal.TargetConditions.Length > 0
+            || Heal.ApplyChanceFn != none || Heal.ApplyChance != 0)
+            return 0.0;
+        Amount = Heal.PerUseHP;
+        if (Heal.IncreasedHealProject != '')
+        {
+            HQ = XComGameState_HeadquartersXCom(`XCOMHISTORY.GetSingleGameStateObjectForClass(
+                class'XComGameState_HeadquartersXCom', true));
+            if (HQ != none && HQ.IsTechResearched(Heal.IncreasedHealProject))
+                Amount = Heal.IncreasedPerUseHP;
+        }
+        Item = Ability.GetSourceWeapon();
+        if (Item != none)
+        {
+            Gremlin = X2GremlinTemplate(Item.GetMyTemplate());
+            if (Gremlin != none)
+                Amount += Gremlin.HealingBonus;
+        }
+    }
+    return FClamp(float(Amount), 0.0, FMax(0.0, Soldier.GetMaxStat(eStat_HP) - Soldier.GetCurrentStat(eStat_HP)));
+}
+
+/** Maximum nominal noncritical HP/shield damage from one configured weapon
+ * hit. No hit roll, ammo, cooldown, private intention or special-attack claim.
+ * Armour uses the same one-hit approximation as the legal attack ranking.
+ */
+static function float CivilianNominalHit(int Damage, int Spread, int PlusOne, int Pierce, float Armor)
+{
+    local float Maximum;
+
+    if (Damage <= 0 || Spread < 0 || PlusOne < 0 || PlusOne > 100 || Pierce < 0)
+        return -1.0;
+    Maximum = float(Damage + Spread);
+    if (PlusOne > 0)
+        Maximum += 1.0;
+    return FMax(1.0, Maximum - FMax(0.0, Armor - float(Pierce)));
+}
+
+/** Check a nominal current-position direct weapon envelope. Melee may use
+ * the existing fresh-turn reach estimate, not a verified path. For a ranged
+ * weapon, use current sight radius, explicit tile range if set and tile LOS.
+ * 0 means no observed direct hit opportunity, -1 unsupported metadata.
+ * A zero is NOT proof against movement, AoE, abilities or unseen hostiles.
+ */
+private static function float CivilianThreatHit(XComGameState_Unit Enemy, X2WeaponTemplate Weapon,
+    XComGameState_Unit Subject, TTile Tile, float MeleeReach)
+{
+    local float Range, Distance;
+    local TTile EnemyTile;
+    local GameRulesCache_VisibilityInfo Visibility;
+
+    if (Enemy == none || Subject == none || Weapon == none || `XWORLD == none)
+        return -1.0;
+    EnemyTile = Enemy.TileLocation;
+    Distance = VSize(`XWORLD.GetPositionFromTileCoordinates(EnemyTile)
+        - `XWORLD.GetPositionFromTileCoordinates(Tile));
+    if (Enemy.IsMeleeOnly())
+    {
+        if (MeleeReach < 0.0)
+            return -1.0;
+        if (TileDistance(EnemyTile, Tile) > MeleeReach)
+            return 0.0;
+    }
+    else
+    {
+        Range = Enemy.GetCurrentStat(eStat_SightRadius)
+            * class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER;
+        if (Range <= 0.0 || Weapon.iRange < -1 || Weapon.iRange == 0)
+            return -1.0;
+        if (Weapon.iRange > 0)
+            Range = FMin(Range, float(Weapon.iRange) * class'XComWorldData'.const.WORLD_StepSize);
+        if (Distance > Range || !`XWORLD.CanSeeTileToTile(EnemyTile, Tile, Visibility))
+            return 0.0;
+    }
+    return CivilianNominalHit(Weapon.BaseDamage.Damage, Weapon.BaseDamage.Spread,
+        Weapon.BaseDamage.PlusOne, Weapon.BaseDamage.Pierce, Subject.GetArmorMitigationForUnitFlag());
+}
+
+/** Read a bounded same-frame comparison of known, immediate hostile weapons.
+ * Sum one nominal hit per visible enemy at origin and legal rescue endpoint;
+ * at the actual visible marker count possible lethal direct hits separately.
+ * The sum is a stress case, not expected damage or a prediction of targeting.
+ * Reuse existing melee reach; never inspect hostile readiness or invoke a cast.
+ * Missing metadata or exhausted shared checks leaves the old ranking intact.
+ */
+static function bool ReadCivilianMedicalRisk(XComGameState_Unit Soldier, XComGameState_Unit Civilian,
+    TTile Destination, int HistoryIndex, int AttackTargetID, out int RemainingChecks,
+    out array<StateObjectReference> Enemies, out float StartDamage, out float EndDamage,
+    out float RemovedStartDamage, out int CivilianThreats, out int RemovedCivilianThreats)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local float StartHit, EndHit, CivilianHit, MeleeReach, CivilianHealth;
+
+    StartDamage = 0.0;
+    EndDamage = 0.0;
+    RemovedStartDamage = 0.0;
+    CivilianThreats = 0;
+    RemovedCivilianThreats = 0;
+    Enemies.Length = 0;
+    if (Soldier == none || Civilian == none || `XCOMHISTORY == none || `XWORLD == none
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || !class'APX_CivilianRescueKnowledge'.static.IsVisibleRescueCivilian(Civilian))
+        return false;
+    GetImmediateThreats(Soldier, Enemies);
+    if (Enemies.Length == 0 || Enemies.Length > 16 || RemainingChecks < Enemies.Length * 3)
+        return false;
+    CivilianHealth = Civilian.GetCurrentStat(eStat_HP) + Civilian.GetCurrentStat(eStat_ShieldHP);
+    if (CivilianHealth <= 0.0)
+        return false;
+    foreach Enemies(Ref)
+    {
+        RemainingChecks -= 3;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Soldier, Enemy))
+            return false;
+        Item = Enemy.GetPrimaryWeapon();
+        if (Item == none)
+            return false;
+        Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+        MeleeReach = -1.0;
+        if (Enemy.IsMeleeOnly())
+            MeleeReach = GetMeleeThreatReach(Enemy);
+        StartHit = CivilianThreatHit(Enemy, Weapon, Soldier, Soldier.TileLocation, MeleeReach);
+        EndHit = CivilianThreatHit(Enemy, Weapon, Soldier, Destination, MeleeReach);
+        CivilianHit = CivilianThreatHit(Enemy, Weapon, Civilian, Civilian.TileLocation, MeleeReach);
+        if (StartHit < 0.0 || EndHit < 0.0 || CivilianHit < 0.0)
+            return false;
+        StartDamage += StartHit;
+        EndDamage += EndHit;
+        if (CivilianHit >= CivilianHealth)
+        {
+            ++CivilianThreats;
+            if (Enemy.ObjectID == AttackTargetID)
+                ++RemovedCivilianThreats;
+        }
+        if (Enemy.ObjectID == AttackTargetID)
+            RemovedStartDamage = StartHit;
+    }
+    return `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
+}
+
+/** 0 keep normal rescue competition, 1 prefer self-heal, 2 keep the already
+ * legal threatening-enemy attack. HP includes current shield, heal is HP only.
+ * Securing one civilian transfers available -> rescued, not extra margin.
+ * Keep ordinary rescue ranking if its endpoint survives the modeled hits.
+ * A kill estimate only competes when the endpoint also faces lethal stress.
+ * At exact quota, do not defer an in-ring rescue of a directly threatened
+ * civilian if healing spends the last blue opportunity; a remaining heal
+ * after blue also favors rescuing first when exposure does not increase.
+ * Otherwise require a lethal nominal stress case at the endpoint and a
+ * nonlethal/improved margin after healing. Neither option is guaranteed safe.
+ */
+static function int CivilianMedicalPreference(int Margin, bool bReachesRing, int CivilianThreats,
+    float Health, float HealHP, float StartDamage, float EndDamage,
+    bool bHealRetainsBlue, bool bMoveRetainsHeal, float KillChance,
+    float RemovedStartDamage, int RemovedCivilianThreats)
+{
+    local bool bCriticalRescue;
+
+    if (Margin < 0 || Health <= 0.0 || HealHP <= 0.0 || StartDamage < 0.0 || EndDamage < Health)
+        return 0;
+    bCriticalRescue = Margin == 0 && bReachesRing && CivilianThreats > 0;
+    if (KillChance >= 0.85 && RemovedStartDamage > 0.0 && StartDamage >= Health
+        && StartDamage - RemovedStartDamage < Health
+        && (!bCriticalRescue || RemovedCivilianThreats == CivilianThreats))
+        return 2;
+    if (StartDamage >= Health + HealHP || StartDamage - EndDamage >= HealHP)
+        return 0;
+    if (bCriticalRescue && (!bHealRetainsBlue || (bMoveRetainsHeal && EndDamage <= StartDamage)))
+        return 0;
+    return 1;
+}
+
+/** Win only the local rescue comparison, without exceeding ordinary rescue
+ * priority or reducing an already higher native medical score. */
+static function float CivilianMedicalCompetitionScore(float NativeHeal, float RescueScore)
+{
+    return FMax(NativeHeal, FMin(107.0, RescueScore + 0.25));
+}
+
 /**
  * Conservative one-AP mission progress when the actual SabotageTransmitter
  * timer would otherwise cede the entire turn to obsolete contact search.
