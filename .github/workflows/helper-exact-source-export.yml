@@ -17,12 +17,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Archive the immutable #293 base commit
+      - name: Archive immutable #293 review head and integrated base
         shell: bash
         run: |
           set -euo pipefail
           mkdir source-export
-          for sha in 9cd38bfd795c2c8d8493c3f1ba0149c5eba2c49d; do
+          for sha in 6ed8ca25cfa173f5993344125f9f6a057e6c74b1 b0168f35f98a801673258908af0dc319e847db08; do
             git cat-file -e "$sha^{commit}"
             git archive --format=zip --prefix="autoplay-xcom2-$sha/" -o "source-export/$sha.zip" "$sha"
           done
