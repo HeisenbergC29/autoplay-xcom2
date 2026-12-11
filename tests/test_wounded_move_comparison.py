@@ -130,13 +130,13 @@ class WoundedMoveTests(unittest.TestCase):
                 ("return Combat.PreviewDamageAfterArmor", "return (Combat.PreviewDamageAfterArmor"))))
         self.bind(REPOSITION, "RemainingStandingThreat", "EndDamage,StartExposure,EndExposure,Health")
         self.bind(REPOSITION, "ReadWoundedShotExposure",
-            "Soldier,Destination,VisibleEnemies,HistoryIndex,Health,BeforeDamage=0,AfterDamage=0,bIncomplete=False", (
+            "Soldier,Destination,VisibleEnemies,HistoryIndex,Health,BeforeDamage=0,AfterDamage=0,Coverage=''", (
                 ("local float StartDamage, EndDamage, StartExposure, EndExposure, LargestWeight;",
                  "StartExposure = 0; EndExposure = 0; LargestWeight = 0;"),
                 ("StartDamage = Threat.", "StartDamage, StartExposure = Threat."),
                 ("EndDamage = Threat.", "EndDamage, EndExposure = Threat."),
-                ("return 0.5;", "return (0.5,BeforeDamage,AfterDamage,bIncomplete);"),
-                ("return LargestWeight;", "return (LargestWeight,BeforeDamage,AfterDamage,bIncomplete);")))
+                ("return 0.5;", "return (0.5,BeforeDamage,AfterDamage,Coverage);"),
+                ("return LargestWeight;", "return (LargestWeight,BeforeDamage,AfterDamage,Coverage);")))
         self.bind(REPOSITION, "ScoreWoundedMove", "BaseScore,RiskReduction,Health,ThreatWeight,Now,AfterAP,AfterGeometry")
         self.bind(REPOSITION, "ProjectSafeAreaShotAtTile", "Soldier,Tile,Forecasts,NativeScore,ProjectedScore,NativeChance,ProjectedChance,bWoundedComparison=False", (
             ("local GameRulesCache_VisibilityInfo Visibility, EmptyVisibility;", "EmptyVisibility = Struct();"),
@@ -150,9 +150,9 @@ class WoundedMoveTests(unittest.TestCase):
             "Soldier,Destination,VisibleEnemies,BaseScore,CurrentRisk,DestinationRisk,BestNow,AfterAP,Detail", (
                 ("local XComGameState_Ability OpeningShot;", "OpeningShot = none;"),
                 ("local float Health, BeforeDamage, AfterDamage, ThreatWeight, AfterGeometry, PairedNative, Score;",
-                 "PairedNative = 0; BeforeDamage = 0; AfterDamage = 0; bIncompleteThreat = false;"),
+                 "PairedNative = 0; BeforeDamage = 0; AfterDamage = 0; ThreatCoverage = '';"),
                 ("ThreatWeight = ReadWoundedShotExposure(",
-                 "ThreatWeight, BeforeDamage, AfterDamage, bIncompleteThreat = ReadWoundedShotExposure("),
+                 "ThreatWeight, BeforeDamage, AfterDamage, ThreatCoverage = ReadWoundedShotExposure("),
                 ("local int HistoryIndex, NativeChance, ProjectedChance;", "NativeChance = 0; ProjectedChance = 0;"),
                 (projection, "Found, PairedNative, AfterGeometry, NativeChance, ProjectedChance = "
                  "ProjectSafeAreaShotAtTile(Soldier, Destination, Forecasts, PairedNative, AfterGeometry, NativeChance, ProjectedChance, true); if (Found)"),
@@ -183,7 +183,7 @@ class WoundedMoveTests(unittest.TestCase):
         self.weapon.iRange = -1
         self.own_stat["FindProbeActions"].return_value = (False, None, None)
         self.assertEqual((-1,0), estimate(*args))
-        self.assertEqual((0.5,0,0,True), self.paired_exposure())
+        self.assertEqual((0.5,0,0,"partial"), self.paired_exposure())
 
     def test_wounded_score_retains_a_withdrawal_with_no_standing_enemy_line(self):
         """Safe relief can beat even a strong shot or a shot lost to the last AP."""
@@ -233,17 +233,17 @@ class WoundedMoveTests(unittest.TestCase):
     def test_new_flank_is_not_hidden_by_cover_from_a_different_enemy(self):
         """Combine per-enemy results without offsetting an exposed new direction."""
         self.directional_cover[(0,10)]=2
-        self.assertEqual((0.1,5,5,False),self.paired_exposure())
+        self.assertEqual((0.1,5,5,"complete"),self.paired_exposure())
         self.enemies[22]=NS(**vars(self.enemy))
         self.enemies[22].ObjectID=22
         self.enemies[22].TileLocation=NS(X=17,Z=1)
         self.refs.AddItem(NS(ObjectID=22))
         self.world.CanSeeTileToTile.side_effect=lambda origin,dest,_:origin.X!=17 or dest.X==10
-        self.assertEqual((1,5,5,False),self.paired_exposure())
+        self.assertEqual((1,5,5,"complete"),self.paired_exposure())
         self.enemies[22].IsMeleeOnly=lambda:True
-        self.assertEqual((0.1,5,5,False),self.paired_exposure())
+        self.assertEqual((0.1,5,5,"complete"),self.paired_exposure())
         self.refs.Length=0
-        self.assertEqual((0.5,-1,-1,True),self.paired_exposure())
+        self.assertEqual((0.5,-1,-1,"unavailable"),self.paired_exposure())
 
     def test_partial_pair_does_not_get_credit_from_an_unverified_origin(self):
         """A missing origin cannot count as relief and an unknown endpoint retains caution."""
@@ -251,10 +251,10 @@ class WoundedMoveTests(unittest.TestCase):
         self.own_stat["FindProbeActions"].side_effect=[
             (False,None,None),(True,NS(),self.attack)]
         self.directional_cover[(0,10)]=2
-        self.assertEqual((1,0,5,True),self.paired_exposure())
+        self.assertEqual((1,0,5,"partial"),self.paired_exposure())
         self.own_stat["FindProbeActions"].side_effect=[
             (True,NS(),self.attack),(False,None,None)]
-        self.assertEqual((0.5,5,0,True),self.paired_exposure())
+        self.assertEqual((0.5,5,0,"partial"),self.paired_exposure())
 
     def test_e2e_worse_shot_and_no_directional_relief_keep_full_correction(self):
         """Qualified route with a 49% shot dropping to 35% and no cover improvement."""
@@ -289,6 +289,7 @@ class WoundedMoveTests(unittest.TestCase):
                 self.assertEqual(expected,picked[0] is self.shooter)
                 self.assertIn("paired_chance_now=43 estimated_chance_after=55",evidence)
                 self.assertRegex(evidence,r"nominal_incoming_before=5(?:\.0+)? nominal_incoming_damage=5\b")
+                self.assertIn("standing_threat_coverage=complete",evidence)
         self.assertAlmostEqual(60.4,score)
 
     def test_e2e_low_chance_uses_miss_value_and_missing_post_move_los_stays_unknown(self):

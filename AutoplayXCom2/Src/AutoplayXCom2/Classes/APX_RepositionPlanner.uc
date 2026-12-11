@@ -547,7 +547,7 @@ private static function float RemainingStandingThreat(float EndDamage, float Sta
  */
 private static function float ReadWoundedShotExposure(XComGameState_Unit Soldier, TTile Destination,
     const out array<StateObjectReference> VisibleEnemies, int HistoryIndex, float Health,
-    out float BeforeDamage, out float AfterDamage, out bool bIncomplete)
+    out float BeforeDamage, out float AfterDamage, out string Coverage)
 {
     local StateObjectReference Ref;
     local XComGameState_Unit Enemy;
@@ -555,12 +555,12 @@ private static function float ReadWoundedShotExposure(XComGameState_Unit Soldier
 
     BeforeDamage = 0.0;
     AfterDamage = 0.0;
-    bIncomplete = false;
+    Coverage = "complete";
     if (VisibleEnemies.Length == 0 || VisibleEnemies.Length > 8)
     {
         BeforeDamage = -1.0;
         AfterDamage = -1.0;
-        bIncomplete = true;
+        Coverage = "unavailable";
         return 0.5;
     }
     foreach VisibleEnemies(Ref)
@@ -576,7 +576,7 @@ private static function float ReadWoundedShotExposure(XComGameState_Unit Soldier
         EndDamage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
             Soldier, Enemy, Destination, HistoryIndex, VisibleEnemies, EndExposure);
         if (StartDamage < 0.0 || EndDamage < 0.0)
-            bIncomplete = true;
+            Coverage = "partial";
         BeforeDamage = FMax(BeforeDamage, StartDamage);
         AfterDamage = FMax(AfterDamage, EndDamage);
         LargestWeight = FMax(LargestWeight,
@@ -623,8 +623,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     local AttackForecast Forecast;
     local float Health, BeforeDamage, AfterDamage, ThreatWeight, AfterGeometry, PairedNative, Score;
     local int HistoryIndex, NativeChance, ProjectedChance;
-    local string ShotBasis;
-    local bool bIncompleteThreat;
+    local string ShotBasis, ThreatCoverage;
 
     Evidence = "";
     History = `XCOMHISTORY;
@@ -633,7 +632,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     HistoryIndex = History.GetCurrentHistoryIndex();
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
     ThreatWeight = ReadWoundedShotExposure(Soldier, Destination, VisibleEnemies, HistoryIndex, Health,
-        BeforeDamage, AfterDamage, bIncompleteThreat);
+        BeforeDamage, AfterDamage, ThreatCoverage);
     AfterGeometry = -1.0;
     ShotBasis = "unknown";
     if (AfterAP <= 0.0)
@@ -668,7 +667,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
         @ "risk_before=" $ CurrentRisk @ "risk_after=" $ DestinationRisk
         @ "effective_hp=" $ Health @ "nominal_incoming_before=" $ BeforeDamage
         @ "nominal_incoming_damage=" $ AfterDamage @ "standing_threat_weight=" $ ThreatWeight
-        @ "standing_threat_incomplete=" $ string(bIncompleteThreat)
+        @ "standing_threat_coverage=" $ ThreatCoverage
         @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score;
     return Score;
 }
