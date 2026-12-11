@@ -52,7 +52,7 @@ class RecentContactTests(unittest.TestCase):
         update = function_body(source, 'RefreshContacts')
         self.assertLess(update.index('foreach VisibleEnemies(EnemyRef)'),
                         update.index('RecentContacts[Index].LastSeenTile = Enemy.TileLocation;'))
-        search = function_body(source, 'ChooseContactSearchMove')
+        search = function_body(source, 'BuildContactSearchPath')
         self.assertIn('RecentContacts[Index].LastSeenTile', search)
         self.assertNotIn('GetGameStateForObjectID', search)
         self.assertIn('RecentContacts.Length >= 128', update)
@@ -62,9 +62,11 @@ class RecentContactTests(unittest.TestCase):
         decision = function_body(source, 'MakeDecision')
         self.assertIn('bCombatThreats = bVisibleThreats || bContactSearch;', decision)
         self.assertIn("if (bContactSearch && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState))", decision)
-        self.assertIn('ChooseContactSearchMove(UnitState, CandidatePath, Score)', decision)
+        self.assertIn('ChooseContactSearchMove(UnitState, CandidatePath, Score,', decision)
         self.assertIn('ExplorationPlanner != none && !bCombatThreats', decision)
-        search = function_body(source, 'ChooseContactSearchMove')
+        self.assertIn('BuildContactSearchPath(UnitState, Visualizer, Path, GoalTile)',
+                      function_body(source, 'ChooseContactSearchMove'))
+        search = function_body(source, 'BuildContactSearchPath')
         self.assertIn('UnitState.NumActionPoints() < 2', search)
         self.assertIn('FClamp(ContactSearchDistance, 1.0, 6.0)', search)
         self.assertIn('Path[Index].Z > UnitState.TileLocation.Z + 1', search)

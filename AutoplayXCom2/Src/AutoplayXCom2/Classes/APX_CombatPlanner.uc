@@ -2004,6 +2004,36 @@ static function bool HasPlausibleLocalReactionLane(XComGameState_Unit Soldier,
     return false;
 }
 
+/** Mark an injured searcher with very little absolute or relative HP. */
+static function bool IsFragileSearcher(float Health, float Maximum)
+{
+    return Health > 0.0 && Maximum > Health
+        && (Health <= 2.0 || Health < 0.35 * Maximum);
+}
+
+/** Revalue a legal reload of the primary's last round during contact loss.
+ * Require a verified cost and a remaining ordinary AP for a response.
+ * Unknown costs, other slots and a full one-shot weapon retain the old score.
+ */
+private static function float SearchReloadValue(XComGameState_Unit Soldier,
+    XComGameState_Ability Ability, XComGameState_Item Weapon, float LegacyScore)
+{
+    local int PointCost, RetainedTotal, RetainedStandard;
+
+    if (Weapon.Ammo != 1 || Weapon.GetClipSize() <= 1
+        || Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon) != Weapon
+        || !IsFragileSearcher(Soldier.GetCurrentStat(eStat_HP), Soldier.GetMaxStat(eStat_HP)))
+        return LegacyScore;
+    PointCost = ReadReloadPointCost(Soldier, Ability, Weapon, RetainedTotal, RetainedStandard);
+    if (RetainedStandard < 1)
+        return LegacyScore;
+    if (PointCost == 0)
+        return FMax(21.0, LegacyScore);
+    if (PointCost == 1)
+        return FMax(12.0, LegacyScore);
+    return LegacyScore;
+}
+
 /** Score self-targeted actions and veto Overwatch before choosing this unit's best alternative. */
 static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
@@ -2030,6 +2060,8 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
             ReloadScore = ScoreEmptyReload(VisibleEnemies.Length > 0, bRecentContact);
         else
             ReloadScore = ScorePartialReload(VisibleEnemies.Length > 0, bRecentContact);
+        if (bRecentContact && VisibleEnemies.Length == 0 && Weapon.Ammo == 1)
+            return SearchReloadValue(UnitState, Ability, Weapon, ReloadScore);
         if (!bRoutineReloadPolicy || bRecentContact || VisibleEnemies.Length > 0)
             return ReloadScore;
         PointCost = ReadReloadPointCost(UnitState, Ability, Weapon, RetainedTotal, RetainedStandard);

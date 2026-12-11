@@ -86,6 +86,19 @@ struct RecentContact
     var int LastSeenTurn;
 };
 
+/** Per-soldier estimates for one native path. Risk[0] is the origin.
+ * A negative NewGroupStep means the group comparison was unavailable.
+ */
+struct ContactSearchInfo
+{
+    var array<float> Risk;
+    var int NewGroupStep;
+    var int Ammo;
+    var float Health;
+    var bool bFragile;
+    var bool bPressure;
+};
+
 /** Retain the native arm action and at most one qualified blue move from the
  * same soldier for the final ordinary Overwatch comparison.
  */
@@ -370,18 +383,21 @@ function PruneObservedDefeats(int PlayerID)
     }
 }
 
-function bool ChooseContactSearchMove(XComGameState_Unit UnitState,
-    out array<TTile> Path, out float Score)
+/** Build the short blue route to the nearest remembered position.
+ * Keep at least one action point. Never refresh the goal through fog.
+ */
+function bool BuildContactSearchPath(XComGameState_Unit UnitState, XGUnit Visualizer,
+    out array<TTile> Path, out TTile GoalTile)
 {
-    local XGUnit Visualizer;
-    local TTile GoalTile;
-    local int Index, BestIndex, BestPathIndex;
-    local float Distance, BestDistance, EndpointValue, BestEndpointValue;
+    local int Index, BestIndex;
+    local float Distance, BestDistance;
+    local array<name> RemainingPoints;
 
     Path.Length = 0;
-    Score = 0.0;
     if (UnitState.NumActionPoints() < 2 || UnitState.IsCivilian()
-        || !class'APX_MissionPlanner'.static.HasLegalMove(UnitState))
+        || !class'APX_MissionPlanner'.static.HasLegalMove(UnitState)
+        || !class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(UnitState, RemainingPoints)
+        || RemainingPoints.Length == 0)
         return false;
     BestIndex = INDEX_NONE;
     BestDistance = 100000.0;
@@ -398,11 +414,9 @@ function bool ChooseContactSearchMove(XComGameState_Unit UnitState,
     if (BestIndex == INDEX_NONE)
         return false;
     GoalTile = RecentContacts[BestIndex].LastSeenTile;
-    Visualizer = XGUnit(UnitState.GetVisualizer());
-    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
-        return false;
     Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
-    if (!class'APX_MissionPlanner'.static.ChooseRoutePrefix(UnitState, Visualizer, GoalTile, Path))
+    if (!class'APX_MissionPlanner'.static.ChooseRoutePrefix(UnitState, Visualizer, GoalTile, Path)
+        || Path.Length < 2 || Path[0] != UnitState.TileLocation)
         return false;
     // Investigate the last observed position in short steps, preserving a
     // response. A lost contact is not permission to make a blind rooftop push.
@@ -410,29 +424,276 @@ function bool ChooseContactSearchMove(XComGameState_Unit UnitState,
     {
         if (class'APX_MissionPlanner'.static.TileDistance(UnitState.TileLocation, Path[Index])
             > FClamp(ContactSearchDistance, 1.0, 6.0)
-            || Path[Index].Z > UnitState.TileLocation.Z + 1)
+            || Path[Index].Z > UnitState.TileLocation.Z + 1 || Index > 12)
         {
             Path.Remove(Index, Path.Length - Index);
             break;
         }
     }
-    if (Path.Length < 2)
-        return false;
-    BestPathIndex = 1;
-    BestEndpointValue = -100000.0;
-    for (Index = 1; Index < Path.Length; ++Index)
+    return Path.Length > 1;
+}
+
+/** Return the first tile index with new sight from a group outside the
+ * recent observations. Zero means no positive sample, never a clear route.
+ * The caller supplies filtered full-intel contacts from this decision only.
+ */
+function int NewSearchGroupStep(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<StateObjectReference> Enemies, int HistoryIndex,
+    out int RemainingChecks, out int RemainingLOS)
+{
+    local array<XComGameState_Unit> Detectors;
+    local array<StateObjectReference> Visible;
+    local array<int> Observed;
+    local RecentContact Remembered;
+    local XComGameState_Unit Detector;
+    local int Step;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || RecentContacts.Length == 0
+        || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(
+            Path.Length, Enemies.Length, RemainingChecks)
+        || RemainingLOS < Path.Length * Enemies.Length)
+        return -1;
+    foreach RecentContacts(Remembered)
     {
-        EndpointValue = class'APX_MissionPlanner'.static.AdvanceEndpointScore(float(Index),
-            class'APX_MissionPlanner'.static.AdvanceCoverLevel(UnitState, Path[Index], GoalTile));
-        if (EndpointValue > BestEndpointValue)
+        Observed.AddItem(Remembered.UnitID);
+    }
+    // Search runs only after the squad lost sight. Exclude every remembered
+    // group by roster, including peers of contacts other than the nearest one.
+    class'APX_ContactEnvelope'.static.CollectNewMeleeDetectors(Soldier, 0,
+        Enemies, Visible, Observed, HistoryIndex, RemainingChecks, RemainingLOS, Detectors);
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        foreach Detectors(Detector)
         {
-            BestEndpointValue = EndpointValue;
-            BestPathIndex = Index;
+            if (RemainingChecks <= 0 || RemainingLOS <= 0)
+                return -1;
+            --RemainingChecks;
+            if (class'APX_ContactEnvelope'.static.HasMeleeContactGeometry(
+                Soldier, Detector, Path[Step], RemainingLOS))
+                return Step;
         }
     }
-    if (BestPathIndex < Path.Length - 1)
-        Path.Remove(BestPathIndex + 1, Path.Length - BestPathIndex - 1);
-    Score = 20.0;
+    return 0;
+}
+
+/** Measure current exposure once per path tile against one bounded snapshot.
+ * Reserve one potential LOS call per unit and tile for ExposureRisk. The group
+ * probe uses only the remaining shared budget. Missing measurements stay empty.
+ */
+function ReadContactSearchRisk(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<StateObjectReference> KnownUnits, bool bComplete, int HistoryIndex,
+    out int RemainingChecks, out int RemainingTiles, out int RemainingLOS, out ContactSearchInfo Info)
+{
+    local array<StateObjectReference> Enemies;
+    local array<float> Reaches, Weights;
+    local XComGameState_Item Weapon;
+    local TTile Tile;
+    local int Pairs;
+
+    Info.Risk.Length = 0;
+    Info.NewGroupStep = -1;
+    Info.Ammo = -1;
+    Info.Health = Soldier.GetCurrentStat(eStat_HP);
+    Info.bFragile = class'APX_CombatPlanner'.static.IsFragileSearcher(Info.Health, Soldier.GetMaxStat(eStat_HP));
+    Weapon = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
+    if (Weapon != none && !Weapon.bRemoved && Weapon.OwnerStateObject.ObjectID == Soldier.ObjectID
+        && X2WeaponTemplate(Weapon.GetMyTemplate()) != none && Weapon.GetClipSize() > 0
+        && Weapon.Ammo >= 0 && Weapon.Ammo <= Weapon.GetClipSize())
+        Info.Ammo = Weapon.Ammo;
+    if (!bComplete || !class'APX_FullIntel'.default.EnableFullIntel || KnownUnits.Length > 64
+        || Path.Length < 2 || Path.Length > 13 || RemainingTiles < Path.Length - 1)
+        return;
+    Enemies = KnownUnits;
+    class'APX_MissionPlanner'.static.FilterLiveThreats(Soldier, Enemies);
+    Pairs = Path.Length * Enemies.Length;
+    if (Enemies.Length == 0 || Pairs > RemainingChecks || Pairs > RemainingLOS)
+        return;
+    RemainingTiles -= Path.Length - 1;
+    RemainingChecks -= Pairs;
+    RemainingLOS -= Pairs;
+    class'APX_MissionPlanner'.static.GetMeleeThreatReaches(Soldier, Enemies, Reaches);
+    class'APX_MissionPlanner'.static.GetThreatWeights(Soldier, Enemies, Weights);
+    foreach Path(Tile)
+    {
+        Info.Risk.AddItem(class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Tile, Enemies, Reaches, Weights));
+    }
+    Info.NewGroupStep = NewSearchGroupStep(Soldier, Path, Enemies, HistoryIndex, RemainingChecks, RemainingLOS);
+}
+
+/** Price exposure on the way and at the stop in search-score points.
+ * Negative origin denotes missing exposure. Group evidence persists beyond
+ * the first positive tile. Pressure reduces the cost of making progress.
+ */
+static function float SearchExposurePenalty(float Origin, float Peak, float Destination,
+    int GroupStep, int Step, bool bFragile, bool bPressure)
+{
+    local float Penalty;
+
+    Penalty = 3.0;
+    if (Origin >= 0.0)
+        Penalty = 0.12 * (FMax(0.0, Peak - Origin) + FMax(0.0, Destination - Origin))
+            + FMin(4.0, 0.04 * Destination);
+    if (!bFragile)
+        Penalty *= 0.4;
+    if (GroupStep > 0 && Step >= GroupStep)
+        Penalty += 8.0;
+    else if (GroupStep < 0)
+        Penalty += 1.0;
+    if (bPressure)
+        Penalty *= 0.5;
+    return Penalty;
+}
+
+/** Compare different searchers on the original 20-point scale. Keep one
+ * possible route above the no-plan floor. Urgent progress competes with
+ * reaction fire while a sufficiently risky move can still lose to a reload.
+ */
+static function float SearchOrderValue(float Penalty, int Ammo, bool bFragile, bool bPressure)
+{
+    if (bFragile)
+        Penalty += 1.5;
+    if (Ammo == 0)
+        Penalty += 7.0;
+    else if (Ammo == 1)
+        Penalty += 2.0;
+    // Compress high penalties without flattening different soldiers to the
+    // same minimum score. A safer route can still displace a poor fallback.
+    if (bPressure && Penalty > 10.0)
+        return 6.0 + 4.0 / (1.0 + (Penalty - 10.0) * 0.25);
+    if (Penalty > 12.0)
+        return 3.0 + 5.0 / (1.0 + (Penalty - 12.0) * 0.15);
+    return class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(20.0, Penalty);
+}
+
+/** A traversable tile may be occupied or unavailable as a stopping point.
+ * Rebuild the native blue path and require the exact hazard-checked prefix,
+ * support at the new stop and the controller's current-turn visit policy.
+ */
+function bool CanEndSearchPrefix(XComGameState_Unit Soldier, XGUnit Visualizer,
+    const out array<TTile> Path, int Step, float Support)
+{
+    local TTile Destination;
+    local array<TTile> Rebuilt;
+    local float Cost;
+    local int Index;
+
+    Destination = Path[Step];
+    if (Destination == Soldier.TileLocation || !Visualizer.m_kReachableTilesCache.IsTileReachable(Destination)
+        || !class'APX_MissionPlanner'.static.IsSupportedAdvanceDestination(Support,
+            class'APX_MissionPlanner'.static.NearestSupportDistance(Soldier, Destination)))
+        return false;
+    Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Destination);
+    if (Cost < 0.0 || Cost > Visualizer.GetMobility()
+        || !Visualizer.m_kReachableTilesCache.BuildPathToTile(Destination, Rebuilt)
+        || Rebuilt.Length != Step + 1)
+        return false;
+    for (Index = 0; Index < Rebuilt.Length; ++Index)
+    {
+        if (Rebuilt[Index] != Path[Index])
+            return false;
+    }
+    return CanUseMove(Soldier, Rebuilt);
+}
+
+/** Compare stops on one verified prefix. Track the most exposed tile even
+ * when the unit cannot stop there. Only the winning prefix can be proposed.
+ */
+function bool RankContactSearch(XComGameState_Unit Soldier, XGUnit Visualizer, TTile GoalTile,
+    const out ContactSearchInfo Info, out array<TTile> Path, out float Score, out string Evidence)
+{
+    local int Step, BestStep, Options;
+    local float Origin, Peak, Destination, BestPeak, BestDestination, Support;
+    local float Value, BestValue, Penalty, BestPenalty;
+
+    Origin = -1.0;
+    if (Info.Risk.Length == Path.Length)
+        Origin = Info.Risk[0];
+    Peak = Origin;
+    Destination = Origin;
+    Support = class'APX_MissionPlanner'.static.NearestSupportDistance(Soldier, Soldier.TileLocation);
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        if (Origin >= 0.0)
+        {
+            Destination = Info.Risk[Step];
+            Peak = FMax(Peak, Destination);
+        }
+        if (!CanEndSearchPrefix(Soldier, Visualizer, Path, Step, Support))
+            continue;
+        ++Options;
+        Penalty = SearchExposurePenalty(Origin, Peak, Destination, Info.NewGroupStep,
+            Step, Info.bFragile, Info.bPressure);
+        Value = class'APX_MissionPlanner'.static.AdvanceEndpointScore(float(Step),
+            class'APX_MissionPlanner'.static.AdvanceCoverLevel(Soldier, Path[Step], GoalTile)) - Penalty;
+        if (BestStep == 0 || Value > BestValue)
+        {
+            BestStep = Step;
+            BestValue = Value;
+            BestPenalty = Penalty;
+            BestPeak = Peak;
+            BestDestination = Destination;
+        }
+    }
+    if (BestStep == 0)
+        return false;
+    Score = SearchOrderValue(BestPenalty, Info.Ammo, Info.bFragile, Info.bPressure);
+    Evidence = "search_steps=" $ BestStep @ "probed_steps=" $ (Path.Length - 1) @ "legal_stops=" $ Options
+        @ "hp=" $ Info.Health @ "fragile=" $ string(Info.bFragile) @ "ammo=" $ Info.Ammo
+        @ "pressure=" $ string(Info.bPressure) @ "risk_start=" $ Origin @ "risk_peak=" $ BestPeak
+        @ "risk_end=" $ BestDestination @ "other_group_step=" $ Info.NewGroupStep
+        @ "exposure_penalty=" $ BestPenalty @ "search_score=" $ Score;
+    if (BestStep < Path.Length - 1)
+        Path.Remove(BestStep + 1, Path.Length - BestStep - 1);
+    return true;
+}
+
+/** Propose one short response-preserving move for squad-wide comparison.
+ * The current map and history must match the shared decision snapshot.
+ * Reject stale output, including any candidate assembled before a rebuild.
+ */
+function bool ChooseContactSearchMove(XComGameState_Unit UnitState,
+    out array<TTile> Path, out float Score, const out array<StateObjectReference> KnownUnits,
+    bool bComplete, bool bPressure, int HistoryIndex, out int RemainingChecks,
+    out int RemainingTiles, out int RemainingLOS, out string Evidence)
+{
+    local XGUnit Visualizer;
+    local XComGameStateHistory History;
+    local XComWorldData World;
+    local TTile GoalTile;
+    local int Rebuilds;
+    local ContactSearchInfo Info;
+
+    Path.Length = 0;
+    Score = 0.0;
+    Evidence = "";
+    History = `XCOMHISTORY;
+    World = `XWORLD;
+    if (UnitState == none || World == none || History == none
+        || History.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Visualizer = XGUnit(UnitState.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Rebuilds = World.NumRebuilds;
+    if (!BuildContactSearchPath(UnitState, Visualizer, Path, GoalTile))
+    {
+        Path.Length = 0;
+        return false;
+    }
+    Info.bPressure = bPressure;
+    ReadContactSearchRisk(UnitState, Path, KnownUnits, bComplete, HistoryIndex,
+        RemainingChecks, RemainingTiles, RemainingLOS, Info);
+    if (!RankContactSearch(UnitState, Visualizer, GoalTile, Info, Path, Score, Evidence)
+        || History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
+        || World != `XWORLD || World.NumRebuilds != Rebuilds)
+    {
+        Path.Length = 0;
+        Score = 0.0;
+        Evidence = "";
+        return false;
+    }
+    if (MissionRecorder != none)
+        MissionRecorder.Marker("contact_search_candidate", "unit=" $ UnitState.ObjectID @ Evidence);
     return true;
 }
 
@@ -2656,7 +2917,7 @@ function MakeDecision(XComTacticalController PC)
     local float FocusDistance, RangedDistance;
     local float Score, BestScore, AmbushScore, PatrolReactionScore, PatrolApproachScore;
     local bool bMove, bArea, bHavePlan, bSuccess, bCanExplore, bCombatThreats, bLeftWhileConcealed;
-    local bool bVisibleThreats, bContactSearch, bCandidateMove, bGrenadeCandidate;
+    local bool bVisibleThreats, bContactSearch, bCandidateMove, bGrenadeCandidate, bSearchPressure;
     local bool bOpeningContact, bFocusedGoal, bRangedFocusGoal, bRangedConcealed;
     local bool bPatrolRefreshed, bPatrolActive, bSelectedPatrolMove, bSelectedPatrolReaction;
     local bool bPatrolOpener, bPatrolArm, bCoordinateOpening;
@@ -2904,6 +3165,8 @@ function MakeDecision(XComTacticalController PC)
     PruneObservedDefeats(PlayerRef.ObjectID);
     bContactSearch = !bVisibleThreats && RecentContacts.Length > 0;
     bCombatThreats = bVisibleThreats || bContactSearch;
+    bSearchPressure = bContactSearch && (CivilianMargin >= 0
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline());
     if (bCombatThreats)
     {
         bRevealedContactPrepared = true;
@@ -3257,7 +3520,9 @@ function MakeDecision(XComTacticalController PC)
             MissionMovePlanner = "contact_search";
             // Active remembered contact keeps bCombatThreats true, so it
             // cannot produce the no-constructive-action stop traced below.
-            bCandidateMove = ChooseContactSearchMove(UnitState, CandidatePath, Score);
+            bCandidateMove = ChooseContactSearchMove(UnitState, CandidatePath, Score,
+                ContactSnapshotUnits, bContactSnapshotComplete, bSearchPressure, FocusHistoryIndex,
+                RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, CandidateContactEvidence);
         }
         else
         {
@@ -4229,6 +4494,8 @@ function MakeDecision(XComTacticalController PC)
         if (BestMovePlanner == "mission")
             DispatchedContactEvidence = BuildDispatchedMissionContact(BestUnit, BestPath, BestMissionContactEvidence,
                 RemainingContactTiles, RemainingRoutineContactChecks, RemainingContactLOS);
+        else if (BestMovePlanner == "contact_search")
+            DispatchedContactEvidence = BestMissionContactEvidence;
         bSuccess = PC.GameStateMoveUnitSingle(XGUnit(BestUnit.GetVisualizer()), BestPath);
         `log("Move unit" @ BestUnit.ObjectID @ "tiles" @ BestPath.Length
             @ "to" @ BestPath[BestPath.Length - 1].X @ BestPath[BestPath.Length - 1].Y
