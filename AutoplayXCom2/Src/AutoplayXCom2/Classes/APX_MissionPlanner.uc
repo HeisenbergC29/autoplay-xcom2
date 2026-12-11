@@ -4169,7 +4169,7 @@ private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards
     return Risk == 0.0 && Coverage > 0;
 }
 
-/** Sample at most 48 native blue endpoints, rank strictly progressing legal
+/** Sample this soldier's share of up to 48 native blue endpoints, rank strictly progressing legal
  * possibilities by the ordinary gain and retain the original marker memory.
  * Cache enumeration is native; only the subsequent endpoint work is capped.
  * No A* query or path build occurs here. All candidates still need validation.
@@ -4180,7 +4180,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     const out array<StateObjectReference> Enemies, const out array<float> Reaches,
     const out array<float> Weights, APX_RouteTempo RouteTempo, int CurrentTurn,
     APX_HazardKnowledge Hazards, out array<LocalRouteCandidate> Candidates,
-    out int Sampled, out string Reason)
+    out int Sampled, out string Reason, int SampleLimit)
 {
     local array<TTile> Tiles;
     local LocalRouteCandidate Candidate;
@@ -4197,7 +4197,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
     StartSquad = SquadPositionScore(UnitState, UnitState.TileLocation);
     Cache.GetAllPathableTiles(Tiles, MaxCost);
-    Count = Min(48, Tiles.Length);
+    Count = Min(SampleLimit, Tiles.Length);
     for (Sample = 0; Sample < Count; ++Sample)
     {
         ++Sampled;
@@ -4305,7 +4305,7 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
 }
 
 /** One bounded local fallback after two distinct native queries returned false.
- * Try at most six ranked endpoints using the current cache. On success
+ * Try this soldier's share of at most six ranked endpoints. On success
  * preserve a standard AP and publish only the fully checked path. On failure
  * retain the stop with the actual last rejection and sampled/probed counts.
  */
@@ -4319,7 +4319,7 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out array<TTile> Path, out float Score, out string Evidence, out string Reason,
-    out int Sampled, out int Probes)
+    out int Sampled, out int Probes, int SampleLimit, int ProbeLimit)
 {
     local X2ReachableTilesCache Cache;
     local TTile Origin, Destination;
@@ -4334,7 +4334,7 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
     Sampled = 0;
     Probes = 0;
     Reason = "sweep_local_not_qualified";
-    if (UnitState == none || UnitVisualizer == none || !bContactSnapshotComplete
+    if (SampleLimit <= 0 || ProbeLimit <= 0 || UnitState == none || UnitVisualizer == none || !bContactSnapshotComplete
         || FirstGoal == SecondGoal || !UnitState.IsAbleToAct()
         || UnitState.NumActionPoints('standard') < 2 || UnitState.NumActionPointsForMoving() < 2
         || !HasLegalMove(UnitState))
@@ -4354,8 +4354,8 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
         return false;
     CollectSweepLocalCandidates(UnitState, Cache, MaxCost, FirstGoal, SecondGoal, MarkerGoal,
         BlockedEndpoints, ReadyExplosionBounds, Enemies, Reaches, Weights, RouteTempo, CurrentTurn,
-        Hazards, Candidates, Sampled, Reason);
-    for (Index = 0; Index < Min(6, Candidates.Length); ++Index)
+        Hazards, Candidates, Sampled, Reason, SampleLimit);
+    for (Index = 0; Index < Min(ProbeLimit, Candidates.Length); ++Index)
     {
         if (RemainingContactTiles <= 0 || RemainingContactDetectors <= 0 || RemainingContactLOS <= 0
             || RemainingTempoCoverChecks <= 0 || (UnitState.IsConcealed() && RemainingConcealmentChecks <= 0))
@@ -4393,11 +4393,35 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
     return false;
 }
 
-/** Inspect one distinct Sweep goal for a soldier whose first blue pursuit
- * reached a native query but failed. The controller provides the unchanged
- * history and shared allowances. Reuse the primary pursuit's safety gates
- * and memory key without running another map-marker search. Only two
- * actual false A* results permit the bounded local blue fallback below.
+/** Divide remaining work across this actor and the ones still to come.
+ * Integer division rounds down. Unspent work stays in the pool.
+ */
+private static function int SweepWorkShare(int Available, int SoldiersLeft)
+{
+    if (SoldiersLeft < 1 || Available < 1)
+        return 0;
+    return Available / SoldiersLeft;
+}
+
+/** Recheck the second goal against this partner's authorized snapshot.
+ * The primary owner has already tried it. A match permits geometry only
+ * and never implies that this partner submitted a second A* request.
+ */
+private static function bool MatchesSweepRetryGoal(XComGameState_Unit UnitState,
+    const out array<StateObjectReference> Enemies, const out array<TTile> FailedSweepGoal,
+    TTile RetryGoal)
+{
+    local TTile AlternativeGoal;
+
+    if (!SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal))
+        return false;
+    return AlternativeGoal == RetryGoal;
+}
+
+/** The first owner tries one distinct Sweep goal. Two actual native
+ * failures unlock local cache checks for the same pair in this frame.
+ * Later actors supply their own failed first query, cache and safety checks.
+ * Charge only the samples and local paths actually attempted.
  */
 static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile MarkerGoal,
     const out array<TTile> FailedSweepGoal, const out array<TTile> BlockedEndpoints,
@@ -4407,6 +4431,7 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out array<TTile> Path, out float Score, out string Evidence, out string Reason, out string QueryDiagnostic,
+    out array<TTile> SharedRetryGoal, int SoldiersLeft, out int SamplesLeft, out int ProbesLeft,
     optional string FirstReason, optional APX_HazardKnowledge LocalHazards)
 {
     local XGUnit UnitVisualizer;
@@ -4438,33 +4463,48 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
         UnitState, ReadyExplosionBounds, ExplosionSnapshot);
     GetMeleeThreatReaches(UnitState, Enemies, MeleeThreatReaches);
     GetThreatWeights(UnitState, Enemies, ThreatWeights);
-    if (!TryMapSweepFallback(UnitState, UnitVisualizer, Enemies,
-        MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
-        BlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn,
-        RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
-        RemainingConcealmentChecks, Path, Score, MarkerGoal, Evidence, Reason, QueryDiagnostic,
-        ReadyExplosionBounds, AttemptedSweepGoal, FailedSweepGoal))
+    if (SharedRetryGoal.Length == 0)
     {
-        // An invalid returned path, rejected safety check or missing second
-        // goal is not evidence that both native queries failed.
+        if (TryMapSweepFallback(UnitState, UnitVisualizer, Enemies,
+            MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
+            BlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn,
+            RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
+            RemainingConcealmentChecks, Path, Score, MarkerGoal, Evidence, Reason, QueryDiagnostic,
+            ReadyExplosionBounds, AttemptedSweepGoal, FailedSweepGoal))
+        {
+            Evidence = DescribeRouteSource(Evidence, 'sweep_stop_alternative');
+            return true;
+        }
+        // Neither malformed paths nor rejected safety checks are native false.
         if (FirstReason != "sweep_native_path_unavailable" || Reason != "sweep_native_path_unavailable"
             || AttemptedSweepGoal.Length != 1)
             return false;
-        bLocalFound = TrySweepLocalStep(UnitState, UnitVisualizer,
-            FailedSweepGoal[0], AttemptedSweepGoal[0], MarkerGoal, BlockedEndpoints, ReadyExplosionBounds,
-            Enemies, MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
-            bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn, LocalHazards,
-            RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
-            RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, Evidence, Reason,
-            LocalSampled, LocalProbes);
-        QueryDiagnostic = QueryDiagnostic @ "sweep_local_sampled=" $ LocalSampled
-            @ "sweep_local_probes=" $ LocalProbes @ "sweep_local_outcome=" $ Reason;
-        if (bLocalFound)
-            Evidence = DescribeRouteSource(Evidence, 'sweep_stop_local');
-        return bLocalFound;
+        SharedRetryGoal.AddItem(AttemptedSweepGoal[0]);
     }
-    Evidence = DescribeRouteSource(Evidence, 'sweep_stop_alternative');
-    return true;
+    else
+    {
+        Reason = "sweep_local_partner_goal_unconfirmed";
+        if (SharedRetryGoal.Length != 1 || FirstReason != "sweep_native_path_unavailable"
+            || !MatchesSweepRetryGoal(UnitState, Enemies, FailedSweepGoal, SharedRetryGoal[0]))
+            return false;
+        QueryDiagnostic = "sweep_query=shared_goal sweep_goal_x=" $ SharedRetryGoal[0].X
+            @ "sweep_goal_y=" $ SharedRetryGoal[0].Y @ "sweep_goal_z=" $ SharedRetryGoal[0].Z;
+    }
+    bLocalFound = TrySweepLocalStep(UnitState, UnitVisualizer,
+        FailedSweepGoal[0], SharedRetryGoal[0], MarkerGoal, BlockedEndpoints, ReadyExplosionBounds,
+        Enemies, MeleeThreatReaches, ThreatWeights, ContactUnits, ContactInteractives,
+        bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn, LocalHazards,
+        RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
+        RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, Evidence, Reason,
+        LocalSampled, LocalProbes, SweepWorkShare(SamplesLeft, SoldiersLeft),
+        SweepWorkShare(ProbesLeft, SoldiersLeft));
+    SamplesLeft -= LocalSampled;
+    ProbesLeft -= LocalProbes;
+    QueryDiagnostic = QueryDiagnostic @ "sweep_local_sampled=" $ LocalSampled
+        @ "sweep_local_probes=" $ LocalProbes @ "sweep_local_outcome=" $ Reason;
+    if (bLocalFound)
+        Evidence = DescribeRouteSource(Evidence, 'sweep_stop_local');
+    return bLocalFound;
 }
 
 /** Existing bounded movement search. Optional deferred prefix outputs retain a qualified

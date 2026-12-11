@@ -473,7 +473,7 @@ class DetonationDecisionTests(unittest.TestCase):
         body = function_body(CONTROLLER, "MakeDecision")
         start = body.index("if (CompareDetonationExits(")
         stop = body.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"', start)
-        sweep = body.index("if (SweepRecoveryUnit != none", stop)
+        sweep = body.index("if (SweepOptions.Length > 0", stop)
         self.assertLess(stop, sweep)
         self.assertLess(sweep, body.index("PC.GameStateMoveUnitSingle(", sweep))
         capture = body[body.index("CaptureDetonationDecision("):body.index("FocusStartIndex = `XCOMHISTORY")]
