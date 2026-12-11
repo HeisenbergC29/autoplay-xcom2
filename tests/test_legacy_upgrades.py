@@ -9,6 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
+import weakref
 import zlib
 
 from test_live_unit_stats import UCArray, translate_body
@@ -146,6 +147,10 @@ class LegacyUpgradeAnalysisTests(unittest.TestCase):
         self.assertIn('incomplete_squad', step['reasons'])
 
 
+class NativeSnapshot(NS):
+    """Provide weak-referenceable doubles for UE3 objects and their reachability."""
+
+
 class LegacyUpgradeRuntimeTests(unittest.TestCase):
     """Run the production UC reader with SDK state and presentation doubles."""
 
@@ -160,11 +165,14 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
             'ChoiceRight': NS(Upgrades=UCArray([NS(ClassFilter='Ranger', EquipmentNames=['Scope']),
                                               NS(ClassFilter='Specialist', EquipmentNames=['Laser'])]))}
         self.native = {}
+        self.screen_serial = 0
+        self.history_serial = 0
         self.configs = {'SlotA': self.config('Ranger'), 'SlotB': self.config('Specialist')}
         self.start = None
         self.history = NS(GetSingleGameStateObjectForClass=lambda name, *_: self.native.get(name),
                           GetGameStateForObjectID=lambda identity: self.native.get(identity), GetStartState=lambda: self.start)
-        self.env = dict(XCOMHISTORY=self.history, OfferScreen=None, LoadedScreen=None, OfferLadder=None,
+        self.env = dict(XCOMHISTORY=self.history, OfferScreenKey='', LoadedScreenKey='',
+                        OfferLadderPath='', OfferLadderID=0, PathName=lambda native: native.path,
                         OfferRun='', OfferRung=0, OfferLedgerCount=0, OfferPrior='', LeftOffer='', RightOffer='',
                         Observation='', ObservationSerial=0, Sequence=0, Min=min, UCArray=UCArray, Chr=chr, string=str, INDEX_NONE=-1,
                         Join=lambda *parts: ''.join(map(str, parts)), Repl=lambda value, old, new: value.replace(old, new),
@@ -180,11 +188,11 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
                         X2WeaponTemplate=lambda value: value if value and value.InventorySlot == PRIMARY else None)
         for name, args, setup in (
             ('OnInit', 'Screen', ''), ('OnReceiveFocus', 'Screen', ''), ('OnRemoved', 'Screen', ''),
-            ('ObserveUpgradeScreen', 'Screen', ''), ('CurrentLadder', '', ''), ('ReadLegacyRun', 'LadderIndex', ''),
+            ('LegacyScreenKey', 'Screen', ''), ('ObserveUpgradeScreen', 'Screen', ''), ('CurrentLadder', '', ''), ('ReadLegacyRun', 'LadderIndex', ''),
             ('LogToken', 'Value', ''), ('ChoicePrefix', 'Upgrades,Count', 'Prefix = "";'),
             ('BeginObservation', 'Run,Rung,Phase', ''), ('WriteUpgradeRecord', 'EventName,Fields', ''),
-            ('ObserveOffers', 'Screen', ''), ('ReadCommittedChoice', 'Ladder', 'Side = ""; Chosen = "";'),
-            ('ObserveLoadedSquad', 'Screen', 'Prior = ""; Choice = "";'), ('SquadCoverage', 'HQ', ''),
+            ('ObserveOffers', 'ScreenKey', ''), ('ReadCommittedChoice', 'Ladder', 'Side = ""; Chosen = "";'),
+            ('ObserveLoadedSquad', 'ScreenKey', 'Prior = ""; Choice = "";'), ('SquadCoverage', 'HQ', ''),
             ('RecordSquad', 'Ladder,HQ,StartState', ''), ('ReadSquadConfigurations', 'Ladder', ''),
             ('BaselineGear', 'Configuration,SoldierClass', 'Items = "";'), ('AppendToken', 'Items,Value', ''),
             ('EquipmentLineage', 'Equipment,Manager', 'Lineage = "";'),
@@ -234,7 +242,8 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
                       lambda m: f'WriteUpgradeRecord({m[1]}, {uc_concat(m[2])});' if '$' in m[2] else m[0], body, flags=re.S)
         body = re.sub(r'`log\((.*?), true, \'AutoplayXCom2\'\);',
                       lambda m: 'Log(' + uc_concat(m[1]) + ');', body, flags=re.S)
-        state = ('OfferScreen, LoadedScreen, OfferLadder, OfferRun, OfferPrior, OfferRung, OfferLedgerCount, '
+        state = ('OfferScreenKey, LoadedScreenKey, OfferLadderPath, OfferLadderID, '
+                 'OfferRun, OfferPrior, OfferRung, OfferLedgerCount, '
                  'LeftOffer, RightOffer, Observation, Sequence, ObservationSerial')
         code = f'def {name}({args}):\n    global {state}\n' + translate_body(body)
         exec(compile(code, f'UC:{name}', 'exec'), self.env)
@@ -242,7 +251,8 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
     def setup_rung(self, rung, units, ledger=(), time='private-campaign-creation'):
         """Replace history with the native identity preserved and new object IDs."""
         self.native.clear()
-        ladder = NS(kind='ladder', ObjectID=100 + rung, LadderIndex=1, LadderRung=rung, LadderSize=7,
+        self.history_serial += 1
+        ladder = NativeSnapshot(kind='ladder', path=f'Transient.LadderProgress_{self.history_serial}', ObjectID=100 + rung, LadderIndex=1, LadderRung=rung, LadderSize=7,
                     ProgressionChoices1=UCArray(['ChoiceLeft'] * 6), ProgressionChoices2=UCArray(['ChoiceRight'] * 6),
                     ProgressionUpgrades=UCArray(ledger), SquadProgressionName='', LadderSquadName='Squad')
         hq = NS(kind='hq', ObjectID=200 + rung, Squad=UCArray(ref(soldier.ObjectID) for soldier in units))
@@ -254,9 +264,15 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
         self.start = NS(GetGameStateForObjectID=self.native.get)
         return ladder
 
+    def screen(self, kind, path=None, world=None):
+        """Create a native screen actor with a qualified path and creation time."""
+        self.screen_serial += 1
+        return NativeSnapshot(kind=kind, path=path or f'Map.PersistentLevel.{kind}_{self.screen_serial}',
+                              CreationTime=self.screen_serial, WorldInfo=world)
+
     def screen_choice(self, ladder, choice):
         """Model the stock player click's append before firing the real removal observer."""
-        screen = NS(kind='offer')
+        screen = self.screen('offer')
         self.env['OnInit'](screen)
         self.env['OnReceiveFocus'](screen)
         if choice:
@@ -277,14 +293,14 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
         self.assertEqual(['ChoiceLeft'], ladder.ProgressionUpgrades)
         later = [self.soldier(20, 'Ranger', 'Rifle_BM'), self.soldier(21, 'Specialist', 'Rifle_CV', ['Stim'])]
         ladder = self.setup_rung(2, later, ['ChoiceLeft'])
-        screen = NS(kind='loaded')
+        screen = self.screen('loaded')
         self.env['OnInit'](screen)
         self.env['OnReceiveFocus'](screen)
         self.env['OnRemoved'](screen)
         self.screen_choice(ladder, 'ChoiceRight')
         final = [self.soldier(30, 'Ranger', 'Rifle_BM', upgrades=['Scope']), self.soldier(31, 'Specialist', 'Rifle_CV', ['Stim'])]
         self.setup_rung(3, final, ['ChoiceLeft', 'ChoiceRight'])
-        self.env['OnInit'](NS(kind='loaded'))
+        self.env['OnInit'](self.screen('loaded'))
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / 'Launch.log'
             output = Path(temporary) / 'report.json'
@@ -308,12 +324,60 @@ class LegacyUpgradeRuntimeTests(unittest.TestCase):
         ladder = self.setup_rung(1, [])
         self.env['OnInit'](NS(kind='tactical'))
         self.assertEqual([], self.logs)
-        offer = NS(kind='offer')
+        offer = self.screen('offer')
         self.env['OnInit'](offer)
         self.setup_rung(1, [], ['ChoiceRight'])
         self.env['OnRemoved'](offer)
         self.assertNotIn('|event=legacy_upgrade_choice|', '\n'.join(self.logs))
         self.assertEqual([], ladder.ProgressionUpgrades)
+
+
+    def test_map_travel_without_removed_does_not_retain_world_or_block_next_opening(self):
+        """Release both old screen actors and ladder on travel, then observe the new stage."""
+        ladder = self.setup_rung(2, [], ['ChoiceLeft'])
+        previous_world = NativeSnapshot()
+        loaded = self.screen('loaded', world=previous_world)
+        offer = self.screen('offer', world=previous_world)
+        self.env['OnInit'](loaded)
+        self.env['OnReceiveFocus'](loaded)
+        self.env['OnInit'](offer)
+        previous = [weakref.ref(value) for value in (previous_world, loaded, offer, ladder)]
+        reused_loaded_path = loaded.path
+        del previous_world, loaded, offer, ladder
+        ladder = self.setup_rung(3, [], ['ChoiceLeft', 'ChoiceRight'])
+        self.assertTrue(all(reference() is None for reference in previous))
+        loaded = self.screen('loaded', path=reused_loaded_path)
+        self.env['OnReceiveFocus'](loaded)
+        self.env['OnInit'](loaded)
+        self.screen_choice(ladder, 'ChoiceRight')
+        lines = '\n'.join(self.logs)
+        self.assertEqual(2, lines.count('|event=legacy_upgrade_loaded|'))
+        self.assertEqual(2, lines.count('|event=legacy_upgrade_offers|'))
+        self.assertEqual(1, lines.count('|choice_status=committed|choice=ChoiceRight|side=right'))
+
+    def test_late_remove_does_not_consume_new_offer_when_screen_path_is_reused(self):
+        """A removal for an older screen key must leave the subsequent offer armed."""
+        ladder = self.setup_rung(1, [])
+        old_screen = self.screen('offer')
+        self.env['OnInit'](old_screen)
+        new_screen = self.screen('offer', path=old_screen.path)
+        self.env['OnInit'](new_screen)
+        self.env['OnReceiveFocus'](new_screen)
+        ladder.ProgressionUpgrades.AddItem('ChoiceLeft')
+        self.env['OnRemoved'](old_screen)
+        self.assertFalse(any('|event=legacy_upgrade_choice|' in line for line in self.logs))
+        self.env['OnRemoved'](new_screen)
+        self.env['OnRemoved'](new_screen)
+        self.assertEqual(1, sum('|choice_status=committed|choice=ChoiceLeft|side=left' in line for line in self.logs))
+
+    def test_listener_instance_fields_are_scalar(self):
+        """Reject UE3 object references in persistent listener fields."""
+        source = SOURCE.read_text(encoding='utf-8')
+        declarations = re.findall(r'^var\b[^;]+;', source, re.M)
+        self.assertTrue(declarations)
+        for declaration in declarations:
+            with self.subTest(declaration=declaration):
+                self.assertRegex(declaration, r'^var private (?:int|string|name)\s')
 
 
 @unittest.skipUnless(os.environ.get('APX_SDK_SOURCE_ROOT'), 'requires installed WOTC SDK')

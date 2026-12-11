@@ -3,11 +3,11 @@
  */
 class APX_LegacyUpgradeListener extends UIScreenListener dependsOn(UITacticalQuickLaunch_MapData, X2LadderUpgradeTemplate);
 
-/** Observed offer screen and the exact native ledger before a possible choice. */
-var private UIScreen OfferScreen, LoadedScreen;
-var private XComGameState_LadderProgress OfferLadder;
+/** Scalar identities only. Native UI actors and game-state objects can keep the old world alive. */
+var private string OfferScreenKey, LoadedScreenKey, OfferLadderPath;
+/** Identity and ledger prefix observed before a possible manual choice. */
 var private string OfferRun, OfferPrior;
-var private int OfferRung, OfferLedgerCount;
+var private int OfferLadderID, OfferRung, OfferLedgerCount;
 var private name LeftOffer, RightOffer;
 
 /** A bounded APXREC fragment per observation, with no tactical session dependency. */
@@ -30,27 +30,49 @@ event OnReceiveFocus(UIScreen Screen)
 event OnRemoved(UIScreen Screen)
 {
     local XComGameState_LadderProgress Ladder;
+    local string ScreenKey;
 
-    if (Screen != none && Screen == OfferScreen)
+    if (Screen == none)
+        return;
+    ScreenKey = LegacyScreenKey(Screen);
+    if (ScreenKey == OfferScreenKey)
     {
         Ladder = CurrentLadder();
-        if (Ladder != none && Ladder == OfferLadder && Ladder.LadderRung == OfferRung
-            && ReadLegacyRun(Ladder.LadderIndex) == OfferRun)
+        if (Ladder != none && Ladder.ObjectID == OfferLadderID && PathName(Ladder) == OfferLadderPath
+            && Ladder.LadderRung == OfferRung && ReadLegacyRun(Ladder.LadderIndex) == OfferRun)
             ReadCommittedChoice(Ladder);
-        OfferScreen = none;
-        OfferLadder = none;
+        OfferScreenKey = "";
+        OfferLadderPath = "";
+        OfferLadderID = 0;
     }
-    if (Screen == LoadedScreen)
-        LoadedScreen = none;
+    if (ScreenKey == LoadedScreenKey)
+        LoadedScreenKey = "";
 }
 
-/** Dispatch only the two stock Legacy screens. No hooks alter buttons or input. */
+/** The actor's full path and creation time identify an opening across callbacks.
+ * The key is local to the listener and never written to the report. */
+private static function string LegacyScreenKey(UIScreen Screen)
+{
+    return PathName(Screen) $ ":" $ Screen.CreationTime;
+}
+
+/** Dispatch the native Legacy screens and deduplicate init and focus callbacks. */
 private function ObserveUpgradeScreen(UIScreen Screen)
 {
-    if (UILadderUpgradeScreen(Screen) != none && Screen != OfferScreen)
-        ObserveOffers(Screen);
-    else if (UILadderSoldierInfo(Screen) != none && Screen != LoadedScreen)
-        ObserveLoadedSquad(Screen);
+    local string ScreenKey;
+
+    if (UILadderUpgradeScreen(Screen) != none)
+    {
+        ScreenKey = LegacyScreenKey(Screen);
+        if (ScreenKey != OfferScreenKey)
+            ObserveOffers(ScreenKey);
+    }
+    else if (UILadderSoldierInfo(Screen) != none)
+    {
+        ScreenKey = LegacyScreenKey(Screen);
+        if (ScreenKey != LoadedScreenKey)
+            ObserveLoadedSquad(ScreenKey);
+    }
 }
 
 /** Get the actual active Legacy state, as used by both native screens. */
@@ -123,7 +145,7 @@ private function WriteUpgradeRecord(string EventName, string Fields)
 }
 
 /** Record both native choices and the squad before the player makes a selection. */
-private function ObserveOffers(UIScreen Screen)
+private function ObserveOffers(string ScreenKey)
 {
     local XComGameState_LadderProgress Ladder;
     local XComGameState_HeadquartersXCom HQ;
@@ -140,8 +162,9 @@ private function ObserveOffers(UIScreen Screen)
     Run = ReadLegacyRun(Ladder.LadderIndex);
     if (Run == "")
         return;
-    OfferScreen = Screen;
-    OfferLadder = Ladder;
+    OfferScreenKey = ScreenKey;
+    OfferLadderPath = PathName(Ladder);
+    OfferLadderID = Ladder.ObjectID;
     OfferRun = Run;
     OfferRung = Ladder.LadderRung;
     OfferLedgerCount = Ladder.ProgressionUpgrades.Length;
@@ -190,7 +213,7 @@ private function ReadCommittedChoice(XComGameState_LadderProgress Ladder)
 }
 
 /** Read the exact next-mission StartState while the stock soldier screen shows it. */
-private function ObserveLoadedSquad(UIScreen Screen)
+private function ObserveLoadedSquad(string ScreenKey)
 {
     local XComGameStateHistory History;
     local XComGameState StartState;
@@ -216,7 +239,7 @@ private function ObserveLoadedSquad(UIScreen Screen)
     Run = ReadLegacyRun(Ladder.LadderIndex);
     if (Run == "")
         return;
-    LoadedScreen = Screen;
+    LoadedScreenKey = ScreenKey;
     Last = Ladder.ProgressionUpgrades.Length - 1;
     if (Last >= 0)
     {
