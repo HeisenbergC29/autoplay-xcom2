@@ -2973,6 +2973,8 @@ static function bool ReadCivilianMedicalRisk(XComGameState_Unit Soldier, XComGam
 /** 0 keep normal rescue competition, 1 prefer self-heal, 2 keep the already
  * legal threatening-enemy attack. HP includes current shield, heal is HP only.
  * Securing one civilian transfers available -> rescued, not extra margin.
+ * Keep ordinary rescue ranking if its endpoint survives the modeled hits.
+ * A kill estimate only competes when the endpoint also faces lethal stress.
  * At exact quota, do not defer an in-ring rescue of a directly threatened
  * civilian if healing spends the last blue opportunity; a remaining heal
  * after blue also favors rescuing first when exposure does not increase.
@@ -2986,15 +2988,14 @@ static function int CivilianMedicalPreference(int Margin, bool bReachesRing, int
 {
     local bool bCriticalRescue;
 
-    if (Margin < 0 || Health <= 0.0 || HealHP <= 0.0 || StartDamage < 0.0 || EndDamage < 0.0)
+    if (Margin < 0 || Health <= 0.0 || HealHP <= 0.0 || StartDamage < 0.0 || EndDamage < Health)
         return 0;
     bCriticalRescue = Margin == 0 && bReachesRing && CivilianThreats > 0;
     if (KillChance >= 0.85 && RemovedStartDamage > 0.0 && StartDamage >= Health
         && StartDamage - RemovedStartDamage < Health
         && (!bCriticalRescue || RemovedCivilianThreats == CivilianThreats))
         return 2;
-    if (EndDamage < Health || StartDamage >= Health + HealHP
-        || StartDamage - EndDamage >= HealHP)
+    if (StartDamage >= Health + HealHP || StartDamage - EndDamage >= HealHP)
         return 0;
     if (bCriticalRescue && (!bHealRetainsBlue || (bMoveRetainsHeal && EndDamage <= StartDamage)))
         return 0;

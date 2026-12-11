@@ -48,8 +48,9 @@ leczenia z dużą premia ratunku bez porownania następstw dla tej samej jednost
   pojedynczy atak stacjonarny tej jednostki. Uzywa istniejącego native
   podgladu i `ScoreAttack`; estymatę zabicia skaluje udzialem pełnego
   trafienia wśród trafien z podgladu, bez liczenia grazes jako zabicia.
-  Od progu 0,85 pozwala zachowac atak, jesli odjecie wkładu tego wroga
-  zmienia śmiertelny scenariusz na nieśmiertelny i przy krytycznym ratunku
+  Od progu 0,85 pozwala zachować atak, jeżeli koniec trasy nadal oznacza
+  nominalnie śmiertelne narażenie, a odjęcie wkładu tego wroga zmienia
+  scenariusz na obecnym polu na nieśmiertelny i przy krytycznym ratunku
   usuwa wszystkie rozpoznane bezpośrednie grozby dla cywila. Nie przypisuje
   atakowi gwarancji zabicia. Nie skanuje dodatkowych list atakow.
 - `CivilianMedicalPreference`: zapas = uratowani + dostępni - wymagani,
@@ -80,8 +81,11 @@ adaptery Pythona z kontrolowanymi granicami SDK. E2E: HP 4/7, heal +3,
 legalny blue, nominalne 6 obrażeń; przy zapasie wygrywa leczenie, przy
 6 dostępnych+uratowanych i bezpośrednim zagrożeniu cywila ratunek. Brak
 legalnego self-heal, bezpieczniejszy koniec, nieznane dane, wyczerpany
-budżet i hazard nie promuja leczenia. Mocny aktualny atak może wygrac,
-ale nie atak z dominujacymi grazes. Osobno testy jednostkowe kazdego helpera
+budżet i hazard nie promują leczenia. Mocny aktualny atak może wygrać,
+gdy koniec trasy pozostawia śmiertelne narażenie. Przy progu 6 trasa w
+pierścień, która wyprowadza żołnierza spod ostrzału, zachowuje pierwszeństwo
+przed tym samym strzałem z 90% szansy zabicia. Atak z dominującymi grazes
+odpada w teście. Osobno testy jednostkowe każdej metody
 oraz prywatny kontrakt kwoty stock efektu SDK. To test kontrolowanej
 konkurencji, nie wykonanie misji w silniku.
 

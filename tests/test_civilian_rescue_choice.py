@@ -631,6 +631,8 @@ class CivilianMedicalChoiceTests(unittest.TestCase):
         self.assertEqual(0,prefer(2,True,1,4,3,6,3,True,True,0,0,0))
         self.assertEqual(0,prefer(2,True,1,4,3,7,6,True,True,0,0,0))
         self.assertEqual(2,prefer(0,True,1,4,3,6,6,False,False,0.9,6,1))
+        self.assertEqual(2,prefer(0,True,1,4,3,6,4,False,False,0.9,6,1))
+        self.assertEqual(0,prefer(0,True,1,4,3,6,3,False,False,0.9,6,1))
         self.assertEqual(0,prefer(0,True,2,4,3,6,6,False,False,0.9,6,1))
         score = self.env["CivilianMedicalCompetitionScore"]
         self.assertEqual(90.25,score(32,90))
@@ -669,6 +671,22 @@ class CivilianMedicalChoiceTests(unittest.TestCase):
         self.assertEqual("civilian_self_heal",self.base.compare(70,self.env["CompareCivilianSelfHeal"],self.attack.actions[0],self.use_action)[0])
         self.base.hazards.append(tile(4))
         self.assertEqual("existing_rank",run()[0])
+
+    def test_e2e_immediate_rescue_out_of_fire_keeps_priority_over_shot(self):
+        """At quota, preserve a legal in-ring rescue when the endpoint breaks the firing lane."""
+        self.history.lists = [stock.objective_list(stock.counter(have=1,available=5))]
+        self.attack.preview[10] = (8, 8, 0, 90, 0)
+        attack = self.attack.actions[0]
+        compare = self.env["CompareCivilianSelfHeal"]
+        self.assertEqual("existing_rank", self.base.compare(70, compare, attack, self.use_action)[0])
+
+        self.occluded.append(tile(4))
+        choice = self.comparison(margin=0, competing=attack)
+        self.assertEqual(0, choice[0])
+        self.assertIn("medical_nominal_origin=6.0 medical_nominal_endpoint=0.0", choice[-1])
+        self.assertIn("medical_civilian_threats=1", choice[-1])
+        self.assertIn("medical_kill_estimate=0.9", choice[-1])
+        self.assertEqual("civilian_rescue", self.base.compare(70, compare, attack, self.use_action)[0])
 
     def test_comparison_unknown_budget_and_ruler(self):
         """No new probes after a shared limit; stale and missing damage remain ordinary decisions."""
