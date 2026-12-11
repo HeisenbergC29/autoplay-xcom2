@@ -3142,7 +3142,7 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
         }
         CandidatePath.Length = 0;
-        if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score)
+        if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score, MissionRecorder)
             && TraceCandidateMove(UnitState, CandidatePath, Score)
             && Score > BestScore && CanUseMove(UnitState, CandidatePath, true))
         {

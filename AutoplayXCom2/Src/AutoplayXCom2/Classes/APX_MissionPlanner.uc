@@ -30,6 +30,31 @@ struct MissionGoal
     var string BerserkerSabotageGoalSource;
 };
 
+/** Longest recognized melee option for one contact in this exit search.
+ * Distances are in tiles, movement cost in native mobility units and hit in HP.
+ */
+struct PoisonMeleeProfile
+{
+    var TTile Origin;
+    var X2ReachableTilesCache Cache;
+    var float ReachTiles;
+    var float StrikeTiles;
+    var float MoveBudget;
+    var float NominalHit;
+};
+
+/** Evidence for the largest incremental melee penalty on one destination. */
+struct PoisonExitRisk
+{
+    var string Basis;
+    var float Penalty;
+    var float Hit;
+    var float MoveCost;
+    var float Budget;
+    var float Distance;
+    var float Reach;
+};
+
 /** Internal bounded endpoint sample: native path remains to be verified. */
 struct LocalRouteCandidate
 {
@@ -1128,10 +1153,13 @@ static function float MeleeReachFromBudget(float MoveTilesPerAction,
         + FMax(0.0, AttackRangeTiles);
 }
 
-// A possible next-turn attack envelope, not a legal path or a prediction of
-// enemy actions. Use a fresh ordinary turn budget, never the enemy's hidden AP.
-// Unsupported melee styles keep the legacy estimate instead of inventing range.
-static function float GetMeleeThreatReach(XComGameState_Unit Enemy)
+/** Estimate next-turn reach in tiles from a fresh ordinary turn budget.
+ * Optional outputs describe the same longest-reaching action. Discard them
+ * on a negative result. No current enemy action points are consulted.
+ */
+static function float GetMeleeThreatReach(XComGameState_Unit Enemy,
+    optional out XComGameState_Ability ReachAbility, optional out float StrikeTiles,
+    optional out int MoveBudgetAP)
 {
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
@@ -1143,9 +1171,12 @@ static function float GetMeleeThreatReach(XComGameState_Unit Enemy)
     local X2AbilityMultiTarget_Cone Cone;
     local XComGameState_Item SourceWeapon;
     local int StandardActions, AttackCost, MoveActions;
-    local float MoveTilesPerAction, AttackRangeTiles, BestReach;
+    local float MoveTilesPerAction, AttackRangeTiles, BestReach, Reach;
     local bool bHasAPCost;
 
+    ReachAbility = none;
+    StrikeTiles = 0.0;
+    MoveBudgetAP = 0;
     if (Enemy == none || !Enemy.IsMeleeOnly() || Enemy.Abilities.Length > 64)
         return -1.0;
     StandardActions = class'X2CharacterTemplateManager'.default.StandardActionsPerTurn;
@@ -1158,7 +1189,7 @@ static function float GetMeleeThreatReach(XComGameState_Unit Enemy)
     foreach Enemy.Abilities(AbilityRef)
     {
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
-        if (Ability == none || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
             continue;
         Template = Ability.GetMyTemplate();
         if (Template == none || Template.Hostility != eHostility_Offensive
@@ -1225,8 +1256,17 @@ static function float GetMeleeThreatReach(XComGameState_Unit Enemy)
         }
         else
             return -1.0;
-        BestReach = FMax(BestReach, MeleeReachFromBudget(
-            MoveTilesPerAction, MoveActions, AttackRangeTiles));
+        Reach = MeleeReachFromBudget(MoveTilesPerAction, MoveActions, AttackRangeTiles);
+        if (Reach > BestReach)
+        {
+            BestReach = Reach;
+            ReachAbility = Ability;
+            StrikeTiles = AttackRangeTiles;
+            MoveBudgetAP = MoveActions;
+            // Even a free independent follow-up needs a live turn after moving.
+            if (MovingTarget == none)
+                MoveBudgetAP = Min(MoveActions, StandardActions - 1);
+        }
     }
     return BestReach;
 }
@@ -1819,12 +1859,14 @@ static function bool CanAttackWithActionPoints(XComGameState_Ability Ability,
     return true;
 }
 
-// Compare AP eligibility on the current legal target list, not future LOS,
-// range, ammo changes or a speculative flank at the destination. No AP or
-// game-state objects are changed. Moving melee is handled by its own planner.
+/** Compare current legal ranged attacks before and after the projected blue AP spend.
+ * The optional pair identifies the best affordable current target for a separate
+ * endpoint visibility check. Neither the AP list nor the live unit is changed.
+ */
 static function GetMoveAttackOptions(XComGameState_Unit UnitState,
     const out array<StateObjectReference> VisibleEnemies,
-    out float BestNow, out float BestAfterMove)
+    out float BestNow, out float BestAfterMove, optional out XComGameState_Ability RetainedAbility,
+    optional out XComGameState_Unit RetainedTarget)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate;
@@ -1838,6 +1880,8 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
 
     BestNow = 0.0;
     BestAfterMove = 0.0;
+    RetainedAbility = none;
+    RetainedTarget = none;
     if (UnitState == none || `TACTICALRULES == none || VisibleEnemies.Length == 0
         || !ActionPointsAfterBlueMove(UnitState, RemainingPoints)
         || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache))
@@ -1870,8 +1914,12 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
                 continue;
             Value = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
             BestNow = FMax(BestNow, Value);
-            if (bAffordableAfterMove)
-                BestAfterMove = FMax(BestAfterMove, Value);
+            if (bAffordableAfterMove && Value > BestAfterMove)
+            {
+                BestAfterMove = Value;
+                RetainedAbility = Ability;
+                RetainedTarget = TargetUnit;
+            }
         }
     }
 }
@@ -3381,6 +3429,249 @@ static function bool ChooseRoutePrefix(XComGameState_Unit UnitState,
     return Path.Length > 1;
 }
 
+/** Sample one possible ongoing poison tick. Zero includes confirmed absence.
+ * A negative value denotes unknown duration or damage. Leaving a cloud does
+ * not remove an existing effect, nor guarantee that another tick will fire.
+ */
+private static function int PoisonExitTick(XComGameState_Unit Soldier, int HistoryIndex)
+{
+    local int EffectID, Remaining, TickDamage;
+    local name ClockUnit;
+
+    if (!class'APX_UnitStats'.static.ReadActivePoisonEffect(`XCOMHISTORY, HistoryIndex,
+        Soldier.ObjectID, EffectID))
+        return -1;
+    if (EffectID == 0)
+        return 0;
+    if (!class'APX_UnitStats'.static.ReadActivePoisonClock(`XCOMHISTORY, HistoryIndex,
+            Soldier.ObjectID, EffectID, Remaining, ClockUnit)
+        || ClockUnit == 'unknown' || (ClockUnit != 'infinite' && Remaining <= 0)
+        || !class'APX_UnitStats'.static.ReadActivePoisonTickDamage(`XCOMHISTORY, HistoryIndex,
+            Soldier.ObjectID, EffectID, TickDamage))
+        return -1;
+    return TickDamage;
+}
+
+/** Nominal single impact in HP before spread, criticals and conditional
+ * bonuses. Count the primary effect only, even when a cone repeats it on
+ * the multi-target list. Unsupported effects leave damage unknown.
+ */
+private static function float PoisonMeleeHit(XComGameState_Ability Ability, float Armor)
+{
+    local X2Effect Effect;
+    local X2Effect_ApplyWeaponDamage Hit;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local int Power, Pierce;
+
+    if (Ability == none || Ability.GetMyTemplate() == none
+        || Ability.GetMyTemplate().AbilityTargetEffects.Length > 16)
+        return -1.0;
+    foreach Ability.GetMyTemplate().AbilityTargetEffects(Effect)
+    {
+        Hit = X2Effect_ApplyWeaponDamage(Effect);
+        if (Hit == none || Hit.Class != class'X2Effect_ApplyWeaponDamage'
+            || !Hit.bApplyOnHit || Hit.DamageTag != '' || Hit.TargetConditions.Length > 0
+            || Hit.ApplyChance != 0 || Hit.ApplyChanceFn != none)
+            continue;
+        Power = Hit.EffectDamageValue.Damage;
+        Pierce = Hit.EffectDamageValue.Pierce;
+        if (!Hit.bIgnoreBaseDamage && Ability.SourceWeapon.ObjectID > 0)
+        {
+            Item = Ability.GetSourceWeapon();
+            if (Item == none || Item.OwnerStateObject.ObjectID != Ability.OwnerStateObject.ObjectID)
+                return -1.0;
+            Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+            if (Weapon == none)
+                return -1.0;
+            Power += Weapon.BaseDamage.Damage;
+            Pierce += Weapon.BaseDamage.Pierce;
+        }
+        if (Power <= 0)
+            continue;
+        if (Hit.bIgnoreArmor)
+            Armor = 0.0;
+        return class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(
+            float(Power), Armor, float(Max(0, Pierce)), 1);
+    }
+    return -1.0;
+}
+
+/** Access only the native terrain-cost cache for a known full-intel contact
+ * at its current position. The cache's maximum never supplies an AP budget.
+ */
+private static function X2ReachableTilesCache PoisonApproachCache(XComGameState_Unit Enemy)
+{
+    local XGUnit Visualizer;
+    local TTile Origin;
+    local float CacheLimit;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || Enemy.UnitSize != 1)
+        return none;
+    Visualizer = XGUnit(Enemy.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return none;
+    Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    Visualizer.m_kReachableTilesCache.GetCacheOriginAndMaxCost(Origin, CacheLimit);
+    if (Origin != Enemy.TileLocation || CacheLimit <= 0.0)
+        return none;
+    return Visualizer.m_kReachableTilesCache;
+}
+
+/** Build the ordinary aligned reach array and at most four nearby detailed
+ * approaches in one pass. Each attack keeps its own range and move allowance.
+ * The outer cone radius bounds exposure. Its axial length bounds a direct probe.
+ */
+private static function GatherPoisonApproaches(XComGameState_Unit Soldier, float BlueMobility,
+    const out array<StateObjectReference> Enemies, out array<float> Reaches,
+    out array<PoisonMeleeProfile> Profiles)
+{
+    local XComGameState_Unit Enemy;
+    local XComGameState_Ability Ability;
+    local X2AbilityMultiTarget_Cone Cone;
+    local PoisonMeleeProfile Profile;
+    local int Index, MoveAP;
+    local float StrikeTiles, BlueTiles;
+
+    Profiles.Length = 0;
+    Reaches.Length = Enemies.Length;
+    BlueTiles = BlueMobility * class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER
+        / class'XComWorldData'.const.WORLD_StepSize;
+    for (Index = 0; Index < Enemies.Length; ++Index)
+    {
+        Reaches[Index] = -1.0;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Enemies[Index].ObjectID));
+        if (Enemy == none || !Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.bRemovedFromPlay
+            || !Soldier.IsEnemyUnit(Enemy) || !Enemy.IsMeleeOnly())
+            continue;
+        Reaches[Index] = GetMeleeThreatReach(Enemy, Ability, StrikeTiles, MoveAP);
+        if (Reaches[Index] < 0.0 || Ability == none || Profiles.Length >= 4
+            || TileDistance(Soldier.TileLocation, Enemy.TileLocation) > Reaches[Index] + BlueTiles + 1.0)
+            continue;
+        Profile.Origin = Enemy.TileLocation;
+        Profile.ReachTiles = Reaches[Index];
+        Profile.StrikeTiles = StrikeTiles;
+        Cone = X2AbilityMultiTarget_Cone(Ability.GetMyTemplate().AbilityMultiTargetStyle);
+        if (Cone != none)
+            Profile.StrikeTiles = FMin(StrikeTiles,
+                Cone.GetConeLength(Ability) / class'XComWorldData'.const.WORLD_StepSize);
+        Profile.MoveBudget = float(MoveAP) * FMax(0.0, Enemy.GetCurrentStat(eStat_Mobility));
+        Profile.NominalHit = PoisonMeleeHit(Ability, Soldier.GetArmorMitigationForUnitFlag());
+        Profile.Cache = none;
+        if (Profile.MoveBudget > 0.0)
+            Profile.Cache = PoisonApproachCache(Enemy);
+        Profiles.AddItem(Profile);
+    }
+}
+
+/** Probe one point on the direct approach, rounded inward to the attack radius.
+ * A cached route cost is evidence of a possible approach in the present map.
+ * A missing, long or obstructed sample says nothing about alternative paths.
+ */
+private static function float PoisonApproachCost(XComGameState_Unit Soldier, TTile Destination,
+    const out PoisonMeleeProfile Profile, float Distance)
+{
+    local TTile FromTile;
+    local float Cost, Fraction;
+    local GameRulesCache_VisibilityInfo Visibility;
+
+    if (Destination.Z != Profile.Origin.Z || Profile.StrikeTiles <= 0.0 || Distance <= 0.0)
+        return -1.0;
+    FromTile = Profile.Origin;
+    Cost = 0.0;
+    if (Distance > Profile.StrikeTiles)
+    {
+        if (Profile.Cache == none || Profile.MoveBudget <= 0.0)
+            return -1.0;
+        Fraction = Profile.StrikeTiles / Distance;
+        FromTile.X = Destination.X + int(float(Profile.Origin.X - Destination.X) * Fraction);
+        FromTile.Y = Destination.Y + int(float(Profile.Origin.Y - Destination.Y) * Fraction);
+        if (FromTile == Destination || FromTile == Profile.Origin
+            || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, FromTile)
+            || !Profile.Cache.IsTileReachable(FromTile))
+            return -1.0;
+        Cost = Profile.Cache.GetPathCostToTile(FromTile);
+        if (!(Cost > 0.0 && Cost <= Profile.MoveBudget))
+            return -1.0;
+    }
+    if (!class'APX_FullIntel'.static.CanPlanAtTile(Soldier, FromTile)
+        || TileDistance(FromTile, Destination) > Profile.StrikeTiles
+        || !`XWORLD.CanSeeTileToTile(FromTile, Destination, Visibility)
+        || !Visibility.bVisibleDefaultToDefault)
+        return -1.0;
+    return Cost;
+}
+
+/** Bounded additional ranking cost for a possible melee hit plus one poison
+ * tick. Movement slack distinguishes tiles within the same exposure floor.
+ * A negative cost retains geometric caution, not a claim that the path is clear.
+ */
+private static function float PoisonApproachPenalty(float Distance, float Reach, float Strike,
+    float Cost, float Budget, float Hit, float Health, int TickDamage)
+{
+    local float Weight, Severity, RemainingHealth;
+
+    if (Reach < 0.0 || Distance > Reach || Health <= 0.0)
+        return 0.0;
+    RemainingHealth = FMax(1.0, Health - float(Max(0, TickDamage)));
+    Severity = 12.0;
+    if (Hit > 0.0)
+    {
+        Severity = 6.0 + 10.0 * FMin(1.0, Hit / RemainingHealth);
+        if (Hit >= RemainingHealth)
+            Severity += 8.0;
+    }
+    Weight = 0.4 + 0.25 * FClamp((Reach - Distance) / FMax(1.0, Reach - Strike), 0.0, 1.0);
+    if (Cost >= 0.0 && Cost <= Budget)
+        Weight = 1.0 - 0.3 * Cost / FMax(1.0, Budget);
+    return Weight * Severity;
+}
+
+/** Keep the strongest sampled pressure on this exit without summing it
+ * again for every contact already included in the ordinary exposure score.
+ */
+private static function EvaluatePoisonApproaches(XComGameState_Unit Soldier, TTile Destination,
+    const out array<PoisonMeleeProfile> Profiles, float Health, int TickDamage, out PoisonExitRisk Result)
+{
+    local PoisonMeleeProfile Profile;
+    local float Distance, Cost, Penalty;
+
+    Result.Basis = "no_profile";
+    if (Profiles.Length > 0)
+        Result.Basis = "outside_sample";
+    Result.Penalty = 0.0;
+    Result.MoveCost = -1.0;
+    Result.Budget = 0.0;
+    Result.Hit = -1.0;
+    Result.Distance = -1.0;
+    Result.Reach = -1.0;
+    foreach Profiles(Profile)
+    {
+        Distance = TileDistance(Profile.Origin, Destination);
+        if (Distance > Profile.ReachTiles)
+            continue;
+        Cost = PoisonApproachCost(Soldier, Destination, Profile, Distance);
+        Penalty = PoisonApproachPenalty(Distance, Profile.ReachTiles, Profile.StrikeTiles,
+            Cost, Profile.MoveBudget, Profile.NominalHit, Health, TickDamage);
+        if (Penalty <= Result.Penalty)
+            continue;
+        Result.Basis = "unverified";
+        if (Cost == 0.0)
+            Result.Basis = "in_place";
+        else if (Cost > 0.0)
+            Result.Basis = "cached_cost";
+        Result.Penalty = Penalty;
+        Result.Hit = Profile.NominalHit;
+        Result.MoveCost = Cost;
+        Result.Budget = Profile.MoveBudget;
+        Result.Distance = Distance;
+        Result.Reach = Profile.ReachTiles;
+    }
+}
+
+/** Score the escape against other orders. The later endpoint comparison
+ * cannot lift the exposure veto or suppress a sole legal route.
+ */
 static function float ScorePoisonEscape(float CurrentRisk, float CandidateRisk,
     float HealthFraction, float LostAttackValue, float PathCost)
 {
@@ -3393,23 +3684,97 @@ static function float ScorePoisonEscape(float CurrentRisk, float CandidateRisk,
         - FMax(0.0, LostAttackValue) * 0.5 - FMax(0.0, PathCost) * 0.5;
 }
 
+/** Rank only admitted exits. A failed remote lane can cost up to six
+ * points. Unknown geometry gives half the usual discount for uncertainty.
+ */
+private static function float PoisonExitRank(float Value, float Penalty, float AfterAP, int Lane)
+{
+    if (Lane == 0)
+        return Value - Penalty - FMin(6.0, FMax(0.0, AfterAP) * 0.25);
+    if (Lane < 0)
+        return Value - Penalty - FMin(3.0, FMax(0.0, AfterAP) * 0.125);
+    return Value - Penalty;
+}
+
+/** Describe the proposed blue exit, before competition with other orders.
+ * The marker exposes no enemy identity, current readiness or private intent.
+ */
+private static function string DescribePoisonExit(int UnitID, TTile Destination,
+    const out PoisonExitRisk Risk, int TickDamage, float Now, float AfterAP, int Lane,
+    float Score, float Rank)
+{
+    return "unit=" $ UnitID @ "end_x=" $ Destination.X @ "end_y=" $ Destination.Y
+        @ "end_z=" $ Destination.Z @ "approach=" $ Risk.Basis @ "cost=" $ Risk.MoveCost
+        @ "move_budget=" $ Risk.Budget @ "distance=" $ Risk.Distance @ "reach=" $ Risk.Reach
+        @ "nominal_hit=" $ Risk.Hit @ "possible_tick=" $ TickDamage @ "melee_penalty=" $ Risk.Penalty
+        @ "attack_now=" $ Now @ "attack_after_ap=" $ AfterAP @ "remote_lane=" $ Lane
+        @ "score=" $ Score @ "exit_rank=" $ Rank;
+}
+
+/** Verify the exact native path. Only an unbroken prefix of the starting
+ * poison field may be crossed, and the final tile must be clean.
+ */
+private static function bool IsCleanPoisonExit(XComGameState_Unit UnitState,
+    const out array<TTile> CandidatePath, TTile Tile, bool bRequireSupport, float Support)
+{
+    local int Step;
+    local bool bReachedCleanTile;
+
+    if (CandidatePath.Length < 2 || CandidatePath.Length > 64
+        || CandidatePath[0] != UnitState.TileLocation || CandidatePath[CandidatePath.Length - 1] != Tile)
+        return false;
+    bReachedCleanTile = false;
+    for (Step = 1; Step < CandidatePath.Length; ++Step)
+    {
+        if (!IsKnownCombatTile(CandidatePath[Step])
+            || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(
+                UnitState.GetAssociatedPlayerID(), CandidatePath[Step])
+            || (bRequireSupport && !IsSupportedAdvanceStep(Support,
+                NearestSupportDistance(UnitState, CandidatePath[Step]))))
+            return false;
+        if (class'APX_HazardKnowledge'.static.CanCrossStartingPoisonTile(
+            UnitState, CandidatePath[Step], bReachedCleanTile))
+            continue;
+        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, CandidatePath[Step]))
+            return false;
+        bReachedCleanTile = true;
+    }
+    return bReachedCleanTile;
+}
+
+/** Compare legal blue paths out of a harmful cloud in one tactical snapshot.
+ * A changed history or world invalidates the proposal. Score competes with
+ * other orders, while Rank orders the exits of this soldier only.
+ */
 static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
-    out array<TTile> Path, out float Score)
+    out array<TTile> Path, out float Score, optional APX_MissionRecorder Recorder)
 {
     local XGUnit Visualizer;
+    local XComGameStateHistory History;
+    local XComWorldData World;
+    local XComGameState_Ability RetainedAbility;
+    local XComGameState_Unit RetainedTarget;
+    local array<PoisonMeleeProfile> Profiles;
+    local PoisonExitRisk ExitRisk, BestExitRisk;
     local array<TTile> Tiles, CandidatePath;
     local array<StateObjectReference> Enemies;
     local array<float> Reaches, Weights;
     local TTile Tile;
-    local int Sample, Index, Count, Step;
+    local int Sample, Index, Count;
+    local int HistoryIndex, Rebuilds, TickDamage, Lane, BestLane;
+    local float Rank, BestRank, EffectiveHP;
     local float CurrentRisk, Risk, Cost, Value, Support, Health, BestNow, BestAfter;
-    local bool bSafe, bReachedCleanTile, bRequireSupport;
+    local bool bRequireSupport;
 
     Path.Length = 0;
     Score = -10000.0;
-    if (UnitState == none || !UnitState.IsAbleToAct() || !HasLegalMove(UnitState)
+    History = `XCOMHISTORY;
+    World = `XWORLD;
+    if (History == none || World == none || UnitState == none || !UnitState.IsAbleToAct() || !HasLegalMove(UnitState)
         || !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
         return false;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    Rebuilds = World.NumRebuilds;
     Visualizer = XGUnit(UnitState.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
         return false;
@@ -3417,13 +3782,16 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Tiles, Visualizer.GetMobility());
     Count = Min(Tiles.Length, Clamp(default.MaxCandidateTiles, 1, 256));
     GetVisibleThreats(UnitState, Enemies);
-    GetMeleeThreatReaches(UnitState, Enemies, Reaches);
+    GatherPoisonApproaches(UnitState, Visualizer.GetMobility(), Enemies, Reaches, Profiles);
     GetThreatWeights(UnitState, Enemies, Weights);
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
     Support = NearestSupportDistance(UnitState, UnitState.TileLocation);
     bRequireSupport = !ShouldEvacuate(UnitState);
     Health = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
-    GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter);
+    EffectiveHP = UnitState.GetCurrentStat(eStat_HP) + UnitState.GetCurrentStat(eStat_ShieldHP);
+    TickDamage = PoisonExitTick(UnitState, HistoryIndex);
+    GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget);
+    BestRank = -10000.0;
     for (Sample = 0; Sample < Count; ++Sample)
     {
         Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
@@ -3437,41 +3805,34 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
             continue;
         Risk = ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights);
         Value = ScorePoisonEscape(CurrentRisk, Risk, Health, FMax(0.0, BestNow - BestAfter), Cost);
-        if (Value <= Score)
+        if (Value <= BestRank)
+            continue;
+        EvaluatePoisonApproaches(UnitState, Tile, Profiles, EffectiveHP, TickDamage, ExitRisk);
+        Lane = class'APX_RepositionPlanner'.static.PoisonExitShotLane(UnitState, Tile, RetainedAbility, RetainedTarget);
+        Rank = PoisonExitRank(Value, ExitRisk.Penalty, BestAfter, Lane);
+        if (Rank <= BestRank)
             continue;
         CandidatePath.Length = 0;
-        if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, CandidatePath)
-            || CandidatePath.Length < 2)
-            continue;
-        bSafe = true;
-        bReachedCleanTile = false;
-        for (Step = 1; Step < CandidatePath.Length; ++Step)
-        {
-            if (!IsKnownCombatTile(CandidatePath[Step])
-                || !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(
-                    UnitState.GetAssociatedPlayerID(), CandidatePath[Step])
-                || (bRequireSupport && !IsSupportedAdvanceStep(Support,
-                    NearestSupportDistance(UnitState, CandidatePath[Step]))))
-            {
-                bSafe = false;
-                break;
-            }
-            if (class'APX_HazardKnowledge'.static.CanCrossStartingPoisonTile(
-                UnitState, CandidatePath[Step], bReachedCleanTile))
-                continue;
-            if (class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, CandidatePath[Step]))
-            {
-                bSafe = false;
-                break;
-            }
-            bReachedCleanTile = true;
-        }
-        if (bSafe && bReachedCleanTile)
+        if (Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, CandidatePath)
+            && IsCleanPoisonExit(UnitState, CandidatePath, Tile, bRequireSupport, Support))
         {
             Path = CandidatePath;
             Score = Value;
+            BestRank = Rank;
+            BestLane = Lane;
+            BestExitRisk = ExitRisk;
         }
     }
+    if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
+        || World != `XWORLD || World.NumRebuilds != Rebuilds)
+    {
+        Score = -10000.0;
+        Path.Length = 0;
+        return false;
+    }
+    if (Recorder != none && Path.Length > 1)
+        Recorder.Marker("poison_exit_candidate", DescribePoisonExit(UnitState.ObjectID, Path[Path.Length - 1],
+            BestExitRisk, TickDamage, BestNow, BestAfter, BestLane, Score, BestRank));
     return Path.Length > 1;
 }
 

@@ -119,6 +119,44 @@ static function bool CanForecastUnit(XComGameState_Unit UnitState)
         && UnitState.FindAbility('Aim').ObjectID <= 0;
 }
 
+/** Check the best already AP-qualified attack from a proposed clean tile.
+ * Returns 1 for a projected single-shot lane, 0 for failed geometry, -1
+ * for missing or unsupported evidence. No future hit roll or action is requested.
+ */
+static function int PoisonExitShotLane(XComGameState_Unit Soldier, TTile Tile,
+    XComGameState_Ability Ability, XComGameState_Unit Target)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local GameRulesCache_VisibilityInfo Visibility;
+
+    if (Soldier == none || Target == none || Ability == none || Ability.bRemoved
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || `XCOMHISTORY == none
+        || `TACTICALRULES == none || `TACTICALRULES.VisibilityMgr == none)
+        return -1;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || Template.AbilityMultiTargetStyle != none || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_StandardAim')
+        return -1;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Aim.bMeleeAttack || Aim.bIndirectFire || Aim.bReactionFire || Aim.bMultiTargetOnly)
+        return -1;
+    Visibility.SourceID = Soldier.ObjectID;
+    Visibility.TargetID = Target.ObjectID;
+    if (!`TACTICALRULES.VisibilityMgr.GetVisibilityInfoFromRemoteLocation(
+        Soldier.ObjectID, Tile, Target.ObjectID, Visibility))
+        return -1;
+    if (!Visibility.bClearLOS || !`TACTICALRULES.VisibilityMgr.EvaluateConditions(Visibility,
+            `XCOMHISTORY.GetCurrentHistoryIndex(),
+            class'UITacticalHUD_EnemyPreview'.default.LivingHostileGameplayVisibleFilter)
+        || !X2AbilityTarget_Single(Template.AbilityTargetStyle).ValidatePrimaryTargetOptionFromRemoteLocation(
+            Soldier, Tile, Target))
+        return 0;
+    return 1;
+}
+
 /** Inspect installed native action-point costs; reject an ability with another legal retained attack after the first. */
 static function bool EndsTurnForForecast(XComGameState_Ability Ability,
     XComGameState_Unit UnitState)
