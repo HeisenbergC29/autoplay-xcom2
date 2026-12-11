@@ -24,6 +24,40 @@ def verdict(records, outcome='win'):
 
 
 class TerminalNativeScoreTests(unittest.TestCase):
+    def test_committed_legacy_score_is_independent_of_partial_detail_history(self):
+        """Native settlement can remain exact after a limit or missing actions."""
+        identity = dict(terminal_score_evidence='committed_legacy_settlement',
+                        settlement_ladder_id=11, settlement_battle_id=20, settlement_stage='1:4',
+                        settlement_start_history=2, settlement_end_history=18, settlement_read_history=20)
+        rows = events(
+            {'event': 'start', 'mission': 'Trainyard', 'history': 7},
+            {'event': 'limit'},
+            dict(event='game_score', source='legacy_runtime', phase='finish', history=20,
+                 ladder_index=1, ladder_rung=4, cumulative_score=48000, mission_points_known=True,
+                 mission_points=1700, mission_final=True, terminal_score_status='points_known', **identity),
+            dict(event='end', reason='tactical_game_ended', outcome='win', history=15,
+                 history_pending=5, details_truncated=True, **identity),
+        )
+        self.assertTrue(SCORING.committed_legacy_settlement(*rows[-2:]))
+        self.assertTrue(SCORING.has_truncated_details(rows))
+        self.assertEqual(1700, verdict(rows)['score'])
+        for field, invalid in (('settlement_stage', '1:5'), ('settlement_battle_id', 21),
+                               ('settlement_ladder_id', 12), ('settlement_start_history', 3),
+                               ('settlement_end_history', 19), ('session', 'other'),
+                               ('seq', 52), ('history_pending', 4), ('reason', 'controller_destroyed'),
+                               ('settlement_read_history', 21), ('history', False)):
+            with self.subTest(field=field):
+                different = deepcopy(rows)
+                different[-1][field] = invalid
+                self.assertFalse(SCORING.committed_legacy_settlement(*different[-2:]))
+                self.assertIsNone(verdict(different)['score'])
+
+        # A missing proof cannot fall back to the old drained-record rules.
+        rows.pop(1)
+        rows[-1].update(history=20, history_pending=0, details_truncated=False)
+        rows[-1].pop('terminal_score_evidence')
+        self.assertIsNone(verdict(rows)['score'])
+
     def test_positive_native_total_with_loss_is_final_but_not_a_project_pass(self):
         rows = attempt()
         result = verdict(rows, 'loss')

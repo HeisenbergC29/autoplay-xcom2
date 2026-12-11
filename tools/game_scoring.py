@@ -547,6 +547,42 @@ def objective_failure_evidence(records: list[dict]) -> dict:
             'unclassified_failed_objective_ids': sorted(all_ids - critical_ids)}
 
 
+def committed_legacy_settlement(score: dict, end: dict) -> bool:
+    """Validate consecutive settlement and outcome records from the same attempt.
+
+    The action-detail cursor may trail the native settlement frame after a
+    recording limit. Its pending count must still reach that frame.
+    """
+    evidence = 'committed_legacy_settlement'
+    if (score.get('source') != 'legacy_runtime' or score.get('phase') != 'finish'
+            or score.get('mission_final') is not True or score.get('terminal_score_status') != 'points_known'
+            or end.get('reason') != 'tactical_game_ended' or end.get('outcome') not in {'win', 'loss'}
+            or score.get('terminal_score_evidence') != evidence or end.get('terminal_score_evidence') != evidence
+            or not score.get('session') or score['session'] != end.get('session')):
+        return False
+    ids = ('settlement_ladder_id', 'settlement_battle_id', 'settlement_start_history',
+           'settlement_end_history', 'settlement_read_history')
+    if any(type(score.get(key)) is not int or type(end.get(key)) is not int
+           or score[key] != end[key] for key in ids):
+        return False
+    if (type(score.get('ladder_index')) is not int or type(score.get('ladder_rung')) is not int
+            or score['ladder_rung'] <= 0):
+        return False
+    stage = f"{score['ladder_index']}:{score['ladder_rung']}"
+    if score.get('settlement_stage') != stage or end.get('settlement_stage') != stage:
+        return False
+    if (type(score.get('seq')) is not int or type(end.get('seq')) is not int
+            or end['seq'] != score['seq'] + 1):
+        return False
+    if (type(end.get('history')) is not int or type(end.get('history_pending')) is not int
+            or end['history'] < 0 or end['history_pending'] < 0
+            or type(score.get('history')) is not int):
+        return False
+    return (score['settlement_ladder_id'] > 0 and score['settlement_battle_id'] > 0
+            and 0 <= score['settlement_start_history'] < score['settlement_end_history'] <= score['history']
+            and score['history'] == score['settlement_read_history'] == end['history'] + end['history_pending'])
+
+
 def assess_attempt(records: list[dict], outcome: str, scoring: dict,
                    conflicting_records: bool = False) -> dict:
     """Keep the native winner separate from the project's acceptance criterion.
@@ -589,17 +625,20 @@ def assess_attempt(records: list[dict], outcome: str, scoring: dict,
             last = native_records[-1]
             if last.get('mission_points_known') is True and type(last.get('mission_points')) is int:
                 observed_score = last['mission_points']
-                # An explicit final marker comes from a source-backed terminal
-                # read, never from the sign or stability of a cumulative score.
-                complete = (not has_truncated_details(records)
-                            and last.get('mission_final') is True
-                            and last.get('phase') in {'finish', 'end'}
-                            and bool(end) and last.get('seq', 0) <= end.get('seq', -1)
-                            and type(last.get('history')) is int and last['history'] >= 0
-                            and type(end.get('history')) is int
-                            and last['history'] == end['history']
-                            and type(end.get('history_pending')) is int
-                            and end['history_pending'] == 0)
+                if 'terminal_score_evidence' in last or 'terminal_score_evidence' in end:
+                    complete = committed_legacy_settlement(last, end)
+                else:
+                    # Preserve the older record contract, which relied on
+                    # fully drained detail history to establish finality.
+                    complete = (not has_truncated_details(records)
+                                and last.get('mission_final') is True
+                                and last.get('phase') in {'finish', 'end'}
+                                and bool(end) and last.get('seq', 0) <= end.get('seq', -1)
+                                and type(last.get('history')) is int and last['history'] >= 0
+                                and type(end.get('history')) is int
+                                and last['history'] == end['history']
+                                and type(end.get('history_pending')) is int
+                                and end['history_pending'] == 0)
                 score_status = 'final_native_observation' if complete else 'partial_native_observation'
         if observed_score is None and native_hud and not official.get('other_stage_snapshots_ignored'):
             observed_score = native_hud[-1][1]

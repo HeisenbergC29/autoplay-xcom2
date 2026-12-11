@@ -10,10 +10,11 @@ import unittest
 from unittest.mock import Mock
 
 from test_live_unit_stats import translate_body
-from test_mission_score import compile_ladder_starting_points
+from test_mission_score import SOURCE as SCORE_SOURCE, compile_ladder_starting_points
 from test_ui_gating import function_body
 from test_revealed_shooter_tactics_e2e_v45 import run_synthetic_bundle
 from test_game_scoring import SCORING
+from test_routine_contact_budget_v55 import compile_fragment
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc").read_text(
@@ -21,7 +22,7 @@ SOURCE = (ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc
 STATE = ("bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
          "RecordedHistory,LastObservedMissionHistory,bEndPending,LastEndHistory,HistoryCursor,"
          "bTerminalScoreWritten,bHasLadderScore,RecordedLadderID,RecordedLadderIndex,RecordedLadderRung,"
-         "NativeScoreProbe,LastGameScore")
+         "NativeScoreProbe,LastGameScore,bWaitingForTerminalScore,TerminalScoreElapsed,UntilTerminalScoreProbe")
 
 
 def uc_concat(expression):
@@ -31,18 +32,22 @@ def uc_concat(expression):
 
 def compile_lifecycle(environment):
     """Run the actual recorder lifecycle and score paths against the supplied native doubles."""
-    namespace = dict(environment)
+    namespace = dict(bWaitingForTerminalScore=False, TerminalScoreElapsed=0.0, UntilTerminalScoreProbe=0.0,
+                     TerminalScoreWaitSeconds=30.0, TerminalScoreProbeSeconds=0.5, FMax=max, INDEX_NONE=-1)
+    namespace.update(environment)
     specs = (
         ("Emit", "EventName,Fields,bTerminal=False"),
         ("WriteRecord", "EventName,Fields"),
         ("EmitTerminalScore", "Fields"),
         ("MatchesRecordedLadder", "Ladder"),
         ("RecordGameScore", "Phase"),
-        ("RecordTerminalGameScore", "bNativeTacticalEnd,BattleData"),
+        ("RecordTerminalGameScore", "bNativeTacticalEnd,BattleData,NativeEndIndex"),
         ("RecordingEpochMatches", "bSameHistory,StartStateIndex,CurrentStartStateIndex,"
                                   "MinimumHistory,CurrentHistory,BattleID,CurrentBattleID"),
         ("IsRecordingMission", "bAllowTerminal=False"),
-        ("Finish", "Reason"),
+        ("AwaitingTerminalScore", ""),
+        ("TerminalScoreProbeDue", "Reason,DeltaTime"),
+        ("Finish", "Reason,DeltaTime=0.0"),
     )
     for name, args in specs:
         body = function_body(SOURCE, name)
@@ -51,7 +56,8 @@ def compile_lifecycle(environment):
         body = body.replace("class'XComGameState_LadderProgress'", "'XComGameState_LadderProgress'")
         body = body.replace("class'APX_MissionScore'.static.", "MissionScore.")
         body = body.replace("new(self) class'APX_MissionScore'", "NewNativeScoreProbe()")
-        body = body.replace("local bool bPointsKnown, bMissionFinal;", "bPointsKnown = false; bMissionFinal = false;")
+        body = body.replace("local bool bPointsKnown;", "bPointsKnown = false;")
+        body = body.replace("local string Fields, ReadStatus, Settlement;", 'Settlement = "";')
         body = body.replace("local int StartingPoints, HistoryIndex;", "StartingPoints = 0;")
         body = body.replace("bPointsKnown = MissionScore.ReadLadderStartingPoints(",
                             "bPointsKnown, StartingPoints = MissionScore.ReadLadderStartingPoints(")
@@ -59,7 +65,7 @@ def compile_lifecycle(environment):
                             "bPointsKnown, MissionPoints = NativeScoreProbe.ReadNativeMissionPoints()")
         body = re.sub(r'(\bFields)\s*\$=\s*([^;]+);',
                       lambda m: m[1]+" = "+uc_concat(m[1]+" $ "+m[2])+";", body)
-        body = re.sub(r'(\bFields\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
+        body = re.sub(r'(\b(?:Fields|Settlement)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
                       lambda m: m[1]+uc_concat(m[2])+";", body)
         body = re.sub(r'EmitTerminalScore\(([^;]+)\);',
                       lambda m: 'EmitTerminalScore('+uc_concat(m[1])+');', body)
@@ -81,7 +87,11 @@ class History:
     def __init__(self):
         """Install one battle with no authoritative winner yet."""
         self.start = 2
+        self.start_frame = object()
         self.index = 10
+        self.native_end_index = None
+        self.end_rule = "TacticalGameEnd"
+        self.end_battle = None
         self.battle = SimpleNamespace(
             ObjectID=8, MapData=SimpleNamespace(ActiveMission=SimpleNamespace(sType="Test")),
             VictoriousPlayer=SimpleNamespace(ObjectID=0), bLocalPlayerWon=False)
@@ -90,6 +100,19 @@ class History:
         self.starting_ladder = SimpleNamespace(**vars(self.ladder))
         self.ladder_reads = 0
         self.baseline_reads = []
+        self.frame_reads = []
+
+    def GetGameStateFromHistory(self, index):
+        """Return the original start reference and the mocked submitted end delta."""
+        self.frame_reads.append(index)
+        if index == self.start:
+            return self.start_frame
+        if index != (self.native_end_index if self.native_end_index is not None else self.index):
+            return None
+        battle = self.end_battle if self.end_battle is not None else self.battle
+        context = SimpleNamespace(GameRuleType=self.end_rule, PlayerRef=battle.VictoriousPlayer)
+        return SimpleNamespace(HistoryIndex=index, GetContext=lambda: context,
+                               GetGameStateForObjectID=lambda identity: battle if identity == battle.ObjectID else None)
 
     def FindStartStateIndex(self):
         """Return the fixture's current epoch boundary."""
@@ -126,7 +149,16 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.cleanup = 0
         self.safe_to_read = Mock(return_value=True)
         self.ordinary_probe = Mock(return_value=(True, 0))
+        self.rules = SimpleNamespace(GetStateName=Mock(return_value="EndTacticalGame"))
+        self.settle = compile_fragment("CommittedLegacyEndIndex", "Rules,History,StartFrame,StartIndex,BattleData",
+            function_body(SCORE_SOURCE.read_text(), "CommittedLegacyEndIndex"),
+            dict(CurrentTacticalScoreRules=lambda: self.rules, XCOMHISTORY=self.history,
+                 XComGameStateContext_TacticalGameRule=lambda value: value,
+                 XComGameState_BattleData=lambda value: value, INDEX_NONE=-1,
+                 eGameRule_TacticalGameEnd="TacticalGameEnd", CanReadScoreNow=self.safe_to_read))
+        self.read_settlement = Mock(side_effect=self.read_committed_end)
         score = SimpleNamespace(CanReadScoreNow=self.safe_to_read,
+                                CommittedLegacyEndIndex=self.read_settlement,
                                 ReadLadderStartingPoints=compile_ladder_starting_points(),
                                 MissionPoints=lambda current, start: current - start)
         self.uc = compile_lifecycle(dict(
@@ -137,7 +169,8 @@ class TerminalLifecycleTests(unittest.TestCase):
             Sequence=0, MaxRecords=1, Decision=1, SessionID="test",
             HistoryCursor=10, RecordingStartHistory=10, LastObservedMissionHistory=10,
             RecordedHistory=self.history, XCOMHISTORY=self.history,
-            RecordedStartStateIndex=2, RecordedBattleID=8, RecordedMissionType="Test",
+            RecordedStartStateIndex=2, RecordedStartFrame=self.history.start_frame, RecordedRules=self.rules,
+            RecordedBattleID=8, RecordedMissionType="Test",
             Clamp=lambda value, lo, hi: max(lo, min(hi, value)), Max=max,
             Safe=lambda value: value, XComGameState_BattleData=lambda x: x,
             Join=lambda *parts: "".join(map(str, parts)), Log=self.logs.append,
@@ -146,6 +179,12 @@ class TerminalLifecycleTests(unittest.TestCase):
             NewNativeScoreProbe=lambda: SimpleNamespace(ReadNativeMissionPoints=self.ordinary_probe),
             RecordBaseScoreRules=lambda: None,
         ))
+
+    def read_committed_end(self, rules, history, start_frame, start_index, battle):
+        """Refresh only the SDK-owned end index exposed by the rules fixture."""
+        self.rules.TacticalGameEndIndex = (self.history.index if self.history.native_end_index is None
+                                          else self.history.native_end_index)
+        return self.settle(rules, history, start_frame, start_index, battle)
 
     def observe(self, phase):
         """Mock detail collection; no native frames are fabricated after the cap."""
@@ -259,7 +298,7 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.uc["Emit"]("end", "", True)
         self.assertEqual(103, len(self.logs))
         self.assertIn("|seq=102|event=game_score|", self.logs[-2])
-        self.assertIn("|mission_points=22500|mission_points_known=True|mission_final=False", self.logs[-2])
+        self.assertIn("|mission_points=22500|mission_points_known=True|mission_final=True", self.logs[-2])
         self.assertIn("|phase=finish|history=50|terminal_score_status=points_known", self.logs[-2])
         self.assertIn("|seq=103|event=end|", self.logs[-1])
         self.assertIn("|outcome=win|history=10|history_pending=40|details_truncated=True", self.logs[-1])
@@ -291,6 +330,10 @@ class TerminalLifecycleTests(unittest.TestCase):
                 reason = 'controller_destroyed' if status == 'tactical_end_unverified' else 'tactical_game_ended'
                 reads_before = self.history.ladder_reads
                 self.uc['Finish'](reason)
+                if status == 'unsafe':
+                    self.assertTrue(self.uc['AwaitingTerminalScore']())
+                    self.assertEqual(reads_before, self.history.ladder_reads)
+                    self.uc['Finish'](reason, 30.0)
                 terminal_score = self.logs[-2]
                 self.assertIn('|event=game_score|', terminal_score)
                 self.assertIn('|ladder_rung=4|', terminal_score)
@@ -322,7 +365,7 @@ class TerminalLifecycleTests(unittest.TestCase):
                 self.history.ladder.CumulativeScore += points
                 self.history.battle.VictoriousPlayer.ObjectID = 5
                 self.history.battle.bLocalPlayerWon = True
-                self.uc['Finish']('tactical_game_ended')
+                self.uc['Finish']('tactical_game_ended', 0.5)
                 terminal_score = self.logs[-2]
                 self.assertIn('|mission_final=True|phase=finish|history=11', terminal_score)
                 self.assertIn(f'|mission_points={points}|mission_points_known=True', terminal_score)
@@ -374,9 +417,9 @@ class TerminalLifecycleTests(unittest.TestCase):
         verdict = missions['trainyard']['attempt_verdict']
         self.assertEqual('win', missions['trainyard']['outcome'])
         self.assertTrue(missions['trainyard']['details_truncated'])
-        self.assertIsNone(verdict['score'])
+        self.assertEqual(22000, verdict['score'])
         self.assertEqual(22000, verdict['observed_score'])
-        self.assertEqual('partial_native_observation', verdict['score_status'])
+        self.assertEqual('final_native_observation', verdict['score_status'])
         self.assertEqual(1500, missions['next_rung']['attempt_verdict']['score'])
         self.assertEqual('pass', missions['next_rung']['attempt_verdict']['status'])
         self.assertFalse(missions['next_rung']['details_truncated'])
@@ -448,14 +491,133 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.assertIn("if (bLimitReported)\n        --HistoryCursor;", body)
         score = function_body(SOURCE, "RecordTerminalGameScore")
         self.assertIn("!IsRecordingMission(true)", score)
-        self.assertIn("&& !bLimitReported", score)
-        self.assertIn("HistoryCursor == HistoryIndex", score)
+        self.assertNotIn("bLimitReported", score)
+        self.assertNotIn("HistoryCursor", score)
         self.assertLess(score.index('CanReadScoreNow()'), score.index('RecordedHistory.GetSingleGameStateObjectForClass('))
         self.assertNotIn('ReadNativeMissionPoints', score)
         finish = function_body(SOURCE, "Finish")
         self.assertIn("Max(0, ", finish)
         self.assertIn('Emit("end",', finish)
         self.assertIn('details_truncated=', finish)
+
+    def test_committed_end_requires_original_start_rules_and_winner(self):
+        """A valid index alone cannot establish that the current battle settled."""
+        self.history.index = 50
+        self.history.native_end_index = 45
+        self.history.battle.VictoriousPlayer.ObjectID = 5
+        args = (self.rules, self.history, self.history.start_frame, self.history.start, self.history.battle)
+        self.assertEqual(45, self.read_committed_end(*args))
+        self.rules.GetStateName.return_value = 'TurnPhase_UnitActions'
+        self.assertEqual(-1, self.read_committed_end(*args))
+        self.rules.GetStateName.return_value = 'EndTacticalGame'
+        self.history.end_rule = 'TacticalGameStart'
+        self.assertEqual(-1, self.read_committed_end(*args))
+        self.history.end_rule = 'TacticalGameEnd'
+        self.history.end_battle = SimpleNamespace(ObjectID=8, VictoriousPlayer=SimpleNamespace(ObjectID=6),
+                                                  bLocalPlayerWon=False)
+        self.assertEqual(-1, self.read_committed_end(*args))
+        self.history.end_battle = None
+        self.assertEqual(-1, self.read_committed_end(object(), *args[1:]))
+        self.history.start_frame = object()
+        self.assertEqual(-1, self.read_committed_end(*args))
+
+    def test_e2e_waits_for_safe_legacy_settlement_after_unsafe_end(self):
+        """One late native value replaces the unsafe sample and survives incomplete details."""
+        self.uc['Emit']('start', '|mission=Trainyard|history=10')
+        self.uc['RecordGameScore']('start')
+        self.cap()
+        self.history.index = 25
+        self.history.native_end_index = 25
+        self.history.battle.VictoriousPlayer.ObjectID = 5
+        self.rules.GetStateName.return_value = 'TurnPhase_UnitActions'
+        self.safe_to_read.return_value = False
+        finish = self.uc['Finish']
+        reads = self.history.ladder_reads
+        finish('tactical_game_ended')
+        self.assertTrue(self.uc['AwaitingTerminalScore']())
+        self.assertEqual([], self.history.frame_reads)
+        finish('tactical_game_ended', 0.05)
+        self.read_settlement.assert_called_once()
+        self.safe_to_read.return_value = True
+        finish('tactical_game_ended', 18.0)
+        self.assertTrue(self.uc['AwaitingTerminalScore']())
+        self.assertEqual(reads, self.history.ladder_reads)
+        self.rules.GetStateName.return_value = 'EndTacticalGame'
+        self.history.index = 28
+        self.history.ladder.CumulativeScore += 4900
+        finish('tactical_game_ended', 0.5)
+        finish('tactical_game_ended', 1.0)
+        self.assertFalse(self.uc['AwaitingTerminalScore']())
+        self.assertEqual(1, self.cleanup)
+        self.assertEqual(reads + 1, self.history.ladder_reads)
+        self.assertEqual(1, sum('|phase=finish|' in line for line in self.logs))
+        match = '|settlement_end_history=25|settlement_read_history=28'
+        self.assertIn(match, self.logs[-2])
+        self.assertIn(match, self.logs[-1])
+        self.assertIn('|history=10|history_pending=18|details_truncated=True', self.logs[-1])
+        report = run_synthetic_bundle(('late_trainyard', self.terminal_report_rows()))
+        session = report['sessions'][0]
+        self.assertEqual('loss', session['outcome'])
+        self.assertTrue(session['details_truncated'])
+        self.assertEqual(4900, session['attempt_verdict']['score'])
+
+    def test_pending_settlement_rejects_replaced_start_and_new_stage(self):
+        """Matching numeric history indices and mission names do not prove the same attempt."""
+        for replacement in ('start_frame', 'rung', 'rules', 'epoch'):
+            with self.subTest(replacement=replacement):
+                self.setUp()
+                self.uc['RecordGameScore']('start')
+                self.history.battle.VictoriousPlayer.ObjectID = 5
+                self.history.index = 11
+                self.safe_to_read.return_value = False
+                finish = self.uc['Finish']
+                finish('tactical_game_ended')
+                if replacement == 'start_frame':
+                    self.history.start_frame = object()
+                elif replacement == 'rung':
+                    self.history.ladder.LadderRung += 1
+                elif replacement == 'rules':
+                    self.settle.__globals__['CurrentTacticalScoreRules'] = lambda: None
+                else:
+                    self.uc['XCOMHISTORY'] = History()
+                self.safe_to_read.return_value = True
+                finish('tactical_game_ended', 30.0)
+                self.assertTrue(self.uc['bFinished'])
+                self.assertEqual([], self.history.baseline_reads)
+                self.assertFalse(any('terminal_score_evidence=' in line for line in self.logs))
+
+    def test_native_wait_ends_on_teardown_even_while_reads_are_blocked(self):
+        """Keep the original outcome and one unknown terminal score if the HUD is removed."""
+        self.uc['RecordGameScore']('start')
+        self.history.battle.VictoriousPlayer.ObjectID = 5
+        self.history.battle.bLocalPlayerWon = True
+        self.safe_to_read.return_value = False
+        finish = self.uc['Finish']
+        finish('tactical_game_ended')
+        finish('controller_destroyed')
+        finish('controller_destroyed')
+        self.assertFalse(self.uc['AwaitingTerminalScore']())
+        self.assertEqual(1, self.cleanup)
+        self.assertIn('|mission_points_known=False', self.logs[-2])
+        self.assertIn('|outcome=win|', self.logs[-1])
+
+    def test_native_wait_uses_one_safe_teardown_read_in_the_same_attempt(self):
+        """A last safe read before teardown may settle the original attempt."""
+        self.uc['RecordGameScore']('start')
+        self.history.index = 25
+        self.history.native_end_index = 25
+        self.history.battle.VictoriousPlayer.ObjectID = 5
+        self.history.battle.bLocalPlayerWon = True
+        self.safe_to_read.return_value = False
+        finish = self.uc['Finish']
+        finish('tactical_game_ended')
+        self.safe_to_read.return_value = True
+        self.history.ladder.CumulativeScore += 300
+        finish('controller_destroyed')
+        finish('controller_destroyed')
+        self.assertEqual(1, self.cleanup)
+        self.assertIn('|mission_points=300|', self.logs[-2])
+        self.assertIn('|reason=tactical_game_ended|outcome=win|', self.logs[-1])
 
 
 class TerminalReportTests(unittest.TestCase):

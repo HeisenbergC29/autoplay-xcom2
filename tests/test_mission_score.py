@@ -40,6 +40,27 @@ def compile_ladder_starting_points():
     return env['ReadLadderStartingPoints']
 
 
+@unittest.skipUnless(os.environ.get('APX_SDK_SOURCE_ROOT'), 'requires the WOTC SDK')
+class LegacySettlementSDKTests(unittest.TestCase):
+    """Verify the source-backed native phase and committed winner contract."""
+
+    def test_native_end_index_and_settlement_precede_the_next_ladder_rung(self):
+        """The summary and defeat prompt follow committed tactical end in SDK."""
+        sdk = Path(os.environ['APX_SDK_SOURCE_ROOT']) / 'XComGame' / 'Classes'
+        rules = (sdk / 'X2TacticalGameRuleset.uc').read_text()
+        state = braced_body(rules, rules.index('{', rules.index('state EndTacticalGame')))
+        on_new = function_body(rules, 'OnNewGameState')
+        self.assertIn('TacticalGameEndIndex = NewGameState.HistoryIndex', on_new)
+        self.assertIn('TacticalContext.GameRuleType == eGameRule_TacticalGameEnd', on_new)
+        self.assertLess(state.index('UIMissionSummaryScreen()'), state.index('ProceedToNextRung'))
+        self.assertLess(state.index('PromptForRestart();'), state.index('ProceedToNextRung'))
+        context = (sdk / 'XComGameStateContext_TacticalGameRule.uc').read_text()
+        build = function_body(context, 'BuildTacticalGameEndGameState')
+        self.assertIn('NewBattleData.SetVictoriousPlayer', build)
+        latent = function_body((sdk / 'X2GameRuleset.uc').read_text(encoding='cp1252'), 'Tick')
+        self.assertLess(latent.index('EndLatentUpdate()'), latent.index('BuildingLatentGameState = false'))
+
+
 class MissionScoreTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -55,6 +76,19 @@ class MissionScoreTests(unittest.TestCase):
             CachedBattleID=10, CachedMissionType='ChallengeAbductionCemetery',
             CachedLadderID=20, CachedLadderIndex=1, CachedLadderRung=2,
             CachedChallengeID=0, LastHistoryIndex=100)
+
+    def test_tactical_score_rules_guard_world_and_game_on_teardown(self):
+        """The score gate can close safely during tactical-to-menu travel."""
+        from test_routine_contact_budget_v55 import compile_fragment
+
+        body = function_body(self.source, 'CurrentTacticalScoreRules')
+        body = body.replace("class'Engine'.static.GetCurrentWorldInfo()", "ReadWorld()")
+        for world, expected in ((None, None), (SimpleNamespace(Game=None), None),
+                                (SimpleNamespace(Game=SimpleNamespace(GameRuleset='tactical')), 'tactical')):
+            with self.subTest(world=world):
+                read = compile_fragment("CurrentTacticalScoreRules", "", body, dict(
+                    ReadWorld=lambda: world, XComGameInfo=lambda game: game, X2TacticalGameRuleset=lambda rules: rules))
+                self.assertEqual(expected, read())
 
     def test_mission_points_exclude_previous_rungs_and_allow_penalties(self):
         self.assertEqual(self.points(16000, 16000), 0)

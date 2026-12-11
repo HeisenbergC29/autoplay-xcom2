@@ -81,15 +81,18 @@ class V15IntegrationTests(unittest.TestCase):
         self.assertIn('GetText()', reader)
         self.assertIn('return bHasNativePoints', reader)
 
-    def test_terminal_points_are_observed_again_after_history_catchup(self):
+    def test_terminal_points_and_detail_catchup_are_recorded_in_order(self):
+        """Close with the proven score and the independent detail cursor."""
         source = RECORDER.read_text()
         finish = function_body(source, 'Finish')
         self.assertLess(finish.index('Observe("finish")'), finish.index('RecordTerminalGameScore('))
         self.assertLess(finish.index('RecordTerminalGameScore('), finish.index('Emit("end"'))
         score = function_body(source, 'RecordTerminalGameScore')
         for guard in ('ReadLadderStartingPoints(', 'BattleData.VictoriousPlayer.ObjectID != 0',
-                      'HistoryCursor == HistoryIndex', '!bLimitReported'):
+                      'NativeEndIndex >= 0', 'MatchesRecordedLadder(Ladder)'):
             self.assertIn(guard, score)
+        self.assertIn('|history_pending=', finish)
+        self.assertIn('|terminal_score_evidence=committed_legacy_settlement', score)
         for field in ('mission_points_known', 'mission_final', 'mission_points'):
             self.assertIn('|' + field + '=', score)
 
