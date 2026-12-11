@@ -886,7 +886,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         budget_flow=budget_flow[:call_start]+(
             "RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS = "
             "Choose(RoutineContactAllowance,RoutineTileAllowance,RemainingContactLOS,bPatrolActive);"
-            "bCandidateMove = false; FailedSweepGoal = UCArray(); SweepRecoveryUnit = none;"
+            "bCandidateMove = false; FailedSweepGoal = UCArray(); SweepOptions = UCArray();"
         )+budget_flow[call_end:]
         budget_flow=('SquadPreparationRank = 0; SquadPreparationUnitID = 0;'
                      'SquadPreparationStage = ""; SquadPreparationScore = 0; BudgetPreparationUnit = none;'+budget_flow)
