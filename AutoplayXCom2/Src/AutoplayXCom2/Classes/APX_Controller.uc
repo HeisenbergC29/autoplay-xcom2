@@ -998,8 +998,8 @@ simulated event Tick(float DeltaTime)
     }
     if (MissionRecorder != none)
     {
-        if (`TACTICALRULES != none && `TACTICALRULES.HasTacticalGameEnded())
-            MissionRecorder.Finish("tactical_game_ended");
+        if (MissionRecorder.AwaitingTerminalScore() || (`TACTICALRULES != none && `TACTICALRULES.HasTacticalGameEnded()))
+            MissionRecorder.Finish("tactical_game_ended", DeltaTime);
         else
         {
             UntilObservation -= DeltaTime;

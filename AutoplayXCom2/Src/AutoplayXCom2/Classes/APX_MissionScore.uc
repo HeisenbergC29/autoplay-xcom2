@@ -1,7 +1,7 @@
 // Read-only mission score for the HUD. Native points take precedence; ordinary
 // unscored missions use the separately marked, partial installed-rate v3 profile.
 class APX_MissionScore extends Object
-    dependson(XComGameState, X2ChallengeModeDataStructures);
+    dependson(XComGameState, XComGameStateContext_TacticalGameRule, X2ChallengeModeDataStructures);
 
 var localized string UnavailableLabel;
 
@@ -31,15 +31,64 @@ static function bool CanQueryScoreHistory(bool bHasRules, bool bBuilding,
     return bHasRules && !bBuilding && !bSubmitting;
 }
 
+/** Resolve the tactical rules without dereferencing a missing world or game
+ * while closing a recorder during travel. */
+static function X2TacticalGameRuleset CurrentTacticalScoreRules()
+{
+    local WorldInfo World;
+    local XComGameInfo TacticalGame;
+
+    World = class'Engine'.static.GetCurrentWorldInfo();
+    if (World == none)
+        return none;
+    TacticalGame = XComGameInfo(World.Game);
+    if (TacticalGame == none)
+        return none;
+    return X2TacticalGameRuleset(TacticalGame.GameRuleset);
+}
+
 static function bool CanReadScoreNow()
 {
     local X2TacticalGameRuleset Rules;
 
-    Rules = `TACTICALRULES;
+    Rules = CurrentTacticalScoreRules();
     if (Rules == none)
         return false;
     return CanQueryScoreHistory(true, Rules.BuildingLatentGameState,
         Rules.IsDoingLatentSubmission());
+}
+
+/** Identify the committed end frame once the native tactical rules have
+ * entered settlement. This works at the summary and the defeat prompt.
+ * The recorded tactical-start object must still belong to this history. */
+static function int CommittedLegacyEndIndex(X2TacticalGameRuleset Rules, XComGameStateHistory History,
+    XComGameState StartFrame, int StartIndex, XComGameState_BattleData BattleData)
+{
+    local XComGameState EndFrame;
+    local XComGameStateContext_TacticalGameRule EndContext;
+    local XComGameState_BattleData EndBattle;
+    local int EndIndex;
+
+    if (Rules == none || Rules != CurrentTacticalScoreRules() || StartIndex < 0
+        || History == none || History != `XCOMHISTORY || StartFrame == none
+        || BattleData == none || BattleData.VictoriousPlayer.ObjectID <= 0 || !CanReadScoreNow())
+        return INDEX_NONE;
+    EndIndex = Rules.TacticalGameEndIndex;
+    if (Rules.GetStateName() != 'EndTacticalGame' || EndIndex <= StartIndex
+        || EndIndex > History.GetCurrentHistoryIndex()
+        || History.GetGameStateFromHistory(StartIndex) != StartFrame)
+        return INDEX_NONE;
+    EndFrame = History.GetGameStateFromHistory(EndIndex);
+    if (EndFrame == none || EndFrame.HistoryIndex != EndIndex)
+        return INDEX_NONE;
+    EndContext = XComGameStateContext_TacticalGameRule(EndFrame.GetContext());
+    EndBattle = XComGameState_BattleData(EndFrame.GetGameStateForObjectID(BattleData.ObjectID));
+    if (EndContext == none || EndContext.GameRuleType != eGameRule_TacticalGameEnd
+        || EndBattle == none || EndContext.PlayerRef != EndBattle.VictoriousPlayer
+        || EndBattle.VictoriousPlayer != BattleData.VictoriousPlayer
+        || EndBattle.bLocalPlayerWon != BattleData.bLocalPlayerWon)
+        return INDEX_NONE;
+    return EndIndex;
 }
 
 function bool ReadNativeMissionPoints(out int Points)

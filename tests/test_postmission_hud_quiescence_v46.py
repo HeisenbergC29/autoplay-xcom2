@@ -113,7 +113,7 @@ class QuiescenceIntegrationContracts(unittest.TestCase):
         controller_tick = function_body(self.controller, "Tick")
         finish = function_body(self.recorder, "Finish")
         unregister = function_body(self.recorder, "UnregisterScoreObservers")
-        self.assertLess(controller_tick.index('MissionRecorder.Finish("tactical_game_ended")'),
+        self.assertLess(controller_tick.index('MissionRecorder.Finish("tactical_game_ended", DeltaTime)'),
                         controller_tick.index('StopAutoplay("Mission ended or world changed")'))
         for token in ("RecordTerminalGameScore(", 'Emit("end"', "UnregisterScoreObservers();",
                       "bFinished = true;"):

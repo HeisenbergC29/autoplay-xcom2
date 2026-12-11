@@ -42,6 +42,8 @@ var private int LastRelayScanTurn;
 var private int LastPatrolObservationTurn;
 var private int LastPatrolWindowTurn;
 var private XComGameStateHistory RecordedHistory;
+var private XComGameState RecordedStartFrame;
+var private X2TacticalGameRuleset RecordedRules;
 var private int RecordedBattleID;
 var private int RecordedStartStateIndex;
 var private int RecordingStartHistory;
@@ -49,6 +51,10 @@ var private int LastObservedMissionHistory;
 var private bool bRecordingEpochInvalid;
 var private bool bHasLadderScore;
 var private bool bTerminalScoreWritten;
+var private bool bWaitingForTerminalScore;
+var private float TerminalScoreElapsed, UntilTerminalScoreProbe;
+const TerminalScoreWaitSeconds = 30.0;
+const TerminalScoreProbeSeconds = 0.5;
 var private array<string> RecordedScoreKeys;
 var private array<string> RecordedScoreRules;
 var private array<string> CompletedObjectiveIDs;
@@ -119,6 +125,9 @@ function Start(int PlayerID)
         $ "-" $ Minute $ "-" $ Second $ "-" $ Millisecond $ "_" $ PlayerID;
     RecordedHistory = `XCOMHISTORY;
     RecordedStartStateIndex = RecordedHistory.FindStartStateIndex();
+    if (RecordedStartStateIndex >= 0)
+        RecordedStartFrame = RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex);
+    RecordedRules = class'APX_MissionScore'.static.CurrentTacticalScoreRules();
     HistoryCursor = RecordedHistory.GetCurrentHistoryIndex();
     RecordingStartHistory = HistoryCursor;
     LastObservedMissionHistory = HistoryCursor;
@@ -428,19 +437,18 @@ function RecordGameScore(string Phase)
     LastGameScore = Fields;
 }
 
-/** Record the last committed points for the verified ladder rung, independently of detail coverage.
- * Use committed ladder state and its tactical-start baseline, without asking the HUD for a score ceiling.
- * A truncated, undrained, unsafe or unavailable read stays partial in the report.
- */
-private function RecordTerminalGameScore(bool bNativeTacticalEnd, XComGameState_BattleData BattleData)
+/** Emit one terminal score, verified against the committed end and original
+ * ladder baseline. Return the settlement identity to attach to the outcome. */
+private function string RecordTerminalGameScore(bool bNativeTacticalEnd, XComGameState_BattleData BattleData,
+    int NativeEndIndex)
 {
     local XComGameState_LadderProgress Ladder;
-    local string Fields, ReadStatus;
+    local string Fields, ReadStatus, Settlement;
     local int StartingPoints, HistoryIndex;
-    local bool bPointsKnown, bMissionFinal;
+    local bool bPointsKnown;
 
     if (!bHasLadderScore || !IsRecordingMission(true))
-        return;
+        return "";
     HistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
     Fields = "|source=legacy_runtime|ladder_index=" $ RecordedLadderIndex
         $ "|ladder_rung=" $ RecordedLadderRung;
@@ -450,27 +458,36 @@ private function RecordTerminalGameScore(bool bNativeTacticalEnd, XComGameState_
         ReadStatus = "unsafe";
         if (class'APX_MissionScore'.static.CanReadScoreNow())
         {
-            ReadStatus = "ladder_unverified";
-            Ladder = XComGameState_LadderProgress(RecordedHistory.GetSingleGameStateObjectForClass(
-                class'XComGameState_LadderProgress', true));
-            if (MatchesRecordedLadder(Ladder))
+            ReadStatus = "settlement_unverified";
+            if (NativeEndIndex >= 0)
             {
-                Fields $= "|cumulative_score=" $ Ladder.CumulativeScore;
-                ReadStatus = "baseline_unavailable";
-                bPointsKnown = class'APX_MissionScore'.static.ReadLadderStartingPoints(
-                    RecordedHistory, RecordedStartStateIndex, BattleData, Ladder, StartingPoints);
-                if (bPointsKnown)
+                ReadStatus = "ladder_unverified";
+                Ladder = XComGameState_LadderProgress(RecordedHistory.GetSingleGameStateObjectForClass(
+                    class'XComGameState_LadderProgress', true));
+                if (MatchesRecordedLadder(Ladder))
                 {
-                    Fields $= "|mission_points="
-                        $ class'APX_MissionScore'.static.MissionPoints(Ladder.CumulativeScore, StartingPoints);
-                    ReadStatus = "points_known";
+                    Fields $= "|cumulative_score=" $ Ladder.CumulativeScore;
+                    ReadStatus = "baseline_unavailable";
+                    bPointsKnown = class'APX_MissionScore'.static.ReadLadderStartingPoints(
+                        RecordedHistory, RecordedStartStateIndex, BattleData, Ladder, StartingPoints);
+                    if (bPointsKnown)
+                    {
+                        Fields $= "|mission_points="
+                            $ class'APX_MissionScore'.static.MissionPoints(Ladder.CumulativeScore, StartingPoints);
+                        ReadStatus = "points_known";
+                        Settlement = "|terminal_score_evidence=committed_legacy_settlement"
+                            $ "|settlement_ladder_id=" $ RecordedLadderID $ "|settlement_battle_id=" $ RecordedBattleID
+                            $ "|settlement_stage=" $ RecordedLadderIndex $ ":" $ RecordedLadderRung
+                            $ "|settlement_start_history=" $ RecordedStartStateIndex
+                            $ "|settlement_end_history=" $ NativeEndIndex $ "|settlement_read_history=" $ HistoryIndex;
+                    }
                 }
             }
         }
     }
-    bMissionFinal = bPointsKnown && !bLimitReported && HistoryCursor == HistoryIndex;
-    EmitTerminalScore(Fields $ "|mission_points_known=" $ bPointsKnown $ "|mission_final=" $ bMissionFinal
-        $ "|phase=finish|history=" $ HistoryIndex $ "|terminal_score_status=" $ ReadStatus);
+    EmitTerminalScore(Fields $ "|mission_points_known=" $ bPointsKnown $ "|mission_final=" $ bPointsKnown
+        $ "|phase=finish|history=" $ HistoryIndex $ "|terminal_score_status=" $ ReadStatus $ Settlement);
+    return Settlement;
 }
 
 // Native Get* APIs expose installed configuration without granting any points.
@@ -1949,16 +1966,40 @@ function ChosenMove(XComGameState_Unit UnitState, const out array<TTile> Path,
         $ ContactFields);
 }
 
+/** Keep the existing controller tick available while the native end settles. */
+function bool AwaitingTerminalScore()
+{
+    return bWaitingForTerminalScore && !bFinished;
+}
+
+/** Rate-limit the waiting period in controller seconds. Teardown can close
+ * immediately even if the final score window never opened. */
+private function bool TerminalScoreProbeDue(string Reason, float DeltaTime)
+{
+    local float Elapsed;
+
+    if (!bWaitingForTerminalScore || Reason != "tactical_game_ended")
+        return true;
+    Elapsed = FMax(0.0, DeltaTime);
+    TerminalScoreElapsed += Elapsed;
+    UntilTerminalScoreProbe -= Elapsed;
+    if (UntilTerminalScoreProbe > 0.0 && TerminalScoreElapsed < TerminalScoreWaitSeconds)
+        return false;
+    UntilTerminalScoreProbe = TerminalScoreProbeSeconds;
+    return true;
+}
+
 /** Close exactly once in the original epoch, with a separate native score snapshot and outcome.
  * Preserve the actual number of pending detail frames, including after the cap.
  */
-function Finish(string Reason)
+function Finish(string Reason, optional float DeltaTime)
 {
     local XComGameState_BattleData BattleData;
-    local string Outcome;
-    local int PendingHistory;
+    local string Outcome, Settlement;
+    local int PendingHistory, NativeEndIndex;
+    local bool bNativeTacticalEnd;
 
-    if (!bStarted || bFinished)
+    if (!bStarted || bFinished || !TerminalScoreProbeDue(Reason, DeltaTime))
         return;
     if (!IsRecordingMission(true))
     {
@@ -1976,11 +2017,29 @@ function Finish(string Reason)
         BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
             class'XComGameState_BattleData', true));
     }
+    bNativeTacticalEnd = Reason == "tactical_game_ended";
+    NativeEndIndex = INDEX_NONE;
+    if (bHasLadderScore && (bNativeTacticalEnd || (bWaitingForTerminalScore && Reason == "controller_destroyed")))
+    {
+        NativeEndIndex = class'APX_MissionScore'.static.CommittedLegacyEndIndex(
+            RecordedRules, RecordedHistory, RecordedStartFrame, RecordedStartStateIndex, BattleData);
+        if (bNativeTacticalEnd && NativeEndIndex < 0 && TerminalScoreElapsed < TerminalScoreWaitSeconds)
+        {
+            bWaitingForTerminalScore = true;
+            UntilTerminalScoreProbe = TerminalScoreProbeSeconds;
+            return;
+        }
+        if (NativeEndIndex >= 0)
+        {
+            bNativeTacticalEnd = true;
+            Reason = "tactical_game_ended";
+        }
+    }
     // HasTacticalGameEnded can become true while the last action and winner
     // are still being committed. The controller retries Finish on later ticks.
     // Wait for authoritative battle data instead of freezing a partial snapshot
     // and treating the default false bLocalPlayerWon value as a loss.
-    if (Reason == "tactical_game_ended"
+    if (bNativeTacticalEnd && !bHasLadderScore
         && (BattleData == none || BattleData.VictoriousPlayer.ObjectID == 0))
     {
         if (!bEndPending || LastEndHistory != HistoryCursor + PendingHistory)
@@ -1993,16 +2052,19 @@ function Finish(string Reason)
         }
         return;
     }
-    Observe("finish");
+    // At timeout and on teardown do not reopen tactical detail polling while
+    // the same native score safety gate is still closed.
+    if (!bWaitingForTerminalScore || class'APX_MissionScore'.static.CanReadScoreNow())
+        Observe("finish");
     if (`XCOMHISTORY != none)
         PendingHistory = Max(0, `XCOMHISTORY.GetCurrentHistoryIndex() - HistoryCursor);
-    RecordTerminalGameScore(Reason == "tactical_game_ended", BattleData);
+    Settlement = RecordTerminalGameScore(bNativeTacticalEnd, BattleData, NativeEndIndex);
     Outcome = "unknown";
     if (BattleData != none && BattleData.VictoriousPlayer.ObjectID != 0)
         Outcome = BattleData.bLocalPlayerWon ? "win" : "loss";
     Emit("end", "|reason=" $ Safe(Reason) $ "|outcome=" $ Outcome
         $ "|history=" $ HistoryCursor $ "|history_pending=" $ PendingHistory
-        $ "|details_truncated=" $ bLimitReported, true);
+        $ "|details_truncated=" $ bLimitReported $ Settlement, true);
     UnregisterScoreObservers();
     bFinished = true;
 }
