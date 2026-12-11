@@ -502,8 +502,13 @@ static function float EstimateStandingShotDamage(XComGameState_Unit Soldier, XCo
         return -1.0;
     Distance = VSize(`XWORLD.GetPositionFromTileCoordinates(Destination)
         - `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation));
-    if (Weapon.iRange > 0 && Distance > float(Weapon.iRange) * class'XComWorldData'.const.WORLD_StepSize)
-        return 0.0;
+    if (Weapon.iRange > 0)
+    {
+        if (!X2AbilityTarget_Single(Shot.GetMyTemplate().AbilityTargetStyle).OnlyIncludeTargetsInsideWeaponRange)
+            return -1.0;
+        if (Distance > float(Weapon.iRange) * class'XComWorldData'.const.WORLD_StepSize)
+            return 0.0;
+    }
     if (Distance > `METERSTOUNITS(Enemy.GetVisibilityRadius()))
         return -1.0;
     Damage = float(Weapon.BaseDamage.Damage + Max(0, Weapon.BaseDamage.Spread));

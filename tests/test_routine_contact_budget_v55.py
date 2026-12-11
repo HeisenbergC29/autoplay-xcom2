@@ -45,6 +45,7 @@ def compile_fragment(name, params, body, env):
                        ("APX_ExplosiveCoverKnowledge", "Cover"),
                        ("X2PathSolver", "PathSolver"),
                        ("APX_HazardKnowledge", "Hazard"),
+                       ("APX_RepositionPlanner", "Reposition"),
                        ("APX_PreContactPoison", "Poison")):
         body = body.replace("class'" + cls + "'.static.", alias + ".")
         body = body.replace("class'" + cls + "'.default.", alias + "Defaults.")
@@ -54,6 +55,8 @@ def compile_fragment(name, params, body, env):
     # Both sides of the tuple are derived from the production argument list.
     body = re.sub(r"((?:Poison\.)?NotePreparation(?:Trace|Budget))\(\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+),",
                   r"\2, \3, \4, \5 = \1(\2, \3, \4, \5,", body)
+    body = re.sub(r"Score = Reposition.CompareWoundedMove\((.*?),\s*WoundedMoveEvidence\);",
+                  r'Score, WoundedMoveEvidence = Reposition.CompareWoundedMove(\1, "");', body, flags=re.S)
     if name in ("NotePreparationTrace", "NotePreparationBudget"):
         outputs = "return (TraceRank,TraceUnitID,TraceStage,TraceScore);"
         body = body.replace("return;", outputs) + outputs

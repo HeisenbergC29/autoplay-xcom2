@@ -26,7 +26,7 @@ class WoundedMoveTests(unittest.TestCase):
     def setUp(self):
         """Fixture for a basic shot and one nominal rifle threat in the same frame."""
         self.start, self.end = NS(X=7, Z=1), NS(X=10, Z=1)
-        self.shooter = NS(ObjectID=11, TileLocation=self.start, GetArmorMitigationForUnitFlag=lambda:0,
+        self.shooter = NS(ObjectID=11, TileLocation=self.start, NumActionPoints=lambda:2, GetArmorMitigationForUnitFlag=lambda:0,
                           GetCurrentStat=lambda stat: 2 if stat == "eStat_HP" else 0)
         self.enemy = NS(ObjectID=21, TileLocation=NS(X=0, Z=1), GetVisibilityRadius=lambda:18,
                         GetArmorMitigationForUnitFlag=lambda:0, IsImmuneToDamage=lambda _:False,
@@ -38,6 +38,7 @@ class WoundedMoveTests(unittest.TestCase):
         self.weapon = NS(BaseDamage=NS(Damage=4, Spread=1, Pierce=0, PlusOne=0), iRange=-1,
                          RangeAccuracy=UCArray([0]*10 + [-14]))
         self.attack = NS(GetMyTemplate=lambda:NS(AbilityTargetStyle=NS(
+            OnlyIncludeTargetsInsideWeaponRange=True,
             ValidatePrimaryTargetOptionFromRemoteLocation=Mock(return_value=True))))
         self.forecast = NS(TargetUnit=self.enemy, Weapon=self.weapon, Ability=self.attack, NativeChance=49,
                            NativeScore=28.32, CoverRecovery=40, CurrentRangeModifier=0, bIgnoreCover=False,
@@ -168,7 +169,17 @@ class WoundedMoveTests(unittest.TestCase):
 
     def test_e2e_d64_move_competes_using_real_remote_projection(self):
         """Actual compare uses the 49% lane, estimates 35%, and rebalances 62 vs the native shot."""
-        score, evidence = self.compare(self.shooter, self.end, self.refs, 62, 126.7054, 10.4147, 28.32, 28.32, "")
+        body = function_body(MISSION.read_text(), "ChooseMove")
+        start = body.index("Score = ScoreCombatReposition(BestScore - CurrentScore, CurrentRisk, BestRisk,")
+        end = body.index("\n    }\n    else\n        Score = ScoreOrdinaryRouteCandidate", start)
+        run = compile_fragment("combat_route_score", "UnitState,Path,VisibleEnemies,CurrentRisk,BestRisk",
+            'HealthFraction = 2.0 / 7.0; BestScore = 40; CurrentScore = 0; iEmergencyRoute = 0; MoveDiagnostic = "";'
+            + body[start:end].replace("GetMoveAttackOptions(UnitState, VisibleEnemies, BestAttackNow, BestAttackAfterMove);",
+                                      "BestAttackNow = 28.32; BestAttackAfterMove = 28.32;")
+            + "return (Score, MoveDiagnostic);", dict(self.own_stat,
+                ScoreCombatReposition=load_uc_function(MISSION, "ScoreCombatReposition"),
+                Reposition=NS(CompareWoundedMove=self.compare)))
+        score, evidence = run(self.shooter, UCArray([self.start, self.end]), self.refs, 126.7054, 10.4147)
         self.assertLess(score, 40.56)
         self.assertIn("wounded_compare=nominal_geometry", evidence)
         self.assertIn("paired_chance_now=49 estimated_chance_after=35", evidence)
