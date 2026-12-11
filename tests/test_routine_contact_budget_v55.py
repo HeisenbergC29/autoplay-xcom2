@@ -57,6 +57,9 @@ def compile_fragment(name, params, body, env):
                   r"\2, \3, \4, \5 = \1(\2, \3, \4, \5,", body)
     body = re.sub(r"Score = Reposition.CompareWoundedMove\((.*?),\s*WoundedMoveEvidence\);",
                   r'Score, WoundedMoveEvidence = Reposition.CompareWoundedMove(\1, "");', body, flags=re.S)
+    if 'Marker("wounded_move_comparison"' in body:
+        env = dict(env)
+        env.setdefault("MissionRecorder", None)
     if name in ("NotePreparationTrace", "NotePreparationBudget"):
         outputs = "return (TraceRank,TraceUnitID,TraceStage,TraceScore);"
         body = body.replace("return;", outputs) + outputs
