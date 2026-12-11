@@ -2596,7 +2596,7 @@ function MakeDecision(XComTacticalController PC)
     local TTile SweepRecoveryMarker;
     local string FailedSweepReason;
     local int ShortPreparationShooter, ShortPreparationSteps, ShortPreparationEndpoints;
-    local string ShortPreparationGate;
+    local string ShortPreparationGate, ShortWeaponEvidence;
     local bool bShortPreparationCompared;
     local int ShortPreparationApproach;
     local bool bRoutineReloadPolicy, bSquadReloadPriorityVeto;
@@ -3846,6 +3846,7 @@ function MakeDecision(XComTacticalController PC)
     {
         PreContactReason = "context_not_qualified";
         ShortPreparationGate = "context_not_qualified";
+        ShortWeaponEvidence = "";
         ShortPreparationEndpoints = INDEX_NONE;
         PreContactRetryStage = "";
         // Freeze the retry allowance before assessment can consume it.
@@ -3881,7 +3882,7 @@ function MakeDecision(XComTacticalController PC)
                         RemainingContactLOS, RemainingConcealmentChecks, ShortPreparationPartner, UnitBudgetPreparationPath,
                         UnitBudgetPreparationScore, UnitBudgetPreparationGoal, ShortPreparationShooter,
                         BestPath[BestPath.Length - 1], ExplosionSnapshot,
-                        ShortPreparationGate, ShortPreparationEndpoints, ShortPreparationApproach))
+                        ShortPreparationGate, ShortPreparationEndpoints, ShortPreparationApproach, ShortWeaponEvidence))
                 {
                     if (CanUseMove(ShortPreparationPartner, UnitBudgetPreparationPath))
                     {
@@ -4001,6 +4002,8 @@ function MakeDecision(XComTacticalController PC)
                 ShortPreparationGate, ShortPreparationEndpoints);
         if (ShortPreparationApproach > 0)
             BestMissionContactEvidence = BestMissionContactEvidence @ "short_partner_scope=caster_move_estimate";
+        if (ShortWeaponEvidence != "")
+            BestMissionContactEvidence = BestMissionContactEvidence @ ShortWeaponEvidence;
     }
 
     // Final emergency comparison uses the normal native submission below.
