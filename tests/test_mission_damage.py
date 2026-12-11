@@ -43,6 +43,146 @@ def damage_of(report):
     return report['sessions'][0]['unattributed_damage']
 
 
+def native(seq, history=11, target=1, slot=0, hp=1, shield=0, health='', status='Poisoned', extra=''):
+    """Emit one independently keyed friendly native result with a hidden original source."""
+    fields = (f'target={target}|target_scope=friendly|history={history}|damage_context=effect_tick'
+              f'|damage_group={history}:{target}|damage_key={history}:{target}:{slot}|result_index={slot}'
+              f'|native_hp_damage={hp}|native_shield_absorbed={shield}|source=0|source_scope=unseen_other|turn=2')
+    if status:
+        fields += f'|tick_status={status}|tick_effect_id=71'
+    return record(seq, 'damage_result', fields + health + extra)
+
+
+def frame_health(before, after, shield=(0, 0)):
+    """Supply the recorder's independently observed adjacent frame values."""
+    return (f'|health_delta_scope=frame|target_hp_before={before}|target_hp_after={after}'
+            f'|target_shield_before={shield[0]}|target_shield_after={shield[1]}')
+
+
+class PeriodicDamageTests(unittest.TestCase):
+    """Exercise native proof, independent hit keys and older report compatibility."""
+
+    def test_tick_deduplicates_result_and_late_drain_after_unit_snapshot(self):
+        """A visible HP change, tick, and legacy result describe one loss after cloud exit."""
+        lines = (record(1, 'start', 'history=10'), unit(2, 1, 6, 10, poisoned=True),
+                 unit(3, 1, 5, 11, poisoned=True), native(4, health=frame_health(6, 5)),
+                 result(5, 1, 11, (6, 5), source=0, ability='unseen_attack', extra='|damage_group=11:1'),
+                 record(6, 'end', 'outcome=win|history=11|history_pending=0'))
+        report = analyze(*lines)
+        damage = damage_of(report)
+        hit, = damage['periodic_damage']
+        self.assertEqual(('11:1:0', 71, 1, None, ['masked_source']), (
+            hit['damage_key'], hit['tick_effect_id'], hit['hp_loss'], hit['source'], hit['reasons']))
+        self.assertFalse(damage['unexplained_hp_drops'])
+        self.assertFalse(damage['resolved_target_losses'])
+        self.assertEqual('recorded_portion', damage['coverage']['status'])
+        self.assertIn('periodic with unidentified original source=1', LOG.human_summary(report))
+        self.assertIn('status=Poisoned', LOG.human_summary(report))
+
+    def test_valid_native_proof_stays_local_to_one_result_and_target(self):
+        """Multiple results in the same frame preserve uncertain causality and native amounts."""
+        known = native(3, slot=1, hp=1)
+        unresolved = native(4, slot=2, hp=2, shield=1, status='')
+        report = analyze(record(1, 'start', 'history=10'), unit(2, 1, 8, 10), known, unresolved,
+                         native(5, target=2, status=''),
+                         result(6, 1, 11, (8, 5), (1, 0), extra='|damage_group=11:1'),
+                         unit(7, 1, 5, 11), record(8, 'end', 'outcome=win|history=11'))
+        damage = damage_of(report)
+        self.assertEqual(['11:1:1'], [row['damage_key'] for row in damage['periodic_damage']])
+        self.assertEqual(['11:1:2', '11:2:0'], [row['damage_key'] for row in damage['resolved_target_losses']])
+        self.assertEqual([None, None], [row['hp_loss'] for row in damage['resolved_target_losses']])
+        hit = damage['resolved_target_losses'][0]
+        self.assertEqual((2, 1, ['masked_source', 'unverified_effect_tick']), (
+            hit['native_hp_damage'], hit['native_shield_absorbed'], hit['reasons']))
+        self.assertFalse(damage['unexplained_hp_drops'])
+        self.assertEqual('native HP damage=2, native shield absorption=1', DAMAGE.native_amounts(hit))
+
+    def test_exact_native_key_dedup_and_conflict_preserve_gaps(self):
+        """Copies sharing an index collapse, and contradictory records cannot prove a source."""
+        rows = [LOG.parse_record(line) for line in (native(1), native(2), native(3, slot=1),
+                native(4, slot=1, hp=2), native(5, slot=2).replace('damage_group=11:1', 'damage_group=11:2'))]
+        groups, conflicts, invalid = DAMAGE.native_damage_frames(rows)
+        self.assertEqual({'11:1:0': rows[0]}, groups[1, 11])
+        self.assertEqual({(1, 11)}, conflicts)
+        self.assertEqual(2, invalid)
+        analyzed = DAMAGE.summarize_damage(rows, 0, False, ())
+        self.assertEqual(['11:1:0'], [row['damage_key'] for row in analyzed['periodic_damage']])
+        self.assertIn('invalid_native_damage', analyzed['coverage']['reasons'])
+
+    def test_periodic_proof_requires_positive_id_and_visible_custom_status(self):
+        """Reject copied status evidence in other contexts and privacy-incompatible labels."""
+        hit = LOG.parse_record(native(1))
+        self.assertTrue(DAMAGE.has_periodic_proof(hit))
+        for field, value in (('tick_effect_id', 0), ('tick_effect_id', True), ('tick_status', 'Private'),
+                             ('damage_context', 'ability'), ('tick_status', None)):
+            self.assertFalse(DAMAGE.has_periodic_proof(hit | {field: value}))
+        custom = hit | {'source_scope': 'visible_enemy', 'source': 90, 'tick_status': 'Custom'}
+        self.assertTrue(DAMAGE.has_periodic_proof(custom))
+        self.assertEqual(90, DAMAGE.native_loss(custom, None)['source'])
+        self.assertIsNone(DAMAGE.native_loss(hit | {'source': 90, 'ability': 'Private'}, None)['ability'])
+
+    def test_transition_uses_exact_group_and_preserves_native_shield_only_change(self):
+        """Measured shield-only delta is paired once and an unrelated legacy row cannot override it."""
+        unrelated = LOG.parse_record(result(1, 1, 11, (9, 3), extra='|damage_group=11:2'))
+        shield = LOG.parse_record(native(2, hp=0, shield=2, health=frame_health(7, 7, (2, 0))))
+        transition, conflicting = DAMAGE.native_frame_transition([unrelated], [shield], 1, 11)
+        self.assertEqual((0, 2, False), (transition['hp_loss'], transition['shield_loss'], conflicting))
+        exact = unrelated | {'damage_group': '11:1'}
+        self.assertEqual((None, True), DAMAGE.native_frame_transition([exact], [shield], 1, 11))
+
+    def test_missing_history_and_limit_keep_unmatched_loss_visible(self):
+        """A truncated native group cannot establish the remaining HP loss or a precise net per hit."""
+        report = analyze(record(1, 'start', 'history=10'), unit(2, 1, 6, 10),
+                         record(3, 'phase', 'history=11|turn=2'),
+                         native(4, history=12),
+                         result(5, 1, 12, (6, 2), extra='|damage_group=12:1'),
+                         record(6, 'damage_history_gap', 'history=12|target=1|reason=entry_budget'),
+                         record(7, 'limit'), unit(8, 1, 2, 12),
+                         record(9, 'end', 'outcome=win|history=12'))
+        damage = damage_of(report)
+        self.assertIsNone(damage['periodic_damage'][0]['hp_loss'])
+        self.assertFalse(damage['unexplained_hp_drops'])
+        coverage = damage['coverage']
+        self.assertTrue({'damage_history_gaps', 'record_limit', 'unmatched_frame_loss'}
+                        <= set(coverage['reasons']))
+        frame, = coverage['unmatched_damage_frames']
+        self.assertEqual((4, 1), (frame['frame_hp_loss'], frame['recorded_hp_damage']))
+        self.assertIn('Unresolved net frame change', LOG.human_summary(report))
+
+    def test_unreadable_previous_frame_keeps_hp_interval_as_overlapping_evidence(self):
+        """The carried legacy health pair is not an adjacent measurement after a history gap."""
+        report = analyze(record(1, 'start', 'history=10'), unit(2, 1, 6, 10),
+                         record(3, 'patrol_history_gap', 'first=11|last=11'), native(4, history=12),
+                         result(5, 1, 12, (6, 5), extra='|damage_group=12:1'),
+                         unit(6, 1, 5, 12), record(7, 'end', 'outcome=win|history=12'))
+        damage = damage_of(report)
+        self.assertIsNone(damage['periodic_damage'][0]['hp_loss'])
+        interval, = damage['unexplained_hp_drops']
+        self.assertEqual(1, interval['overlapping_native_results'])
+        self.assertIn('history_gaps', damage['coverage']['reasons'])
+        self.assertIn('interval may include 1 recorded native hit', LOG.human_summary(report))
+
+    def test_hidden_psi_bomb_and_unrelated_poison_keep_distinct_report_entries(self):
+        """The real CLI keeps unidentified delayed attacks and recognized status ticks separate."""
+        psi = native(5, history=14, status='', health=frame_health(5, 2), hp=3)
+        psi = psi.replace('damage_context=effect_tick', 'damage_context=ability')
+        lines = (record(1, 'start', 'history=10'), unit(2, 1, 6, 10),
+                 native(3, health=frame_health(6, 5)),
+                 result(4, 1, 11, (6, 5), source=0, ability='unseen_attack', extra='|damage_group=11:1'),
+                 psi, unit(6, 1, 2, 14), record(7, 'end', 'outcome=win|history=14'))
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / 'Launch.log'
+            parsed = Path(temporary) / 'mission.json'
+            log.write_text('\n'.join(lines), encoding='utf-8')
+            cli = subprocess.run([sys.executable, str(TOOL), str(log), '--json', str(parsed)],
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(0, cli.returncode, cli.stderr)
+            damage = damage_of(json.loads(parsed.read_text(encoding='utf-8')))
+        self.assertEqual(['11:1:0'], [row['damage_key'] for row in damage['periodic_damage']])
+        self.assertEqual(['14:1:0'], [row['damage_key'] for row in damage['resolved_target_losses']])
+        self.assertFalse(damage['unexplained_hp_drops'])
+
+
 class MissionDamageTests(unittest.TestCase):
     """Exercise the two evidence levels, recorder timing and privacy guarantees."""
 
