@@ -148,7 +148,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v67|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v68|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1405,6 +1405,50 @@ private function string NativeDamageTypes(const out array<name> Types, bool bSou
         $ "|damage_types_truncated=" $ (Types.Length > 16);
 }
 
+/** Prove that the damage came from a child of the exact effect being ticked.
+ * Stock tick data copies the original application, changing the child index. */
+private static function bool MatchesTickDamage(const out EffectAppliedData Hit,
+    const out EffectAppliedData Applied, int TargetID)
+{
+    return Hit.TargetStateObjectRef.ObjectID == TargetID && Applied.TargetStateObjectRef.ObjectID == TargetID
+        && Hit.SourceStateObjectRef.ObjectID == Applied.SourceStateObjectRef.ObjectID
+        && Hit.AbilityStateObjectRef.ObjectID == Applied.AbilityStateObjectRef.ObjectID
+        && Hit.ItemStateObjectRef.ObjectID == Applied.ItemStateObjectRef.ObjectID
+        && Hit.EffectRef.SourceTemplateName != '' && Hit.EffectRef.SourceTemplateName == Applied.EffectRef.SourceTemplateName
+        && Hit.EffectRef.LookupType == Applied.EffectRef.LookupType
+        && Hit.EffectRef.TemplateEffectLookupArrayIndex == Applied.EffectRef.TemplateEffectLookupArrayIndex;
+}
+
+/** Format publicly observable status evidence without exposing a hidden caster or template.
+ * A last tick can remove its own effect, so use the effect object in the committed frame. */
+private function string TickedDamageStatusFields(const out DamageResult Damage, int TargetID, bool bSourceDisclosed)
+{
+    local XComGameStateContext_TickEffect TickContext;
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent Status;
+    local name StatusName;
+    local int Slot;
+
+    TickContext = XComGameStateContext_TickEffect(Damage.Context);
+    if (TickContext == none || TickContext.AssociatedState == none || TickContext.TickedEffect.ObjectID <= 0)
+        return "";
+    EffectState = XComGameState_Effect(TickContext.AssociatedState.GetGameStateForObjectID(TickContext.TickedEffect.ObjectID));
+    if (EffectState == none || !MatchesTickDamage(Damage.SourceEffect, EffectState.ApplyEffectParameters, TargetID))
+        return "";
+    Slot = Damage.SourceEffect.EffectRef.ApplyOnTickIndex;
+    if (Slot < 0 || Slot >= TickContext.arrTickSuccess.Length || TickContext.arrTickSuccess[Slot] != 'AA_Success')
+        return "";
+    Status = EffectState.GetX2Effect();
+    if (Status == none || Slot >= Status.ApplyOnTick.Length || Status.ApplyOnTick[Slot] == none
+        || !Status.ApplyOnTick[Slot].bAppliesDamage)
+        return "";
+    StatusName = Status.EffectName;
+    if (StatusName == '' || (!bSourceDisclosed && StatusName != class'X2StatusEffects'.default.PoisonedName
+        && StatusName != class'X2StatusEffects'.default.BurningName && StatusName != class'X2StatusEffects'.default.AcidBurningName))
+        return "";
+    return "|tick_status=" $ Safe(string(StatusName)) $ "|tick_effect_id=" $ TickContext.TickedEffect.ObjectID;
+}
+
 /** Record one new native result. The source of a delayed effect comes from
  * that result's metadata, even if the frame itself is an ability context. */
 private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
@@ -1454,7 +1498,8 @@ private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
         $ "|native_hp_damage=" $ Damage.DamageAmount $ "|native_shield_absorbed=" $ Damage.ShieldHP
         $ "|native_mitigated=" $ Damage.MitigationAmount $ "|native_shred=" $ Damage.Shred
         $ "|immune=" $ Damage.bImmuneToAllDamage $ "|free_kill=" $ Damage.bFreeKill
-        $ NativeDamageTypes(Damage.DamageTypes, bSourceDisclosed) $ SourceFields $ HealthFields);
+        $ NativeDamageTypes(Damage.DamageTypes, bSourceDisclosed) $ SourceFields
+        $ TickedDamageStatusFields(Damage, TargetID, bSourceDisclosed) $ HealthFields);
 }
 
 /** Walk only the newest entries appended in this context. Native effects
@@ -1520,6 +1565,8 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
     ContextKind = "other";
     if (XComGameStateContext_Falling(FrameContext) != none)
         ContextKind = "falling";
+    else if (XComGameStateContext_TickEffect(FrameContext) != none)
+        ContextKind = "effect_tick";
     else if (XComGameStateContext_Ability(FrameContext) != none)
         ContextKind = "ability";
     RemainingHits = 128;

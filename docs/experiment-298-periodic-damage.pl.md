@@ -9,3 +9,9 @@ Zadanie [#298](https://github.com/HeisenbergC29/autoplay-xcom2/issues/298) rozwi
 3. Porównaj Trainyard. Bez potwierdzonego statusu analizator nadal ma zgłaszać nierozpoznane obrażenia, a brakujące klatki mają być jawne.
 
 Windows i gra pozostają do sprawdzenia na wspólnej paczce.
+
+## Dowód w historii
+
+`XComGameStateContext_TickEffect.TickedEffect` wskazuje instancję w klatce rozliczenia. `X2Effect_Persistent.OnEffectTicked` kopiuje dane nałożenia statusu i dodaje indeks skutku `ApplyOnTick`. Rejestrator wymaga zgodności referencji rodzica, celu, źródła, zdolności i przedmiotu oraz sukcesu skutku powodującego obrażenia. Sprawdza klatkę zawierającą wynik, więc stan statusu może już wskazywać usunięcie po ostatnim tiku. Wejście w chmurę oraz pozostające na żołnierzu zatrucie to dwa etapy. Kod wejścia na kafel tworzy ten sam natywny status używany przez jego późniejsze tiki. Źródło przechowywane przez natywną grę pozostaje ukryte, jeśli gra nie ujawnia go przy rozliczeniu. Przy takim źródle raport zachowuje tylko potwierdzony publiczny status zatrucia, podpalenia lub kwasu wraz z identyfikatorem jego instancji na własnym żołnierzu.
+
+Rewizja nagrania to `mission-report-v68`, schemat APXREC pozostaje `v=1`. `periodic_damage` zawiera pozytywne, potwierdzone wyniki tiku. `damage_key` identyfikuje wynik, a `damage_group` łączy go z pomiarem tej klatki i celu. Jedynie kompletna grupa z jednym wynikiem dostaje zmierzoną zmianę HP jako informację o klatce. Przy wielu wynikach raport zachowuje osobne natywne wartości, a znaną zmianę całej klatki wykorzystuje do uzgodnienia z próbkami HP. Ubytki bez takiego uzgodnienia pozostają nierozpoznane. Raport wskazuje, kiedy przedział między próbkami może już obejmować zarejestrowane trafienie. Niepełna klatka, sprzeczne kopie klucza oraz większy spadek stanu niż suma natywnych obserwacji mają jawne oznaczenia. Dotychczasowe raporty bez natywnych wyników zachowują swój odczyt.

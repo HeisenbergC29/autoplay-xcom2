@@ -29,6 +29,7 @@ class NativeContext:
         self.ResultContext = NS(HitResult="eHit_Success", CalculatedHitChance=80,
                                 MultiTargetHitResults=UCArray(["eHit_Success"] * len(extra)))
         self.InterruptionStatus = "eInterruptionStatus_None"
+        self.AssociatedState = None
 
 
 def unit(identity, owner=7, hp=6, shield=0, results=()):
@@ -39,14 +40,28 @@ def unit(identity, owner=7, hp=6, shield=0, results=()):
               IsAlive=lambda: hp > 0, IsIncapacitated=lambda: False, IsBleedingOut=lambda: False)
 
 
-def hit(context, hp=0, shield=0, source=0, types=()):
+def hit(context, hp=0, shield=0, source=0, types=(), target=2):
     """Construct the native result independently of net target health in the frame."""
     return NS(Context=context, DamageAmount=hp, ShieldHP=shield, MitigationAmount=0, Shred=0,
               bImmuneToAllDamage=False, bFreeKill=False, DamageTypes=UCArray(types),
-              SourceEffect=NS(SourceStateObjectRef=ref(source), AbilityStateObjectRef=ref(42),
+              SourceEffect=NS(SourceStateObjectRef=ref(source), TargetStateObjectRef=ref(target), AbilityStateObjectRef=ref(42),
                   ItemStateObjectRef=ref(43), AbilityInputContext=NS(AbilityTemplateName="PrivateAttack"),
                   EffectRef=NS(SourceTemplateName="PrivateEffect", LookupType="TELT_AbilityTargetEffects",
                                TemplateEffectLookupArrayIndex=0, ApplyOnTickIndex=1)))
+
+
+def tick_fixture(context, damage, status_name="Poisoned", success="AA_Success"):
+    """Model the effect's application record and native successful or rejected child tick."""
+    from copy import deepcopy
+
+    applied = deepcopy(damage.SourceEffect)
+    applied.EffectRef.ApplyOnTickIndex = -1
+    effect = NS(ApplyEffectParameters=applied, bRemoved=True, GetX2Effect=lambda: NS(
+        EffectName=status_name, ApplyOnTick=UCArray([None, NS(bAppliesDamage=True)])))
+    context.TickedEffect = ref(701)
+    context.arrTickSuccess = UCArray(["AA_Success", success])
+    context.AssociatedState = NS(GetGameStateForObjectID=lambda identity: effect if identity == 701 else None)
+    return effect
 
 
 def while_condition(condition):
@@ -105,6 +120,8 @@ def adapt_uc(body):
                         "local array<StateObjectReference> VisibleEnemies; local array<StateObjectReference> BeforeActionEnemies;")
     body = body.replace("foreach HistoryState.IterateByClassType(class'XComGameState_Unit', Target)",
                         "for Target in HistoryState.ChangedUnits")
+    body = body.replace("class'X2StatusEffects'.default.BurningName", '"Burning"')
+    body = body.replace("class'X2StatusEffects'.default.AcidBurningName", '"Acid"')
     body = body.replace("if (++Visited > 256)", "Visited += 1; if (Visited > 256)")
     body = body.replace("while (First > Earliest && Target.DamageResults[First - 1].Context == FrameContext)",
                         "for _ in While(lambda: First > Earliest and Target.DamageResults[First - 1].Context == FrameContext)")
@@ -154,6 +171,8 @@ class NativeDamageRecorderTests(unittest.TestCase):
             Chr=chr, string=str, TurnAtHistory=lambda _: 4, ReadVisibility=self.history.visible_at,
             XComGameStateContext_Falling=lambda c: c if c.kind == "falling" else None,
             XComGameStateContext_Ability=lambda c: c if c.kind == "ability" else None,
+            XComGameStateContext_TickEffect=lambda c: c if c.kind == "effect_tick" else None,
+            XComGameState_Effect=lambda value: value, PoisonStatusName="Poisoned",
             PatrolReactionFields=lambda *_: "", RecordScoreDeltas=lambda _: None,
         ))
         self.methods()
@@ -165,6 +184,8 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("DamageGroupKey", "HistoryIndex,TargetID", ""),
             ("IsPublicDamageType", "DamageType", ""),
             ("NativeDamageTypes", "Types,bSourceDisclosed", 'Names = ""; bRedacted = false;'),
+            ("MatchesTickDamage", "Hit,Applied,TargetID", ""),
+            ("TickedDamageStatusFields", "Damage,TargetID,bSourceDisclosed", ""),
             ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,VisibleEnemies",
              'SourceFields = ""; bSourceDisclosed = false;'),
             ("NativeDamageSuffixStart", "Target,FrameContext,Limit", ""),
@@ -302,6 +323,67 @@ class NativeDamageRecorderTests(unittest.TestCase):
         self.assertIn("|damage_types_truncated=True", types)
         self.assertEqual(16, types.count("Fire"))
 
+    def test_active_poison_tick_uses_the_committed_effect_and_masks_hidden_caster(self):
+        """A last tick from a poison status yields one public status and no private metadata."""
+        frame = NativeContext("effect_tick")
+        injury = hit(frame, 1, source=90, types=["Poison"])
+        tick_fixture(frame, injury)
+        self.history.visibility[10] = [90]
+        self.history.put(11, frame, (unit(2, hp=5, results=[injury]),))
+        row, = self.drain()
+        self.assertEqual(("effect_tick", "Poisoned", 701, 0, "unseen_other"), tuple(row[key] for key in (
+            "damage_context", "tick_status", "tick_effect_id", "source", "source_scope")))
+        self.assertFalse({"ability", "effect_template", "effect_tick_index"} & row.keys())
+        analysis = LOG.DAMAGE.summarize_damage([row], 0, False, ())
+        self.assertEqual(["11:2:0"], [loss["damage_key"] for loss in analysis["periodic_damage"]])
+        self.assertEqual([], analysis["resolved_target_losses"])
+
+    def test_effect_link_proof_rejects_mismatched_application_and_child(self):
+        """Check every parent signature part and reject missing or unsuccessful child evidence."""
+        frame = NativeContext("effect_tick")
+        injury = hit(frame, 1, source=90)
+        effect = tick_fixture(frame, injury)
+        matches = self.uc["MatchesTickDamage"]
+        data = effect.ApplyEffectParameters
+        self.assertTrue(matches(injury.SourceEffect, data, 2))
+        self.assertFalse(matches(injury.SourceEffect, data, 3))
+        fields = self.uc["TickedDamageStatusFields"]
+        self.assertIn("tick_effect_id=701", fields(injury, 2, True))
+        for field in ("TargetStateObjectRef", "SourceStateObjectRef", "AbilityStateObjectRef", "ItemStateObjectRef"):
+            with self.subTest(field=field):
+                original = getattr(data, field)
+                setattr(data, field, ref(99))
+                self.assertEqual("", fields(injury, 2, True))
+                setattr(data, field, original)
+        for field in ("SourceTemplateName", "LookupType", "TemplateEffectLookupArrayIndex"):
+            with self.subTest(field=field):
+                original = getattr(data.EffectRef, field)
+                setattr(data.EffectRef, field, "different")
+                self.assertEqual("", fields(injury, 2, True))
+                setattr(data.EffectRef, field, original)
+        for slot in (-1, 0, 2):
+            with self.subTest(slot=slot):
+                injury.SourceEffect.EffectRef.ApplyOnTickIndex = slot
+                self.assertEqual("", fields(injury, 2, True))
+        injury.SourceEffect.EffectRef.ApplyOnTickIndex = 1
+        tick_fixture(frame, injury, success="AA_UnitIsImmune")
+        self.assertEqual("", fields(injury, 2, True))
+        frame.AssociatedState = None
+        self.assertEqual("", fields(injury, 2, True))
+
+    def test_custom_hidden_tick_status_keeps_the_native_damage(self):
+        """Keep the loss while exposing custom status names only for a public caster."""
+        frame = NativeContext("effect_tick")
+        injury = hit(frame, 1, source=90)
+        tick_fixture(frame, injury, status_name="CustomPrivateStatus")
+        fields = self.uc["TickedDamageStatusFields"]
+        self.assertEqual("", fields(injury, 2, False))
+        self.assertIn("tick_status=CustomPrivateStatus", fields(injury, 2, True))
+        self.history.put(11, frame, (unit(2, hp=5, results=[injury]),))
+        row, = self.drain()
+        self.assertNotIn("tick_effect_id", row)
+        self.assertEqual(1, row["native_hp_damage"])
+
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
 class NativeDamageSDKTests(unittest.TestCase):
@@ -321,3 +403,20 @@ class NativeDamageSDKTests(unittest.TestCase):
         falling = (sdk / "XComGameStateContext_Falling.uc").read_text(encoding="cp1252")
         self.assertIn("extends XComGameStateContext", falling)
         self.assertIn("TakeDamage(NewGameState, FallingDamage", falling)
+
+    def test_stock_poison_is_a_tick_child_of_the_persistent_status(self):
+        """Verify native application, successful child index and committed status references."""
+        sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        context = (sdk / "XComGameStateContext_TickEffect.uc").read_text(encoding="cp1252")
+        self.assertIn("container.TickedEffect = EffectState.GetReference()", context)
+        self.assertIn("AssociatedState.GetGameStateForObjectID(TickedEffect.ObjectID)", context)
+        persistent = (sdk / "X2Effect_Persistent.uc").read_text(encoding="cp1252")
+        for token in ("TickData = ApplyEffectParameters", "TickData.EffectRef.ApplyOnTickIndex++",
+                      "arrTickSuccess.AddItem( TickEffect.ApplyEffect(TickData, NewTargetState, NewGameState)"):
+            self.assertIn(token, persistent)
+        statuses = (sdk / "X2StatusEffects.uc").read_text(encoding="cp1252")
+        poison = function_body(statuses, "CreatePoisonedStatusEffect")
+        self.assertIn("ApplyOnTick.AddItem(DamageEffect)", poison)
+        self.assertIn("POISONED_DAMAGE", poison)
+        cloud = (sdk / "X2Effect_ApplyPoisonToWorld.uc").read_text(encoding="cp1252")
+        self.assertIn("CreatePoisonedStatusEffect()", cloud)
