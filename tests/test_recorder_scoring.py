@@ -121,14 +121,17 @@ class RecorderScoringContracts(unittest.TestCase):
             self.assertNotIn(field, unit[:owned])
 
     def test_target_damage_observations_distinguish_death_from_zero_hp(self):
-        health = function_body(RECORDER.read_text(), 'TargetHealthFields')
+        """Check field semantics in the formatter shared by both trace types."""
+        source = RECORDER.read_text()
+        consumer = function_body(source, 'TargetHealthFields')
+        health = function_body(source, 'ObservedTargetHealthFields')
         for field, predicate in (('target_alive_after=', 'AfterUnit.IsAlive()'),
                                  ('target_incapacitated_after=', 'AfterUnit.IsIncapacitated()'),
                                  ('target_bleeding_out_after=', 'AfterUnit.IsBleedingOut()')):
             self.assertIn(field, health)
             self.assertIn(predicate, health)
-        self.assertLess(health.index('if (BeforeUnit == none || AfterUnit == none)'),
-                        health.index('AfterUnit.IsAlive()'))
+        self.assertLess(consumer.index('if (BeforeUnit == none || AfterUnit == none)'),
+                        consumer.index('ObservedTargetHealthFields(BeforeUnit, AfterUnit)'))
 
     def test_objective_completion_requires_the_public_completed_checkbox(self):
         objective = function_body(RECORDER.read_text(), 'OnObjectiveCompleted')
