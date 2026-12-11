@@ -635,12 +635,68 @@ private static function bool HasPreparationPointCost(X2AbilityTemplate Template)
     return bHasCost;
 }
 
+/** Return the first failed prerequisite, or an empty string with a usable cache
+ * and a local AP projection. Never read a second cache just to explain failure.
+ */
+private static function string ReadPreparationInputs(XComGameState_Unit Soldier, X2WeaponTemplate Weapon,
+    int RemainingLOS, out array<name> PointsAfterBlue, out GameRulesCache_Unit Cache)
+{
+    if (Weapon == none)
+        return "weapon_missing";
+    if (Weapon.iRange < -1 || Weapon.iRange == 0)
+        return "range_unsupported";
+    if (`TACTICALRULES == none)
+        return "rules_missing";
+    if (Soldier.Abilities.Length > 64)
+        return "ability_limit";
+    if (RemainingLOS <= 0)
+        return "los_budget";
+    if (!class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterBlue))
+        return "blue_cost_unconfirmed";
+    if (PointsAfterBlue.Length == 0)
+        return "no_ap_after_blue";
+    if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
+        return "cache_unavailable";
+    if (Cache.AvailableActions.Length > 64)
+        return "action_limit";
+    return "";
+}
+
+/** Describe the sampled primary actions. A confirmed retained option can
+ * coexist with an unconfirmed lane for a different, more expensive action.
+ */
+private static function string DescribePreparationOptions(int Options, int LaneCandidates)
+{
+    if (Options == (LosesWeaponAction | RetainsWeaponAction))
+        return "lost_and_retained";
+    if (Options == LosesWeaponAction)
+    {
+        if ((LaneCandidates & RetainsWeaponAction) != 0)
+            return "lost_retained_unclear";
+        return "lost";
+    }
+    if (Options == RetainsWeaponAction)
+    {
+        if ((LaneCandidates & LosesWeaponAction) != 0)
+            return "retained_lost_unclear";
+        return "retained";
+    }
+    if (LaneCandidates == (LosesWeaponAction | RetainsWeaponAction))
+        return "both_lanes_unconfirmed";
+    if (LaneCandidates == LosesWeaponAction)
+        return "lost_lane_unconfirmed";
+    if (LaneCandidates == RetainsWeaponAction)
+        return "lane_unconfirmed";
+    return "no_supported_option";
+}
+
 /** Return lost/retained primary-action flags, or -1 for incomplete evidence.
- * Report whether a native AP-losing option reached the lane check without a confirmed line.
+ * LaneCandidates uses the same flags for supported actions before the geometry check.
+ * Observation describes this read only, including failure before the first probe.
  */
 private static function int ReadPreparationWeaponOptions(XComGameState_Unit Soldier, TTile Destination,
     const out array<StateObjectReference> Enemies, out int RemainingLOS,
-    optional out int UnconfirmedLostLane)
+    optional out string Observation, optional out int LaneCandidates)
 {
     local XComGameState_Item Primary;
     local X2WeaponTemplate Weapon;
@@ -651,20 +707,16 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
     local array<name> PointsAfterBlue;
     local int Options, Option;
     local TTile Position;
-    local bool bFits, bHasLane;
+    local bool bFits;
 
     Options = 0;
-    UnconfirmedLostLane = 0;
+    LaneCandidates = 0;
     Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
     Weapon = none;
     if (Primary != none)
         Weapon = X2WeaponTemplate(Primary.GetMyTemplate());
-    if (Weapon == none || Weapon.iRange < -1 || Weapon.iRange == 0 || `TACTICALRULES == none
-        || Soldier.Abilities.Length > 64 || RemainingLOS <= 0
-        || !class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterBlue)
-        || PointsAfterBlue.Length == 0
-        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
-        || Cache.AvailableActions.Length > 64)
+    Observation = ReadPreparationInputs(Soldier, Weapon, RemainingLOS, PointsAfterBlue, Cache);
+    if (Observation != "")
         return -1;
     foreach Cache.AvailableActions(Candidate)
     {
@@ -696,14 +748,16 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
             Shot = FindPreparationReaction(Soldier, Template, Primary.ObjectID, Weapon);
         if (Shot == none)
             continue;
-        bHasLane = HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Enemies, RemainingLOS);
-        if (bHasLane)
+        LaneCandidates = LaneCandidates | Option;
+        if (HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Enemies, RemainingLOS))
             Options = Options | Option;
-        else if (Option == LosesWeaponAction)
-            UnconfirmedLostLane = 1;
         if (RemainingLOS <= 0)
+        {
+            Observation = "los_budget";
             return -1;
+        }
     }
+    Observation = DescribePreparationOptions(Options, LaneCandidates);
     return Options;
 }
 
@@ -721,24 +775,63 @@ private static function bool PreservesPreparationAction(XComGameState_Unit Prepa
     return AlternateOptions == RetainsWeaponAction;
 }
 
+/** Keep the initial checks and always the most recent pair. Once the trace
+ * exceeds 256 characters, replace the previous tail and mark omitted checks.
+ * The two IDs belong to the stationary and moving allies in that order.
+ */
+private static function string AppendPreparationPair(string Prior, int StationaryID, int MovingID,
+    string StationaryRead, string MovingRead)
+{
+    local int Cut;
+    local string Detail;
+
+    Detail = "s" $ StationaryID $ "." $ StationaryRead $ "/m" $ MovingID $ "." $ MovingRead;
+    if (Prior == "")
+        return Detail;
+    Cut = InStr(Prior, ",...,");
+    if (Cut == INDEX_NONE && Len(Prior) > 256)
+        Cut = InStr(Prior, ",", true);
+    if (Cut != INDEX_NONE)
+        return Left(Prior, Cut) $ ",...," $ Detail;
+    return Prior $ "," $ Detail;
+}
+
+/** Test the current pair and, only if one member would move, the pair after
+ * the ordinary opening. An unrelated opener leaves both footprints intact.
+ */
+private static function bool SharesFieldThroughOpening(OwnPosition Stationary, OwnPosition Nearby,
+    int OpenerID, TTile OpeningDestination, const out array<PoisonEnvelope> Envelopes, bool bApproachPairs)
+{
+    if (Stationary.UnitID == Nearby.UnitID
+        || !SharesPoisonField(Stationary.Tile, Nearby.Tile, Envelopes, bApproachPairs))
+        return false;
+    if (Stationary.UnitID == OpenerID && OpeningDestination != Stationary.Tile)
+        return SharesPoisonField(OpeningDestination, Nearby.Tile, Envelopes, bApproachPairs);
+    if (Nearby.UnitID == OpenerID && OpeningDestination != Nearby.Tile)
+        return SharesPoisonField(Stationary.Tile, OpeningDestination, Envelopes, bApproachPairs);
+    return true;
+}
+
 /** Select a threatened pair that would still share the field after the opener.
  * The ordinary mover can be outside the pair.
- * The moving partner must have native blue AP and no equivalent loss in place.
+ * The moving partner needs native blue AP, a supported post-blue action
+ * and no equivalent loss in place. Its destination lane is checked later.
  * On failure, return the furthest completed prerequisite or the missing evidence that limited it.
  */
 private static function XComGameState_Unit FindShortPreparationPartner(XComGameState_Unit Opener,
     TTile OpeningDestination,
     const out array<OwnPosition> Positions, const out array<PoisonEnvelope> Envelopes,
     const out array<StateObjectReference> Enemies, out int RemainingLOS, out TTile ShooterTile,
-    out int ShooterID, out string Gate, optional bool bApproachPairs)
+    out int ShooterID, out string Gate, out string PairTrace, optional bool bApproachPairs)
 {
     local OwnPosition Stationary, Nearby;
     local XComGameState_Unit Shooter, Partner;
-    local TTile OpeningShooterTile, OpeningPartnerTile;
-    local int Options, PartnerOptions, UnconfirmedLostLane;
+    local int Options, PartnerOptions, LaneCandidates;
+    local string ShooterRead, PartnerRead;
     local bool bCheckedShooter, bSharedPair, bBluePartner, bOptionsUnavailable;
-    local bool bShooterLaneUnconfirmed, bPartnerLosesAction;
+    local bool bShooterLaneUnconfirmed, bPartnerLosesAction, bNoPartnerOption;
 
+    PairTrace = "";
     foreach Positions(Stationary)
     {
         if (RemainingLOS <= 0)
@@ -747,19 +840,10 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
         if (Shooter == none || !Shooter.IsAbleToAct())
             continue;
         bCheckedShooter = false;
-        OpeningShooterTile = Stationary.Tile;
-        if (Stationary.UnitID == Opener.ObjectID)
-            OpeningShooterTile = OpeningDestination;
         foreach Positions(Nearby)
         {
-            if (Nearby.UnitID == Stationary.UnitID
-                || !SharesPoisonField(Stationary.Tile, Nearby.Tile, Envelopes, bApproachPairs))
-                continue;
-            OpeningPartnerTile = Nearby.Tile;
-            if (Nearby.UnitID == Opener.ObjectID)
-                OpeningPartnerTile = OpeningDestination;
-            if ((OpeningShooterTile != Stationary.Tile || OpeningPartnerTile != Nearby.Tile)
-                && !SharesPoisonField(OpeningShooterTile, OpeningPartnerTile, Envelopes, bApproachPairs))
+            if (!SharesFieldThroughOpening(Stationary, Nearby, Opener.ObjectID, OpeningDestination,
+                Envelopes, bApproachPairs))
                 continue;
             bSharedPair = true;
             Partner = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Nearby.UnitID));
@@ -768,30 +852,39 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
             bBluePartner = true;
             if (!bCheckedShooter)
             {
-                Options = ReadPreparationWeaponOptions(Shooter, Stationary.Tile, Enemies, RemainingLOS, UnconfirmedLostLane);
-                if (Options < 0)
+                Options = ReadPreparationWeaponOptions(Shooter, Stationary.Tile, Enemies, RemainingLOS,
+                    ShooterRead, LaneCandidates);
+                if (Options < 0 || (Options & LosesWeaponAction) == 0)
                 {
-                    bOptionsUnavailable = true;
-                    break;
-                }
-                if ((Options & LosesWeaponAction) == 0)
-                {
-                    bShooterLaneUnconfirmed = bShooterLaneUnconfirmed || UnconfirmedLostLane > 0;
+                    PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID,
+                        ShooterRead, "unchecked");
+                    if (Options < 0)
+                        bOptionsUnavailable = true;
+                    else if ((LaneCandidates & LosesWeaponAction) != 0)
+                        bShooterLaneUnconfirmed = true;
                     break;
                 }
                 bCheckedShooter = true;
             }
-            PartnerOptions = ReadPreparationWeaponOptions(Partner, Nearby.Tile, Enemies, RemainingLOS);
-            if (PartnerOptions >= 0 && (PartnerOptions & LosesWeaponAction) == 0)
+            PartnerOptions = ReadPreparationWeaponOptions(Partner, Nearby.Tile, Enemies, RemainingLOS,
+                PartnerRead, LaneCandidates);
+            PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID, ShooterRead, PartnerRead);
+            // Moving can open a lane. It cannot create a supported post-blue
+            // action in the same snapshot used for the mandatory endpoint check.
+            if (PartnerOptions < 0)
+                bOptionsUnavailable = true;
+            else if ((PartnerOptions & LosesWeaponAction) != 0)
+                bPartnerLosesAction = true;
+            else if ((LaneCandidates & RetainsWeaponAction) == 0)
+                bNoPartnerOption = true;
+            else
             {
                 ShooterTile = Stationary.Tile;
                 ShooterID = Stationary.UnitID;
                 return Partner;
             }
-            if (PartnerOptions < 0)
-                bOptionsUnavailable = true;
-            else
-                bPartnerLosesAction = true;
+            if (RemainingLOS <= 0)
+                break;
         }
     }
     if (RemainingLOS <= 0)
@@ -800,6 +893,8 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
         Gate = "weapon_options_unconfirmed";
     else if (bPartnerLosesAction)
         Gate = "partner_action_loss";
+    else if (bNoPartnerOption)
+        Gate = "partner_post_blue_option_not_observed";
     else if (bShooterLaneUnconfirmed)
         Gate = "shooter_lane_unconfirmed";
     else if (bBluePartner)
@@ -863,14 +958,17 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     APX_RouteTempo RouteTempo, int CurrentTurn, out int RemainingLOS, out int RemainingConcealment,
     out XComGameState_Unit Partner, out array<TTile> Path, out float Score, out TTile Goal, out int ShooterID,
     TTile OpeningDestination, optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
-    optional out string Gate, optional out int EndpointsChecked, optional out int ApproachFallback)
+    optional out string Gate, optional out int EndpointsChecked, optional out int ApproachFallback,
+    optional out string WeaponEvidence)
 {
     local array<PoisonEnvelope> Envelopes;
     local array<OwnPosition> Positions;
     local array<TTile> Destinations;
     local TTile ShooterTile;
     local int PartnerOptions;
+    local string PairTrace, EndpointRead;
 
+    WeaponEvidence = "";
     Partner = none;
     ShooterID = 0;
     Path.Length = 0;
@@ -878,7 +976,10 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     EndpointsChecked = INDEX_NONE;
     ApproachFallback = 0;
     Gate = "search_budget";
-    if (MaxSteps <= 0 || RemainingLOS <= 0)
+    if (MaxSteps <= 0)
+        return false;
+    Gate = "los_budget";
+    if (RemainingLOS <= 0)
         return false;
     Gate = "poison_unconfirmed";
     if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes, true))
@@ -887,13 +988,15 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     if (!CollectOwnPositions(Opener, Positions))
         return false;
     Partner = FindShortPreparationPartner(Opener, OpeningDestination, Positions, Envelopes, Enemies,
-        RemainingLOS, ShooterTile, ShooterID, Gate);
+        RemainingLOS, ShooterTile, ShooterID, Gate, PairTrace);
     if (Partner == none && Gate == "shared_pair_not_observed")
     {
         ApproachFallback = 1;
         Partner = FindShortPreparationPartner(Opener, OpeningDestination, Positions, Envelopes, Enemies,
-            RemainingLOS, ShooterTile, ShooterID, Gate, true);
+            RemainingLOS, ShooterTile, ShooterID, Gate, PairTrace, true);
     }
+    if (PairTrace != "")
+        WeaponEvidence = "short_weapon_pairs=" $ PairTrace;
     if (Partner == none)
         return false;
     if (!CollectShortPreparationTiles(Partner, ShooterTile, MaxSteps, Positions, Envelopes,
@@ -914,7 +1017,8 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     // endpoint retains an attack. Reuse the native-cost/lane reader once,
     // without restoring any of the LOS allowance already spent on the pair.
     Gate = "partner_retained_action_unconfirmed";
-    PartnerOptions = ReadPreparationWeaponOptions(Partner, Path[Path.Length - 1], Enemies, RemainingLOS);
+    PartnerOptions = ReadPreparationWeaponOptions(Partner, Path[Path.Length - 1], Enemies, RemainingLOS, EndpointRead);
+    WeaponEvidence = WeaponEvidence @ "short_weapon_endpoint=m" $ Partner.ObjectID $ "." $ EndpointRead;
     if (PartnerOptions != RetainsWeaponAction)
     {
         if (RemainingLOS <= 0)
@@ -965,7 +1069,7 @@ static function string DescribeShortPreparation(string Gate, int EndpointsChecke
     local string Certainty, Evidence;
 
     Certainty = "observed";
-    if (InStr(Gate, "unconfirmed") != INDEX_NONE || Gate == "history_changed"
+    if (InStr(Gate, "unconfirmed") != INDEX_NONE || Gate == "history_changed" || Gate == "los_budget"
         || Gate == "no_clear_blue_alternative" || Gate == "retry_invalid_context"
         || Gate == "retry_history_changed" || Gate == "retry_contact_rejected"
         || Gate == "no_confirmed_persistent_poison" || Gate == "own_formation_unverified"
