@@ -575,7 +575,7 @@ private static function float ReadWoundedShotExposure(XComGameState_Unit Soldier
             Soldier, Enemy, Soldier.TileLocation, HistoryIndex, VisibleEnemies, StartExposure);
         EndDamage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
             Soldier, Enemy, Destination, HistoryIndex, VisibleEnemies, EndExposure);
-        if (EndDamage < 0.0 || (StartDamage < 0.0 && EndDamage > 0.0))
+        if (StartDamage < 0.0 || EndDamage < 0.0)
             bIncomplete = true;
         BeforeDamage = FMax(BeforeDamage, StartDamage);
         AfterDamage = FMax(AfterDamage, EndDamage);
