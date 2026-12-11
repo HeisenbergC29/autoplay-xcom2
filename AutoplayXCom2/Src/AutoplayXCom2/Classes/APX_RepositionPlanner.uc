@@ -198,7 +198,7 @@ private static function float ReadNominalMissDamage(X2AbilityTemplate Template,
     Manager = class'X2ItemTemplateManager'.static.GetItemTemplateManager();
     if (Manager == none || Names.Length > 32)
         return 0.0;
-    Armor = float(Target.GetArmorMitigationForUnitFlag());
+    Armor = Target.GetArmorMitigationForUnitFlag();
     if (Miss.bIgnoreArmor)
         Armor = 0.0;
     foreach Names(UpgradeName)

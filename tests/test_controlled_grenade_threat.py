@@ -129,6 +129,8 @@ class ControlledGrenadeTests(unittest.TestCase):
         self.allow_detonation = env["AllowsDetonationPreparation"]
         env["CollectRoutineBlockedEndpoints"] = compile_fragment("blocked", "UnitID,BlockedEndpoints",
             function_body(CONTROLLER, "CollectRoutineBlockedEndpoints"), env)
+        env["RoutineEndpointBlocked"] = compile_fragment("endpoint_blocked", "Destination,BlockedEndpoints,bPriority,EmergencyRoute",
+            function_body(PLANNER, "RoutineEndpointBlocked"), env)
         env["ScoreControlledGrenadeDispersal"] = compile_fragment("score", "Before,After,Health,LostAttack,MoveCost,ExtraRisk",
             function_body(PLANNER, "ScoreControlledGrenadeDispersal"), env)
         self.score = env["ScoreControlledGrenadeDispersal"]
@@ -238,7 +240,7 @@ class ControlledGrenadeTests(unittest.TestCase):
     def test_e2e_dispersal_competes_with_legal_hunker(self):
         """Run D59-shaped known gear, candidate movement and ordinary-order competition."""
         for case in ("exit", "shared_only", "no_relief", "path_hazard", "detonation_risk", "native_blocked",
-                     "visited", "higher_priority", "ownership_unchanged", "no_item"):
+                     "visited", "visited_other_floor", "higher_priority", "ownership_unchanged", "no_item"):
             with self.subTest(case=case):
                 self.setUp()
                 if case == "no_relief":
@@ -255,6 +257,9 @@ class ControlledGrenadeTests(unittest.TestCase):
                     self.victim.cache.IsTileReachable = lambda _: False
                 if case == "visited":
                     self.native.visits.AddItem(NS(UnitID=11, Tile=self.good, bLeftWhileConcealed=False))
+                if case == "visited_other_floor":
+                    below = Tile(self.good.X, self.good.Y, self.good.Z - 1)
+                    self.native.visits.AddItem(NS(UnitID=11, Tile=below, bLeftWhileConcealed=False))
                 if case == "ownership_unchanged":
                     self.caster.controlled = False
                 if case == "no_item":
@@ -263,7 +268,7 @@ class ControlledGrenadeTests(unittest.TestCase):
                 hunker = NS(AbilityObjectRef=ref(501))
                 selected, path, score, planner = self.select(self.victim, hunker, opening_score,
                     self.history.GetCurrentHistoryIndex(), self.refs)
-                self.assertEqual(case in ("exit", "shared_only"), selected)
+                self.assertEqual(case in ("exit", "shared_only", "visited_other_floor"), selected)
                 if case in ("ownership_unchanged", "no_item"):
                     self.assertEqual([], self.markers)
                     self.victim.cache.BuildPathToTile.assert_not_called()

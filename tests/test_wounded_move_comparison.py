@@ -212,6 +212,19 @@ class WoundedMoveTests(unittest.TestCase):
         self.assertLess(controller.index('Marker("wounded_move_comparison"'),
                         controller.index("iCandidateEmergencyRoute > 0))\n            bMissionMoveAccepted"))
 
+    def test_native_armor_is_used_directly_and_no_local_shadows_damage_flag(self):
+        """Guard the compiler's float result and class-constant name in the two v76 call sites."""
+        flank_source = FLANK.read_text()
+        hit = function_body(flank_source, "EstimateStandingShotDamage")
+        miss = function_body(REPOSITION.read_text(), "ReadNominalMissDamage")
+        for body in (hit, miss):
+            self.assertIn("GetArmorMitigationForUnitFlag()", body)
+            self.assertNotRegex(body, r"\bfloat\s*\(\s*\w+\.GetArmorMitigationForUnitFlag\(")
+        constants = {name.lower() for name in re.findall(r"\bconst\s+(\w+)\s*=", flank_source)}
+        declared = re.findall(r"\blocal\s+\w+\s+([^;]+);", hit)
+        local_names = {name.strip().lower() for names in declared for name in names.split(",")}
+        self.assertFalse(constants & local_names)
+
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "SDK required for stock miss evidence")
 class StockMissDamageContractTests(unittest.TestCase):
@@ -226,3 +239,9 @@ class StockMissDamageContractTests(unittest.TestCase):
             self.assertIn(token, miss)
         effect = (source / "X2Effect_ApplyWeaponDamage.uc").read_text(encoding="utf-8-sig")
         self.assertIn("WeaponUpgradeTemplate.BonusDamage.Tag == DamageTag", effect)
+
+    def test_native_armor_reader_already_returns_a_float(self):
+        """Confirm the return type against the stock WOTC SDK declaration."""
+        source = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes" / "XComGameState_Unit.uc"
+        self.assertRegex(source.read_text(encoding="utf-8-sig"),
+                         r"\bfunction\s+float\s+GetArmorMitigationForUnitFlag\s*\(")
