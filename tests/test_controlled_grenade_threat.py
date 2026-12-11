@@ -70,6 +70,7 @@ class ControlledGrenadeTests(unittest.TestCase):
                           Owned=lambda: self.native.fixture.own)
         self.view = self.bind_forecast()
         self.bind_movement_comparison()
+        self.bind_controller_selection()
 
     def read_installed_grenade(self, _history, epoch, observer, caster, *outputs):
         """Connect the native installed-reader doubles to the forecast snapshot."""
@@ -154,6 +155,23 @@ class ControlledGrenadeTests(unittest.TestCase):
         body = body.replace("RemainingConcealment, RemainingCover, Path, Score);", "RemainingConcealment, RemainingCover, Path);")
         body = re.sub(r"return ([^;]+);", r"return (\1, Path, Score);", body)
         self.compare = compile_fragment("compare", "Soldier,Forecast,VisibleEnemies,WinningScore,WinningAbilityID,RemainingConcealment,RemainingCover,Path", body, env)
+
+    def bind_controller_selection(self):
+        """Run the actual decision branch against a retained legal native order."""
+        body = function_body(CONTROLLER, "MakeDecision")
+        start = body.index("if (ControlledGrenades == none && DelayedThreatEnemies.Length > 0)")
+        finish = body.index("if (CivilianMargin >= 0", start)
+        body = body[start:finish]
+        body = re.sub(r"&& CompareControlledGrenadeMove\((.*?)\)\)\s*\{",
+                      r") { Competes, CandidatePath, Score = CompareControlledGrenadeMove(\1); } else { Competes = false; } if (Competes) {", body, flags=re.S)
+        body = body.replace("RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score);",
+                            "RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath);")
+        preamble = ("bMove = false; bArea = false; BestUnit = UnitState;"
+                    'BestMovePlanner = ""; BestPath = UCArray(); CandidatePath = UCArray(); BestLocations = UCArray();')
+        self.select = compile_fragment("select", "UnitState,BestAction,BestScore,FocusHistoryIndex,DelayedThreatEnemies",
+            preamble + body + "return (bMove, BestPath, BestScore, BestMovePlanner);",
+            dict(NewControlledGrenadeView=lambda: self.view, CompareControlledGrenadeMove=self.compare,
+                 RemainingConcealmentChecks=6, RemainingTempoCoverChecks=24))
 
     def test_declared_grenade_uses_the_installed_item_not_its_name(self):
         """Check units, compatible effect shape, ownership and missing equipment independently."""
@@ -241,22 +259,26 @@ class ControlledGrenadeTests(unittest.TestCase):
                     self.caster.controlled = False
                 if case == "no_item":
                     self.installed.SourceWeapon.ObjectID = 800
-                if not self.capture():
-                    self.assertIn(case, ("ownership_unchanged", "no_item"))
+                opening_score = 130 if case == "higher_priority" else (15 if case == "shared_only" else 40)
+                hunker = NS(AbilityObjectRef=ref(501))
+                selected, path, score, planner = self.select(self.victim, hunker, opening_score,
+                    self.history.GetCurrentHistoryIndex(), self.refs)
+                self.assertEqual(case in ("exit", "shared_only"), selected)
+                if case in ("ownership_unchanged", "no_item"):
+                    self.assertEqual([], self.markers)
                     self.victim.cache.BuildPathToTile.assert_not_called()
                     continue
-                selected, path, score = self.compare(self.victim, self.view, self.refs,
-                    130 if case == "higher_priority" else (15 if case == "shared_only" else 40),
-                    501, 6, 24, poison.UCArray())
-                self.assertEqual(case in ("exit", "shared_only"), selected)
                 self.assertEqual(1, len(self.markers))
                 self.assertEqual("controlled_grenade_comparison", self.markers[0][0])
                 self.assertIn("certainty=nominal_geometry readiness=unknown", self.markers[0][1])
                 self.assertIn("ability=HunkerDown", self.markers[0][1])
                 if selected:
-                    self.assertGreater(score, 15 if case == "shared_only" else 40)
+                    self.assertEqual("controlled_grenade_disperse", planner)
+                    self.assertGreater(score, opening_score)
                     self.assertEqual(self.victim.TileLocation, path[0])
                     self.assertEqual(Tile(9, 23, 3) if case == "shared_only" else self.good, path[-1])
+                else:
+                    self.assertEqual(([], opening_score), (path, score))
                 if case in ("no_relief", "native_blocked", "visited"):
                     self.victim.cache.BuildPathToTile.assert_not_called()
 

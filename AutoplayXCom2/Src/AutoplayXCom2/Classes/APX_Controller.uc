@@ -3089,7 +3089,7 @@ function MakeDecision(XComTacticalController PC)
         }
         if (ControlledGrenades != none && ControlledGrenades.IsCurrent()
             && CompareControlledGrenadeMove(UnitState, ControlledGrenades, DelayedThreatEnemies, BestScore,
-                (!bMove && BestUnit == UnitState ? BestAction.AbilityObjectRef.ObjectID : 0),
+                ((!bMove && BestUnit == UnitState) ? BestAction.AbilityObjectRef.ObjectID : 0),
                 RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score))
         {
             BestPath = CandidatePath;
