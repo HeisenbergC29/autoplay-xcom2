@@ -311,7 +311,7 @@ class AmbushFixture:
                 QueueRoutineOverwatchMarker=lambda *data: self.markers.append(data)),
             PlayerRef=reference(1), CanUseMove=lambda *_: not self.block_dispatch,
             CanUseAction=lambda *_: not self.block_dispatch, AllowsDetonationPreparation=lambda *_: not self.unsafe,
-            RoutineOverwatch=Record(InvalidateTurn=lambda: None), bSelectedRoute=False)
+            RoutineOverwatch=Record(ExcludeFromStreak=lambda: None), bSelectedRoute=False)
         patrol = (CLASSES / 'APX_PatrolAmbushPlanner.uc').read_text(encoding='utf-8-sig')
         self.environment.update(MaxReactionSupport=self.reaction_limit, OrderedReactions=self.reactions_ordered)
         self.environment['PatrolAmbushPlanner'].OpeningReactionSlots = bind(

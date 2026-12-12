@@ -2571,6 +2571,58 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
     return false;
 }
 
+/** Compare only the final, low-value arm of a soldier who did not react last
+ * turn. Keep native legality and current hazard observations across the probe.
+ * Queue the optional comparison separately from the ultimately submitted order.
+ */
+private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, AvailableAction Action,
+    int TargetIndex, int Turn, int HistoryIndex, bool bCombat,
+    const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingDetectors, out int RemainingTiles,
+    out int RemainingLOS, out int RemainingCover, out int RemainingConcealment,
+    out array<TTile> Path, out string Evidence)
+{
+    local XComGameState_Ability Arm;
+    local APX_HazardKnowledge Hazards;
+    local array<TTile> Blocked;
+    local string Reason;
+    local bool bBetter;
+
+    if (!RoutineOverwatch.HadSilentOrder(Soldier.GetAssociatedPlayerID(), Turn, Soldier.ObjectID, HistoryIndex)
+        || !CanUseAction(Soldier, Action, TargetIndex))
+        return false;
+    Arm = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Arm == none || class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Arm.GetMyTemplateName()) == INDEX_NONE)
+        return false;
+    Reason = "urgent_order_retained";
+    if (!class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        && !class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier)
+        && !HasAmbushStationaryHazard(Soldier)
+        && (DetonationDecisionHistory == INDEX_NONE || IsCurrentDetonationDecision(HistoryIndex)))
+    {
+        if (DetonationDecisionHistory != INDEX_NONE)
+            Hazards = DetonationHazards;
+        CollectRoutineBlockedEndpoints(Soldier.ObjectID, Blocked);
+        bBetter = class'APX_MissionPlanner'.static.ChooseRepeatOverwatchMove(Soldier, Arm,
+            HistoryIndex, bCombat, Blocked, ContactUnits, ContactInteractives, ExplosionSnapshot,
+            Hazards, RemainingDetectors, RemainingTiles, RemainingLOS, RemainingCover,
+            RemainingConcealment, Path, Evidence, Reason);
+        if (bBetter && (!CanUseMove(Soldier, Path) || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
+            || !RoutineOverwatch.HadSilentOrder(Soldier.GetAssociatedPlayerID(), Turn, Soldier.ObjectID, HistoryIndex)))
+        {
+            bBetter = false;
+            Reason = "move_revalidation_failed";
+        }
+    }
+    if (MissionRecorder != none)
+        MissionRecorder.QueueRoutineOverwatchMarker("repeat_overwatch",
+            "unit=" $ Soldier.ObjectID @ "turn=" $ Turn @ "prior_turn=" $ (Turn - 1)
+            @ "ap=" $ Soldier.NumActionPoints('standard') @ "move_preferred=" $ string(bBetter)
+            @ "reason=" $ Reason @ "los_left=" $ RemainingLOS @ "pairs_left=" $ RemainingDetectors);
+    return bBetter;
+}
+
 /** Compare a native Overwatch order with the one already qualified route.
  * The existing action economy must confirm the same arm cost after blue.
  * A hazardous starting tile preserves the ordinary escape decision.
@@ -3170,7 +3222,7 @@ function MakeDecision(XComTacticalController PC)
     if (bCombatThreats)
     {
         bRevealedContactPrepared = true;
-        RoutineOverwatch.InvalidateTurn();
+        RoutineOverwatch.ExcludeFromStreak();
     }
     if (!bCombatThreats)
         bSquadReloadPriorityVeto = HasSquadReloadPriorityVeto(PlayerRef.ObjectID);
@@ -3208,7 +3260,7 @@ function MakeDecision(XComTacticalController PC)
         bCombatThreats = bCombatThreats
             || class'APX_MissionPlanner'.static.HasCombatThreats(UnitState);
         if (bCombatThreats)
-            RoutineOverwatch.InvalidateTurn();
+            RoutineOverwatch.ExcludeFromStreak();
         if (!UnitState.IsAbleToAct())
             continue;
         UnitOverwatchPosition.UnitID = 0;
@@ -3263,7 +3315,7 @@ function MakeDecision(XComTacticalController PC)
                     @ "horizon=variants_unknown");
         }
         if (bCombatThreats || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging())
-            RoutineOverwatch.InvalidateTurn();
+            RoutineOverwatch.ExcludeFromStreak();
         // Do not change reload timing in actual/recent combat, an active
         // preparation, or an emergency. All action candidates remain native.
         bRoutineReloadPolicy = !bCombatThreats && !bPatrolActive
@@ -4021,7 +4073,7 @@ function MakeDecision(XComTacticalController PC)
                 PatrolReactionAbilityID = AmbushAction.AbilityObjectRef.ObjectID;
             }
             AmbushOutcome = "correction";
-            RoutineOverwatch.InvalidateTurn();
+            RoutineOverwatch.ExcludeFromStreak();
         }
         else if (MissionRecorder != none)
             MissionRecorder.Marker("ambush_opening", "unit=" $ BestUnit.ObjectID
@@ -4102,6 +4154,37 @@ function MakeDecision(XComTacticalController PC)
     // Report the first observed local skip once, even when no retry is attempted.
     if (MissionRecorder != none && BudgetPreparationObservation != "")
         MissionRecorder.Marker("aoe_retry_capture", BudgetPreparationObservation);
+
+    // A failed mission advance does not exhaust nearby lines of sight. Preserve
+    // real staging and let the existing pre-contact and hazard gates run next.
+    if (bHavePlan && !bMove && !bArea && BestUnit != none && BestScore <= 5.0
+        && bContactSnapshotComplete && bSquadOverwatchSafe && !bAnyReadyObjective
+        && !bSquadUrgentHealAvailable && CivilianMargin < 0 && !bRoutineOverwatchHold
+        && !bSelectedPatrolReaction && AmbushPreparationActions == 0
+        && !PatrolAmbushPlanner.CanWaitForContact())
+    {
+        if (CompareRepeatOverwatch(BestUnit, BestAction, BestTargetIndex, PlayerState.PlayerTurnCount,
+            FocusHistoryIndex, bCombatThreats, ContactSnapshotUnits, ContactSnapshotInteractives,
+            ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, CandidateContactEvidence))
+        {
+            BestPath = CandidatePath;
+            BestMovePlanner = "mission";
+            BestMissionContactEvidence = CandidateContactEvidence;
+            BestScore = FMax(3.0, BestScore + 1.0);
+            BestLocations.Length = 0;
+            bMove = true;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+            bSelectedPatrolMove = false;
+            bPreContactChoice = false;
+        }
+        // A manual stop or replaced native frame also invalidates the old arm.
+        if (!bEnabled || `XCOMHISTORY != DetonationCaptureHistory
+            || `XCOMHISTORY.GetCurrentHistoryIndex() != FocusHistoryIndex
+            || `XCOMHISTORY.GetGameStateFromHistory(FocusHistoryIndex) != DetonationCaptureFrame)
+            return;
+    }
 
     // Compare just the retained legal blue against the final ordinary opener.
     // Other planners and the native action competition have already won or lost.
@@ -4330,7 +4413,7 @@ function MakeDecision(XComTacticalController PC)
                 bSelectedRoute = false;
                 bSelectedPatrolMove = false;
                 bSelectedPatrolReaction = false;
-                RoutineOverwatch.InvalidateTurn();
+                RoutineOverwatch.ExcludeFromStreak();
             }
         }
     }
@@ -4368,7 +4451,7 @@ function MakeDecision(XComTacticalController PC)
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
         PatrolAmbushPlanner.HasActiveStaging(), AmbushPreparationActions, bSquadOverwatchSafe);
     if (!bRoutineOverwatchContext)
-        RoutineOverwatch.InvalidateTurn();
+        RoutineOverwatch.ExcludeFromStreak();
     else
         RecordRoutineOverwatchDecision(PlayerState.PlayerTurnCount, bHavePlan, BestScore,
             MoveStopDiagnostics, MoveStopOmitted);
@@ -4534,11 +4617,12 @@ function MakeDecision(XComTacticalController PC)
                 BestAction, BestTargetIndex, BestUnit);
         }
         // Freeze IDs and native history before the actual submission, not the candidate scan.
-        bCaptureRoutineArm = bRoutineOverwatchContext && RoutineOverwatch.IsTracking()
-            && !bArea && BestScore <= 2.0 && Ability != none
+        bCaptureRoutineArm = !bArea && Ability != none
             && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Ability.GetMyTemplateName()) != INDEX_NONE;
         if (bCaptureRoutineArm)
         {
+            if (!bRoutineOverwatchContext || BestScore > 2.0)
+                RoutineOverwatch.ExcludeFromStreak();
             RoutineArmSource = OwnedSourceID;
             RoutineArmAbility = OwnedAbilityID;
             RoutineArmName = Ability.GetMyTemplateName();
