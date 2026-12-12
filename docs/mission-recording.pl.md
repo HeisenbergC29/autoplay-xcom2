@@ -197,6 +197,56 @@ Wczytanie może zmienić kilka warunków naraz. Diagnoza podaje pierwszą
 zaobserwowaną rozbieżność. Samo cofnięcie indeksu nie dowodzi, kto ani co
 je wywołało. Ten etap nie odtwarza brakujących obrażeń ani punktów.
 
+## Ostatnia akcja i skutki w historii od v90
+
+W [#362](https://github.com/HeisenbergC29/autoplay-xcom2/issues/362) rejestrator
+po F8 nasłuchuje `OnNewGameStateDelegate` w historii bieżącej bitwy.
+W SDK `X2GameRuleset.SubmitGameStateInternal` dodaje stan do historii przed
+`OnGameStateSubmitted`. Procedury `XComGameState_LadderProgress` mogą
+później zgłosić osobne stany z punktami za ranę lub stratę żołnierza.
+Powiadomienie jest miejscem odczytu już zatwierdzonej zmiany. W tym miejscu
+mod nie uruchamia kolejnej decyzji ani odczytu punktacji końcowej.
+
+Rejestrator sprawdza zgodność z v89, referencję stanu początkowego oraz
+tożsamość bieżącej klatki w historii. Inny obiekt pod tym samym indeksem
+początku powoduje trwałe `start_frame_changed`. Powtórzenie powiadomienia,
+obca klatka i stan sprzed F8 nie dodają szczegółów. Odczyt stanu bez
+poprzedniej klatki nie potwierdza zmiany HP.
+
+- `unit_loss` zapisuje dwie wartości HP i tarczy własnej jednostki,
+  identyfikator, turę i indeks historii. Zgon wymaga wcześniejszego
+  `IsAlive()`, a następnie `IsDead()` i braku `IsAlive()`. Samo 0 HP,
+  utrata przytomności lub wpis punktowy nie wystarczają.
+- Po stracie, nowym trafieniu lub akcji przeciwnika wymierzonej w oddział
+  rejestrator wcześniej przetwarza wyniki tym samym kursorem co przy odczycie
+  okresowym. Robi to też po zmianie danych bitwy z ustalonym zwycięzcą.
+  Nadal obowiązują limity klatek i szczegółów oraz reguły widoczności źródła.
+  Samo powiadomienie nie zamyka sesji.
+- `score_delta` zachowuje każdą parę `history` i `score_id` raz, także gdy
+  punkty pojawiły się później. Odczyt samych punktów nie przesuwa kursora
+  wyników. Rewizje jednego obiektu mogą zastępować wcześniejsze wartości.
+  Pozostają w `game_scoring.official.score_events`. Reguły klasyfikacji
+  wyniku i końcowej punktacji Legacy pozostają bez zmian.
+- W JSON `committed_unit_losses` zawiera zgodne obserwacje. Pola
+  `observed_hp_loss` i `observed_deaths` obejmują też zwykłe odczyty
+  oddziału. Trafienie za 5 przy ostatnim 1 HP daje ubytek 1 HP. Kilka
+  trafień w tej samej klatce może mieć tylko jedną wspólną parę pomiarów.
+  Brak dowodu na źródło pozostaje w `unattributed_damage`. Poprzedni
+  atak ani widoczność wykonawcy innej akcji nie wyjaśniają tej straty.
+
+Próba w Windows WOTC po integracji kolejki powinna objąć następujące kroki.
+
+1. Skompiluj mod i sprawdź w logu znacznik bieżącej wersji. Włącz F8
+   w misji Legacy i zachowaj raport także po przegranej.
+2. Przy utracie kolejnego żołnierza porównaj HP i zgon na ekranie z
+   `unit_loss`, `damage_result` i `result` według jednostki oraz historii.
+   Sprawdź również chybienie, wspólne trafienie kilku celów i ponowny odczyt
+   drużyny. Porównaj punkty z rzeczywistym rozliczeniem.
+3. Po wczytaniu lub przejściu na inną mapę sprawdź granice zapisane przez v89
+   oraz brak wpisów z późniejszej bitwy w poprzedniej sesji. Przy limicie
+   wpisów zachowaj informację o brakach. Gdy silnik nie dostarczył klatki
+   w obserwowanej historii, tego zdarzenia nie można odtworzyć z samego HP.
+
 ## Zbudowanie i pierwsza próba
 
 1. Pobierz zatwierdzone źródła v20, rozpakuj je i zbuduj jak poprzednio na zachowanym
