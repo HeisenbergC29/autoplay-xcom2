@@ -334,6 +334,41 @@ def summarize_end_turn(records: list[dict]) -> dict:
     }
 
 
+def summarize_recording_context(records: list[dict], conflicting: bool = False) -> dict | None:
+    """Expose one coherent v89 diagnosis. Never treat another history's index as unread frames."""
+    if conflicting:
+        return None
+    terminals = [r for r in records if r['event'] in {'end', 'recording_context_lost'}]
+    if len(terminals) != 1:
+        return None
+    row = terminals[0]
+    missing = {'history_missing', 'recorded_history_missing', 'battle_data_missing'}
+    invalid = {'history_changed', 'start_index_changed', 'history_rewound', 'recorded_battle_missing',
+               'battle_id_changed', 'mission_type_changed'}
+    status = row.get('context_status')
+    final = row.get('context_final')
+    allowed = {'invalid': invalid, 'unavailable': missing, 'recovered': {'same_mission'}}
+    first = row.get('context_first')
+    if (first not in missing | invalid or final not in allowed.get(status, set())
+            or (first in invalid and first != final)
+            or (row['event'] == 'end') != (status == 'recovered')):
+        return None
+    indices = ('context_first_valid', 'context_first_cursor', 'context_first_observed',
+               'context_last_valid', 'history', 'context_observed')
+    if any(type(row.get(key)) is not int or row[key] < -1 for key in indices):
+        return None
+    return {'status': status, 'first': row['context_first'], 'final': final,
+            **{key.removeprefix('context_'): row[key] if row[key] >= 0 else None for key in indices}}
+
+
+def recording_context_line(context: dict) -> str:
+    """Render the initial and closing boundaries without subtracting unrelated indices."""
+    values = {key: value if value is not None else 'unknown' for key, value in context.items()}
+    return ('  Recording context {status}, first={first} (last valid={first_valid}, cursor={first_cursor}, '
+            'observed={first_observed}), final={final} (last valid={last_valid}, cursor={history}, '
+            'observed={observed}).').format(**values)
+
+
 def summarize_session(session: str, records: list[dict], conflicting_records: bool = False,
                       invalid_damage_sequences: set | None = None,
                       native_loss: dict | None = None) -> dict:
@@ -411,6 +446,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     start = next((record for record in records if record['event'] == 'start'), {})
     ends = [record for record in records if record['event'] == 'end']
     outcome = ends[-1].get('outcome', 'unknown') if ends else 'unknown'
+    context = summarize_recording_context(records, conflicting_records)
     recovered_loss = native_loss if not ends and not conflicting_records else None
     if recovered_loss:
         outcome = 'loss'
@@ -490,6 +526,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'difficulty': start.get('difficulty', 'unknown'),
         'outcome': outcome,
         **({'outcome_evidence': recovered_loss} if recovered_loss else {}),
+        **({'recording_context': context} if context else {}),
         'details_truncated': details_truncated,
         'critical_objective_failed': None if conflicting_records else bool(critical_failures),
         'objective_failure_evidence_status': 'conflicting_records' if conflicting_records else 'recorded',
@@ -641,6 +678,8 @@ def human_summary(report: dict) -> str:
         lines.append(f"Session {session['session']}: mission={session['mission']}, "
                      f"difficulty={session['difficulty']}, outcome={session['outcome']}, "
                      f"mission points={points_label}")
+        if context := session.get('recording_context'):
+            lines.append(recording_context_line(context))
         if evidence := session.get('outcome_evidence'):
             lines.append(f"  Native Legacy defeat evidence: {evidence['log_file']}, "
                          f"tactical end line {evidence['tactical_end_line']}, failure line {evidence['failure_line']}.")
