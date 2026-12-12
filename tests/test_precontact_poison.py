@@ -1549,6 +1549,31 @@ class PreContactPoisonTests(unittest.TestCase):
             "Partner,Path,Score,Goal,ShooterID,OpeningDestination,ExplosionSnapshot,Gate,EndpointsChecked,ApproachFallback,WeaponEvidence", body, dict(self.env, **self.helpers))
         return Mock(wraps=search), cache
 
+    def test_e2e_second_mover_splits_pair_regardless_of_roster_order(self):
+        """Keep the one path for the ally with a splitting tile in either history order."""
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.setUp()
+                proposals, _, remaining, observation, path = self.short_preparation_scan(True, 45, include_short=False)
+                shooter = proposals[-1].unit
+                for unit, cost in ((self.opener, 1), (self.preparer, 1), (shooter, 2)):
+                    self.install_primary(unit, cost)
+                if reverse:
+                    self.roster.reverse()
+                first = NS(UpdateTileCacheIfNeeded=Mock(), GetAllPathableTiles=Mock(
+                    side_effect=lambda tiles, _: tiles.AddItem(Tile(96))), BuildPathToTile=Mock())
+                self.opener.GetVisualizer = lambda: NS(GetMobility=lambda: 10, m_kReachableTilesCache=first)
+                find, second = self.short_search_reader(path, [Tile(-288), path[-1]])
+                finish, _, _ = self.finish_budget_reader()
+                chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
+                    run_rejected=False, budget_observation=observation, short_search=find)
+                self.assertEqual(self.preparer, chosen[0])
+                self.assertEqual(path, chosen[1])
+                first.GetAllPathableTiles.assert_called_once()
+                first.BuildPathToTile.assert_not_called()
+                second.BuildPathToTile.assert_called_once()
+                finish.assert_called_once()
+
     def test_e2e_skip_unusable_first_partner_before_spending_the_only_path(self):
         """A missing read or unusable primary must not take the second ally's route slot."""
         for scenario, first_result in (("missing", "weapon_missing"), ("ammo", "no_supported_option"),
