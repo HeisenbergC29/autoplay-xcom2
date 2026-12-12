@@ -812,6 +812,83 @@ private static function bool ReadRoutineReactionGroups(XComGameState_Unit Soldie
     return true;
 }
 
+/** Return 0 for no direct line, a positive ID for exactly one covered group,
+ * or -1 for ambiguous, exposed or multiple groups. Use the same native range
+ * and visibility samples as the ordinary position comparison. No future target
+ * is manufactured. The caller shares its decision's pair and LOS budgets.
+ */
+static function int RepeatLaneGroup(XComGameState_Unit Soldier, XComGameState_Ability Shot,
+    TTile Position, int HistoryIndex, const out array<StateObjectReference> KnownUnits,
+    out int RemainingDetectors, out int RemainingLOS)
+{
+    local array<int> Groups;
+    local int Uncovered;
+    local float MinRange, MaxRange, Sight;
+
+    if (Soldier == none || Shot == none || `XCOMHISTORY == none
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex || `XWORLD == none
+        || `XWORLD.IsTileOutOfRange(Position) || `TACTICALRULES == none
+        || `TACTICALRULES.VisibilityMgr == none || !class'APX_FullIntel'.default.EnableFullIntel
+        || KnownUnits.Length == 0 || !HasRoutinePairBudget(1, KnownUnits.Length, RemainingDetectors)
+        || RemainingLOS <= 0)
+        return -1;
+    Shot.GetValidWeaponRange(MinRange, MaxRange);
+    Sight = `METERSTOUNITS(Soldier.GetVisibilityRadius());
+    if (MaxRange <= 0.0)
+        MaxRange = Sight;
+    MaxRange = FMin(MaxRange, Sight);
+    if (MinRange < 0.0 || MaxRange <= MinRange
+        || !ReadRoutineReactionGroups(Soldier, Position, KnownUnits, HistoryIndex,
+            MinRange, MaxRange, RemainingDetectors, RemainingLOS, Groups, Uncovered)
+        || Groups.Length > 1 || Uncovered > 0)
+        return -1;
+    if (Groups.Length == 0)
+        return 0;
+    return Groups[0];
+}
+
+/** Separate the one intended group from OTHER detectors for a revealed move.
+ * No contact may be excluded under concealment. In combat at least one member
+ * must already be squad visible. A new group during contact loss is not a match.
+ * The full, unfiltered enemy list still supplies exposure and explosive risk.
+ */
+static function bool RepeatRouteDetectors(XComGameState_Unit Soldier, int LaneGroup, int HistoryIndex,
+    bool bCombat, const out array<StateObjectReference> Immediate,
+    const out array<StateObjectReference> KnownUnits, out array<StateObjectReference> OtherDetectors,
+    out int RemainingDetectors)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local XComGameState_AIGroup Group;
+    local bool bMemberVisible, bConcealed;
+
+    OtherDetectors.Length = 0;
+    if (LaneGroup <= 0 || Immediate.Length > 64 || KnownUnits.Length == 0
+        || !HasRoutinePairBudget(1, KnownUnits.Length, RemainingDetectors))
+        return false;
+    bConcealed = Soldier.IsConcealed();
+    foreach KnownUnits(Ref)
+    {
+        --RemainingDetectors;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+            Ref.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (Enemy == none || Enemy.ObjectID != Ref.ObjectID)
+            return false;
+        if (Enemy.GroupMembershipID == LaneGroup && !Enemy.IsCivilian() && Soldier.IsEnemyUnit(Enemy))
+        {
+            Group = VerifiedMeleeContactGroup(Enemy, HistoryIndex);
+            if (Group == none)
+                return false;
+            if (Immediate.Find('ObjectID', Ref.ObjectID) != INDEX_NONE)
+                bMemberVisible = true;
+            if (!bConcealed)
+                continue;
+        }
+        OtherDetectors.AddItem(Ref);
+    }
+    return bMemberVisible || (!bCombat && Immediate.Length == 0);
+}
+
 /** A better position must retain an existing lane, expose fewer distinct
  * groups without replacing any with another group, and preserve protection.
  * A previously observed approaching group remains a useful lane to retain.

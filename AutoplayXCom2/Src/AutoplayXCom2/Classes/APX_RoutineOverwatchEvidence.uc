@@ -1,4 +1,4 @@
-/** Read-only evidence for ordinary, accepted Overwatch orders in one native
+/** Read-only evidence for accepted Overwatch orders in one native
  * player-turn window. No scoring, action submission, patrol or recorder state.
  * Unknown is deliberately different from a verified window without a reaction.
  */
@@ -7,7 +7,9 @@ class APX_RoutineOverwatchEvidence extends Object;
 var private XComGameStateHistory WindowHistory;
 var private int WindowStart, WindowBattle, WindowPlayer, WindowTurn, LastHistory;
 var private int QuietStreak, CompletedEvidence, CompletedTurn, CompletedOrders;
-var private bool bWindowInvalid;
+var private bool bWindowInvalid, bOutsideRoutine;
+/** Individually confirmed unspent orders from just the preceding player turn. */
+var private array<int> SilentSources;
 var private array<int> PendingSources, PendingAbilities, PendingHistories;
 var private array<name> PendingNames;
 
@@ -34,15 +36,23 @@ function ResetTracking()
     CompletedEvidence = -2;
     CompletedTurn = INDEX_NONE;
     CompletedOrders = 0;
+    SilentSources.Length = 0;
+    bOutsideRoutine = false;
     bWindowInvalid = false;
 }
 
-/** Contact or actual preparation breaks the streak and disqualifies this turn.
- * Do not allow a later calm decision in the same turn to repair that gap.
- */
+/** Contact or preparation breaks the calm squad streak, not individual observations. */
+function ExcludeFromStreak()
+{
+    QuietStreak = 0;
+    bOutsideRoutine = true;
+}
+
+/** Rejection or corrupt identity invalidates pending evidence for the entire turn. */
 function InvalidateTurn()
 {
     ClearOrders();
+    SilentSources.Length = 0;
     QuietStreak = 0;
     bWindowInvalid = true;
 }
@@ -93,23 +103,31 @@ function bool AdvanceWindow(XComGameStateHistory History, int PlayerID, int Turn
         CompletedTurn = WindowTurn;
         CompletedOrders = PendingSources.Length;
         CompletedEvidence = -2;
+        SilentSources.Length = 0;
         if (bWindowInvalid || Turn != WindowTurn + 1)
             CompletedEvidence = -1;
         else if (CompletedOrders > 0)
             CompletedEvidence = ReadCompletedWindow(History, WindowStart, WindowBattle,
-                WindowPlayer, WindowTurn, PendingSources, PendingAbilities, PendingNames, PendingHistories);
+                WindowPlayer, WindowTurn, PendingSources, PendingAbilities, PendingNames, PendingHistories,
+                SilentSources);
+        if (bOutsideRoutine)
+        {
+            CompletedEvidence = -1;
+            CompletedOrders = 0;
+        }
         QuietStreak = NextStreak(QuietStreak, CompletedEvidence, !bWindowInvalid,
             Turn == WindowTurn + 1);
         ClearOrders();
         WindowTurn = Turn;
         bWindowInvalid = false;
+        bOutsideRoutine = false;
         bCompleted = true;
     }
     LastHistory = CurrentHistory;
     return bCompleted;
 }
 
-/** Store only accepted routine arming submissions with the predispatch identity.
+/** Store only accepted arming submissions with the predispatch identity.
  * No pending record is made for a rejected submission. Unsupported/duplicate
  * orders conservatively break the window instead of truncating evidence.
  */
@@ -160,10 +178,19 @@ function int EvidenceOrders()
     return CompletedOrders;
 }
 
-/** Only an unbroken calm turn can contribute an ordinary accepted order. */
+/** Only an unbroken calm turn contributes to the old squad diagnostic. */
 function bool IsTracking()
 {
-    return WindowHistory != none && !bWindowInvalid;
+    return WindowHistory != none && !bWindowInvalid && !bOutsideRoutine;
+}
+
+/** Require this actor's preceding completed window and the current native decision epoch. */
+function bool HadSilentOrder(int PlayerID, int Turn, int SourceID, int HistoryIndex)
+{
+    return !bWindowInvalid && SourceID > 0 && PlayerID == WindowPlayer && Turn == WindowTurn
+        && CompletedTurn == Turn - 1 && SilentSources.Find(SourceID) != INDEX_NONE
+        && HistoryIndex == LastHistory && EpochMatches(WindowHistory, WindowStart, WindowBattle, PlayerID)
+        && WindowHistory.GetCurrentHistoryIndex() == HistoryIndex;
 }
 
 /** Supported stock arming families: 1 = rifle/long watch, 2 = pistol, 0 = unknown. */
@@ -296,27 +323,31 @@ static function bool EpochMatches(XComGameStateHistory History,
     return BattleData != none && BattleData.ObjectID == BattleID;
 }
 
-/** Correlate accepted ordinary arm orders with a complete native own-turn window.
+/** Correlate accepted arm orders with a complete native own-turn window.
  * Caller supplies parallel arrays frozen BEFORE each successful submission (not
- * candidates, rejections, manual actions or patrol orders). One order per source
+ * candidates, rejections or manual actions). One order per source
  * is supported; duplicates, gaps, ambiguous results, rewind/mission change,
  * custom reserve types or >2048 frames produce Unknown (-1). No enemy stats read.
  * Returns 0 only after all arms are confirmed and no matching reaction occurred;
  * 1 after a confirmed reaction within the complete window. The caller must
  * separately exclude contact/staging and reset its streak when autoplay is OFF.
+ * Publish individual non-reactions only after verifying the entire boundary.
+ * A partner's shot or uncertain reserve cannot consume this actor's order.
  */
 static function int ReadCompletedWindow(XComGameStateHistory History,
     int EpochStart, int BattleID, int PlayerID, int ArmTurn,
     const out array<int> Sources, const out array<int> Abilities,
-    const out array<name> ArmNames, const out array<int> OrderHistories)
+    const out array<name> ArmNames, const out array<int> OrderHistories,
+    out array<int> UnusedSources)
 {
     local XComGameState Frame;
     local XComGameStateContext_TacticalGameRule Rule;
     local XComGameStateContext_Ability Context;
     local array<int> States;
     local int Index, Earlier, FirstHistory, EndHistory, Cursor, SourceIndex;
-    local bool bOwnTurnEnded, bOwnNextTurn, bReaction;
+    local bool bOwnTurnEnded, bOwnNextTurn, bReaction, bUnknown;
 
+    UnusedSources.Length = 0;
     if (!EpochMatches(History, EpochStart, BattleID, PlayerID) || ArmTurn < 1
         || Sources.Length <= 0 || Sources.Length > 32
         || Sources.Length != Abilities.Length || Sources.Length != ArmNames.Length
@@ -369,23 +400,25 @@ static function int ReadCompletedWindow(XComGameStateHistory History,
         if (Context == none)
             continue;
         SourceIndex = Sources.Find(Context.InputContext.SourceObject.ObjectID);
-        if (SourceIndex == INDEX_NONE)
+        if (SourceIndex == INDEX_NONE || States[SourceIndex] < 0)
             continue;
         States[SourceIndex] = ObserveOrderFrame(History, Context, Cursor, PlayerID,
             Sources[SourceIndex], Abilities[SourceIndex], ArmNames[SourceIndex],
             OrderHistories[SourceIndex], States[SourceIndex], bOwnTurnEnded);
-        if (States[SourceIndex] < 0)
-            return -1;
     }
     if (!bOwnNextTurn)
         return -1;
     for (Index = 0; Index < States.Length; ++Index)
     {
-        if (States[Index] == 0)
-            return -1;
+        if (States[Index] <= 0)
+            bUnknown = true;
+        if (States[Index] == 1)
+            UnusedSources.AddItem(Sources[Index]);
         if (States[Index] == 2)
             bReaction = true;
     }
+    if (bUnknown)
+        return -1;
     if (bReaction)
         return 1;
     return 0;

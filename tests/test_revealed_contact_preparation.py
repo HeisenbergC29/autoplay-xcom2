@@ -155,7 +155,7 @@ class RevealedContactPreparationTests(unittest.TestCase):
         """Run the production post-planning comparison and return the dispatched kind."""
         recorder = NS(QueueRoutineOverwatchMarker=Mock())
         env = dict(self.environment, CanUseMove=lambda *_: True, MissionRecorder=recorder,
-                   RoutineOverwatch=NS(InvalidateTurn=Mock()),
+                   RoutineOverwatch=NS(ExcludeFromStreak=Mock()),
                    string=str, Join=lambda *parts: "".join(map(str, parts)), CivilianRescueKnowledge=NS(RescueObjectivePhase=lambda _: pressure_phase),
                    MissionPlanner=NS(HasActiveMissionDeadline=lambda: deadline,
                                      HasBleedingSquadmate=lambda _: False, ShouldEvacuate=lambda _: False))

@@ -36,8 +36,8 @@ def compile_reader(history):
         env[cls] = lambda obj, kind=kind: obj if getattr(obj, "kind", None) == kind else None
     fields = ("WindowHistory WindowStart WindowBattle WindowPlayer WindowTurn LastHistory "
               "QuietStreak CompletedEvidence CompletedTurn CompletedOrders bWindowInvalid "
-              "PendingSources PendingAbilities PendingHistories PendingNames").split()
-    env.update({field: UCArray() if field.startswith("Pending") else 0 for field in fields})
+              "bOutsideRoutine SilentSources PendingSources PendingAbilities PendingHistories PendingNames").split()
+    env.update({field: UCArray() if field.startswith(("Pending", "Silent")) else 0 for field in fields})
     env["WindowHistory"] = None
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{",
                                    source, flags=re.S):
@@ -52,7 +52,8 @@ def compile_reader(history):
             ("for (Cursor = FirstHistory + 1; Cursor <= EndHistory; ++Cursor)", "for Cursor in range(FirstHistory + 1, EndHistory + 1)"),
             ("for (Index = 0; Index < States.Length; ++Index)", "for Index in range(States.Length)"),
             ("local bool bCompleted;", "bCompleted = false;"),
-            ("local bool bOwnTurnEnded, bOwnNextTurn, bReaction;", "bOwnTurnEnded = false; bOwnNextTurn = false; bReaction = false;"),
+            ("local bool bOwnTurnEnded, bOwnNextTurn, bReaction, bUnknown;",
+             "bOwnTurnEnded = false; bOwnNextTurn = false; bReaction = false; bUnknown = false;"),
             ("local int Family, BeforeReserve, AfterReserve, BeforeReturn, AfterReturn, ShotEvidence;",
              "BeforeReturn = 0; AfterReturn = 0;")):
             body = body.replace(native, test)
@@ -152,7 +153,7 @@ class EvidenceTests(unittest.TestCase):
     def read(self):
         """Invoke the actual source's normal read-only window API."""
         return self.f["ReadCompletedWindow"](self.h, 0, 42, 1, self.turn,
-                                             self.sources, self.abilities, self.names, self.orders)
+                                             self.sources, self.abilities, self.names, self.orders, UCArray())
 
     def test_stock_families_and_actual_spent_point(self):
         """Names select only supported families; reserve delta proves the reaction."""
@@ -367,7 +368,7 @@ class ControllerWindowTests(unittest.TestCase):
         self.h=History()
         self.f=compile_reader(self.h)
         self.tracker=NS(**{name:self.f[name] for name in
-            ("AdvanceWindow","NoteAccepted","InvalidateTurn","ResetTracking","Streak",
+            ("AdvanceWindow","NoteAccepted","InvalidateTurn","ExcludeFromStreak","ResetTracking","Streak",
              "Evidence","EvidenceTurn","EvidenceOrders","IsTracking")})
         self.selection=reload_fixture.ReloadReserveTests()
         self.selection.setUp()
@@ -590,7 +591,7 @@ class ControllerWindowTests(unittest.TestCase):
         self.assertFalse(move)
         aid=action.AbilityObjectRef.ObjectID
         loaded=self.selection.objects[aid]
-        start=self.decision.index("bCaptureRoutineArm = bRoutineOverwatchContext")
+        start=self.decision.index("bCaptureRoutineArm = !bArea")
         end=self.decision.index("RecordAction(BestUnit, BestAction, BestTargetIndex);",start)
         body=self.decision[start:end]
         body=body.replace("class'APX_CombatPlanner'.default.","CombatDefaults.")
@@ -682,7 +683,8 @@ class ControllerWindowTests(unittest.TestCase):
         self.assertEqual(0,self.tracker.Streak())
         self.assertEqual((True,True),self.final_gate(idle,1))
         self.assertTrue(self.dispatch(idle,True))
-        self.assertEqual([],self.f["PendingSources"])
+        self.assertEqual([idle[0].ObjectID],self.f["PendingSources"])
+        self.assertFalse(self.tracker.IsTracking())
         self.tracker.ResetTracking()
         self.assertFalse(self.tracker.IsTracking())
 

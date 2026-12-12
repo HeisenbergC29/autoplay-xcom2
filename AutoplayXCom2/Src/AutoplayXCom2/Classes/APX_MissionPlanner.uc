@@ -3844,21 +3844,25 @@ static function bool IsRoutineBlueExposureAllowed(float StartRisk, float PathRis
     return PathRisk <= StartRisk + 3.0;
 }
 
+/** Reject the first unsafe step. Return the peak over all traversed steps on success. */
 static function bool BlueRouteExposureSafe(XComGameState_Unit UnitState,
     const out array<TTile> Path, array<StateObjectReference> VisibleEnemies,
     const out array<float> MeleeThreatReaches,
-    const out array<float> ThreatWeights, float StartRisk)
+    const out array<float> ThreatWeights, float StartRisk, optional out float PeakRisk)
 {
     local int Index;
+    local float StepRisk;
 
+    PeakRisk = 0.0;
     if (UnitState == none || Path.Length < 2 || Path.Length > 64)
         return false;
     for (Index = 1; Index < Path.Length; ++Index)
     {
-        if (!IsRoutineBlueExposureAllowed(StartRisk,
-            ExposureRisk(UnitState, Path[Index], VisibleEnemies,
-                MeleeThreatReaches, ThreatWeights)))
+        StepRisk = ExposureRisk(UnitState, Path[Index], VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+        if (!IsRoutineBlueExposureAllowed(StartRisk, StepRisk))
             return false;
+        if (StepRisk > PeakRisk)
+            PeakRisk = StepRisk;
     }
     return true;
 }
@@ -4614,7 +4618,7 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     bool bContactSnapshotComplete, string ContactSnapshotReason, APX_HazardKnowledge Hazards,
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
-    out string Evidence, out string Reason)
+    out string Evidence, out string Reason, optional out float PeakRisk)
 {
     local int Step, ContactStatus;
     local float StartSupport, StartRisk;
@@ -4640,7 +4644,7 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     }
     StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
     Reason = "sweep_local_exposure_rejected";
-    if (!BlueRouteExposureSafe(UnitState, Path, Enemies, Reaches, Weights, StartRisk))
+    if (!BlueRouteExposureSafe(UnitState, Path, Enemies, Reaches, Weights, StartRisk, PeakRisk))
         return false;
     ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(UnitState, Path, ContactUnits,
         ContactInteractives, bContactSnapshotComplete, ContactSnapshotReason, 0,
@@ -4662,6 +4666,195 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(
         ContactStatus, ContactReason, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS);
     Reason = "sweep_local_clear_progress";
+    return true;
+}
+
+/** Test the exact native arm order before trading idle AP for a short move.
+ * Require two ordinary points and the ability's actual cost after one blue.
+ * A valid squadsight or peek target at the origin also rules out this retry.
+ */
+static function XComGameState_Ability RepeatReactionShot(XComGameState_Unit Soldier,
+    XComGameState_Ability Arm, const out array<StateObjectReference> Immediate, out string Reason)
+{
+    local XComGameState_Ability Shot;
+    local array<name> Points;
+
+    Reason = "not_full_ap";
+    if (Soldier == none || !Soldier.IsAbleToAct() || Soldier.NumActionPoints('standard') < 2
+        || Soldier.NumActionPointsForMoving() < 2)
+        return none;
+    Reason = "move_or_reserve_unavailable";
+    if (!HasLegalMove(Soldier) || !ActionPointsAfterBlueMove(Soldier, Points)
+        || Points.Length == 0 || !CanAttackWithActionPoints(Arm, Soldier, Points))
+        return none;
+    Reason = "reaction_unknown";
+    Shot = class'APX_CombatPlanner'.static.ResolveStockReactionShot(Soldier, Arm);
+    if (Shot == none || Shot.GetMyTemplate() == none || Shot.GetMyTemplate().AbilityTargetStyle == none
+        || Shot.GetMyTemplate().AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+        return none;
+    Reason = "current_target";
+    if (class'APX_CombatPlanner'.static.HasPlausibleLocalReactionLane(Soldier, Arm, Immediate))
+        return none;
+    return Shot;
+}
+
+/** Preserve the usual opening evidence for a revealed step into first contact.
+ * A step to the intended group is considered only after all other detectors
+ * passed the independent full-route check. Require an actual one-step native
+ * sight sample so an earlier contact cannot be hidden on a longer route.
+ */
+private static function bool ConfirmRepeatOpening(XComGameState_Unit Soldier,
+    const out array<TTile> Path, const out array<StateObjectReference> ContactUnits,
+    const out array<StateObjectReference> ContactInteractives, out int RemainingContactDetectors,
+    out int RemainingContactTiles, out int RemainingContactLOS, out string Evidence)
+{
+    local int ContactStatus, RevealedContactSlot;
+    local string ContactReason;
+
+    if (Path.Length != 2)
+        return false;
+    ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(Soldier, Path, ContactUnits,
+        ContactInteractives, true, "repeat_overwatch", 0, RemainingContactDetectors,
+        RemainingContactTiles, RemainingContactLOS, ContactReason, true, RevealedContactSlot);
+    if (ContactStatus != 1 || ContactReason != "revealed_native_geometry_los" || RevealedContactSlot <= 0)
+        return false;
+    Evidence = class'APX_ContactEnvelope'.static.DescribeRouteContact(ContactStatus, ContactReason,
+        RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS)
+        @ "opening_slot=" $ RevealedContactSlot;
+    return true;
+}
+
+/** Qualify a nearby, unvisited endpoint before asking the cache for a native path. */
+private static function bool RepeatEndpointAllowed(XComGameState_Unit Soldier,
+    X2ReachableTilesCache Cache, TTile Tile, bool bOpening, float StartSupport,
+    const out array<TTile> BlockedEndpoints)
+{
+    return Tile != Soldier.TileLocation && (!bOpening || TileDistance(Soldier.TileLocation, Tile) <= 1.5)
+        && !RoutineEndpointBlocked(Tile, BlockedEndpoints, true, 0)
+        && Cache.IsTileReachable(Tile) && IsKnownCombatTile(Tile)
+        && IsSupportedCombatDestination(Soldier, Tile)
+        && IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(Soldier, Tile));
+}
+
+/** Build a bounded route and debit the worst-case origin and path exposure rays
+ * once. The full route check that follows also returns its peak risk for ranking.
+ */
+private static function bool BuildRepeatPath(X2ReachableTilesCache Cache, TTile Tile,
+    bool bOpening, int EnemyCount, out int RemainingLOS, out array<TTile> Path, out string Reason)
+{
+    Path.Length = 0;
+    Reason = "path_unavailable";
+    if (!Cache.BuildPathToTile(Tile, Path) || Path.Length < 2 || Path.Length > 4
+        || (bOpening && Path.Length != 2))
+        return false;
+    Reason = "risk_budget";
+    if (EnemyCount <= 0 || RemainingLOS < Path.Length * EnemyCount)
+        return false;
+    RemainingLOS -= Path.Length * EnemyCount;
+    return true;
+}
+
+/** Compare a repeated arm with nearby native positions for just the winning actor.
+ * The controller supplies a complete snapshot. Sample at most 24 local endpoints,
+ * build at most four paths of at most three steps, reusing remaining decision budgets.
+ * A newly revealed contact is limited to one step and still goes through preparation.
+ */
+static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
+    XComGameState_Ability Arm, int HistoryIndex, bool bCombat,
+    const out array<TTile> BlockedEndpoints, const out array<StateObjectReference> ContactUnits,
+    const out array<StateObjectReference> ContactInteractives, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    APX_HazardKnowledge Hazards, out int RemainingContactDetectors, out int RemainingContactTiles,
+    out int RemainingContactLOS, out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
+    out array<TTile> Path, out string Evidence, out string Reason)
+{
+    local XGUnit Visualizer;
+    local X2ReachableTilesCache Cache;
+    local XComGameState_Ability Shot;
+    local TTile Origin, Tile;
+    local array<TTile> Tiles, CandidatePath, Bounds;
+    local array<StateObjectReference> Enemies, Immediate, OtherDetectors;
+    local array<float> Reaches, Weights;
+    local int Index, LaneGroup, Probes, StartLane;
+    local float MaxCost, Risk, BestRisk, StartSupport;
+    local string CandidateEvidence;
+    local bool bOpening;
+
+    Path.Length = 0;
+    Evidence = "";
+    GetImmediateThreats(Soldier, Immediate);
+    Shot = RepeatReactionShot(Soldier, Arm, Immediate, Reason);
+    if (Shot == none)
+        return false;
+    StartLane = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Soldier.TileLocation,
+        HistoryIndex, ContactUnits, RemainingContactDetectors, RemainingContactLOS);
+    Reason = "origin_lane_unknown";
+    if (StartLane > 0)
+        Reason = "origin_lane_present";
+    if (StartLane != 0)
+        return false;
+    Reason = "cache_unavailable";
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Cache.UpdateTileCacheIfNeeded();
+    Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
+    MaxCost = FMin(MaxCost, Visualizer.GetMobility());
+    if (Origin != Soldier.TileLocation || MaxCost <= 0.0)
+        return false;
+    Enemies = ContactUnits;
+    FilterLiveThreats(Soldier, Enemies);
+    GetMeleeThreatReaches(Soldier, Enemies, Reaches);
+    GetThreatWeights(Soldier, Enemies, Weights);
+    class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(Soldier, Bounds, ExplosionSnapshot);
+    bOpening = !bCombat && Immediate.Length == 0 && !Soldier.IsConcealed();
+    StartSupport = NearestSupportDistance(Soldier, Origin);
+    Cache.GetAllPathableTiles(Tiles, FMin(MaxCost, 4.5));
+    Reason = "no_covered_lane";
+    for (Index = 0; Index < Min(24, Tiles.Length) && Probes < 4; ++Index)
+    {
+        if (RemainingContactTiles <= 0 || RemainingContactLOS <= 0 || RemainingTempoCoverChecks <= 0
+            || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(2, ContactUnits.Length, RemainingContactDetectors))
+        {
+            Reason = "inspection_budget";
+            break;
+        }
+        Tile = Tiles[Index];
+        if (!RepeatEndpointAllowed(Soldier, Cache, Tile, bOpening, StartSupport, BlockedEndpoints))
+            continue;
+        LaneGroup = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Tile,
+            HistoryIndex, ContactUnits, RemainingContactDetectors, RemainingContactLOS);
+        if (LaneGroup <= 0)
+            continue;
+        Reason = "other_or_unknown_group";
+        if (!class'APX_ContactEnvelope'.static.RepeatRouteDetectors(Soldier, LaneGroup, HistoryIndex,
+            bCombat, Immediate, ContactUnits, OtherDetectors, RemainingContactDetectors))
+            continue;
+        ++Probes;
+        if (!BuildRepeatPath(Cache, Tile, bOpening, Enemies.Length, RemainingContactLOS, CandidatePath, Reason))
+            continue;
+        if (!CheckSweepLocalPath(Soldier, Cache, MaxCost, Tile, CandidatePath, Bounds,
+            Enemies, Reaches, Weights, OtherDetectors, ContactInteractives, true, "repeat_overwatch",
+            Hazards, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidateEvidence, Reason, Risk))
+            continue;
+        Reason = "opening_unverified";
+        if (bOpening && !ConfirmRepeatOpening(Soldier, CandidatePath, ContactUnits, ContactInteractives,
+            RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, CandidateEvidence))
+            continue;
+        if (Path.Length == 0 || Risk < BestRisk || (Risk == BestRisk && CandidatePath.Length < Path.Length))
+        {
+            Path = CandidatePath;
+            BestRisk = Risk;
+            Evidence = CandidateEvidence @ "repeat_overwatch=covered_lane group=" $ LaneGroup
+                @ "peak_risk=" $ Risk @ "followup=ap_only";
+            if (bCombat && !Soldier.IsConcealed())
+                Evidence = Evidence @ "contact_scope=other_groups";
+        }
+    }
+    if (Path.Length == 0)
+        return false;
+    Reason = "covered_lane";
     return true;
 }
 

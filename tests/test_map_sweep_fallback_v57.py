@@ -692,6 +692,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
                     "ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,Hazards,"
                     +remaining+",Evidence,Reason")
         body=function_body(source,"CheckSweepLocalPath")
+        # Sweep only consumes the safety result. Peak exposure ranks repeat Overwatch routes.
+        body=body.replace("Weights, StartRisk, PeakRisk)", "Weights, StartRisk)")
         body='ContactReason = ""; ConcealmentReason = "";'+body
         body,count=re.subn(r"if \(!BlueRouteExplosiveSafe\((.*?)\)\)",
             r"bCoverSafe, RemainingTempoCoverChecks = BlueRouteExplosiveSafe(\1); if (!bCoverSafe)",body,flags=re.S)
