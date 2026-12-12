@@ -2977,6 +2977,94 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
     return bPreferMove;
 }
 
+/** Limit reordering to ordinary competition between attacks and defensive
+ * waits. Keep rescue, support, evacuation and objective actions in place.
+ */
+private function bool CanDeferForArea(XComGameState_Unit Soldier, AvailableAction Action,
+    int TargetIndex, int HistoryIndex)
+{
+    local XComGameState_Ability Ability;
+    local name AbilityName;
+
+    if (!IsCurrentAidDecision(HistoryIndex) || DetonationDecisionHistory != INDEX_NONE
+        || !CanUseAction(Soldier, Action, TargetIndex) || Soldier.IsConcealed()
+        || HasAmbushStationaryHazard(Soldier)
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier))
+        return false;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Ability == none)
+        return false;
+    AbilityName = Ability.GetMyTemplateName();
+    return class'APX_CombatPlanner'.default.AttackAbilities.Find(AbilityName) != INDEX_NONE
+        || class'APX_CombatPlanner'.default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE
+        || class'APX_CombatPlanner'.default.HunkerAbilities.Find(AbilityName) != INDEX_NONE;
+}
+
+/** Compare one rejected impact with the current winner. Repeat the normal
+ * action and movement gates, using the free-aim primary target ID of zero.
+ */
+private function bool QualifyAreaExit(APX_AreaExit Review, AvailableAction Action,
+    XComGameState_Unit Winner, float WinningScore, const out array<StateObjectReference> VisibleEnemies,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingConcealment, out int RemainingCover)
+{
+    if ((Winner != Review.Source && Winner != Review.Mover)
+        || HasAmbushStationaryHazard(Review.Source) || HasAmbushStationaryHazard(Review.Mover)
+        || !CanUseAreaPlan(Review.Source, Action) || !CanUseAction(Review.Source, Action, INDEX_NONE)
+        || !CanUseMove(Review.Mover, Review.Path)
+        || !Review.ReadValue(AreaPlanner, Action, VisibleEnemies)
+        || !class'APX_AreaExit'.static.PreferExit(Review.MoveScore, Review.AreaScore, WinningScore)
+        || !Review.SaferRoute(ExplosionSnapshot, RemainingConcealment, RemainingCover))
+        return false;
+    Review.Outcome = "qualified";
+    return true;
+}
+
+/** Read all retained centers after both actors have been evaluated. Only a
+ * verified move can leave this comparison. The normal controller dispatch
+ * and next decision retain full authority over the next two actions.
+ */
+private function bool ApplyAreaExit(APX_AreaExit Review, APX_AidTiming Routes,
+    int HistoryIndex, const out array<StateObjectReference> VisibleEnemies,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingConcealment, out int RemainingCover,
+    out XComGameState_Unit BestUnit, out float BestScore, out array<TTile> BestPath)
+{
+    local AvailableAction Action;
+    local int Index, Rebuilds;
+    local float BestValue, SelectedScore;
+    local XComGameState_Unit SelectedUnit;
+    local array<TTile> SelectedPath;
+
+    if (`XWORLD == none || Review.Count() == 0 || VisibleEnemies.Length == 0 || VisibleEnemies.Length > 16
+        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(BestUnit, VisibleEnemies))
+        return false;
+    Rebuilds = `XWORLD.NumRebuilds;
+    for (Index = 0; Index < Review.Count(); ++Index)
+    {
+        if (Review.Load(Index, Routes, Action)
+            && QualifyAreaExit(Review, Action, BestUnit, BestScore, VisibleEnemies,
+                ExplosionSnapshot, RemainingConcealment, RemainingCover)
+            && class'APX_AreaExit'.static.ComparisonValue(Review.MoveScore, Review.AreaScore) > BestValue)
+        {
+            SelectedUnit = Review.Mover;
+            SelectedPath = Review.Path;
+            SelectedScore = Review.MoveScore;
+            BestValue = class'APX_AreaExit'.static.ComparisonValue(Review.MoveScore, Review.AreaScore);
+        }
+        if (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none || `XWORLD.NumRebuilds != Rebuilds)
+            return false;
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("area_exit_review", Review.Describe());
+    }
+    if (SelectedUnit == none || !CanUseMove(SelectedUnit, SelectedPath))
+        return false;
+    BestUnit = SelectedUnit;
+    BestPath = SelectedPath;
+    BestScore = SelectedScore;
+    return true;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -2985,6 +3073,7 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_BattleData FocusBattle;
     local APX_ExplosiveCoverKnowledge ExplosionSnapshot;
     local APX_AidTiming AidTiming;
+    local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
@@ -3335,6 +3424,8 @@ function MakeDecision(XComTacticalController PC)
     if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && !bSquadUrgentHealAvailable
         && CivilianMargin < 0 && IsCurrentAidDecision(FocusHistoryIndex))
         AidTiming = new(self) class'APX_AidTiming';
+    if (AidTiming != none && UseExplosiveGrenades && AreaPlanner != none)
+        AreaExits = new(self) class'APX_AreaExit';
     BestScore = -10000.0;
     // Start the squad decision with empty immediate and deferred preparation candidates.
     PreContactUnit = none;
@@ -3535,7 +3626,7 @@ function MakeDecision(XComTacticalController PC)
         if (UseExplosiveGrenades && AreaPlanner != none)
         {
             bGrenadeCandidate = AreaPlanner.ChooseAction(UnitState, Candidate, TargetIndex,
-                CandidateLocations, CandidateAim, Score);
+                CandidateLocations, CandidateAim, Score, AreaExits);
             if (MissionRecorder != none)
                 MissionRecorder.Marker("grenade_scan", "unit=" $ UnitState.ObjectID
                     @ AreaPlanner.GetDiagnosticSummary());
@@ -4135,6 +4226,23 @@ function MakeDecision(XComTacticalController PC)
     }
     if (LastSoldier != none && !IsCurrentAidDecision(FocusHistoryIndex))
         return;
+
+    // A blocked center can change the order of ordinary combat actions.
+    // No target or automatic throw is carried into the next decision.
+    if (AreaExits != none && AreaExits.Count() > 0 && bHavePlan && !bArea && !bMove && BestUnit != none
+        && !bAnyReadyObjective && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging()
+        && !bSquadUrgentHealAvailable && CivilianMargin < 0 && !bNativeStrikeOnly
+        && CanDeferForArea(BestUnit, BestAction, BestTargetIndex, FocusHistoryIndex)
+        && ApplyAreaExit(AreaExits, AidTiming, FocusHistoryIndex, DelayedThreatEnemies,
+            ExplosionSnapshot, RemainingConcealmentChecks, RemainingTempoCoverChecks,
+            BestUnit, BestScore, BestPath))
+    {
+        bMove = true;
+        BestMovePlanner = "area_exit";
+        bSelectedRoute = false;
+        bSelectedFirstBlue = false;
+        BestLocations.Length = 0;
+    }
 
     // Compare after all actors have contributed, before the final emergency check.
     if (AidTiming != none && bHavePlan && !bArea && !bMove && BestUnit != none

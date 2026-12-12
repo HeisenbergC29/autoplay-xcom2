@@ -162,12 +162,12 @@ class FlashbangTests(unittest.TestCase):
             Roster=self.roster,Objectives=self.objective_infos,Interactives=self.interactives,
             FootprintNearImpact=lambda obj,impact,radius,*_:abs(obj.TileLocation-impact)<=radius,
             HasDangerousScenery=lambda _:False,RejectBlast=self.reject_blast,
-            RejectScan=lambda stage,reason:self.rejections.append((stage,reason)),
+            RejectScan=self.reject_scan,
             RejectPreparation=self.reject_preparation,LastBlastReason="fixture",
             LastFootprintGeometry="fixture",SafetyBufferTiles=0,MinimumTargets=2,MaxCandidateCenters=64,
             TILESTOUNITS=lambda x:x*96,VSize=abs,VSizeSq=lambda x:x*x,
             SnapFloor=lambda x:(NS(Z=0 if self.floor else -1),x),
-            bCollectDiagnostics=False,SecondWaveEnabled=lambda _:False,CoverOpeningValue=lambda *_:0,
+            ExitReview=None,bCollectDiagnostics=False,SecondWaveEnabled=lambda _:False,CoverOpeningValue=lambda *_:0,
             HasQualifiedFollowup=lambda *_:False,BestOrdinaryAttackScore=lambda *_:0,
             MakeTarget=lambda:NS(PrimaryTarget=bind.ref(0),AdditionalTargets=UCArray()),
             MakeAction=lambda:NS(AbilityObjectRef=bind.ref(0),AvailableTargets=UCArray()),
@@ -189,7 +189,7 @@ class FlashbangTests(unittest.TestCase):
             ("IsSupportedFlashbang","UnitState,Ability,Grenade,Radius,SourceWeapon,Ammo"),
             ("IsFreshDisorientationTarget","SourceUnit,Ability,Status,Enemy"),
             ("FlashbangThreatValue","Risk"),("ScoreFlashbangOutcome","Count,RequiredTargets,Utility"),
-            ("IsProtectedUnit","SourceUnit,OtherUnit"),("BlastIsSafe","UnitState,Ability,Radius,Impact"),
+            ("IsProtectedUnit","SourceUnit,OtherUnit"),("BlastIsSafe","UnitState,Ability,Radius,Impact,Review=None"),
             ("IsLegalLocation","UnitState,Ability,Location"),("TrajectoryIsSafe","PathActor"),
             ("ScoreFlashbang","UnitState,Ability,Grenade,Target,VisibleEnemies"),
             ("ScoreGrenadeOutcome","Count,LethalCount,RequiredTargets,DamageValue,bSingleOpportunity=False"),
@@ -238,9 +238,18 @@ class FlashbangTests(unittest.TestCase):
         """Stock one-location payload."""
         out.append(impact)
 
+    def reject_scan(self,stage,reason):
+        """Keep the last evaluation stage distinct from the last blast rejection."""
+        self.rejections.append((stage,reason))
+        if self.env.get("ExitReview") is not None:
+            self.failure.Stage = stage
+
     def reject_blast(self,reason,*args):
         """Capture the original collateral veto."""
         self.rejections.append(("blast",reason))
+        if self.env.get("ExitReview") is not None:
+            self.failure.Reason = reason
+            self.failure.ID = getattr(args[1], "ObjectID", 0)
         return False
 
     def reject_preparation(self,reason):
@@ -335,6 +344,8 @@ class FlashbangTests(unittest.TestCase):
         """Execute the actual UC method, with explicit zero-initialized scalar locals."""
         if body is None:
             body=function_body(self.source,name)
+        if name=="BlastIsSafe":
+            body="Checked=0; bMatched=false;"+body
         if name=="ScoreFlashbang":
             body="Count = 0; Utility = 0;"+body
         if name=="ScoreBlast":
@@ -355,6 +366,11 @@ class FlashbangTests(unittest.TestCase):
     def choose(self):
         """Execute normal native area scan through actual qualification, trajectory and safety."""
         body=function_body(self.source,"ChooseAction")
+        # Carry the actor fields written inside RejectBlast across fixture function globals.
+        self.failure = NS(ID=0, Reason="", Stage="")
+        self.env["Failure"] = self.failure
+        body=body.replace("LastEvaluationStage == \"blast\"", 'Failure.Stage == "blast"')
+        body=body.replace("Impact, ScanBlastBlockerID, LastBlastReason);", "Impact, Failure.ID, Failure.Reason);")
         body=body.replace("|| !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache)","|| UnitCache == none")
         body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray();"+body
         body=body.replace("return EndScan(false);","return (false,Action,TargetIndex,Locations,AimLocation,Score);")

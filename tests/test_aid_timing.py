@@ -67,6 +67,9 @@ def bind(timing):
         body = body.replace("Ordered.InsertItem(", "Ordered.insert(")
         body = body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
                             "Origin,MaxCost = Cache.GetCacheOriginAndMaxCost();")
+        if name == "ReadRetainedMove":
+            body = expose(body.replace("Path = Routes[Index].Path;", "Path = UCArray(Routes[Index].Path);"),
+                          "Path,Score")
         if name == "RemainingRisk":
             body = expose(body, "Basis")
         if name == "FindOther":

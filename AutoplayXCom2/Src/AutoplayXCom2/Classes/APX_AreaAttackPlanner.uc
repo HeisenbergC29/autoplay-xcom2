@@ -1349,8 +1349,13 @@ function bool TrajectoryIsSafe(XComPrecomputedPath PathActor)
     return true;
 }
 
+/** Veto unsafe impacts for planning and dispatch. A separate bounded review
+ * may continue past one specified ally to find other conflicts. It always
+ * returns false, even when the ally is the only blocker.
+ */
 function bool BlastIsSafe(XComGameState_Unit UnitState,
-    XComGameState_Ability Ability, X2AbilityMultiTarget_Radius Radius, vector Impact)
+    XComGameState_Ability Ability, X2AbilityMultiTarget_Radius Radius, vector Impact,
+    optional APX_AreaExit Review)
 {
     local array<XComGameState_BaseObject> RawTargets;
     local XComGameState_BaseObject TargetObject, ObjectiveOwner;
@@ -1362,11 +1367,21 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
     local TTile Tile;
     local Actor TileActor;
     local float SafeRadius;
+    local int Checked;
+    local bool bMatched;
+
+    if (Review != none)
+    {
+        Review.bSoleConflict = false;
+        Review.BlastTiles.Length = 0;
+    }
 
     LastBlastReason = "none";
     SafeRadius = Radius.GetTargetRadius(Ability) + `TILESTOUNITS(FMax(0.0, SafetyBufferTiles));
     LastBlastSafeRadius = SafeRadius;
     Radius.GetTargetedStateObjects(Ability, Impact, RawTargets);
+    if (Review != none && RawTargets.Length > 64)
+        return false;
     foreach RawTargets(TargetObject)
     {
         if (TargetObject == none)
@@ -1375,7 +1390,11 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
             return RejectBlast("objective_in_blast", UnitState, TargetObject, none, "objective", "native_targets");
         OtherUnit = XComGameState_Unit(TargetObject);
         if (IsProtectedUnit(UnitState, OtherUnit))
-            return RejectBlast("protected_unit_in_blast", UnitState, TargetObject, none, "protected_unit", "native_targets");
+        {
+            if (Review == none || OtherUnit != Review.Mover)
+                return RejectBlast("protected_unit_in_blast", UnitState, TargetObject, none, "protected_unit", "native_targets");
+            bMatched = true;
+        }
         Interactive = XComGameState_InteractiveObject(TargetObject);
         if (Interactive != none && Interactive.GetRequiresObjectiveGlint())
             return RejectBlast("interactive_objective_in_blast", UnitState, TargetObject, none, "interactive_objective", "native_targets");
@@ -1388,12 +1407,23 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
     // here for candidate generation or score; only protected objects matter.
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', OtherUnit)
     {
+        ++Checked;
+        if (Review != none && Checked > 128)
+            return false;
         if (IsProtectedUnit(UnitState, OtherUnit)
             && FootprintNearImpact(X2GameRulesetVisibilityInterface(OtherUnit), Impact, SafeRadius, OtherUnit))
-            return RejectBlast("protected_unit_near_blast", UnitState, OtherUnit, none, "protected_unit", LastFootprintGeometry);
+        {
+            if (Review == none || OtherUnit != Review.Mover
+                || (LastFootprintGeometry != "near_footprint" && LastFootprintGeometry != "near_unit_occupied_tiles"))
+                return RejectBlast("protected_unit_near_blast", UnitState, OtherUnit, none, "protected_unit", LastFootprintGeometry);
+            bMatched = true;
+        }
     }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_ObjectiveInfo', Objective)
     {
+        ++Checked;
+        if (Review != none && Checked > 128)
+            return false;
         ObjectiveOwner = `XCOMHISTORY.GetGameStateForObjectID(Objective.OwningObjectId);
         if (ObjectiveOwner == none || ObjectiveOwner.bRemoved)
             continue;
@@ -1408,6 +1438,9 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
     }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_InteractiveObject', Interactive)
     {
+        ++Checked;
+        if (Review != none && Checked > 128)
+            return false;
         if (Interactive.IsEnabled && !Interactive.bRemovedFromPlay && !Interactive.bBroken
             && Interactive.GetRequiresObjectiveGlint()
             && FootprintNearImpact(X2GameRulesetVisibilityInterface(Interactive), Impact, SafeRadius, Interactive))
@@ -1417,14 +1450,26 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
     Radius.GetValidTilesForLocation(Ability, Impact, BlastTiles);
     if (BlastTiles.Length == 0)
         return RejectBlast("no_blast_tiles", UnitState, none, none, "unknown", "empty_blast_tiles");
+    if (Review != none && BlastTiles.Length > 256)
+        return false;
     foreach BlastTiles(Tile)
     {
         TileActors = `XWORLD.GetActorsOnTile(Tile, true);
         foreach TileActors(TileActor)
         {
+            ++Checked;
+            if (Review != none && Checked > 512)
+                return false;
             if (HasDangerousScenery(TileActor))
                 return RejectBlast("dangerous_scenery_on_blast_tile", UnitState, none, TileActor, "scenery", "blast_tile");
         }
+    }
+    if (Review != none)
+    {
+        Review.bSoleConflict = bMatched;
+        Review.BlastTiles = BlastTiles;
+        Review.SafeRadius = SafeRadius;
+        return false;
     }
     return true;
 }
@@ -1868,7 +1913,7 @@ function BuildCandidateCenters(XComGameState_Unit UnitState,
 /** Rank shared native throw proposals for the controller's ordinary comparison. */
 function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out array<vector> Locations,
-    out vector AimLocation, out float Score)
+    out vector AimLocation, out float Score, optional APX_AreaExit ExitReview)
 {
     local GameRulesCache_Unit UnitCache;
     local AvailableAction Candidate, EmptyAction;
@@ -1983,7 +2028,11 @@ function bool ChooseAction(XComGameState_Unit UnitState,
             {
                 if (!EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
                     VisibleEnemies, Target, CandidateLocations, CandidateScore))
+                {
+                    if (ExitReview != none && LastEvaluationStage == "blast")
+                        ExitReview.Remember(UnitState, Ability, Impact, ScanBlastBlockerID, LastBlastReason);
                     continue;
+                }
             }
             ++Scan.Accepted;
             if (CandidateScore <= Score)

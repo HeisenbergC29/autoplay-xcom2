@@ -74,7 +74,7 @@ def controller_decision(instance, **changes):
                   bCandidateMove=True, bMissionMoveAccepted=False, MissionMovePlanner='mission',
                   iCandidateRoutine=0, iCandidateEmergencyRoute=0, bPenalizedMissionMove=False, Score=16,
                   bPatrolActive=False, UnitState=instance.own, CandidatePath=instance.route,
-                  CandidateContactEvidence='route', bHavePlan=True, bArea=False, BestUnit=instance.own,
+                  CandidateContactEvidence='route', AreaExits=None, bHavePlan=True, bArea=False, BestUnit=instance.own,
                   BestAction=instance.action, BestTargetIndex=0, ShotScore=37, FocusHistoryIndex=7,
                   DelayedThreatEnemies=instance.visible, bAnyReadyObjective=False, bSquadUrgentHealAvailable=False,
                   CivilianMargin=-1, PatrolAmbushPlanner=NS(HasActiveStaging=lambda: False), bFocusedGoal=False,
