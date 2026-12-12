@@ -17,7 +17,8 @@ COMBAT = CLASSES / "APX_CombatPlanner.uc"
 DECISION = function_body(CONTROLLER, "MakeDecision")
 FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID CooldownTurns DefenseBonus " \
          "PointCost OtherValue OriginRisk EndRisk TransitRisk OtherBasis Reaction Reason " \
-         "UnknownMobility PossibleCover ProjectedValue"
+         "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \
+         "OriginPullID OriginBindID OtherPullID OtherBindID bRouteCompared"
 OUTPUTS = "BestUnit,BestTargetIndex,BestScore,BestPath,BestMissionContactEvidence"
 
 
@@ -38,13 +39,13 @@ def bind(timing):
         "RememberMove": "Route = NS();",
         "DefenseMode": "bAttack=false; bAimed=false; bUnknown=false;",
         "SawArm": "bObserved=false;",
-        "CanWait": "bPersistent=false;",
+        "InstalledDefense": "bPersistent=false;",
         "MoveRejected": "UnitCache=NS();",
         "RiskAt": "Total=0; Worst=0;",
         "ReadRoute": "Visibility=NS();",
         "FindOther": "Basis='';",
         "Compare": "AttackID=0; AttackTargetID=0; AttackValue=0;",
-        "ApplyAidTiming": "ProposedScore=0; ProposedEvidence='';",
+        "ApplyAidTiming": "Alternative=none; ProposedScore=0; ProposedEvidence='';",
     }
     source = SOURCE + "\n" + "\n".join(
         "function bool " + method + "(" + args + ") {" + function_body(CONTROLLER, method) + "}"
@@ -184,7 +185,7 @@ class AidChoice(unittest.TestCase):
         planner.ReadDetonationPathAP = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP", cost, {})
         economy = NS(ProjectAfterAction=lambda a, s, points: self.project(s, points),
                      HasVisibleRulerReaction=lambda *_: self.ruler, ScoreWithRetainedAttack=lambda s, a, value, *_: value)
-        self.t = NS(NS=NS, UCArray=UCArray, INDEX_NONE=-1, FMin=min, FMax=max, eStat_HP="hp",
+        self.t = NS(NS=NS, UCArray=UCArray, string=str, INDEX_NONE=-1, FMin=min, FMax=max, eStat_HP="hp",
                     eHit_Success="success", eHostility_Offensive="offensive", bEnabled=True,
                     XCOMHISTORY=self.h, DetonationCaptureHistory=self.h, DetonationCaptureFrame=self.h.frames[-1],
                     XComGameState_Unit=lambda x: x, XComGameState_Ability=lambda x: x, XGUnit=lambda x: x,
@@ -194,7 +195,7 @@ class AidChoice(unittest.TestCase):
                     X2AbilityToHitCalc_StandardAim=lambda x: x, X2GremlinTemplate=lambda x: x,
                     eGameRule_PlayerTurnBegin="begin", eGameRule_PlayerTurnEnd="end",
                     eInterruptionStatus_Interrupt="interrupt", APX_CombatPlanner=combat,
-                    APX_MissionPlanner=planner, APX_ActionEconomy=economy,
+                    APX_MissionPlanner=planner, APX_ActionEconomy=economy, APX_AidExposure=NS(Capture=lambda *_:None),
                     APX_RoutineOverwatchEvidence=NS(**{k: evidence[k] for k in ("ArmFamily", "ReactionFamily")}),
                     X2TacticalVisibilityHelpers=NS(GetAllVisibleEnemiesForPlayer=self.visibility),
                     XWORLD=NS(CanSeeTileToTile=lambda origin, dest, _: dest in self.sight,
@@ -207,12 +208,14 @@ class AidChoice(unittest.TestCase):
         self.t.X2Effect_AidProtocol = lambda x: x
         self.t.X2Effect_AidProtocol.BASE_DEFENSE = 20
         vars(self.t).update(dict.fromkeys(FIELDS.split(), 0))
+        self.t.Exposure = None
+        self.t.bRouteCompared = False
         self.t.OtherBasis = self.t.Reaction = self.t.Reason = ""
         self.t.Routes, self.t.Contacts, self.t.PossibleReactions = UCArray(), UCArray(), UCArray()
         bind(self.t)
         support = function_body(COMBAT.read_text(encoding="utf-8-sig"), "ScoreSupport")
         support = support.replace("Risk = DefensiveRisk(", "Risk,RangedThreats,NearbyMelee = DefensiveRisk(")
-        combat.ScoreSupport = compile_fragment("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies",
+        combat.ScoreSupport = compile_fragment("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None",
             "RangedThreats=0; NearbyMelee=0;" + support, dict(ScoreAidDefense=combat.ScoreAidDefense,
             FMax=max, eStat_HP="hp", DefensiveRisk=lambda s, refs, *_: (self.t.RiskAt(s, s.TileLocation), len(refs), 0)))
 
@@ -283,6 +286,16 @@ class AidChoice(unittest.TestCase):
         self.assertAlmostEqual(16 + 0.4*33.6, score)
         self.assertEqual("no_move_points", self.t.OtherBasis)
         self.assertIn("reason=other_remains_exposed order=2", self.records[0][1])
+
+    def test_without_recipient_route_still_compare_stranded_alternative(self):
+        """A missing proposal must not suppress a better legal native recipient."""
+        self.offer_other()
+        self.mover.ap = 0
+        self.exposed[10] = 8
+        moved, actor, index, score, path, evidence = self.choose(score=20.48, remember=False)
+        self.assertEqual((False, self.source, 1, [], ""), (moved, actor, index, path, evidence))
+        self.assertAlmostEqual(16 + 0.4*33.6, score)
+        self.assertEqual("no_move_points", self.t.OtherBasis)
 
     def test_only_exposed_destinations(self):
         """An ally able to move but exposed across the entire cache also qualifies."""
@@ -403,7 +416,9 @@ class AidChoice(unittest.TestCase):
         self.t.ReadContacts(self.source, self.visible, self.t.Contacts, self.t.PossibleReactions)
         self.assertEqual([50], self.t.PossibleReactions)
         code = function_body(COMBAT.read_text(encoding="utf-8-sig"), "ChooseAction")
-        self.assertIn("ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts)", code)
+        self.assertIn("BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore)", code)
+        selection = function_body(COMBAT.read_text(encoding="utf-8-sig"), "BestSupportTarget")
+        self.assertIn("ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure)", selection)
 
     def test_still_exposed_destination_and_close_scores(self):
         """Do not switch on a nominal improvement or an alternative only slightly better."""

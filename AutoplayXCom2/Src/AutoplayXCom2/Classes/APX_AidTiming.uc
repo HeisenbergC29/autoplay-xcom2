@@ -19,6 +19,10 @@ var int RemainingPairs;
 var int OtherIndex, OtherID, CooldownTurns, DefenseBonus, PointCost, UnknownMobility, PossibleCover;
 var float OtherValue, OriginRisk, EndRisk, TransitRisk, ProjectedValue;
 var string OtherBasis, Reaction, Reason;
+var APX_AidExposure Exposure;
+var float OriginControl, EndControl, OtherControl;
+var int OriginPullID, OriginBindID, OtherPullID, OtherBindID;
+var bool bRouteCompared;
 
 /** Keep only a current, bounded proposal. A missing proposal says nothing about mobility. */
 function RememberMove(XComGameState_Unit Soldier, const out array<TTile> Path, float Score, string Evidence)
@@ -53,6 +57,28 @@ function bool ReadRetainedMove(int UnitID, out array<TTile> Path, out float Scor
     return true;
 }
 
+/** Classify a single offensive template by the effect of target defense.
+ * Unknown rolls stay distinct from verified bypasses and direct aim.
+ */
+static function int AimMode(X2AbilityTemplate Template)
+{
+    local X2AbilityToHitCalc_StandardAim Aim;
+
+    if (Template == none)
+        return -1;
+    if (Template.bIsPassive || Template.Hostility != eHostility_Offensive
+        || (Template.AbilityToHitCalc != none && Template.AbilityToHitCalc.Class == class'X2AbilityToHitCalc_DeadEye'))
+        return 0;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Aim == none || Aim.Class != class'X2AbilityToHitCalc_StandardAim')
+        return -1;
+    if (Aim.bGuaranteedHit || Aim.bIndirectFire || Aim.bMultiTargetOnly)
+        return 0;
+    if (Aim.bReactionFire)
+        return 2;
+    return 1;
+}
+
 /** Return 2 for a possible aimed reaction, 1 for ordinary aim, 0 for only
  * known bypass attacks, -1 for incomplete or custom mechanics. Never query
  * hostile costs, readiness, or the attack the AI intends to use.
@@ -62,7 +88,7 @@ static function int DefenseMode(XComGameState_Unit Enemy)
     local StateObjectReference Ref;
     local XComGameState_Ability Ability;
     local X2AbilityTemplate Template;
-    local X2AbilityToHitCalc_StandardAim Aim;
+    local int Mode;
     local bool bAttack, bAimed, bUnknown;
 
     if (Enemy.Abilities.Length > 128)
@@ -80,19 +106,13 @@ static function int DefenseMode(XComGameState_Unit Enemy)
         if (Template.bIsPassive || Template.Hostility != eHostility_Offensive)
             continue;
         bAttack = true;
-        if (Template.AbilityToHitCalc != none && Template.AbilityToHitCalc.Class == class'X2AbilityToHitCalc_DeadEye')
-            continue;
-        Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
-        if (Aim == none || Aim.Class != class'X2AbilityToHitCalc_StandardAim')
-        {
-            bUnknown = true;
-            continue;
-        }
-        if (Aim.bGuaranteedHit || Aim.bIndirectFire || Aim.bMultiTargetOnly)
-            continue;
-        if (Aim.bReactionFire)
+        Mode = AimMode(Template);
+        if (Mode == 2)
             return 2;
-        bAimed = true;
+        if (Mode == 1)
+            bAimed = true;
+        if (Mode < 0)
+            bUnknown = true;
     }
     if (bUnknown || !bAttack)
         return -1;
@@ -175,25 +195,55 @@ static function bool SawArm(int PlayerID, int HistoryIndex, const out array<int>
     return false;
 }
 
-/** Require the installed persistent defense, positive bonus and supported AP
- * projection. Additional covering fire has independent value, so retain that
- * order. A moving specialist must be able to pay in either order.
+/** Return the installed one-turn defense in stat points. A different buff
+ * or missing duration contract cannot receive a pull prevention bonus.
  */
-function bool CanWait(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XComGameState_Ability Ability)
+static function int InstalledDefense(XComGameState_Ability Ability)
 {
     local X2AbilityTemplate Template;
     local X2Effect Effect;
     local X2Effect_AidProtocol Buff;
     local XComGameState_Item Item;
     local X2GremlinTemplate Gremlin;
-    local array<name> Points;
+    local int Bonus;
     local bool bPersistent;
+
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityTargetEffects.Length > 16)
+        return 0;
+    foreach Template.AbilityTargetEffects(Effect)
+    {
+        Buff = X2Effect_AidProtocol(Effect);
+        if (Buff != none && Buff.Class == class'X2Effect_AidProtocol' && Buff.EffectName == 'AidProtocol'
+            && Buff.iNumTurns == 1 && !Buff.bInfiniteDuration && !Buff.bCanTickEveryAction
+            && !Buff.bRemoveWhenTargetConcealmentBroken && Buff.WatchRule == eGameRule_PlayerTurnBegin)
+            bPersistent = true;
+    }
+    if (!bPersistent)
+        return 0;
+    Bonus = class'X2Effect_AidProtocol'.default.BASE_DEFENSE;
+    Item = Ability.GetSourceWeapon();
+    if (Item != none)
+    {
+        Gremlin = X2GremlinTemplate(Item.GetMyTemplate());
+        if (Gremlin != none)
+            Bonus += Gremlin.AidProtocolBonus;
+    }
+    return Bonus;
+}
+
+/** Check the cast itself independently of whether the recipient can move.
+ * Keep additional covering fire and unknown costs under the normal policy.
+ */
+function bool CanCompare(XComGameState_Unit SourceUnit, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local array<name> Points;
 
     Template = Ability.GetMyTemplate();
     if (Template == none || Template.AbilityCooldown == none
         || Template.AbilityCooldown.Class != class'X2AbilityCooldown_AidProtocol'
-        || Template.AbilityTargetEffects.Length > 16 || Template.AbilityTargetStyle == none
-        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || Template.AbilityTargetStyle == none || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
         || Template.AbilityCosts.Length != 1)
         return false;
     CooldownTurns = Template.AbilityCooldown.iNumTurns;
@@ -203,31 +253,25 @@ function bool CanWait(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, X
         Reason = "additional_covering_fire";
         return false;
     }
-    foreach Template.AbilityTargetEffects(Effect)
-    {
-        Buff = X2Effect_AidProtocol(Effect);
-        if (Buff != none && Buff.Class == class'X2Effect_AidProtocol' && Buff.EffectName == 'AidProtocol'
-            && Buff.iNumTurns == 1 && !Buff.bInfiniteDuration && !Buff.bCanTickEveryAction
-            && !Buff.bRemoveWhenTargetConcealmentBroken && Buff.WatchRule == eGameRule_PlayerTurnBegin)
-            bPersistent = true;
-    }
-    DefenseBonus = class'X2Effect_AidProtocol'.default.BASE_DEFENSE;
-    Item = Ability.GetSourceWeapon();
-    if (Item != none)
-    {
-        Gremlin = X2GremlinTemplate(Item.GetMyTemplate());
-        if (Gremlin != none)
-            DefenseBonus += Gremlin.AidProtocolBonus;
-    }
-    if (!bPersistent || CooldownTurns <= 0 || DefenseBonus <= 0
+    DefenseBonus = InstalledDefense(Ability);
+    if (CooldownTurns <= 0 || DefenseBonus <= 0
         || !class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, SourceUnit, Points))
         return false;
     PointCost = SourceUnit.ActionPoints.Length - Points.Length;
-    if (PointCost != 1)
+    return PointCost == 1;
+}
+
+/** Only a moving specialist needs enough compatible points for both orders. */
+function bool CanWait(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XComGameState_Ability Ability)
+{
+    local array<name> Points;
+
+    if (!CanCompare(SourceUnit, Ability))
         return false;
     if (Mover != SourceUnit)
         return true;
-    return Points.Find(class'X2CharacterTemplateManager'.default.StandardActionPoint) != INDEX_NONE
+    return class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, SourceUnit, Points)
+        && Points.Find(class'X2CharacterTemplateManager'.default.StandardActionPoint) != INDEX_NONE
         && class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Mover, Points)
         && class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, SourceUnit, Points);
 }
@@ -261,6 +305,8 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile)
     local XComGameState_Unit Enemy;
     local float Total, Worst, Risk;
 
+    if (Exposure != none)
+        return Exposure.RiskAt(Soldier, Tile, Contacts);
     foreach Contacts(Ref)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
@@ -283,8 +329,11 @@ function ReadRoute(XComGameState_Unit Mover, const out array<TTile> Path, int Hi
     local GameRulesCache_VisibilityInfo Visibility;
     local float Risk, Total, Worst;
 
-    OriginRisk = RiskAt(Mover, Mover.TileLocation);
+    bRouteCompared = true;
+    ReadOrigin(Mover);
     EndRisk = RiskAt(Mover, Path[Path.Length - 1]);
+    if (Exposure != none)
+        EndControl = Exposure.Bonus;
     Reaction = "no_aimed_lane";
     for (Step = 1; Step < Path.Length; ++Step)
     {
@@ -359,6 +408,13 @@ function float RemainingRisk(XComGameState_Unit Soldier, out string Basis)
         Basis = "standard_move_blocked";
         return Risk;
     }
+    // A cached escape does not remove a current risk of forced movement.
+    // Reassess using the actual location after any committed action.
+    if (Exposure != none && Exposure.Bonus > 0.0)
+    {
+        Basis = "current_pull_exposure";
+        return Risk;
+    }
     if (Index != INDEX_NONE)
     {
         Tile = Routes[Index].Path[Routes[Index].Path.Length - 1];
@@ -415,7 +471,7 @@ function OrderAlternatives(XComGameState_Unit SourceUnit, AvailableAction Action
             Action.AvailableTargets[Index].PrimaryTarget.ObjectID));
         if (Soldier == none || Soldier.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID())
             continue;
-        Values[Index] = class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Soldier, 'AidProtocol', Contacts);
+        Values[Index] = class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Soldier, 'AidProtocol', Contacts, Exposure);
         if (Values[Index] <= 0.0)
             continue;
         for (Rank = 0; Rank < Ordered.Length; ++Rank)
@@ -439,8 +495,14 @@ function FindOther(XComGameState_Unit SourceUnit, AvailableAction Action, int Ta
     local int Index;
     local float Risk, Health, Value;
     local string Basis;
+    local bool bCurrent;
 
     OtherIndex = INDEX_NONE;
+    OtherID = 0;
+    OtherValue = 0.0;
+    OtherControl = 0.0;
+    OtherPullID = 0;
+    OtherBindID = 0;
     OtherBasis = "no_supported_alternative";
     RemainingPairs = 384;
     OrderAlternatives(SourceUnit, Action, TargetIndex, Ordered);
@@ -463,12 +525,25 @@ function FindOther(XComGameState_Unit SourceUnit, AvailableAction Action, int Ta
         }
         Health = Soldier.GetCurrentStat(eStat_HP) / FMax(1.0, Soldier.GetMaxStat(eStat_HP));
         Value = class'APX_CombatPlanner'.static.ScoreAidDefense(Health, Risk, Contacts.Length);
+        bCurrent = Exposure != none && (Basis == "no_move_points" || Basis == "standard_move_blocked"
+            || Basis == "current_pull_exposure");
+        if (bCurrent)
+            Value += Exposure.Bonus;
         if (Value > OtherValue || (Value == OtherValue && Soldier.ObjectID < OtherID))
         {
             OtherIndex = Index;
             OtherValue = Value;
             OtherID = Soldier.ObjectID;
             OtherBasis = Basis;
+            OtherControl = 0.0;
+            OtherPullID = 0;
+            OtherBindID = 0;
+            if (bCurrent)
+            {
+                OtherControl = Exposure.Bonus;
+                OtherPullID = Exposure.PullID;
+                OtherBindID = Exposure.BindID;
+            }
         }
     }
 }
@@ -496,7 +571,12 @@ function int SelectOrder(float Health, float MoveScore, float PostValue)
     if (OriginRisk <= 0.0 || EndRisk > OriginRisk * 0.75)
         return 0;
     Margin = 2.0 + FMin(4.0, float(CooldownTurns));
-    if (OtherIndex != INDEX_NONE && OtherValue > FMax(0.0, PostValue) + Margin)
+    // A proposed escape does not protect the exposed traveler. If a
+    // confirmed pull mechanism threatens them, move and re-evaluate first
+    // or keep their protection unless the other recipient already wins.
+    if (OtherIndex != INDEX_NONE && OtherValue > FMax(0.0, PostValue) + Margin
+        && (OriginControl <= 0.0 || OtherValue > Margin + OriginControl
+            + class'APX_CombatPlanner'.static.ScoreAidDefense(Health, OriginRisk, Contacts.Length)))
     {
         Reason = "other_remains_exposed";
         return 2;
@@ -504,7 +584,7 @@ function int SelectOrder(float Health, float MoveScore, float PostValue)
     if (PostValue > 0.0)
         return 0;
     if (MoveScore + Margin < 0.5
-        * class'APX_CombatPlanner'.static.ScoreAidDefense(Health, OriginRisk, Contacts.Length))
+        * (class'APX_CombatPlanner'.static.ScoreAidDefense(Health, OriginRisk, Contacts.Length) + OriginControl))
     {
         Reason = "weak_move";
         return 0;
@@ -513,8 +593,40 @@ function int SelectOrder(float Health, float MoveScore, float PostValue)
     return 1;
 }
 
-/** Compare a single winning native cast. No movement or follow-up is booked.
- * Leave a specialist's own retained attack intact when moving could lose it.
+/** Freeze only committed origin data before alternate locations overwrite the
+ * per-tile estimate. A route is never copied into the soldier's game state.
+ */
+function ReadOrigin(XComGameState_Unit Mover)
+{
+    OriginRisk = RiskAt(Mover, Mover.TileLocation);
+    if (Exposure != none)
+    {
+        OriginControl = Exposure.Bonus;
+        OriginPullID = Exposure.PullID;
+        OriginBindID = Exposure.BindID;
+    }
+}
+
+/** With no usable movement order, compare protection at the actual location.
+ * Keep the original legal target on a tie or a marginal improvement.
+ */
+function int SelectStationary(float Health)
+{
+    Reaction = "no_move_order";
+    Reason = "current_position";
+    ProjectedValue = FMax(0.0, class'APX_CombatPlanner'.static.ScoreAidDefense(
+        Health, OriginRisk, Contacts.Length)) + OriginControl;
+    if (OtherIndex != INDEX_NONE && OtherValue > ProjectedValue + 2.0 + FMin(4.0, float(CooldownTurns)))
+    {
+        Reason = "other_current_exposure";
+        return 2;
+    }
+    return 0;
+}
+
+/** Compare one legal cast after the squad scan. Movement needs a valid route
+ * and compatible AP. Retargeting the same cast requires neither an escape
+ * nor another point for the specialist. Never book a follow-up.
  */
 function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XComGameState_Ability Ability,
     AvailableAction Action, int TargetIndex, float BestScore, int HistoryIndex,
@@ -527,31 +639,50 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
     local array<TTile> CandidatePath;
 
     RouteIndex = Routes.Find('UnitID', Mover.ObjectID);
-    if (RouteIndex == INDEX_NONE)
+    if (RouteIndex == INDEX_NONE && Action.AvailableTargets.Length < 2)
         return 0;
-    // Both const out readers need a local array. Only export it if movement wins.
-    CandidatePath = Routes[RouteIndex].Path;
     Reason = "unsupported_order";
     Reaction = "unchecked";
     OtherBasis = "unchecked";
     if (VisibleEnemies.Length > 16 || Action.AvailableTargets.Length > 16
-        || !IsBlue(Mover, CandidatePath) || !CanWait(SourceUnit, Mover, Ability)
         || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(SourceUnit, VisibleEnemies))
+        return 0;
+    if (RouteIndex != INDEX_NONE)
+    {
+        CandidatePath = Routes[RouteIndex].Path;
+        if (!IsBlue(Mover, CandidatePath) || !CanWait(SourceUnit, Mover, Ability))
+        {
+            if (Action.AvailableTargets.Length < 2)
+                return 0;
+            RouteIndex = INDEX_NONE;
+        }
+    }
+    if (RouteIndex == INDEX_NONE && !CanCompare(SourceUnit, Ability))
         return 0;
     ReadContacts(SourceUnit, VisibleEnemies, Contacts, PossibleReactions);
     if (Contacts.Length == 0)
         return 0;
-    if (Mover == SourceUnit
-        && BestScore > class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Mover, 'AidProtocol', Contacts))
+    Exposure = class'APX_AidExposure'.static.Capture(SourceUnit, Ability, Contacts);
+    if (Mover == SourceUnit && RouteIndex != INDEX_NONE
+        && BestScore > class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Mover, 'AidProtocol', Contacts, Exposure))
     {
         Reason = "preserve_attack";
         return 0;
     }
-    ReadRoute(Mover, CandidatePath, HistoryIndex);
     FindOther(SourceUnit, Action, TargetIndex);
     Health = Mover.GetCurrentStat(eStat_HP) / FMax(1.0, Mover.GetMaxStat(eStat_HP));
-    ProjectedValue = FMax(0.0, class'APX_CombatPlanner'.static.ScoreAidDefense(Health, EndRisk, Contacts.Length));
-    Choice = SelectOrder(Health, Routes[RouteIndex].Score, ProjectedValue);
+    if (RouteIndex == INDEX_NONE)
+    {
+        ReadOrigin(Mover);
+        Choice = SelectStationary(Health);
+    }
+    else
+    {
+        ReadRoute(Mover, CandidatePath, HistoryIndex);
+        ProjectedValue = FMax(0.0, class'APX_CombatPlanner'.static.ScoreAidDefense(Health, EndRisk, Contacts.Length))
+            + EndControl;
+        Choice = SelectOrder(Health, Routes[RouteIndex].Score, ProjectedValue);
+    }
     if (Choice == 1)
     {
         ProposedPath = CandidatePath;
@@ -573,5 +704,9 @@ function string Describe(int SourceID, int MoverID, int Choice)
         @ "post_value=" $ ProjectedValue @ "other_unknown=" $ UnknownMobility @ "possible_cover=" $ PossibleCover
         @ "other=" $ OtherID @ "other_basis=" $ OtherBasis @ "other_value=" $ OtherValue
         @ "ap_cost=" $ PointCost @ "cooldown=" $ CooldownTurns @ "defense=" $ DefenseBonus
+        @ "route_estimate=" $ string(bRouteCompared) @ "origin_pull=" $ OriginPullID
+        @ "origin_bind=" $ OriginBindID @ "origin_control_value=" $ OriginControl
+        @ "end_control_value=" $ EndControl @ "other_pull=" $ OtherPullID
+        @ "other_bind=" $ OtherBindID @ "other_control_value=" $ OtherControl
         @ "future_order=unverified";
 }

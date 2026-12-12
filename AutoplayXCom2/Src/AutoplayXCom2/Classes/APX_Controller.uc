@@ -2905,7 +2905,7 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
     AvailableAction BestAction, out int BestTargetIndex, out float BestScore,
     out array<TTile> BestPath, out string BestMissionContactEvidence)
 {
-    local XComGameState_Unit Mover;
+    local XComGameState_Unit Mover, Alternative;
     local XComGameState_Ability Ability;
     local array<TTile> ProposedPath;
     local string ProposedEvidence;
@@ -2926,8 +2926,14 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
         HistoryIndex, VisibleEnemies, ProposedPath, ProposedScore, ProposedEvidence);
     if (Timing.Reason == "")
         return false;
+    // Resolve the proposed recipient again before changing a native index.
+    if (Choice == 2 && CanUseAction(BestUnit, BestAction, Timing.OtherIndex))
+        Alternative = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+            BestAction.AvailableTargets[Timing.OtherIndex].PrimaryTarget.ObjectID));
     if ((Choice == 1 && !CanUseMove(Mover, ProposedPath))
-        || (Choice == 2 && !CanUseAction(BestUnit, BestAction, Timing.OtherIndex))
+        || (Choice == 2 && (Alternative == none || Alternative.ObjectID != Timing.OtherID
+            || Alternative.GetAssociatedPlayerID() != BestUnit.GetAssociatedPlayerID()
+            || HasAmbushStationaryHazard(Alternative)))
         || !IsCurrentAidDecision(HistoryIndex))
     {
         Timing.Reason = "recheck_failed";

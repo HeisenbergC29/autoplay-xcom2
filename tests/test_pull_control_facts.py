@@ -524,16 +524,23 @@ class PullControlFactsTests(unittest.TestCase):
         self.assertEqual([[]]*5,arrays)
 
     def test_read_only_contract(self):
-        """No tactical consumer, activation, target check or private readiness calls."""
+        """Only Aid may consume the facts. Both reader and consumer must be observational."""
         source=SOURCE.read_text(encoding="utf-8-sig")
         new=source[source.index("private static function bool KnownOtherPullEffect"):]
+        consumer = SOURCE.parent / "APX_AidExposure.uc"
+        view = consumer.read_text(encoding="utf-8-sig")
+        self.assertIn("ReadUnitPullFacts(", function_body(view, "AddEnemy"))
         for token in ("CanActivateAbility(", "CanAfford(", "GetGameRulesCache",
                       "GetCurrentStat(", "NumActionPoints(", "GetHitRange(",
                       "MeetsCondition(", "FindAvailableNeighborTile(", "ModifyStateObject(",
                       "SubmitGameState(", "GetAmmo", "GetCooldown", "FindAbility("):
             self.assertNotIn(token,new)
+            self.assertNotIn(token,view)
+        for token in ("FindAvailableNeighborTileWeighted(", "SetVisibilityLocation(", "GetHitChance(",
+                      "SYNC_RAND", "ActionPoints.Length", "GetCurrentCharges("):
+            self.assertNotIn(token,view)
         for path in SOURCE.parent.glob("*.uc"):
-            if path!=SOURCE:
+            if path not in (SOURCE, consumer):
                 self.assertNotIn("ReadUnitPullFacts(",path.read_text(encoding="utf-8-sig"))
         self.assertIn("ReadUnitAbilities(",function_body(source,"ReadUnitPullFacts"))
 
