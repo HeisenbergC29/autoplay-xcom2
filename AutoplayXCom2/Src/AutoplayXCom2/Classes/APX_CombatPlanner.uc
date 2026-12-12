@@ -122,6 +122,7 @@ static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComG
  * decides which winner to compare using its already planned own blue move.
  * A moving melee candidate may not finish inside a known active blast area.
  * The controller may supply one shared contact assessment for a native melee path.
+ * TargetReview observes completed attack scores without influencing the ranking.
  * StasisEvidence reports the best qualified native target or the first rejected target.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
@@ -140,7 +141,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out int AdditionalMeleeGroupID, optional int CivilianMargin = -1,
     optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles,
     optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
-    optional out string StasisEvidence)
+    optional out string StasisEvidence, optional APX_TargetAlternative TargetReview)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -214,6 +215,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 CandidateScore = class'APX_NativeMultiTarget'.static.ScoreFaceoff(
                     UnitState, Ability, Candidate.AvailableTargets[Index],
                     VisibleEnemies);
+                if (TargetReview != none)
+                    TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
+                        CandidateScore, false, "multi_gate");
                 if (bRoutineReloadPolicy && CandidateScore > -1000.0)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -245,10 +249,18 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 {
                     if (!IsVisibleHostile(UnitState, TargetUnit, VisibleEnemies)
                         || !AdditionalTargetsAreSafe(UnitState, Candidate.AvailableTargets[Index], VisibleEnemies))
+                    {
+                        if (TargetReview != none)
+                            TargetReview.Reject(Ability.ObjectID, Index, "visibility_or_safety");
                         continue;
+                    }
                     if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,
                         VisibleEnemies, MeleePenalty, AttackTile, MeleePath))
+                    {
+                        if (TargetReview != none)
+                            TargetReview.Reject(Ability.ObjectID, Index, "melee_gate");
                         continue;
+                    }
                     if (AttackTile != UnitState.TileLocation)
                     {
                         if (!bReadReadyExplosionBounds)
@@ -259,7 +271,11 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         }
                         if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
                             AttackTile, ReadyExplosionBounds))
+                        {
+                            if (TargetReview != none)
+                                TargetReview.Reject(Ability.ObjectID, Index, "blast_zone");
                             continue;
+                        }
                     }
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
@@ -313,11 +329,15 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         Detail = Detail @ "adjusted_score=" $ CandidateScore;
                         MeleeContactEvidence = Detail;
                     }
+                    if (TargetReview != none)
+                        TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
+                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate");
                 }
                 else
                 {
+                    AttackTile = UnitState.TileLocation;
                     CandidateScore = ScoreObjectiveAttack(UnitState, Ability,
-                        Candidate.AvailableTargets[Index], VisibleEnemies);
+                        Candidate.AvailableTargets[Index], VisibleEnemies, AttackTile);
                     // Keep a confirmed relay legal during the brief opening,
                     // but prefer a safe focused native punch if available.
                     if (bBerserkerOpeningContact
@@ -329,6 +349,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             CandidateScore = class'APX_BerserkerFocus'.static.ContactRelayScore(
                                 CandidateScore, true);
                     }
+                    if (TargetReview != none)
+                        TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
+                            CandidateScore, AttackTile != UnitState.TileLocation, "objective_gate");
                 }
                 if (bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
@@ -1702,12 +1725,12 @@ static function float ScoreRelayOpportunity(float MinDamage, float MaxDamage,
     return FMin(135.0, Value) - FMax(0.0, MoveRisk);
 }
 
-// Native rules must have supplied the legal hostile, visible objective target.
-// Moving melee remains excluded except for the identified transmitter relay
-// and the stock player-input MP punch with the normal safe native path.
+/** Rank a native, visible hostile objective. AttackTile starts at the source.
+ * Only the verified relay and stock MP punch can replace it with a safe path endpoint.
+ */
 static function float ScoreObjectiveAttack(XComGameState_Unit SourceUnit,
     XComGameState_Ability Ability, AvailableTarget Target,
-    array<StateObjectReference> VisibleEnemies)
+    array<StateObjectReference> VisibleEnemies, out TTile AttackTile)
 {
     local XComGameState_Destructible Destructible;
     local X2AbilityTemplate AbilityTemplate;
@@ -1746,7 +1769,7 @@ static function float ScoreObjectiveAttack(XComGameState_Unit SourceUnit,
             || AbilityTemplate.TargetingMethod == none
             || !AbilityTemplate.TargetingMethod.default.ProvidesPath
             || !HasRequiredMeleePath(SourceUnit, Destructible, AbilityTemplate,
-                VisibleEnemies, MeleePenalty))
+                VisibleEnemies, MeleePenalty, AttackTile))
             return -10000.0;
     }
     else if (AbilityTemplate.TargetingMethod != none

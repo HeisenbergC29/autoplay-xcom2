@@ -163,7 +163,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v94|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v95|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -2706,17 +2706,18 @@ function CandidateMove(XComGameState_Unit UnitState, const out array<TTile> Path
 
 // Capture the preview before dispatch. Activation can replace the global rules
 // cache or consume ammunition; its post-action preview is not decision evidence.
-/** Freeze chosen action metadata before native submission; add reload facts
- * to the same record, without increasing the recorder's event count.
+/** Freeze the selected attack comparison and reload facts on the same record
+ * before native submission. Other action types supply empty TargetFields.
  */
 function PrepareChosenAction(XComGameState_Unit UnitState, AvailableAction Action,
-    int TargetIndex, float Score)
+    int TargetIndex, float Score, optional string TargetFields)
 {
     local XComGameState_Ability Ability;
 
     PreparedChoiceFields = ActionFields(UnitState, "action", Action, TargetIndex, Score);
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
     PreparedChoiceFields $= class'APX_CombatPlanner'.static.DescribeReloadReserve(UnitState, Ability);
+    PreparedChoiceFields $= TargetFields;
 }
 
 // Freeze the chosen center and each known affected unit, not the last center

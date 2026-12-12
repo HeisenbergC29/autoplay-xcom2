@@ -592,7 +592,7 @@ class ReloadReserveTests(unittest.TestCase):
             function_body(self.controller,"HasQualifiedReloadBlue"),dict(CanUseMove=can_move))
         self.qualified=qualified
         env=dict(CanUseMove=can_move,CanUseAction=can_action,HasQualifiedReloadBlue=qualified,
-                 bPenalizedMissionMove=False,RecentSearch=recent,
+                 bPenalizedMissionMove=False,RecentSearch=recent,TargetReview=None,
                  ProposedPlanner="contact_search" if recent else "mission",
                  WinsDelayedCombatComparison=load_uc_function(CONTROLLER,"WinsDelayedCombatComparison"),
                  Squad=NS(UnsupportedOpeningPenaltyForAction=lambda *_:0),
@@ -1194,7 +1194,7 @@ class ReloadReserveTests(unittest.TestCase):
         self.weapon().upgrades.Length=0
         self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost()]
         body=prepare.replace("class'APX_CombatPlanner'.static.","").replace("PreparedChoiceFields $= ","PreparedChoiceFields += ")
-        freeze=self.bind("PrepareChosenAction","UnitState,Action,TargetIndex,Score",
+        freeze=self.bind("PrepareChosenAction","UnitState,Action,TargetIndex,Score,TargetFields=''",
             body+"return PreparedChoiceFields;",dict(ActionFields=lambda *_:"|kind=action"))
         frozen=freeze(self.objects[1],self.caches[1][0],0,81)
         self.weapon().Ammo=6

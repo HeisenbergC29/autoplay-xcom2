@@ -3124,7 +3124,8 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
     local int MeleeContactChecks, AdditionalMeleeGroupID;
-    local string MeleeContactEvidence, StasisEvidence;
+    local string MeleeContactEvidence, StasisEvidence, TargetFields;
+    local APX_TargetAlternative TargetReview;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
@@ -3248,7 +3249,10 @@ function MakeDecision(XComTacticalController PC)
     bSquadUrgentHealAvailable = class'APX_MedicalApproach'.static.HasUrgentSquadHealNow(
         PlayerRef.ObjectID);
     if (MissionRecorder != none)
+    {
         MissionRecorder.BeginDecision();
+        TargetReview = new(self) class'APX_TargetAlternative';
+    }
 
     // One bounded read-only group selection. The retained group survives
     // regular history changes, but not battle change, rewind or manual OFF.
@@ -3532,7 +3536,7 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
-            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence)
+            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview)
             && iConditionalPaidReload == 0)
         {
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
@@ -3556,6 +3560,8 @@ function MakeDecision(XComTacticalController PC)
                 BestTargetIndex = TargetIndex;
                 BestScore = Score;
                 BestUnit = UnitState;
+                if (TargetReview != none)
+                    TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore);
                 bMove = false;
                 bArea = false;
                 BestLocations.Length = 0;
@@ -3873,6 +3879,8 @@ function MakeDecision(XComTacticalController PC)
                     BestTargetIndex = PendingCombatTarget;
                     BestScore = PendingCombatScore;
                     BestUnit = UnitState;
+                    if (TargetReview != none)
+                        TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore);
                     bMove = false;
                     bArea = false;
                     BestLocations.Length = 0;
@@ -4823,7 +4831,12 @@ function MakeDecision(XComTacticalController PC)
             MissionRecorder.PrepareChosenArea(BestUnit, BestAction, BestTargetIndex, BestScore,
                 BestAim, BestLocations);
         else
-            MissionRecorder.PrepareChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore);
+        {
+            if (TargetReview != none)
+                TargetFields = TargetReview.Describe(self, MissionRecorder, FocusHistoryIndex,
+                    BestUnit, BestAction, BestTargetIndex, BestScore);
+            MissionRecorder.PrepareChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, TargetFields);
+        }
     }
     if (bMove)
     {

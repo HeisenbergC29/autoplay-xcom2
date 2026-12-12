@@ -189,7 +189,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         run = self.compile("ChooseStasisFixture",
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
-            "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=()",
+            "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),TargetReview=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);"))

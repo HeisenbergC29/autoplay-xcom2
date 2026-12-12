@@ -1,0 +1,237 @@
+/** Decision-local evidence for an attack's native primary targets.
+ * Observe only scores the planner already computed. No preview, path search,
+ * action submission or reference to this object survives MakeDecision.
+ */
+class APX_TargetAlternative extends Object
+    dependson(X2GameRuleset);
+
+/** One native slot. Excluded slots carry a reason without a target reference. */
+struct AttackSlot
+{
+    var int AbilityID, Slot;
+    var AvailableTarget Target;
+    var float Value;
+    var bool bMoved;
+    var string Gate;
+};
+
+var private array<AttackSlot> Rows;
+var private int SelectedUnit, SelectedAbility, SelectedSlot, SelectedTarget, SelectedCount;
+var private float SelectedScore;
+var private bool bIncomplete;
+
+/** Keep the first failed gate per slot. Never retain a rejected target's identity. */
+function Reject(int AbilityID, int Slot, string Reason)
+{
+    local AttackSlot Row;
+
+    if (Rows.Length >= 256)
+    {
+        bIncomplete = true;
+        return;
+    }
+    Row.AbilityID = AbilityID;
+    Row.Slot = Slot;
+    Row.Gate = Reason;
+    Rows.AddItem(Row);
+}
+
+/** Copy one qualified native entry after all per-target corrections.
+ * Bound storage independently from tactical budgets, never truncate a comparison silently.
+ */
+function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float Value, bool bMoved, string FailedGate)
+{
+    local AttackSlot Row;
+
+    if (Value <= -1000.0)
+    {
+        Reject(AbilityID, Slot, FailedGate);
+        return;
+    }
+    if (Rows.Length >= 256 || Target.AdditionalTargets.Length > 32)
+    {
+        bIncomplete = true;
+        return;
+    }
+    Row.AbilityID = AbilityID;
+    Row.Slot = Slot;
+    Row.Target = Target;
+    Row.Value = Value;
+    Row.bMoved = bMoved;
+    Rows.AddItem(Row);
+}
+
+/** Pin the actual combat winner, including a deferred ordinary action.
+ * The controller score may already include a squad-level opening penalty.
+ */
+function BindWinner(XComGameState_Unit Soldier, const out AvailableAction Action, int Slot, float Score)
+{
+    SelectedAbility = 0;
+    if (Soldier == none || Slot < 0 || Slot >= Action.AvailableTargets.Length
+        || Rows.Find('AbilityID', Action.AbilityObjectRef.ObjectID) == INDEX_NONE)
+        return;
+    SelectedAbility = Action.AbilityObjectRef.ObjectID;
+    SelectedUnit = Soldier.ObjectID;
+    SelectedSlot = Slot;
+    SelectedCount = Action.AvailableTargets.Length;
+    SelectedTarget = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    SelectedScore = Score;
+}
+
+/** Require the same primary and ordered secondary list. Never mix variants of an attack. */
+private function bool SameTargets(AvailableTarget Before, AvailableTarget Current)
+{
+    local int Index;
+
+    if (Before.PrimaryTarget.ObjectID != Current.PrimaryTarget.ObjectID
+        || Before.AdditionalTargets.Length != Current.AdditionalTargets.Length)
+        return false;
+    for (Index = 0; Index < Before.AdditionalTargets.Length; ++Index)
+    {
+        if (Before.AdditionalTargets[Index].ObjectID != Current.AdditionalTargets[Index].ObjectID)
+            return false;
+    }
+    return true;
+}
+
+/** Recheck public target gates before looking up a reportable type.
+ * Destructibles have no soldier template. Identify the verified relay separately.
+ */
+private function string VisibleType(XComGameState_Unit Soldier, AvailableTarget Target,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameState_Unit Enemy;
+    local XComGameState_Destructible Objective;
+    local int TargetID;
+
+    TargetID = Target.PrimaryTarget.ObjectID;
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
+    if (Enemy != none)
+    {
+        if (VisibleEnemies.Find('ObjectID', TargetID) == INDEX_NONE
+            || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, VisibleEnemies)
+            || !class'APX_CombatPlanner'.static.AdditionalTargetsAreSafe(Soldier, Target, VisibleEnemies))
+            return "";
+        return string(Enemy.GetMyTemplateName());
+    }
+    Objective = XComGameState_Destructible(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
+    if (Objective == none || Objective.bRemoved || Objective.Health <= 0
+        || !class'X2TacticalVisibilityHelpers'.static.CanXComSquadSeeTarget(TargetID)
+        || !Objective.IsTargetable(Soldier.GetTeam()) || !Soldier.TargetIsEnemy(TargetID)
+        || !class'Helpers'.static.IsObjectiveTarget(TargetID))
+        return "";
+    if (class'APX_CombatPlanner'.static.IsTransmitterRelay(Objective))
+        return "TransmitterRelay";
+    return string(Objective.Class.Name);
+}
+
+/** Select the highest eligible different primary, keeping native order on exact ties.
+ * No comparison is stronger than its coverage. Reject reordered or partial scans.
+ */
+private function string CompareSlots(APX_Controller Driver, APX_MissionRecorder Recorder,
+    XComGameState_Unit Soldier, const out AvailableAction Action,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local AttackSlot Row, Winner, Other;
+    local string CurrentType, OtherType, Reason;
+    local int Seen;
+
+    Reason = "single_target";
+    foreach Rows(Row)
+    {
+        if (Row.AbilityID != SelectedAbility)
+            continue;
+        if (Row.Slot != Seen || Seen >= SelectedCount)
+            return "|alt_status=unknown|alt_reason=changed_list";
+        ++Seen;
+        if (Row.Gate != "")
+        {
+            if (Reason == "single_target")
+                Reason = Row.Gate;
+            continue;
+        }
+        if (!SameTargets(Row.Target, Action.AvailableTargets[Row.Slot]))
+            return "|alt_status=unknown|alt_reason=changed_list";
+        CurrentType = VisibleType(Soldier, Row.Target, VisibleEnemies);
+        if (Row.Slot == SelectedSlot)
+        {
+            if (CurrentType == "")
+                return "|alt_status=unknown|alt_reason=winner_unavailable";
+            Winner = Row;
+            continue;
+        }
+        if (Row.Target.PrimaryTarget.ObjectID == SelectedTarget)
+        {
+            if (Reason == "single_target")
+                Reason = "same_primary";
+            continue;
+        }
+        if (CurrentType == "")
+        {
+            Reason = "visibility_or_safety";
+            continue;
+        }
+        if (!Driver.CanUseAction(Soldier, Action, Row.Slot))
+        {
+            Reason = "submission_gate";
+            continue;
+        }
+        if (OtherType == "" || Row.Value > Other.Value)
+        {
+            Other = Row;
+            OtherType = CurrentType;
+        }
+    }
+    if (Seen != SelectedCount || Winner.AbilityID == 0)
+        return "|alt_status=unknown|alt_reason=incomplete_scan";
+    return ResultFields(Recorder, Winner, Other, OtherType, Reason);
+}
+
+/** Report the planner's prediction separately from execution and the final squad score. */
+private function string ResultFields(APX_MissionRecorder Recorder, AttackSlot Winner, AttackSlot Other,
+    string OtherType, string Reason)
+{
+    local string Outcome, Kind;
+
+    if (OtherType == "")
+        return "|alt_status=none|alt_reason=" $ Reason $ "|target_score=" $ Winner.Value
+            $ "|target_requires_move=" $ Winner.bMoved;
+    Kind = "unit";
+    if (XComGameState_Destructible(`XCOMHISTORY.GetGameStateForObjectID(Other.Target.PrimaryTarget.ObjectID)) != none)
+        Kind = "object";
+    Outcome = "lower_score";
+    if (Other.Value == Winner.Value)
+        Outcome = "tie_native_order";
+    if (Other.Value > Winner.Value || (Other.Value == Winner.Value && Other.Slot < Winner.Slot))
+        return "|alt_status=unknown|alt_reason=winner_changed";
+    return "|alt_status=ranked|alt_reason=" $ Outcome $ "|target_score=" $ Winner.Value
+        $ "|target_requires_move=" $ Winner.bMoved $ "|alt_target=" $ Other.Target.PrimaryTarget.ObjectID
+        $ "|alt_index=" $ Other.Slot $ "|alt_kind=" $ Kind $ "|alt_type=" $ Recorder.Safe(OtherType)
+        $ "|alt_score=" $ Other.Value $ "|alt_requires_move=" $ Other.bMoved;
+}
+
+/** Match the selected order and committed history on both sides of visible reads.
+ * A superseding action gets no evidence from the former winner.
+ */
+function string Describe(APX_Controller Driver, APX_MissionRecorder Recorder, int HistoryIndex,
+    XComGameState_Unit Soldier, const out AvailableAction Action, int Slot, float Score)
+{
+    local array<StateObjectReference> VisibleEnemies;
+    local string Fields;
+
+    if (SelectedAbility <= 0 || Driver == none || Recorder == none || Soldier == none
+        || SelectedUnit != Soldier.ObjectID || SelectedAbility != Action.AbilityObjectRef.ObjectID
+        || SelectedSlot != Slot || SelectedScore != Score || SelectedCount != Action.AvailableTargets.Length
+        || SelectedTarget != Action.AvailableTargets[Slot].PrimaryTarget.ObjectID
+        || !Action.bInputTriggered || Action.bFreeAim || Action.AvailableCode != 'AA_Success'
+        || !Driver.IsCurrentAidDecision(HistoryIndex) || !Driver.CanUseAction(Soldier, Action, Slot))
+        return "";
+    if (bIncomplete)
+        return "|alt_status=unknown|alt_reason=capture_limit";
+    class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
+        Soldier.ControllingPlayer.ObjectID, VisibleEnemies);
+    Fields = CompareSlots(Driver, Recorder, Soldier, Action, VisibleEnemies);
+    if (!Driver.IsCurrentAidDecision(HistoryIndex))
+        return "";
+    return Fields;
+}
