@@ -213,6 +213,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             XComGameState_Effect=lambda value: value, PoisonStatusName="Poisoned",
             X2Effect_BleedingOut=lambda value: value if value.EffectName == "BleedingOut" else None,
             PatrolReactionFields=lambda *_: "", RecordScoreDeltas=lambda _: None,
+            HunkerResultFields=lambda *_: "",
         ))
         self.methods()
 
