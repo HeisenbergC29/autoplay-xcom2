@@ -9,7 +9,11 @@ RESULT_EVENTS = {'result', 'result_target'}
 NATIVE_DAMAGE_EVENT = 'damage_result'
 BLEEDOUT_EVENT = 'bleedout_death'
 ENVIRONMENT_PROOF = {'event_ref', 'object_ref', 'target_ref'}
+ENVIRONMENT_TRIGGER_FIELDS = ('environment_trigger_history', 'environment_trigger_event',
+                              'environment_trigger_ability', 'environment_trigger_ability_id')
 ENVIRONMENT_UNRESOLVED = {
+    'no_radial_event': 'missing_radial_event', 'no_unit_event': 'no_unit_affecting_blast',
+    'object_missing': 'missing_environment_object', 'reference_mismatch': 'environment_reference_mismatch',
     'ambiguous': 'ambiguous_environment_source', 'candidate': 'unverified_environment_source',
     'hidden_object': 'masked_environment_source', 'entry_budget': 'environment_entry_budget',
     'unmatched': 'unverified_environment_source',
@@ -89,7 +93,7 @@ def native_damage_frames(records):
             'tick_status', 'tick_effect_id', 'health_delta_scope', 'target_hp_before', 'target_hp_after',
             'target_shield_before', 'target_shield_after',
             'environment_link', 'environment_event', 'environment_object', 'environment_object_name',
-            'environment_cause_scope', 'environment_cause',
+            'environment_cause_scope', 'environment_cause', *ENVIRONMENT_TRIGGER_FIELDS,
         )):
             del entries[key]
             conflicts[target, history].add(key)
@@ -149,7 +153,40 @@ def has_periodic_proof(row):
     return name not in UNKNOWN_ABILITIES and (name in PUBLIC_TICK_STATUSES or bool(public_source))
 
 
-def environmental_loss(row):
+def environment_trigger(row, start_history, after_gap):
+    """Accept only a complete, earlier public action within the recorder's eight-frame bound."""
+    history = index(row.get('history'))
+    parent = index(row.get('environment_trigger_history'))
+    event = index(row.get('environment_trigger_event'))
+    ability = row.get('environment_trigger_ability')
+    ability_id = index(row.get('environment_trigger_ability_id'))
+    if (history is None or parent is None or start_history is None or parent <= start_history
+            or not 1 <= history - parent <= 8 or not event or event == row.get('environment_event')
+            or not ability_id or not isinstance(ability, str) or ability.strip().casefold() in UNKNOWN_ABILITIES
+            or any(frame in after_gap for frame in range(parent, history + 1))):
+        return None
+    return {field: row[field] for field in ENVIRONMENT_TRIGGER_FIELDS}
+
+
+def environment_initiator(row, start_history, after_gap):
+    """Separate an independently recorded cause from a verified parent action or an unknown actor."""
+    scope = row.get('environment_cause_scope')
+    cause = index(row.get('environment_cause')) if scope in PUBLIC_UNIT_SCOPES else None
+    if not cause:
+        reasons = {'unseen_other': 'masked_environment_initiator',
+                   'conflicting': 'conflicting_environment_initiator'}
+        return {'environment_cause': None, 'environment_cause_scope': scope if scope in reasons else 'unattributed',
+                'reasons': [reasons.get(scope, 'missing_environment_initiator')]}
+    trigger = {}
+    if any(field in row for field in ENVIRONMENT_TRIGGER_FIELDS):
+        trigger = environment_trigger(row, start_history, after_gap)
+        if not trigger:
+            return {'environment_cause': None, 'environment_cause_scope': 'unattributed',
+                    'reasons': ['unverified_environment_trigger']}
+    return {'environment_cause': cause, 'environment_cause_scope': scope, 'reasons': [], **trigger}
+
+
+def environmental_loss(row, start_history=None, after_gap=()):
     """Return guarded, independent object and initiator evidence for an area damage result."""
     link = row.get('environment_link')
     object_id = index(row.get('environment_object'))
@@ -161,19 +198,13 @@ def environmental_loss(row):
                 'environment_cause': None, 'environment_cause_scope': 'unresolved',
                 'reasons': [ENVIRONMENT_UNRESOLVED[link]],
                 'hypotheses': ['environment_explosion'] if link in {'ambiguous', 'candidate'} else []}
-    scope = row.get('environment_cause_scope')
-    cause = index(row.get('environment_cause')) if scope in PUBLIC_UNIT_SCOPES else None
-    reason = 'masked_environment_initiator' if scope == 'unseen_other' else 'missing_environment_initiator'
-    if not cause and scope != 'unseen_other':
-        scope = 'unattributed'
     name = row.get('environment_object_name')
     return {'environment_link': link, 'environment_object': object_id, 'environment_event': event_id,
             'environment_object_name': name if isinstance(name, str) else None,
-            'environment_cause': cause or None, 'environment_cause_scope': scope,
-            'reasons': [] if cause else [reason], 'hypotheses': []}
+            'hypotheses': [], **environment_initiator(row, start_history, after_gap)}
 
 
-def native_loss(row, transition):
+def native_loss(row, transition, start_history=None, after_gap=()):
     """Describe one native loss, keeping original source visibility and measured HP separate."""
     periodic = has_periodic_proof(row)
     source_is_public = row.get('source_scope') in PUBLIC_UNIT_SCOPES
@@ -201,7 +232,7 @@ def native_loss(row, transition):
         'source': source, 'ability': ability, 'reasons': reasons,
     }
     if row.get('damage_context') == 'area_damage':
-        result |= environmental_loss(row)
+        result |= environmental_loss(row, start_history, after_gap)
         result['source'] = None
         result['ability'] = None
     return result
@@ -539,6 +570,7 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
     gaps = {(index(row.get('target')), index(row.get('history'))) for row in records
             if row['event'] == 'damage_history_gap'}
     after_gap = history_after_gap(records)
+    start_history = next((index(row.get('history')) for row in records if row['event'] == 'start'), None)
     conflicts = False
     incomplete = False
     for (target, history), entries in frames.items():
@@ -562,7 +594,8 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
         observations = attack_result_evidence(legacy, f'{history}:{target}')
         incomplete |= bool(hits and (not transition or transition['hp_before'] is None))
         for row in hits:
-            hit = native_loss(row, transition if complete and len(native) == 1 else None)
+            hit = native_loss(row, transition if complete and len(native) == 1 else None,
+                              start_history, after_gap)
             if 'environment_link' in hit:
                 environment.append(hit)
             elif hit['tick_status'] is not None:
@@ -626,13 +659,17 @@ def damage_summary_lines(damage):
     coverage = damage['coverage']
     unresolved_sources = sum(bool(hit['reasons']) for hit in periodic)
     unresolved_environment = sum(hit['environment_object'] is None for hit in environment)
+    missing_initiators = sum(hit['environment_object'] is not None and hit['environment_cause'] is None
+                             for hit in environment)
     unmatched = coverage['unmatched_damage_frames']
-    if hits or drops or unresolved_sources or unmatched or unresolved_environment:
+    if hits or drops or unresolved_sources or unmatched or unresolved_environment or missing_initiators:
         detail = ''
         if unresolved_sources or unmatched:
             detail = f', periodic with unidentified original source={unresolved_sources}, unmatched frames={len(unmatched)}'
         if unresolved_environment:
             detail += f', unidentified environmental source={unresolved_environment}'
+        if missing_initiators:
+            detail += f', unidentified explosion initiator={missing_initiators}'
         yield (f'  Damage with unidentified source in the recorded portion '
                f'(resolved target losses={len(hits)}, unexplained HP drops={len(drops)}{detail}).')
     else:
@@ -706,6 +743,9 @@ def environment_summary_line(row):
             parts.append(f"object name={row['environment_object_name']}")
         if row['environment_cause'] is not None:
             parts.append(f"initiator={row['environment_cause']}")
+        if 'environment_trigger_history' in row:
+            parts.append(f"action={row['environment_trigger_ability']}@{row['environment_trigger_history']}")
+            parts.append(f"destruction event={row['environment_trigger_event']}")
     if row['hypotheses']:
         parts.append('possible explosion of an object')
     parts.extend(row['reasons'])

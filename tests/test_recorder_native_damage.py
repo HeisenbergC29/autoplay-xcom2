@@ -64,15 +64,16 @@ def tick_fixture(context, damage, status_name="Poisoned", success="AA_Success"):
     return effect
 
 
-def destructible(identity, name="TerrorBarCar"):
+def destructible(identity, name="TerrorBarCar", health=0):
     """Model a native destructible's historical state without consulting its visualizer."""
-    return NS(ObjectID=identity, ActorId=NS(ActorName=name))
+    return NS(ObjectID=identity, Health=health, ActorId=NS(ActorName=name, OuterName="Block", Location=(2, 1, 0)))
 
 
-def explosion(identity, source, target=0, cause=0, damages_units=True, radial=True):
+def explosion(identity, source, target=0, cause=0, damages_units=True, radial=True, affected=()):
     """Describe a native environmental event independently of the unit damage result."""
     return NS(ObjectID=identity, DamageSource=ref(source), DamageTarget=ref(target), DamageCause=ref(cause),
-              DamageTypeTemplateName="Explosion", bDamagesUnits=damages_units, bRadialDamage=radial)
+              DamageTypeTemplateName="Explosion", bDamagesUnits=damages_units, bRadialDamage=radial,
+              IsAffectedDestructibleActor=lambda actor: actor in affected)
 
 
 def while_condition(condition):
@@ -97,10 +98,17 @@ class History:
 
     def put(self, index, context, changed, events=(), objects=()):
         """Store only objects changed by this native frame."""
-        frame = NS(HistoryIndex=index, GetContext=lambda: context, ChangedUnits=list(changed),
+        frame = NS(HistoryIndex=index, ParentGameState=None, GetContext=lambda: context, ChangedUnits=list(changed),
                    EnvironmentEvents=list(events), OtherObjects=list(objects))
         previous = context.AssociatedState
-        frame.GetGameStateForObjectID = lambda identity: previous.GetGameStateForObjectID(identity) if previous else None
+        def delta_object(identity):
+            """Query a changed object in the delta before consulting specialized context doubles."""
+            for obj in frame.OtherObjects:
+                if obj.ObjectID == identity:
+                    return obj
+            return previous.GetGameStateForObjectID(identity) if previous else None
+
+        frame.GetGameStateForObjectID = delta_object
         context.AssociatedState = frame
         self.frames[index] = frame
         self.current = max(self.current, index)
@@ -146,6 +154,10 @@ def adapt_uc(body):
                         "for Target in HistoryState.ChangedUnits")
     body = body.replace("foreach Damage.Context.AssociatedState.IterateByClassType(class'XComGameState_EnvironmentDamage', EventState)",
                         "for EventState in Damage.Context.AssociatedState.EnvironmentEvents")
+    body = body.replace("foreach Parent.IterateByClassType(class'XComGameState_EnvironmentDamage', EventState)",
+                        "for EventState in Parent.EnvironmentEvents")
+    body = body.replace("for (Index = Blast.HistoryIndex - 1; Index >= Parent.HistoryIndex - 1; --Index)",
+                        "for Index in range(Blast.HistoryIndex-1, Parent.HistoryIndex-2, -1)")
     body = body.replace("class'X2TacticalVisibilityHelpers'.static.GetVisibilityMgr()", 'VisibilityManager')
     body = body.replace("class'X2StatusEffects'.default.BurningName", '"Burning"')
     body = body.replace("class'X2StatusEffects'.default.AcidBurningName", '"Acid"')
@@ -171,7 +183,7 @@ def adapt_uc(body):
     body = body.replace('RecordNativeUnitDamage(Target, BeforeUnit, FrameContext, HistoryIndex,',
                         'RemainingHits = RecordNativeUnitDamage(Target, BeforeUnit, FrameContext, HistoryIndex,')
     body = re.sub(r"class'X2TacticalVisibilityHelpers'\.static\.GetAllVisibleEnemiesForPlayer\(\s*"
-                  r"OwnerPlayerID, (\w+), ([\w]+)\);", r"\1 = ReadVisibility(OwnerPlayerID, \2);", body)
+                  r"OwnerPlayerID, (\w+), ([\w.]+)\);", r"\1 = ReadVisibility(OwnerPlayerID, \2);", body)
     body = re.sub(r"VisibilityMgr.GetAllViewersOfTarget\(ObjectID, Viewers, class'XComGameState_Unit', FrameIndex,\s*"
                   r"class'X2TacticalVisibilityHelpers'.default.GameplayVisibleFilter\);",
                   "Viewers = VisibilityMgr.viewers_at(ObjectID, FrameIndex);", body)
@@ -198,6 +210,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             SessionID="damage", Decision=1, Log=self.logs.append, Join=lambda *args: "".join(map(str, args)),
             HistoryCursor=10, LastNativeDamageHistory=10, RecordingStartHistory=10,
             RecordedStartStateIndex=2, RecordedHistory=self.history, XCOMHISTORY=self.history,
+            RecordedStartFrame=None, bRecordingEpochInvalid=False,
             OwnerPlayerID=7, MaxHistoryFramesPerObserve=64, eReturnType_Reference="reference",
             PinionsKnowledge=None, PsiBombWitness=None, eStat_HP="HP", eStat_ShieldHP="ShieldHP",
             eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
@@ -231,8 +244,17 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("EnvironmentReferenceStrength", "Damage,EventState,TargetID,bSingleHit", ""),
             ("ObservedEnvironmentObject", "ObjectID,HistoryIndex", ""),
             ("EnvironmentCauseFields", "CauseID,HistoryIndex,VisibleEnemies", ""),
+            ("EnvironmentParent", "Blast", ""),
+            ("DestroyedInParent", "Parent,ObjectState", ""),
+            ("EarlierBlastObject", "Blast,ObjectID", ""),
+            ("DestructionEvent", "Parent,ObjectState", "Visited = 0; Match = none;"),
+            ("MatchesDestructionAction", "Context,TriggerEvent", ""),
+            ("EnvironmentTriggerFields", "Blast,ObjectState,BlastEvent,VisibleEnemies", ""),
+            ("EnvironmentMatchFields", "Blast,Match,MatchObject,Strength,VisibleEnemies", ""),
+            ("UnresolvedEnvironmentFields", "Radial,UnitEvents,CompatibleTargets,PotentialObjects,Conflicts", ""),
             ("EnvironmentDamageFields", "Damage,TargetID,HistoryIndex,bSingleHit,VisibleEnemies",
-             "Visited = 0; Potential = 0; PotentialObjects = 0; BestStrength = 0; BestCount = 0; Match = none;"),
+             "Visited = 0; Potential = 0; PotentialObjects = 0; BestStrength = 0; BestCount = 0; Match = none;"
+             "Radial = 0; UnitEvents = 0; Conflicts = 0;"),
             ("PreviousVisibleActor", "Context,HistoryIndex,BeforeHistoryIndex,VisibleEnemies", ""),
             ("MatchesDamageAction", "Damage,TargetID", ""),
             ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,bSingleHit,VisibleEnemies,PreviousActorID",
@@ -471,7 +493,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
         self.history.put(11, frame, (unit(2, hp=4, results=[damage]),), objects=[destructible(51)],
                          events=[explosion(301, 51, target=51), explosion(302, 51, target=2, damages_units=False)])
         fields = self.uc["EnvironmentDamageFields"]
-        self.assertIn("unmatched", fields(damage, 2, 11, True, UCArray()))
+        self.assertEqual("|environment_link=reference_mismatch", fields(damage, 2, 11, True, UCArray()))
         frame.AssociatedState.EnvironmentEvents = [explosion(303, 51)]
         row, = self.drain()
         self.assertEqual("hidden_object", row['environment_link'])
