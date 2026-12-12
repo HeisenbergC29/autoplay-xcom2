@@ -36,6 +36,23 @@ function RememberMove(XComGameState_Unit Soldier, const out array<TTile> Path, f
     Routes.AddItem(Route);
 }
 
+/** Copy a retained normal combat route for another comparison in this
+ * decision. The caller must recheck the native move and its safety.
+ */
+function bool ReadRetainedMove(int UnitID, out array<TTile> Path, out float Score)
+{
+    local int Index;
+
+    Path.Length = 0;
+    Score = 0.0;
+    Index = Routes.Find('UnitID', UnitID);
+    if (Index == INDEX_NONE)
+        return false;
+    Path = Routes[Index].Path;
+    Score = Routes[Index].Score;
+    return true;
+}
+
 /** Return 2 for a possible aimed reaction, 1 for ordinary aim, 0 for only
  * known bypass attacks, -1 for incomplete or custom mechanics. Never query
  * hostile costs, readiness, or the attack the AI intends to use.
