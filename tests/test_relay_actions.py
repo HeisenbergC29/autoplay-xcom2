@@ -81,7 +81,7 @@ class RelayActionTests(unittest.TestCase):
                          "Ability.GetMyTemplateName() != 'DevastatingPunchMP'",
                          '!AbilityTemplate.TargetingMethod.default.ProvidesPath',
                          'HasRequiredMeleePath(SourceUnit, Destructible, AbilityTemplate,',
-                         'VisibleEnemies, MeleePenalty)',
+                         'VisibleEnemies, MeleePenalty, AttackTile)',
                          'Destructible.IsTargetable(SourceUnit.GetTeam())',
                          'SourceUnit.TargetIsEnemy(Destructible.ObjectID)',
                          'IsObjectiveTarget(Destructible.ObjectID)',

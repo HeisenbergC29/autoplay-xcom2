@@ -55,6 +55,7 @@ def adapt_attack_contact_outputs(scan):
         "                        VisibleEnemies, MeleePenalty, AttackTile, MeleePath))",
         "bPath,MeleePenalty,AttackTile,MeleePath = HasRequiredMeleePath("
         "UnitState,TargetUnit,AbilityTemplate,VisibleEnemies); if (!bPath)")
+    scan=scan.replace("CandidateScore = ScoreObjectiveAttack(","CandidateScore, AttackTile = ScoreObjectiveAttack(")
     scan=scan.replace("--MeleeContactChecks;", "MeleeContactChecks -= 1;")
     scan=scan.replace("AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(",
         "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
@@ -153,7 +154,7 @@ class BindReleaseTests(unittest.TestCase):
                       ReadCache=lambda _:NS(AvailableActions=self.actions),
                       ReadVisible=lambda:UCArray(self.visible),
                       MakeAction=lambda:NS(AbilityObjectRef=ref(0),AvailableTargets=UCArray()),
-                      ScoreObjectiveAttack=lambda *_:-10000,
+                      ScoreObjectiveAttack=lambda *args:(-10000,args[-1]),
                       Focus=NS(LegalShotFocusBonus=lambda *_:0,FocusAttackBonus=lambda *_:0,
                                ContactRelayScore=lambda score,*_:score),
                       XComGameState_Destructible=lambda _:None,
@@ -271,7 +272,7 @@ class BindReleaseTests(unittest.TestCase):
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
             "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0,"
-            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0",
+            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0,TargetReview=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score,MeleeContactEvidence);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,MeleeContactEvidence);"))
