@@ -50,6 +50,9 @@ trasy i nie próbuje przewidzieć decyzji następnej tury.
   Brak listy lub przekroczenie limitu oznacza niepewność. Limity na decyzję
   wynoszą 16 celów, 16 kontaktów, 16 tras po 32 pola, do 256 pól na
   porównywanego sojusznika i 384 pary pole–kontakt dla całego przeglądu.
+  Najpierw sprawdzani są kandydaci o najwyższej bieżącej wartości ochrony.
+  Przy remisie decyduje identyfikator żołnierza. Przestawienie listy celów
+  przez grę nie zmienia kolejności wykorzystania tego limitu.
 * Przekierowanie wymaga przewagi nad wartością ochrony po ruchu o więcej
   niż 2 punkty plus odnowienie ograniczone do 4 tur. Jeśli nie ma lepszego
   odbiorcy, pozycja końcowa spada poniżej progu Aid (ryzyko 6), a ocena

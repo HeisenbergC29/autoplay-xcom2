@@ -1,4 +1,5 @@
 """Execute the real Aid Protocol comparison and controller choice with native-state doubles."""
+from itertools import permutations
 import re
 from types import FunctionType, SimpleNamespace as NS
 import unittest
@@ -60,6 +61,10 @@ def bind(timing):
                             "for Cursor in range(HistoryIndex, max(0,HistoryIndex-256), -1)")
         body = body.replace("for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)",
                             "for Index in range(Action.AvailableTargets.Length)")
+        # A completed UC for-loop leaves Rank at Length, including on an empty list.
+        body = re.sub(r"for \(Rank = 0; Rank < Ordered.Length; \+\+Rank\)\s*\{",
+                      "for Rank in range(Ordered.Length+1) { if (Rank == Ordered.Length) break;", body)
+        body = body.replace("Ordered.InsertItem(", "Ordered.insert(")
         body = body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
                             "Origin,MaxCost = Cache.GetCacheOriginAndMaxCost();")
         if name == "RemainingRisk":
@@ -486,3 +491,20 @@ class AidChoice(unittest.TestCase):
                     self.assertEqual((False, "", self.source, 0, 32.8, [], ""), choice)
                 else:
                     self.assertEqual((True, "mission", self.mover, 0, 26, [10, 30, 11], "route"), choice)
+
+    def test_budget_is_independent_of_native_target_order(self):
+        """One large envelope fits. Inspect the highest potential benefit first, even on a tie."""
+        self.t.Contacts.extend(self.visible)
+        for number, hp in ((13, 7), (14, 4), (15, 8), (16, 4)):
+            who = self.objects[number] = soldier(number, 100*number, int(number != 15))
+            who.hp = hp
+            who.tiles = list(range(2000, 2200))
+        for order in permutations((13, 14, 15, 16)):
+            self.action.AvailableTargets = UCArray(NS(PrimaryTarget=ref(i)) for i in (12,) + order)
+            indices = UCArray()
+            self.t.OrderAlternatives(self.source, self.action, 0, indices)
+            self.assertEqual([14, 16, 13, 15], [order[i-1] for i in indices])
+            self.t.OtherValue = self.t.OtherID = self.t.UnknownMobility = 0
+            self.t.FindOther(self.source, self.action, 0)
+            self.assertEqual((14, order.index(14)+1), (self.t.OtherID, self.t.OtherIndex))
+            self.assertEqual((184, 2), (self.t.RemainingPairs, self.t.UnknownMobility))

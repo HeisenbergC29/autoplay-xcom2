@@ -361,11 +361,11 @@ function float RemainingRisk(XComGameState_Unit Soldier, out string Basis)
     Cache.GetAllPathableTiles(Tiles, MaxCost, false);
     if (Tiles.Length == 0 || Tiles.Length > 256 || Tiles.Length * Contacts.Length > RemainingPairs)
         return -1.0;
-    RemainingPairs -= Tiles.Length * Contacts.Length;
     foreach Tiles(Tile)
     {
         if (`XWORLD.IsTileOutOfRange(Tile))
             return -1.0;
+        RemainingPairs -= Contacts.Length;
         Risk = FMin(Risk, RiskAt(Soldier, Tile));
         if (Risk < 6.0)
         {
@@ -377,12 +377,48 @@ function float RemainingRisk(XComGameState_Unit Soldier, out string Basis)
     return Risk;
 }
 
+/** Spend bounded cache checks in descending order of current support value.
+ * The current position bounds the residual risk from above. Break ties by
+ * object ID and preserve the original native target indices for dispatch.
+ */
+function OrderAlternatives(XComGameState_Unit SourceUnit, AvailableAction Action, int TargetIndex,
+    out array<int> Ordered)
+{
+    local XComGameState_Unit Soldier;
+    local array<float> Values;
+    local int Index, Rank, Earlier;
+
+    Ordered.Length = 0;
+    Values.Length = Action.AvailableTargets.Length;
+    for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
+    {
+        if (Index == TargetIndex)
+            continue;
+        Soldier = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+            Action.AvailableTargets[Index].PrimaryTarget.ObjectID));
+        if (Soldier == none || Soldier.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID())
+            continue;
+        Values[Index] = class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Soldier, 'AidProtocol', Contacts);
+        if (Values[Index] <= 0.0)
+            continue;
+        for (Rank = 0; Rank < Ordered.Length; ++Rank)
+        {
+            Earlier = Ordered[Rank];
+            if (Values[Index] > Values[Earlier] || (Values[Index] == Values[Earlier]
+                && Soldier.ObjectID < Action.AvailableTargets[Earlier].PrimaryTarget.ObjectID))
+                break;
+        }
+        Ordered.InsertItem(Rank, Index);
+    }
+}
+
 /** Rank only other native targets after discounting their own potential
  * escape. A theoretical safe tile never becomes an order from this search.
  */
 function FindOther(XComGameState_Unit SourceUnit, AvailableAction Action, int TargetIndex)
 {
     local XComGameState_Unit Soldier;
+    local array<int> Ordered;
     local int Index;
     local float Risk, Health, Value;
     local string Basis;
@@ -390,14 +426,12 @@ function FindOther(XComGameState_Unit SourceUnit, AvailableAction Action, int Ta
     OtherIndex = INDEX_NONE;
     OtherBasis = "no_supported_alternative";
     RemainingPairs = 384;
-    for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
+    OrderAlternatives(SourceUnit, Action, TargetIndex, Ordered);
+    foreach Ordered(Index)
     {
-        if (Index == TargetIndex)
-            continue;
         Soldier = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
             Action.AvailableTargets[Index].PrimaryTarget.ObjectID));
-        if (Soldier == none || Soldier.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID()
-            || class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Soldier, 'AidProtocol', Contacts) <= 0.0)
+        if (Soldier == none)
             continue;
         Risk = RemainingRisk(Soldier, Basis);
         if (Risk < 0.0)
