@@ -416,7 +416,9 @@ class AidChoice(unittest.TestCase):
         self.t.ReadContacts(self.source, self.visible, self.t.Contacts, self.t.PossibleReactions)
         self.assertEqual([50], self.t.PossibleReactions)
         code = function_body(COMBAT.read_text(encoding="utf-8-sig"), "ChooseAction")
-        self.assertIn("ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure)", code)
+        self.assertIn("BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore)", code)
+        selection = function_body(COMBAT.read_text(encoding="utf-8-sig"), "BestSupportTarget")
+        self.assertIn("ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure)", selection)
 
     def test_still_exposed_destination_and_close_scores(self):
         """Do not switch on a nominal improvement or an alternative only slightly better."""

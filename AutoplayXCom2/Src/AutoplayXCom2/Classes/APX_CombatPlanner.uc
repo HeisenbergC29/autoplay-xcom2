@@ -390,11 +390,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             AidExposure = none;
             if (AbilityName == 'AidProtocol' && Candidate.AvailableTargets.Length <= 16)
                 AidExposure = class'APX_AidExposure'.static.Capture(UnitState, Ability, AidContacts);
-            for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)
+            Index = BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore);
+            if (Index != INDEX_NONE)
             {
-                TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
-                    Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
-                CandidateScore = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure);
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
@@ -2371,6 +2369,36 @@ static function float ScoreHunkerDefense(float HealthFraction, float RangedRisk,
     if (NearbyMelee > 0)
         Result -= 12.0;
     return FMax(1.0, Result);
+}
+
+/** Rank native targets before applying the common follow-up cap. The
+ * retained attack depends on the caster and the cost of the same cast.
+ * Capping it separately for each index could turn unequal benefits into a
+ * tie. Return the original index or INDEX_NONE when no target qualifies.
+ */
+static function int BestSupportTarget(XComGameState_Unit UnitState, AvailableAction Candidate,
+    name AbilityName, const out array<StateObjectReference> AidContacts,
+    APX_AidExposure AidExposure, out float BestValue)
+{
+    local XComGameState_Unit TargetUnit;
+    local int Index, BestIndex, BestID;
+    local float Value;
+
+    BestIndex = INDEX_NONE;
+    BestValue = 0.0;
+    for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)
+    {
+        TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+            Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
+        Value = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure);
+        if (Value > 0.0 && (Value > BestValue || (Value == BestValue && TargetUnit.ObjectID < BestID)))
+        {
+            BestIndex = Index;
+            BestID = TargetUnit.ObjectID;
+            BestValue = Value;
+        }
+    }
+    return BestIndex;
 }
 
 /** Score a legal current recipient. Only a verified defense-sensitive pull

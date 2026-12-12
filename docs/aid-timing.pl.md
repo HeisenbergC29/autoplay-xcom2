@@ -6,6 +6,8 @@
 
 [Zadanie #370](https://github.com/HeisenbergC29/autoplay-xcom2/issues/370) rozszerza [wariant v83](#jak-działa-porównanie-w-mission-report-v83). W pierwszej ocenie liczy się obecne położenie każdego legalnego celu Aid Protocol, w tym specjalisty, jeśli gra oferuje ochronę własną. Po wyborze drużyny można porównać adresatów tej samej akcji również wtedy, gdy brakuje trasy pierwotnego adresata. Koszt samej ochrony sprawdzamy oddzielnie od możliwości wykonania ruchu i ochrony przez tę samą osobę.
 
+Najpierw porównujemy samą wartość ochrony wszystkich celów. Dopiero dla zwycięzcy liczymy wartość zachowanego ataku specjalisty. W teście oceny 42 i 43,2 przy zachowanym ataku wartym 41 dawały wcześniej ten sam wynik 61, bo wkład przygotowania w kombinacji ma limit 20. Teraz wygrywa cel z oceną 43,2 niezależnie od kolejności listy, a wynik kombinacji nadal wynosi 61. Przy równych ocenach ochrony rozstrzyga mniejszy identyfikator obiektu.
+
 ### Co wynika z SDK i konfiguracji
 
 Wszystkie klasy znajdują się w `XComGame/Classes` SDK WOTC.

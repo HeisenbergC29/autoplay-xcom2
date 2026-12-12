@@ -46,14 +46,20 @@ def scan_support(fx):
     end = code.index("else if (IsSupportedRevival", start)
     body = code[start:end].rstrip()[:-1]
     body = re.sub(r"class'(\w+)'\.static\.", r"\1.", body)
-    body = body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
-                        "for Index in range(Candidate.AvailableTargets.Length)")
+    body = body.replace("Index = BestSupportTarget(", "Index, CandidateScore = BestSupportTarget(")
+    body = "CandidateScore=0;" + body
     body = ("Score=-10000; TargetIndex=-1; AidContacts=UCArray(); AidReactions=UCArray();"
             "FollowUpAbilityID=0; FollowUpTargetID=0; RetainedAttackValue=0;" + body
             + "return (TargetIndex,Score);")
     env = dict(vars(fx.t), APX_AidTiming=fx.t, History=fx.h, AbilityName="AidProtocol", Ability=fx.aid,
                Candidate=fx.action, UnitState=fx.source, VisibleEnemies=fx.visible, bRoutineReloadPolicy=False,
                ScoreSupport=fx.t.APX_CombatPlanner.ScoreSupport)
+    selection = function_body(aid.COMBAT.read_text(encoding="utf-8-sig"), "BestSupportTarget")
+    selection = selection.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
+                                  "for Index in range(Candidate.AvailableTargets.Length)")
+    env["BestSupportTarget"] = compile_fragment("BestSupportTarget",
+        "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue",
+        "BestID=0;" + aid.expose(selection, "BestValue"), env)
     return compile_fragment("ScanSupport", "", body, env)()
 
 
@@ -164,6 +170,41 @@ class AidExposureTests(unittest.TestCase):
         self.assertIn("route_estimate=False", f.records[-1][1])
         self.assertEqual(0, f.source.TileLocation)
         self.assertEqual(["standard"], f.source.ActionPoints)
+
+    def test_equal_benefit_uses_stable_id_and_filters_illegal_targets(self):
+        """Raw ties are stable across native index order and a stale target is ignored."""
+        f = self.fx
+        f.action.AvailableTargets.append(NS(PrimaryTarget=aid.ref(11)))
+        f.action.AvailableTargets.append(NS(PrimaryTarget=aid.ref(404)))
+        for index in (1, 0):
+            self.assertEqual(index, scan_support(f)[0])
+            f.action.AvailableTargets[:2] = reversed(f.action.AvailableTargets[:2])
+        f.source.IsUnitAffectedByEffectName = lambda name: name == "AidProtocol"
+        self.assertEqual(0, scan_support(f)[0])
+        f.action.AvailableTargets.clear()
+        self.assertEqual(-1, scan_support(f)[0])
+
+    def test_followup_cap_cannot_mask_a_better_defense_target(self):
+        """Two support scores above 40 can tie after the common retained attack is added."""
+        f = self.fx
+        f.aid.GetSourceWeapon = lambda: None
+        f.mover.TileLocation = 20
+        f.mover.hp = 6
+        f.exposed.update({0: 60, 20: 60})
+        f.action.AvailableTargets.append(NS(PrimaryTarget=aid.ref(11)))
+        self.install(103, pull.template("OtherShot"), f.aim)
+        sequence = aid.load_uc_function(CLASSES / "APX_ActionEconomy.uc", "PreparationSequenceScore")
+        self.assertEqual(sequence(42, 41), sequence(43.2, 41))
+        for index in (1, 0):
+            economy = self.t.APX_ActionEconomy
+            economy.ScoreWithRetainedAttack = Mock(side_effect=lambda s, a, value, *_: sequence(value, 41))
+            winner, score = scan_support(f)
+            self.assertEqual((index, 61), (winner, score))
+            economy.ScoreWithRetainedAttack.assert_called_once()
+            self.assertAlmostEqual(43.2, economy.ScoreWithRetainedAttack.call_args.args[2])
+            f.action.AvailableTargets.reverse()
+        self.assertEqual((False, f.source, 0), f.choose(f.source, score=61)[:3])
+        self.assertEqual("preserve_attack", self.t.Reason)
 
     def test_route_then_new_scan_uses_only_committed_location(self):
         """A proposed move neither teleports the traveler nor spends the defensive cast."""
