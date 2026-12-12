@@ -162,7 +162,7 @@ static function bool SawArm(int PlayerID, int HistoryIndex, const out array<int>
  * projection. Additional covering fire has independent value, so retain that
  * order. A moving specialist must be able to pay in either order.
  */
-function CanWait(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XComGameState_Ability Ability)
+function bool CanWait(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XComGameState_Ability Ability)
 {
     local X2AbilityTemplate Template;
     local X2Effect Effect;
@@ -507,15 +507,18 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
     local float Health;
     local int RouteIndex, Choice, AttackID, AttackTargetID;
     local float AttackValue;
+    local array<TTile> CandidatePath;
 
     RouteIndex = Routes.Find('UnitID', Mover.ObjectID);
     if (RouteIndex == INDEX_NONE)
         return 0;
+    // Both const out readers need a local array. Only export it if movement wins.
+    CandidatePath = Routes[RouteIndex].Path;
     Reason = "unsupported_order";
     Reaction = "unchecked";
     OtherBasis = "unchecked";
     if (VisibleEnemies.Length > 16 || Action.AvailableTargets.Length > 16
-        || !IsBlue(Mover, Routes[RouteIndex].Path) || !CanWait(SourceUnit, Mover, Ability)
+        || !IsBlue(Mover, CandidatePath) || !CanWait(SourceUnit, Mover, Ability)
         || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(SourceUnit, VisibleEnemies))
         return 0;
     ReadContacts(SourceUnit, VisibleEnemies, Contacts, PossibleReactions);
@@ -527,14 +530,14 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
         Reason = "preserve_attack";
         return 0;
     }
-    ReadRoute(Mover, Routes[RouteIndex].Path, HistoryIndex);
+    ReadRoute(Mover, CandidatePath, HistoryIndex);
     FindOther(SourceUnit, Action, TargetIndex);
     Health = Mover.GetCurrentStat(eStat_HP) / FMax(1.0, Mover.GetMaxStat(eStat_HP));
     ProjectedValue = FMax(0.0, class'APX_CombatPlanner'.static.ScoreAidDefense(Health, EndRisk, Contacts.Length));
     Choice = SelectOrder(Health, Routes[RouteIndex].Score, ProjectedValue);
     if (Choice == 1)
     {
-        ProposedPath = Routes[RouteIndex].Path;
+        ProposedPath = CandidatePath;
         ProposedScore = Routes[RouteIndex].Score;
         ProposedEvidence = Routes[RouteIndex].Evidence;
     }
