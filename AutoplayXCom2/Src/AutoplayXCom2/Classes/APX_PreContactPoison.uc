@@ -26,6 +26,33 @@ struct OwnPosition
     var TTile Tile;
 };
 
+/** One current-position read shared by both roles within a single search. */
+struct ShortWeaponRead
+{
+    var int UnitID;
+    var int Options;
+    var int Lanes;
+    var string Detail;
+};
+
+/** A stationary action at risk and a mover with a possible post-blue action. */
+struct ShortPair
+{
+    var OwnPosition Shooter;
+    var int MoverID;
+};
+
+/** Best sampled split so far. The native path and endpoint action are still unverified. */
+struct ShortChoice
+{
+    var XComGameState_Unit Mover;
+    var int ShooterID;
+    var int Reduction;
+    var float Gain;
+    var TTile Destination;
+    var TTile Goal;
+};
+
 /** Keep one observational alternative, not a path or a promise of legality.
  * Rank: 0 no evidence, 1 not evaluated, 2 contact budget Unknown,
  * 3 already-qualified planner Clear discarded, 4 returned Clear rejected
@@ -873,26 +900,68 @@ private static function bool SharesFieldThroughOpening(OwnPosition Stationary, O
     return true;
 }
 
-/** Select a threatened pair that would still share the field after the opener.
- * The ordinary mover can be outside the pair.
- * The moving partner needs native blue AP, a supported post-blue action
- * and no equivalent loss in place. Its destination lane is checked later.
- * On failure, return the furthest completed prerequisite or the missing evidence that limited it.
+/** Order the local snapshot (at most twelve allies) before any budgeted
+ * probes. Native history iteration must not decide ties or who gets an extra slot.
  */
-private static function XComGameState_Unit FindShortPreparationPartner(XComGameState_Unit Opener,
-    TTile OpeningDestination,
-    const out array<OwnPosition> Positions, const out array<PoisonEnvelope> Envelopes,
-    const out array<StateObjectReference> Enemies, out int RemainingLOS, out TTile ShooterTile,
-    out int ShooterID, out string Gate, out string PairTrace, optional bool bApproachPairs)
+private static function OrderPreparationPositions(out array<OwnPosition> Positions)
+{
+    local OwnPosition Swap;
+    local int FirstIndex, SecondIndex;
+
+    for (FirstIndex = 0; FirstIndex < Positions.Length; ++FirstIndex)
+    {
+        for (SecondIndex = FirstIndex + 1; SecondIndex < Positions.Length; ++SecondIndex)
+        {
+            if (Positions[FirstIndex].UnitID <= Positions[SecondIndex].UnitID)
+                continue;
+            Swap = Positions[FirstIndex];
+            Positions[FirstIndex] = Positions[SecondIndex];
+            Positions[SecondIndex] = Swap;
+        }
+    }
+}
+
+/** Cache the complete current-tile result, including missing evidence. Never
+ * reuse it for a hypothetical destination or outside this formation scan.
+ */
+private static function ShortWeaponRead ReadShortWeaponOnce(XComGameState_Unit Soldier,
+    const out array<StateObjectReference> Enemies, out int RemainingLOS, out array<ShortWeaponRead> Reads)
+{
+    local int Index;
+    local ShortWeaponRead Row;
+
+    Index = Reads.Find('UnitID', Soldier.ObjectID);
+    if (Index != INDEX_NONE)
+        return Reads[Index];
+    Row.UnitID = Soldier.ObjectID;
+    Row.Options = ReadPreparationWeaponOptions(Soldier, Soldier.TileLocation, Enemies, RemainingLOS,
+        Row.Detail, Row.Lanes);
+    Reads.AddItem(Row);
+    return Row;
+}
+
+/** Collect every threatened, action-preserving orientation in ID order.
+ * A possible mobile action can gain its lane at the destination. An unknown
+ * stationary reaction cannot be discarded. Return one entry per distinct
+ * mover in MoverIDs regardless of the number of shooters it could protect.
+ */
+private static function bool CollectShortPreparationPairs(XComGameState_Unit Opener,
+    TTile OpeningDestination, const out array<OwnPosition> Positions,
+    const out array<PoisonEnvelope> Envelopes, const out array<StateObjectReference> Enemies,
+    out int RemainingLOS, out array<ShortPair> Pairs, out array<int> MoverIDs,
+    out string Gate, out string PairTrace, optional bool bApproachPairs)
 {
     local OwnPosition Stationary, Nearby;
     local XComGameState_Unit Shooter, Partner;
-    local int Options, PartnerOptions, LaneCandidates;
-    local string ShooterRead, PartnerRead;
-    local bool bCheckedShooter, bSharedPair, bBluePartner, bOptionsUnavailable;
+    local array<ShortWeaponRead> Reads;
+    local ShortWeaponRead FixedRead, MobileRead;
+    local ShortPair CandidatePair;
+    local bool bSharedPair, bBluePartner, bOptionsUnavailable;
     local bool bShooterLaneUnconfirmed, bPartnerLosesAction, bNoPartnerOption;
 
     PairTrace = "";
+    Pairs.Length = 0;
+    MoverIDs.Length = 0;
     foreach Positions(Stationary)
     {
         if (RemainingLOS <= 0)
@@ -900,7 +969,6 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
         Shooter = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Stationary.UnitID));
         if (Shooter == none || !Shooter.IsAbleToAct())
             continue;
-        bCheckedShooter = false;
         foreach Positions(Nearby)
         {
             if (!SharesFieldThroughOpening(Stationary, Nearby, Opener.ObjectID, OpeningDestination,
@@ -911,43 +979,40 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
             if (!CanPrepareWithBlue(Opener, Partner))
                 continue;
             bBluePartner = true;
-            if (!bCheckedShooter)
+            FixedRead = ReadShortWeaponOnce(Shooter, Enemies, RemainingLOS, Reads);
+            if (FixedRead.Options < 0 || (FixedRead.Options & LosesWeaponAction) == 0)
             {
-                Options = ReadPreparationWeaponOptions(Shooter, Stationary.Tile, Enemies, RemainingLOS,
-                    ShooterRead, LaneCandidates);
-                if (Options < 0 || (Options & LosesWeaponAction) == 0)
-                {
-                    PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID,
-                        ShooterRead, "unchecked");
-                    if (Options < 0 || (Options & UnverifiedStationaryAction) != 0)
-                        bOptionsUnavailable = true;
-                    else if ((LaneCandidates & LosesWeaponAction) != 0)
-                        bShooterLaneUnconfirmed = true;
-                    break;
-                }
-                bCheckedShooter = true;
+                PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID,
+                    FixedRead.Detail, "unchecked");
+                if (FixedRead.Options < 0 || (FixedRead.Options & UnverifiedStationaryAction) != 0)
+                    bOptionsUnavailable = true;
+                else if ((FixedRead.Lanes & LosesWeaponAction) != 0)
+                    bShooterLaneUnconfirmed = true;
+                break;
             }
-            PartnerOptions = ReadPreparationWeaponOptions(Partner, Nearby.Tile, Enemies, RemainingLOS,
-                PartnerRead, LaneCandidates);
-            PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID, ShooterRead, PartnerRead);
-            // Moving can open a lane. It cannot create a supported post-blue
-            // action in the same snapshot used for the mandatory endpoint check.
-            if (PartnerOptions < 0 || (PartnerOptions & UnverifiedStationaryAction) != 0)
+            MobileRead = ReadShortWeaponOnce(Partner, Enemies, RemainingLOS, Reads);
+            PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID,
+                FixedRead.Detail, MobileRead.Detail);
+            if (MobileRead.Options < 0 || (MobileRead.Options & UnverifiedStationaryAction) != 0)
                 bOptionsUnavailable = true;
-            else if ((PartnerOptions & LosesWeaponAction) != 0)
+            else if ((MobileRead.Options & LosesWeaponAction) != 0)
                 bPartnerLosesAction = true;
-            else if ((LaneCandidates & RetainsWeaponAction) == 0)
+            else if ((MobileRead.Lanes & RetainsWeaponAction) == 0)
                 bNoPartnerOption = true;
             else
             {
-                ShooterTile = Stationary.Tile;
-                ShooterID = Stationary.UnitID;
-                return Partner;
+                CandidatePair.Shooter = Stationary;
+                CandidatePair.MoverID = Nearby.UnitID;
+                Pairs.AddItem(CandidatePair);
+                if (MoverIDs.Find(Nearby.UnitID) == INDEX_NONE)
+                    MoverIDs.AddItem(Nearby.UnitID);
             }
             if (RemainingLOS <= 0)
                 break;
         }
     }
+    if (Pairs.Length > 0 && RemainingLOS > 0)
+        return true;
     if (RemainingLOS <= 0)
         Gate = "los_budget";
     else if (bOptionsUnavailable)
@@ -964,47 +1029,156 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
         Gate = "partner_blue_not_observed";
     else
         Gate = "shared_pair_not_observed";
-    return none;
+    return false;
 }
 
-/** Sample the native blue cache for one partner. Each returned endpoint splits
- * the pair and reduces the squad's shared-field count at the current snapshot.
- * Count sampled slots, including rejected endpoints. An unreadable cache leaves the count unavailable.
+/** Return the first (lowest ID) eligible shooter actually separated by this
+ * mover's sampled tile. Zero excludes tiles that only help unrelated allies.
  */
-private static function bool CollectShortPreparationTiles(XComGameState_Unit Partner,
-    TTile ShooterTile, int MaxSteps, const out array<OwnPosition> Positions,
-    const out array<PoisonEnvelope> Envelopes, out array<TTile> Destinations, out int EndpointsChecked,
-    optional bool bApproachPairs)
+private static function int SplitPreparationShooter(int MoverID, TTile Tile,
+    const out array<ShortPair> Pairs, const out array<PoisonEnvelope> Envelopes, bool bApproachPairs)
+{
+    local ShortPair CandidatePair;
+
+    foreach Pairs(CandidatePair)
+    {
+        if (CandidatePair.MoverID == MoverID
+            && !SharesPoisonField(CandidatePair.Shooter.Tile, Tile, Envelopes, bApproachPairs))
+            return CandidatePair.Shooter.UnitID;
+    }
+    return 0;
+}
+
+/** Read one mover's share of the native cache. The three output arrays use the
+ * same index. Return sampled slots including rejections, or INDEX_NONE for a
+ * missing cache. The caller charges each mover only once.
+ */
+private static function int CollectShortPreparationTiles(XComGameState_Unit Partner,
+    int MaxSteps, int Allowance, int CurrentPairs, const out array<OwnPosition> Positions,
+    const out array<PoisonEnvelope> Envelopes, const out array<ShortPair> Pairs, bool bApproachPairs,
+    out array<TTile> Destinations, out array<int> Reductions, out array<int> ShooterIDs)
 {
     local XGUnit Visualizer;
     local array<TTile> Reachable;
     local TTile Tile;
-    local int Sample, Count, CurrentPairs;
+    local int Sample, Count, ShooterID, Reduction;
 
     Destinations.Length = 0;
-    EndpointsChecked = INDEX_NONE;
+    Reductions.Length = 0;
+    ShooterIDs.Length = 0;
+    if (Partner == none || MaxSteps <= 0 || Allowance <= 0)
+        return INDEX_NONE;
     Visualizer = XGUnit(Partner.GetVisualizer());
-    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0)
-        return false;
-    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, ShooterTile, bApproachPairs);
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return INDEX_NONE;
     Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
     Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Reachable,
         FMin(Visualizer.GetMobility(), float(MaxSteps) * class'XComWorldData'.const.WORLD_StepSize_3D_Diagonal
             / class'XComWorldData'.const.WORLD_StepSize));
-    Count = Min(48, Reachable.Length);
-    EndpointsChecked = Count;
+    Count = Min(Allowance, Reachable.Length);
     for (Sample = 0; Sample < Count; ++Sample)
     {
         Tile = Reachable[(Sample * (Reachable.Length - 1)) / Max(1, Count - 1)];
         if (Tile == Partner.TileLocation
             || Abs(Tile.X - Partner.TileLocation.X) > MaxSteps
-            || Abs(Tile.Y - Partner.TileLocation.Y) > MaxSteps
-            || SharesPoisonField(ShooterTile, Tile, Envelopes, bApproachPairs)
-            || CountPotentialPairs(Positions, Envelopes, Partner.ObjectID, Tile, bApproachPairs) >= CurrentPairs)
+            || Abs(Tile.Y - Partner.TileLocation.Y) > MaxSteps)
+            continue;
+        ShooterID = SplitPreparationShooter(Partner.ObjectID, Tile, Pairs, Envelopes, bApproachPairs);
+        if (ShooterID <= 0)
+            continue;
+        Reduction = CurrentPairs - CountPotentialPairs(Positions, Envelopes, Partner.ObjectID, Tile, bApproachPairs);
+        if (Reduction <= 0)
             continue;
         Destinations.AddItem(Tile);
+        Reductions.AddItem(Reduction);
+        ShooterIDs.AddItem(ShooterID);
     }
-    return Destinations.Length > 0;
+    return Count;
+}
+
+/** Divide 48 sample slots among distinct movers in ascending ID order. Carry
+ * unused slots forward. Rank valid splits by squad reduction, then position
+ * gain. The first mover wins exact ties. No path is built in this pass.
+ */
+private static function bool SelectShortPreparationTile(const out array<OwnPosition> Positions,
+    const out array<PoisonEnvelope> Envelopes, const out array<ShortPair> Pairs,
+    const out array<int> MoverIDs, bool bApproachPairs, int MaxSteps,
+    APX_RouteTempo RouteTempo, int CurrentTurn, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    out ShortChoice Choice, out int EndpointsChecked, out string Gate)
+{
+    local OwnPosition EntryPosition;
+    local XComGameState_Unit Candidate;
+    local array<TTile> Destinations;
+    local array<int> Reductions;
+    local array<int> ShooterIDs;
+    local TTile CandidateGoal;
+    local float Gain;
+    local int CurrentPairs, RemainingMovers, Sampled, Index, Slots;
+    local bool bMissingCache;
+
+    Gate = "pair_splitting_endpoint_not_sampled";
+    EndpointsChecked = INDEX_NONE;
+    Choice.Mover = none;
+    Choice.Reduction = 0;
+    Slots = 48;
+    RemainingMovers = MoverIDs.Length;
+    if (RemainingMovers <= 0 || Positions.Length < 2)
+        return false;
+    CurrentPairs = CountPotentialPairs(Positions, Envelopes, 0, Positions[0].Tile, bApproachPairs);
+    foreach Positions(EntryPosition)
+    {
+        if (RemainingMovers <= 0 || MoverIDs.Find(EntryPosition.UnitID) == INDEX_NONE)
+            continue;
+        Candidate = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EntryPosition.UnitID));
+        Sampled = CollectShortPreparationTiles(Candidate, MaxSteps, Slots / RemainingMovers, CurrentPairs,
+            Positions, Envelopes, Pairs, bApproachPairs, Destinations, Reductions, ShooterIDs);
+        RemainingMovers -= 1;
+        if (Sampled == INDEX_NONE)
+        {
+            bMissingCache = true;
+            continue;
+        }
+        Slots -= Sampled;
+        EndpointsChecked = 48 - Slots;
+        if (Destinations.Length == 0)
+            continue;
+        Index = class'APX_MissionPlanner'.static.RankShortPreparationTile(Candidate, Destinations,
+            Reductions, RouteTempo, CurrentTurn, Gain, CandidateGoal, ExplosionSnapshot, Gate);
+        if (Index == INDEX_NONE || Reductions[Index] < Choice.Reduction
+            || (Reductions[Index] == Choice.Reduction && Gain <= Choice.Gain))
+            continue;
+        Choice.Mover = Candidate;
+        Choice.ShooterID = ShooterIDs[Index];
+        Choice.Destination = Destinations[Index];
+        Choice.Goal = CandidateGoal;
+        Choice.Reduction = Reductions[Index];
+        Choice.Gain = Gain;
+    }
+    if (Choice.Mover == none && bMissingCache)
+        Gate = "native_tiles_unconfirmed";
+    return Choice.Mover != none;
+}
+
+/** Re-read the selected action at the actual native endpoint. Cached
+ * current-tile evidence never authorizes this step. Charge only residual LOS.
+ */
+private static function bool ConfirmShortPreparationAction(XComGameState_Unit Partner,
+    TTile Destination, const out array<StateObjectReference> Enemies, out int RemainingLOS,
+    out string Gate, out string WeaponEvidence)
+{
+    local int PartnerOptions;
+    local string EndpointRead;
+
+    Gate = "partner_retained_action_unconfirmed";
+    PartnerOptions = ReadPreparationWeaponOptions(Partner, Destination, Enemies, RemainingLOS, EndpointRead);
+    WeaponEvidence = WeaponEvidence @ "short_weapon_endpoint=m" $ Partner.ObjectID $ "." $ EndpointRead;
+    if (PartnerOptions == RetainsWeaponAction)
+        return true;
+    if (RemainingLOS <= 0)
+        Gate = "los_budget";
+    else if (PartnerOptions >= 0 && (PartnerOptions & UnverifiedStationaryAction) == 0)
+        Gate = "partner_retained_action_not_observed";
+    return false;
 }
 
 /** Propose one short alternative from the existing snapshot and residual work.
@@ -1024,10 +1198,11 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
 {
     local array<PoisonEnvelope> Envelopes;
     local array<OwnPosition> Positions;
-    local array<TTile> Destinations;
-    local TTile ShooterTile;
-    local int PartnerOptions;
-    local string PairTrace, EndpointRead;
+    local array<ShortPair> Pairs;
+    local array<int> MoverIDs;
+    local ShortChoice Choice;
+    local bool bFoundPairs;
+    local string PairTrace;
 
     WeaponEvidence = "";
     Partner = none;
@@ -1048,51 +1223,43 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     Gate = "formation_unconfirmed";
     if (!CollectOwnPositions(Opener, Positions))
         return false;
-    Partner = FindShortPreparationPartner(Opener, OpeningDestination, Positions, Envelopes, Enemies,
-        RemainingLOS, ShooterTile, ShooterID, Gate, PairTrace);
-    if (Partner == none && Gate == "shared_pair_not_observed")
+    OrderPreparationPositions(Positions);
+    bFoundPairs = CollectShortPreparationPairs(Opener, OpeningDestination, Positions, Envelopes, Enemies,
+        RemainingLOS, Pairs, MoverIDs, Gate, PairTrace);
+    if (!bFoundPairs && Gate == "shared_pair_not_observed")
     {
         ApproachFallback = 1;
-        Partner = FindShortPreparationPartner(Opener, OpeningDestination, Positions, Envelopes, Enemies,
-            RemainingLOS, ShooterTile, ShooterID, Gate, PairTrace, true);
+        bFoundPairs = CollectShortPreparationPairs(Opener, OpeningDestination, Positions, Envelopes, Enemies,
+            RemainingLOS, Pairs, MoverIDs, Gate, PairTrace, true);
     }
     if (PairTrace != "")
         WeaponEvidence = "short_weapon_pairs=" $ PairTrace;
-    if (Partner == none)
+    if (!bFoundPairs)
         return false;
-    if (!CollectShortPreparationTiles(Partner, ShooterTile, MaxSteps, Positions, Envelopes,
-        Destinations, EndpointsChecked, ApproachFallback > 0))
-    {
-        Gate = "pair_splitting_endpoint_not_sampled";
-        if (EndpointsChecked == INDEX_NONE)
-            Gate = "native_tiles_unconfirmed";
+    WeaponEvidence = WeaponEvidence @ "short_pair_movers=" $ MoverIDs.Length;
+    if (!SelectShortPreparationTile(Positions, Envelopes, Pairs, MoverIDs, ApproachFallback > 0,
+        MaxSteps, RouteTempo, CurrentTurn, ExplosionSnapshot, Choice, EndpointsChecked, Gate))
         return false;
-    }
-    if (!class'APX_MissionPlanner'.static.ChooseShortPreparationPath(Partner, Destinations,
-        MaxSteps, RouteTempo, CurrentTurn, RemainingConcealment, Path, Score, Goal, ExplosionSnapshot, Gate))
+    Partner = Choice.Mover;
+    ShooterID = Choice.ShooterID;
+    WeaponEvidence = WeaponEvidence @ "short_pair_pick=s" $ ShooterID $ ".m" $ Partner.ObjectID
+        @ "short_pair_reduction=" $ Choice.Reduction @ "short_pair_gain=" $ Choice.Gain;
+    if (!class'APX_MissionPlanner'.static.BuildShortPreparationPath(Partner, Choice.Destination,
+        MaxSteps, RemainingConcealment, Path, Gate))
         return false;
     Gate = "native_blue_rejected";
     if (!IsPreparationBlue(Opener, Partner, Path))
         return false;
-    // No equivalent loss at the old tile is not evidence that the actual
-    // endpoint retains an attack. Reuse the native-cost/lane reader once,
-    // without restoring any of the LOS allowance already spent on the pair.
-    Gate = "partner_retained_action_unconfirmed";
-    PartnerOptions = ReadPreparationWeaponOptions(Partner, Path[Path.Length - 1], Enemies, RemainingLOS, EndpointRead);
-    WeaponEvidence = WeaponEvidence @ "short_weapon_endpoint=m" $ Partner.ObjectID $ "." $ EndpointRead;
-    if (PartnerOptions != RetainsWeaponAction)
+    if (!ConfirmShortPreparationAction(Partner, Choice.Destination, Enemies, RemainingLOS, Gate, WeaponEvidence))
     {
-        if (RemainingLOS <= 0)
-            Gate = "los_budget";
-        else if (PartnerOptions >= 0 && (PartnerOptions & UnverifiedStationaryAction) == 0)
-            Gate = "partner_retained_action_not_observed";
         Path.Length = 0;
-        Score = 0.0;
         return false;
     }
     Gate = "history_changed";
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
+    Goal = Choice.Goal;
+    Score = class'APX_MissionPlanner'.static.ScoreOrdinaryRouteCandidate(Choice.Gain);
     Gate = "proposed";
     return true;
 }

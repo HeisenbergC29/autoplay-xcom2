@@ -6,6 +6,59 @@ W zapisie `chosen` dla ruchu misyjnego pole `short_partner_gate` podaje wspólny
 wynik poszukiwania. Może on dotyczyć kilku par. Szczegóły sprawdzenia broni
 trafiają do tego samego `route_contact_assessment`.
 
+## Wybór spośród kilku par od v88
+
+W [#358](https://github.com/HeisenbergC29/autoplay-xcom2/issues/358)
+planer sprawdza sojuszników według rosnących identyfikatorów. Rozpatruje
+pary, które jeden obszar może objąć zarówno teraz, jak i po planowanym
+otwarciu. Szersze oszacowanie po ruchu przeciwnika nadal wymaga braku
+wspólnej pary w bieżącym zasięgu. Odczyt akcji na polu początkowym jest
+wspólny dla obu ról w danym przebiegu, również przy niepełnych danych.
+
+Strzelec musi mieć potwierdzoną opcję traconą po ruchu. Kandydat do ruchu
+musi mieć możliwość zachowania akcji. Potwierdzona utrata lub nierozstrzygnięta
+reakcja stacjonarna z powodu limitu odczytu wyklucza go z ruchu.
+
+Każdy kandydat otrzymuje całkowitą część ilorazu pozostałych próbek
+i liczby oczekujących kandydatów. Planer sprawdza maksymalnie 48 próbek
+łącznie. Przy dwóch dużych listach pól daje to po 24 próbki. Gdy pierwszy
+ma tylko jedno pole, dla drugiego pozostaje 47. Ten sam kandydat z kilkoma
+strzelcami korzysta z jednej listy pól.
+
+Po uwzględnieniu kosztu, widoczności pola, zagrożeń, wsparcia i minimalnego
+zysku pozycyjnego wygrywa największy spadek liczby zagrożonych par w całym
+oddziale. Wliczamy też pary utworzone przez ten ruch. Remis rozstrzyga
+wyższy zysk pozycyjny, następnie niższy identyfikator poruszanej jednostki
+i współrzędne pola w kolejności X, Y, Z. Jeśli pole rozdziela kilka par
+tego samego kandydata, zapis wskazuje strzelca z najniższym identyfikatorem
+spośród rzeczywiście rozdzielonych par.
+
+Przykład syntetyczny
+
+```text
+short_pair_movers=2 short_pair_pick=s13.m12 short_pair_reduction=1 short_pair_gain=12.0
+```
+
+Dwóch sojuszników spełniało warunki wstępne. Do weryfikacji trasy wybrano
+ruch 12 przy zachowaniu pozycji 13. Liczba par zmalałaby o jedną, a lokalny
+zysk pozycyjny wyniósł 12. Pole `short_partner_endpoints_checked` liczy
+próbki wszystkich badanych kandydatów, również odrzucone. Brak odczytu
+listy pól może pozostawić ten licznik bez wartości.
+
+Planer buduje tylko jedną trasę. Jeżeli nie przejdzie kontroli trasy,
+akcji na końcu lub porównania z otwarciem, `short_pair_pick` pozostaje
+w zapisie razem z powodem odrzucenia w `short_partner_gate`. Ostateczną
+decyzję podaje `chosen`. Próbkowanie może pominąć użyteczne pole.
+
+### Próba w Windows WOTC dla #358
+
+Przy braku presji czasu przygotuj strzelca i dwóch możliwych partnerów.
+Pierwszy według ID ma wyłącznie pola w obszarze wspólnego zagrożenia
+lub odrzucone z powodu ryzyka. Drugi może krótkim ruchem rozdzielić
+parę i zachować linię strzału. Sprawdź w raporcie wybór drugiego partnera,
+stan AP strzelca i wynik końcowej oceny. Powtórz z przesłoniętą linią
+na końcu drogi. Przy aktywnym terminie misji sprawdź pominięcie tej próby.
+
 ## Zmiana od v87
 
 [#356](https://github.com/HeisenbergC29/autoplay-xcom2/issues/356) rozdziela

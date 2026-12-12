@@ -4050,14 +4050,21 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
 /** Build the full native route to one already ranked endpoint. Keep support,
  * terrain, knowledge and concealment checks before the shared contact retry. Gate identifies the failure.
  */
-private static function bool BuildShortPreparationPath(XComGameState_Unit UnitState,
-    XGUnit Visualizer, TTile Destination, int MaxSteps, float StartSupport,
+static function bool BuildShortPreparationPath(XComGameState_Unit UnitState,
+    TTile Destination, int MaxSteps,
     out int RemainingConcealment, out array<TTile> Path, out string Gate)
 {
+    local XGUnit Visualizer;
+    local float StartSupport;
     local int Step;
     local string ConcealmentReason;
 
+    Path.Length = 0;
     Gate = "path_native";
+    Visualizer = XGUnit(UnitState.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0)
+        return false;
+    StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
     if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Destination, Path) || Path.Length < 2)
         return false;
     if (Path.Length - 1 > MaxSteps)
@@ -4085,32 +4092,42 @@ private static function bool BuildShortPreparationPath(XComGameState_Unit UnitSt
     return true;
 }
 
-/** Rank the bounded, pair-splitting endpoints with ordinary local movement
- * value and memory. Build one path, leaving contact and full-blue checks to
- * TryFinishBudgetPreparation under the controller's remaining allowances.
- * Report the last filter reached by the bounded sample, or the selected path's failed gate.
+/** Break exact reduction and gain ties identically for any order of sampled tiles. */
+private static function bool EarlierShortTile(TTile Candidate, TTile Incumbent)
+{
+    if (Candidate.X != Incumbent.X)
+        return Candidate.X < Incumbent.X;
+    if (Candidate.Y != Incumbent.Y)
+        return Candidate.Y < Incumbent.Y;
+    return Candidate.Z < Incumbent.Z;
+}
+
+/** Return the index of a useful split by pair reduction, local gain and
+ * tile coordinates in that order. Read one mover's context without
+ * building a path or charging a contact retry. INDEX_NONE leaves no proposal.
  */
-static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
-    const out array<TTile> Destinations, int MaxSteps, APX_RouteTempo RouteTempo,
-    int CurrentTurn, out int RemainingConcealment, out array<TTile> Path, out float Score, out TTile GoalTile,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out string Gate)
+static function int RankShortPreparationTile(XComGameState_Unit UnitState,
+    const out array<TTile> Destinations, const out array<int> Reductions,
+    APX_RouteTempo RouteTempo, int CurrentTurn, out float BestGain, out TTile GoalTile,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out string Gate)
 {
     local XGUnit Visualizer;
     local MissionGoal Goal;
     local array<StateObjectReference> Enemies;
     local array<float> Reaches, Weights;
     local array<TTile> ReadyExplosionBounds;
-    local TTile Tile, BestTile;
-    local float CurrentPosition, StartSupport, StartRisk, Cost, Gain, BestGain;
-    local bool bFound;
+    local TTile Tile;
+    local float CurrentPosition, StartSupport, StartRisk, Cost, Gain, MinimumGain;
+    local int Index, BestIndex;
 
     Gate = "route_context_rejected";
     Visualizer = XGUnit(UnitState.GetVisualizer());
-    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || MaxSteps <= 0
-        || Destinations.Length < 1 || Destinations.Length > 48 || ShouldEvacuate(UnitState)
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none
+        || Destinations.Length < 1 || Destinations.Length > 48
+        || Reductions.Length != Destinations.Length || ShouldEvacuate(UnitState)
         || !FindGoal(UnitState, Goal, Enemies) || Goal.bCombat || Goal.bImmediateThreats
         || Goal.bBerserkerSabotageGoal)
-        return false;
+        return INDEX_NONE;
     GetMeleeThreatReaches(UnitState, Enemies, Reaches);
     GetThreatWeights(UnitState, Enemies, Weights);
     class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
@@ -4119,10 +4136,12 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
     CurrentPosition = PositionScore(UnitState, UnitState.TileLocation, Goal.Tile,
         false, Enemies, Reaches, Weights);
     StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
-    BestGain = FMax(1.0, default.MinimumPositionGain);
+    BestIndex = INDEX_NONE;
+    MinimumGain = FMax(1.0, default.MinimumPositionGain);
     Gate = "endpoint_cost";
-    foreach Destinations(Tile)
+    for (Index = 0; Index < Destinations.Length; ++Index)
     {
+        Tile = Destinations[Index];
         Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Tile);
         if (Cost < 0.0 || Cost > Visualizer.GetMobility() || Tile == UnitState.TileLocation)
             continue;
@@ -4142,21 +4161,19 @@ static function bool ChooseShortPreparationPath(XComGameState_Unit UnitState,
             - CurrentPosition - Cost * 0.25;
         if (RouteTempo != none)
             Gain -= RouteTempo.PenaltyFor(UnitState.ObjectID, Goal.Tile, Tile, CurrentTurn);
-        if (Gain > BestGain)
+        if (Gain <= MinimumGain || Reductions[Index] <= 0)
+            continue;
+        if (BestIndex == INDEX_NONE || Reductions[Index] > Reductions[BestIndex]
+            || (Reductions[Index] == Reductions[BestIndex] && (Gain > BestGain
+                || (Gain == BestGain && EarlierShortTile(Tile, Destinations[BestIndex])))))
         {
             BestGain = Gain;
-            BestTile = Tile;
-            bFound = true;
+            BestIndex = Index;
         }
     }
-    if (!bFound)
-        return false;
-    if (!BuildShortPreparationPath(UnitState, Visualizer, BestTile, MaxSteps,
-        StartSupport, RemainingConcealment, Path, Gate))
-        return false;
-    GoalTile = Goal.Tile;
-    Score = ScoreOrdinaryRouteCandidate(BestGain);
-    return true;
+    if (BestIndex != INDEX_NONE)
+        GoalTile = Goal.Tile;
+    return BestIndex;
 }
 
 /** Test the exact native tile against this unit's current hard visit veto.
