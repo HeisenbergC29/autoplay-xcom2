@@ -150,6 +150,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local XComGameState_Destructible ObjectiveTarget;
     local X2AbilityTemplate AbilityTemplate;
     local array<StateObjectReference> VisibleEnemies;
+    local APX_AidExposure AidExposure;
     local array<StateObjectReference> AidContacts;
     local array<int> AidReactions;
     local array<TTile> ReadyExplosionBounds, MeleePath;
@@ -386,11 +387,14 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         {
             // Count only contacts for which the defense stat could matter.
             class'APX_AidTiming'.static.ReadContacts(UnitState, VisibleEnemies, AidContacts, AidReactions);
+            AidExposure = none;
+            if (AbilityName == 'AidProtocol' && Candidate.AvailableTargets.Length <= 16)
+                AidExposure = class'APX_AidExposure'.static.Capture(UnitState, Ability, AidContacts);
             for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)
             {
                 TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
                     Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
-                CandidateScore = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts);
+                CandidateScore = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure);
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
@@ -2369,9 +2373,12 @@ static function float ScoreHunkerDefense(float HealthFraction, float RangedRisk,
     return FMax(1.0, Result);
 }
 
+/** Score a legal current recipient. Only a verified defense-sensitive pull
+ * can add a separate allowance for displacement or subsequent control.
+ */
 static function float ScoreSupport(XComGameState_Unit SourceUnit,
     XComGameState_Unit TargetUnit, name AbilityName,
-    array<StateObjectReference> VisibleEnemies)
+    array<StateObjectReference> VisibleEnemies, optional APX_AidExposure Exposure)
 {
     local int RangedThreats, NearbyMelee;
     local float Risk, HealthFraction;
@@ -2381,9 +2388,14 @@ static function float ScoreSupport(XComGameState_Unit SourceUnit,
         || TargetUnit.IsCivilian() || TargetUnit.GetMyTemplate().bIsCosmetic
         || TargetUnit.IsUnitAffectedByEffectName('AidProtocol'))
         return -10000.0;
-    Risk = DefensiveRisk(TargetUnit, VisibleEnemies, RangedThreats, NearbyMelee);
     HealthFraction = TargetUnit.GetCurrentStat(eStat_HP)
         / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP));
+    if (Exposure != none)
+    {
+        Risk = Exposure.RiskAt(TargetUnit, TargetUnit.TileLocation, VisibleEnemies);
+        return ScoreAidDefense(HealthFraction, Risk, VisibleEnemies.Length) + Exposure.Bonus;
+    }
+    Risk = DefensiveRisk(TargetUnit, VisibleEnemies, RangedThreats, NearbyMelee);
     return ScoreAidDefense(HealthFraction, Risk, RangedThreats);
 }
 
