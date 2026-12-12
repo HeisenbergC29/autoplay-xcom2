@@ -247,6 +247,78 @@ Próba w Windows WOTC po integracji kolejki powinna objąć następujące kroki.
    wpisów zachowaj informację o brakach. Gdy silnik nie dostarczył klatki
    w obserwowanej historii, tego zdarzenia nie można odtworzyć z samego HP.
 
+## Wybuch obiektu i zdarzenie inicjujące od v91
+
+[#364](https://github.com/HeisenbergC29/autoplay-xcom2/issues/364) rozdziela
+trzy pytania. Który wpis opisuje obrażenia żołnierza? Co wybuchło? Która
+akcja zniszczyła obiekt? Każdy krok wymaga osobnego dowodu.
+
+1. `DamageResult.Context` wskazuje klatkę trafienia. Rejestrator sprawdza
+   do 64 zdarzeń w tej klatce. Wśród zdarzeń radialnych z `bDamagesUnits`
+   wybiera po referencji do zdarzenia (`event_ref`) lub do obiektu
+   (`object_ref`). Słabsze powiązanie `target_ref` wymaga pojedynczego
+   zgodnego zdarzenia, jednego trafienia w tę jednostkę, właściwego celu,
+   zgodnego typu obrażeń i braku sprzeczności źródła.
+2. W SDK `XComGameState_EnvironmentDamage` rozróżnia bezpośrednie źródło
+   `DamageSource` i przyczynę `DamageCause`. Gdy identyfikator obiektu
+   jest znany, ale jego stan zniknął z chwili trafienia, można odczytać go
+   z potwierdzonej zmiany w stanie nadrzędnym. Nadal trzeba potwierdzić
+   widoczność obiektu w chwili wybuchu lub w poprzedniej klatce.
+3. `X2GameRuleset.SubmitGameStateInternal` może ustawić `ParentGameState`
+   przy zagnieżdżonym zatwierdzeniu. Rejestrator sprawdza wyłącznie tę
+   bezpośrednią referencję. Lokalny limit wynosi osiem indeksów historii.
+   Wszystkie klatki od stanu przed zniszczeniem muszą być dostępne w tej samej
+   bitwie, a samo zniszczenie musi nastąpić po F8. Wymagane są zgodność
+   identyfikatora obiektu i jego `ActorId`, przejście wytrzymałości
+   z wartości dodatniej do zera oraz jedno zdarzenie wskazujące ten obiekt.
+   Sprawdzenie korzysta z `DamageTarget` lub natywnego
+   `IsAffectedDestructibleActor` i obejmuje do 64 zdarzeń nadrzędnych.
+4. Wykonawca i referencja zdolności muszą pochodzić z rozstrzygniętej
+   akcji zgodnej ze zdarzeniem zniszczenia. Przykładowo efekt obrażeń
+   stożkowych może uszkodzić otoczenie, ale sama nazwa zdolności, bliskość
+   lub kolejność wpisów nie wystarczą. Odczyt akcji wymaga uprawnienia
+   do obserwacji wykonawcy zarówno przy akcji, jak i przy wybuchu.
+   Sprzeczne przyczyny pozostają nieustalone.
+
+W `unattributed_damage.environmental_damage` identyfikator wybuchu
+`environment_event` jest oddzielony od `environment_trigger_event`
+w klatce `environment_trigger_history`. Przy potwierdzeniu akcji dochodzą
+`environment_trigger_ability` i `environment_trigger_ability_id`.
+Samodzielny publiczny `DamageCause` może potwierdzić jednostkę bez wskazania
+akcji. Przy znanym obiekcie i braku wykonawcy podsumowanie tekstowe
+osobno podaje liczbę wybuchów z nieustalonym inicjatorem.
+Nadal obowiązuje pojedynczy klucz trafienia i jeden pomiar HP na cel
+w klatce zgodnie z #362.
+
+| Wartość `environment_link` | Czego zabrakło |
+|---|---|
+| `no_radial_event` | W stanie trafienia zabrakło zdarzenia radialnego. |
+| `no_unit_event` | Żadne zdarzenie radialne nie miało flagi obrażeń jednostek. |
+| `object_missing` | Nie udało się potwierdzić stanu obiektu będącego źródłem. |
+| `reference_mismatch` | Referencje zdarzenia, źródła lub celu są sprzeczne. |
+| `ambiguous` | Pozostało kilka możliwości. |
+| `candidate` | Obiekt jest możliwy, ale brak dostatecznego powiązania z trafieniem. |
+| `hidden_object` | Nie potwierdzono widoczności obiektu. |
+| `entry_budget` | Przekroczono limit zdarzeń w klatce wybuchu. |
+| `unmatched` | Brak wiarygodnego kontekstu lub starszy zapis bez dokładniejszej diagnozy. |
+
+### Próba w Windows WOTC po integracji
+
+1. Po kompilacji sprawdź wersję rejestratora i włącz F8 w misji Legacy.
+   Zachowaj raport, jeśli obserwowana akcja uszkodzi równocześnie jednostkę
+   i obiekt, który następnie wybuchnie.
+2. Porównaj zmianę HP po ataku i po wybuchu z `damage_key`, `unit_loss`
+   oraz obiema klatkami. Sprawdź, czy ubytek policzono raz i czy obiekt
+   i wykonawca zgadzają się z obserwacją.
+3. Przy sąsiadujących eksplozjach, utracie widoczności lub wczytaniu
+   sprawdź brak przypisania na podstawie samego czasu. Jeżeli gra pominęła
+   referencję, zachowaj dokładną przyczynę braku ustalenia.
+
+`XComDestructibleActor_Action_RadialDamage` wykonuje część pracy natywnie.
+SDK nie gwarantuje obecności kompletu referencji dla każdego wybuchu.
+Testy syntetyczne sprawdzają rozpoznawanie dostępnych danych.
+Ocena ryzyka wejścia na pole jest osobnym zadaniem.
+
 ## Zbudowanie i pierwsza próba
 
 1. Pobierz zatwierdzone źródła v20, rozpakuj je i zbuduj jak poprzednio na zachowanym

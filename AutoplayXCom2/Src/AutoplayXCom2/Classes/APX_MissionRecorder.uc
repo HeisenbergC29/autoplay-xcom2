@@ -163,7 +163,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v90|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v91|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1801,36 +1801,248 @@ private function string EnvironmentCauseFields(int CauseID, int HistoryIndex,
     return "|environment_cause_scope=unseen_other";
 }
 
-/** Resolve a bounded set of native environment events in this exact damage frame.
- * Keep competing events, object-only damage and concealed identities distinct. */
+/** Follow only the submitted parent of the exact blast. Do not search nearby
+ * actions or visualization blocks. All intervening states must still exist.
+ */
+private function XComGameState EnvironmentParent(XComGameState Blast)
+{
+    local XComGameState Parent, Frame;
+    local int Index;
+
+    Parent = Blast.ParentGameState;
+    if (Parent == none || Parent.HistoryIndex <= 0 || Parent.HistoryIndex <= RecordingStartHistory
+        || Parent.HistoryIndex >= Blast.HistoryIndex || Blast.HistoryIndex - Parent.HistoryIndex > 8
+        || RecordedStartFrame == none || RecordedStartStateIndex < 0
+        || RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex) != RecordedStartFrame
+        || !IsRecordingMission())
+        return none;
+    for (Index = Blast.HistoryIndex - 1; Index >= Parent.HistoryIndex - 1; --Index)
+    {
+        Frame = RecordedHistory.GetGameStateFromHistory(Index);
+        if (Frame == none || Frame.HistoryIndex != Index
+            || (Index == Parent.HistoryIndex && Frame != Parent))
+            return none;
+    }
+    return Parent;
+}
+
+/** Require the same object to go from positive health to zero in this
+ * exact delta. An object already destroyed before the action is insufficient.
+ */
+private function bool DestroyedInParent(XComGameState Parent, XComGameState_Destructible ObjectState)
+{
+    local XComGameState_Destructible Changed, Previous;
+
+    Changed = XComGameState_Destructible(Parent.GetGameStateForObjectID(ObjectState.ObjectID));
+    if (Changed == none || Changed.Health != 0 || Changed.ObjectID != ObjectState.ObjectID
+        || Changed.ActorId.ActorName == '' || Changed.ActorId.ActorName != ObjectState.ActorId.ActorName
+        || Changed.ActorId.OuterName != ObjectState.ActorId.OuterName
+        || Changed.ActorId.Location != ObjectState.ActorId.Location)
+        return false;
+    Previous = XComGameState_Destructible(RecordedHistory.GetGameStateForObjectID(
+        ObjectState.ObjectID, eReturnType_Reference, Parent.HistoryIndex - 1));
+    return Previous != none && Previous.Health > 0 && Previous.ObjectID == Changed.ObjectID
+        && Previous.ActorId.ActorName == Changed.ActorId.ActorName
+        && Previous.ActorId.OuterName == Changed.ActorId.OuterName
+        && Previous.ActorId.Location == Changed.ActorId.Location;
+}
+
+/** If the exact source has left history, use the same ID from the parent
+ * destruction delta. The usual hit or adjacent visibility check still applies.
+ */
+private function XComGameState_Destructible EarlierBlastObject(XComGameState Blast, int ObjectID)
+{
+    local XComGameState Parent;
+    local XComGameState_Destructible ObjectState;
+
+    if (ObjectID <= 0 || RecordedHistory.GetGameStateForObjectID(
+        ObjectID, eReturnType_Reference, Blast.HistoryIndex) != none)
+        return none;
+    Parent = EnvironmentParent(Blast);
+    if (Parent == none)
+        return none;
+    ObjectState = XComGameState_Destructible(Parent.GetGameStateForObjectID(ObjectID));
+    if (ObjectState == none || ObjectState.ObjectID != ObjectID || !DestroyedInParent(Parent, ObjectState))
+        return none;
+    return ObjectState;
+}
+
+/** Select one parent event affecting this object, by direct target or the
+ * SDK's actor identity query. Competing events and exhausted budgets veto it.
+ */
+private function XComGameState_EnvironmentDamage DestructionEvent(XComGameState Parent,
+    XComGameState_Destructible ObjectState)
+{
+    local XComGameState_EnvironmentDamage EventState, Match;
+    local int Visited;
+
+    if (!DestroyedInParent(Parent, ObjectState))
+        return none;
+    foreach Parent.IterateByClassType(class'XComGameState_EnvironmentDamage', EventState)
+    {
+        if (++Visited > 64)
+            return none;
+        if (EventState.DamageTarget.ObjectID > 0)
+        {
+            if (EventState.DamageTarget.ObjectID != ObjectState.ObjectID)
+                continue;
+        }
+        else if (!EventState.IsAffectedDestructibleActor(ObjectState.ActorId))
+            continue;
+        if (Match != none || EventState.ObjectID <= 0)
+            return none;
+        Match = EventState;
+    }
+    return Match;
+}
+
+/** Resolve an action only from its own environment event. A parent relationship
+ * alone does not identify a unit or make an interrupted ability a resolved hit.
+ */
+private static function bool MatchesDestructionAction(XComGameStateContext_Ability Context,
+    XComGameState_EnvironmentDamage TriggerEvent)
+{
+    local int ActorID;
+
+    if (Context == none || TriggerEvent == none
+        || Context.InterruptionStatus == eInterruptionStatus_Interrupt
+        || Context.InputContext.AbilityRef.ObjectID <= 0 || Context.InputContext.AbilityTemplateName == '')
+        return false;
+    ActorID = Context.InputContext.SourceObject.ObjectID;
+    return ActorID > 0 && TriggerEvent.DamageSource.ObjectID == ActorID
+        && (TriggerEvent.DamageCause.ObjectID == 0 || TriggerEvent.DamageCause.ObjectID == ActorID);
+}
+
+/** Disclose a linked action only when the actor was public at the action
+ * and remains public at the blast. Never fill a hidden cause from full intel.
+ */
+private function string EnvironmentTriggerFields(XComGameState Blast, XComGameState_Destructible ObjectState,
+    XComGameState_EnvironmentDamage BlastEvent, const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameState Parent;
+    local XComGameStateContext_Ability Context;
+    local XComGameState_EnvironmentDamage TriggerEvent;
+    local array<StateObjectReference> EarlierEnemies;
+    local int ActorID;
+
+    Parent = EnvironmentParent(Blast);
+    if (Parent == none)
+        return "";
+    Context = XComGameStateContext_Ability(Parent.GetContext());
+    if (Context == none || Context.AssociatedState != Parent)
+        return "";
+    TriggerEvent = DestructionEvent(Parent, ObjectState);
+    if (!MatchesDestructionAction(Context, TriggerEvent) || TriggerEvent.ObjectID == BlastEvent.ObjectID)
+        return "";
+    ActorID = Context.InputContext.SourceObject.ObjectID;
+    if (BlastEvent.DamageCause.ObjectID > 0 && BlastEvent.DamageCause.ObjectID != ActorID)
+        return "|environment_cause_scope=conflicting";
+    if (!IsOwnUnitAt(ActorID, Blast.HistoryIndex) && VisibleEnemies.Find('ObjectID', ActorID) == INDEX_NONE)
+        return "|environment_cause_scope=unseen_other";
+    if (!IsOwnUnitAt(ActorID, Parent.HistoryIndex))
+    {
+        class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
+            OwnerPlayerID, EarlierEnemies, Parent.HistoryIndex);
+        if (EarlierEnemies.Find('ObjectID', ActorID) == INDEX_NONE)
+            return "";
+    }
+    return EnvironmentCauseFields(ActorID, Blast.HistoryIndex, VisibleEnemies)
+        $ "|environment_trigger_history=" $ Parent.HistoryIndex
+        $ "|environment_trigger_event=" $ TriggerEvent.ObjectID
+        $ "|environment_trigger_ability=" $ Safe(string(Context.InputContext.AbilityTemplateName))
+        $ "|environment_trigger_ability_id=" $ Context.InputContext.AbilityRef.ObjectID;
+}
+
+/** Keep an independently witnessed explosion when the initiating action
+ * is missing. Reveal neither the object nor the parent when the object is hidden.
+ */
+private function string EnvironmentMatchFields(XComGameState Blast, XComGameState_EnvironmentDamage Match,
+    XComGameState_Destructible MatchObject, int Strength, const out array<StateObjectReference> VisibleEnemies)
+{
+    local string Link, CauseFields;
+
+    if (MatchObject == none)
+        MatchObject = EarlierBlastObject(Blast, Match.DamageSource.ObjectID);
+    if (MatchObject == none)
+        return "|environment_link=object_missing";
+    if (Match.ObjectID <= 0 || MatchObject.ObjectID != Match.DamageSource.ObjectID)
+        return "|environment_link=reference_mismatch";
+    if (!ObservedEnvironmentObject(MatchObject.ObjectID, Blast.HistoryIndex))
+        return "|environment_link=hidden_object";
+    Link = "target_ref";
+    if (Strength == 3)
+        Link = "event_ref";
+    else if (Strength == 2)
+        Link = "object_ref";
+    CauseFields = EnvironmentTriggerFields(Blast, MatchObject, Match, VisibleEnemies);
+    if (CauseFields == "")
+        CauseFields = EnvironmentCauseFields(Match.DamageCause.ObjectID, Blast.HistoryIndex, VisibleEnemies);
+    return "|environment_link=" $ Link $ "|environment_event=" $ Match.ObjectID
+        $ "|environment_object=" $ MatchObject.ObjectID
+        $ "|environment_object_name=" $ Safe(string(MatchObject.ActorId.ActorName))
+        $ CauseFields;
+}
+
+/** Distinguish missing evidence from conflicts without disclosing any IDs. */
+private static function string UnresolvedEnvironmentFields(int Radial, int UnitEvents,
+    int CompatibleTargets, int PotentialObjects, int Conflicts)
+{
+    if (Radial == 0)
+        return "|environment_link=no_radial_event";
+    if (UnitEvents == 0)
+        return "|environment_link=no_unit_event";
+    if (CompatibleTargets == 0 || Conflicts == CompatibleTargets)
+        return "|environment_link=reference_mismatch";
+    if (PotentialObjects == 0)
+        return "|environment_link=object_missing";
+    if (CompatibleTargets > 1)
+        return "|environment_link=ambiguous";
+    return "|environment_link=candidate";
+}
+
+/** Rank only unit-affecting blasts in the exact damage context. A stronger
+ * unresolved reference must not be stolen by a weaker visible candidate.
+ */
 private function string EnvironmentDamageFields(const out DamageResult Damage, int TargetID,
     int HistoryIndex, bool bSingleHit, const out array<StateObjectReference> VisibleEnemies)
 {
     local XComGameState_EnvironmentDamage EventState, Match;
     local XComGameState_Destructible ObjectState, MatchObject;
     local int Visited, Potential, PotentialObjects, Strength, BestStrength, BestCount;
-    local string Link;
+    local int Radial, UnitEvents, Conflicts, SourceID;
 
-    if (Damage.Context.AssociatedState == none || Damage.Context.AssociatedState.HistoryIndex != HistoryIndex
-        || (Damage.SourceEffect.TargetStateObjectRef.ObjectID > 0
-            && Damage.SourceEffect.TargetStateObjectRef.ObjectID != TargetID))
+    if (Damage.Context == none || Damage.Context.AssociatedState == none
+        || Damage.Context.AssociatedState.HistoryIndex != HistoryIndex || HistoryIndex <= RecordingStartHistory
+        || bRecordingEpochInvalid || RecordedHistory == none || RecordedHistory != `XCOMHISTORY
+        || RecordedHistory.GetGameStateFromHistory(HistoryIndex) != Damage.Context.AssociatedState
+        || Damage.Context.AssociatedState.GetContext() != Damage.Context)
         return "|environment_link=unmatched";
+    if (TargetID <= 0 || (Damage.SourceEffect.TargetStateObjectRef.ObjectID > 0
+        && Damage.SourceEffect.TargetStateObjectRef.ObjectID != TargetID))
+        return "|environment_link=reference_mismatch";
+    SourceID = Damage.SourceEffect.SourceStateObjectRef.ObjectID;
     foreach Damage.Context.AssociatedState.IterateByClassType(class'XComGameState_EnvironmentDamage', EventState)
     {
         if (++Visited > 64)
             return "|environment_link=entry_budget";
-        if (!EventState.bDamagesUnits || !EventState.bRadialDamage
-            || (EventState.DamageTarget.ObjectID > 0 && EventState.DamageTarget.ObjectID != TargetID))
+        if (!EventState.bRadialDamage)
+            continue;
+        ++Radial;
+        if (!EventState.bDamagesUnits)
+            continue;
+        ++UnitEvents;
+        if (EventState.DamageTarget.ObjectID > 0 && EventState.DamageTarget.ObjectID != TargetID)
             continue;
         ++Potential;
-        if (EventState.DamageSource.ObjectID <= 0)
-            continue;
-        ObjectState = XComGameState_Destructible(RecordedHistory.GetGameStateForObjectID(
-            EventState.DamageSource.ObjectID, eReturnType_Reference, HistoryIndex));
-        if (ObjectState == none)
-            continue;
-        ++PotentialObjects;
         Strength = EnvironmentReferenceStrength(Damage, EventState, TargetID, bSingleHit);
+        if (SourceID > 0 && Strength == 0 && SourceID != EventState.DamageCause.ObjectID)
+            ++Conflicts;
+        ObjectState = none;
+        if (EventState.DamageSource.ObjectID > 0)
+            ObjectState = XComGameState_Destructible(RecordedHistory.GetGameStateForObjectID(
+                EventState.DamageSource.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (ObjectState != none)
+            ++PotentialObjects;
         if (Strength > BestStrength)
         {
             BestStrength = Strength;
@@ -1841,25 +2053,11 @@ private function string EnvironmentDamageFields(const out DamageResult Damage, i
         else if (Strength > 0 && Strength == BestStrength)
             ++BestCount;
     }
-    if (BestCount > 1 || (Potential > 1 && PotentialObjects > 0 && BestStrength < 2))
+    if (BestCount > 1 || (Potential > 1 && BestStrength == 1))
         return "|environment_link=ambiguous";
     if (Match == none)
-    {
-        if (PotentialObjects > 0)
-            return "|environment_link=candidate";
-        return "|environment_link=unmatched";
-    }
-    if (!ObservedEnvironmentObject(MatchObject.ObjectID, HistoryIndex))
-        return "|environment_link=hidden_object";
-    Link = "target_ref";
-    if (BestStrength == 3)
-        Link = "event_ref";
-    else if (BestStrength == 2)
-        Link = "object_ref";
-    return "|environment_link=" $ Link $ "|environment_event=" $ Match.ObjectID
-        $ "|environment_object=" $ MatchObject.ObjectID
-        $ "|environment_object_name=" $ Safe(string(MatchObject.ActorId.ActorName))
-        $ EnvironmentCauseFields(Match.DamageCause.ObjectID, HistoryIndex, VisibleEnemies);
+        return UnresolvedEnvironmentFields(Radial, UnitEvents, Potential, PotentialObjects, Conflicts);
+    return EnvironmentMatchFields(Damage.Context.AssociatedState, Match, MatchObject, BestStrength, VisibleEnemies);
 }
 
 /** Check only the action actor in the verified adjacent frame. Never reuse
