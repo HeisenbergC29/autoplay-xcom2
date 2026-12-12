@@ -31,6 +31,10 @@ PATROL_SPEC = importlib.util.spec_from_file_location(
     'apx_patrol_overwatch', Path(__file__).with_name('patrol_overwatch.py'))
 PATROL = importlib.util.module_from_spec(PATROL_SPEC)
 PATROL_SPEC.loader.exec_module(PATROL)
+ORDERS_SPEC = importlib.util.spec_from_file_location(
+    'apx_overwatch_orders', Path(__file__).with_name('overwatch_orders.py'))
+ORDERS = importlib.util.module_from_spec(ORDERS_SPEC)
+ORDERS_SPEC.loader.exec_module(ORDERS)
 DAMAGE_SPEC = importlib.util.spec_from_file_location(
     'apx_mission_damage', Path(__file__).with_name('mission_damage.py'))
 DAMAGE = importlib.util.module_from_spec(DAMAGE_SPEC)
@@ -492,6 +496,8 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'abilities': dict(sorted(abilities.items())),
         'action_families': dict(sorted(families.items())),
         'overwatch_observations': summarize_overwatch(families['overwatch'], results),
+        'overwatch_orders': ORDERS.summarize_orders(
+            records, PATROL, 'malformed_record' if invalid_damage_sequences and not conflicting_records else patrol_issue),
         'patrol_overwatch': PATROL.summarize_windows(records, patrol_issue),
         'moves': sum(record.get('kind') in {'move', 'explore'} for record in accepted),
         'hit_results': dict(sorted(hit_results.items())),
@@ -662,6 +668,7 @@ def human_summary(report: dict) -> str:
             if overwatch['friendly_shot_outcomes']:
                 lines.append('  Friendly Overwatch shot outcomes include ' + ', '.join(
                     f'{outcome}={count}' for outcome, count in overwatch['friendly_shot_outcomes'].items()))
+        lines.extend(ORDERS.summary_lines(session['overwatch_orders']))
         for window in session['patrol_overwatch']['windows']:
             lines.append(f"  Patrol Overwatch group={window['group']}, turn={window['turn']} "
                          f"{window['kind']} {window['outcome']}, shooters observed on patrol="
