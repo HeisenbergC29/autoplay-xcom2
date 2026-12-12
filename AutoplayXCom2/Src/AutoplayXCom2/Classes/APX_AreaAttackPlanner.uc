@@ -1741,11 +1741,15 @@ function float CoverOpeningValue(XComGameState_Unit SourceUnit, XComGameState_Un
     return Result;
 }
 
+/** Validate one computed landing. Only the planning scan can retain the
+ * current safety veto for a move comparison. Fresh preparation never does.
+ */
 function bool EvaluateImpact(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, X2GrenadeTemplate Grenade,
     X2AbilityMultiTarget_Radius Radius, vector Impact,
     const out array<StateObjectReference> VisibleEnemies,
-    out AvailableTarget Target, out array<vector> Locations, out float Score)
+    out AvailableTarget Target, out array<vector> Locations, out float Score,
+    optional APX_AreaExit ExitReview)
 {
     local AvailableTarget EmptyTarget;
     Target = EmptyTarget;
@@ -1754,6 +1758,8 @@ function bool EvaluateImpact(XComGameState_Unit UnitState,
     if (!BlastIsSafe(UnitState, Ability, Radius, Impact))
     {
         RejectScan('blast', LastBlastReason);
+        if (ExitReview != none)
+            ExitReview.Remember(UnitState, Ability, Impact, ScanBlastBlockerID, LastBlastReason);
         return false;
     }
     Ability.GatherAdditionalAbilityTargetsForLocation(Impact, Target);
@@ -2027,12 +2033,8 @@ function bool ChooseAction(XComGameState_Unit UnitState,
             else
             {
                 if (!EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
-                    VisibleEnemies, Target, CandidateLocations, CandidateScore))
-                {
-                    if (ExitReview != none && LastEvaluationStage == "blast")
-                        ExitReview.Remember(UnitState, Ability, Impact, ScanBlastBlockerID, LastBlastReason);
+                    VisibleEnemies, Target, CandidateLocations, CandidateScore, ExitReview))
                     continue;
-                }
             }
             ++Scan.Accepted;
             if (CandidateScore <= Score)

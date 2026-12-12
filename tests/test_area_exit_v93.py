@@ -222,8 +222,21 @@ class ExitChoice(unittest.TestCase):
         self.assertTrue(plan[0])
         self.assertEqual(0, self.review.Count())
         self.assertTrue(self.fx.prepare(plan))
-        self.source.TileLocation = 305
+        self.ally.TileLocation = 305
         self.assertFalse(self.fx.prepare(plan))
+        self.assertEqual(0, self.review.Count())
+
+    def test_native_filter_rejection_does_not_inherit_the_last_blocker(self):
+        """Only the first landing fails safety, the next fails a different native check."""
+        self.fx.aims = [300, 500]
+        radius = self.fx.template.AbilityMultiTargetStyle
+        radius.GetTargetedStateObjects = lambda ability, impact, out: out.extend(
+            self.fx.raw if impact == 300 else self.fx.raw[1:])
+        radius.CheckFilteredMultiTargets = lambda *_: "AA_NoTargets"
+        self.rejected()
+        self.assertEqual(300, self.review.Entries[0].Impact)
+        self.assertIn(("targets", "native_target_filter"), self.fx.rejections)
+        self.assertFalse(squad_choice(self.review, self.source, 25)[0])
 
     def test_move_then_changed_roster_or_targets_invalidates_area(self):
         """After execution no previously rejected center is injected into the next order."""
