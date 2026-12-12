@@ -103,6 +103,30 @@ def soldier(number, tile, points=2):
     return s
 
 
+class AidCompilerContract(unittest.TestCase):
+    """Check UnrealScript types and reference arguments erased by the Python adapter."""
+
+    def test_can_wait_returns_bool(self):
+        """A predicate used in Compare must declare its result before returning false."""
+        signature, = re.findall(r"(?im)^\s*function\b[^\n]*\bCanWait\s*\(", SOURCE)
+        self.assertRegex(signature, r"(?i)\bfunction\s+bool\s+CanWait\s*\(")
+
+    def test_path_readers_share_an_addressable_copy(self):
+        """Both const out readers need a local path, independent of dynamic array storage."""
+        body = function_body(SOURCE, "Compare")
+        paths = set()
+        for reader in ("IsBlue", "ReadRoute"):
+            with self.subTest(reader=reader):
+                argument, = re.findall(rf"\b{reader}\s*\(\s*Mover\s*,\s*([^,)]+)", body)
+                self.assertRegex(argument.strip(), r"^\w+$")
+                name = re.escape(argument.strip())
+                before = body[:body.index(reader)]
+                self.assertRegex(before, rf"\blocal\s+array<TTile>\s+{name}\s*;")
+                self.assertRegex(before, rf"\b{name}\s*=\s*Routes\[RouteIndex\]\.Path\s*;")
+                paths.add(name)
+        self.assertEqual(1, len(paths))
+
+
 class AidChoice(unittest.TestCase):
     """Cross native orders, visible history, the aid scorer and the controller replacement gate."""
 
@@ -236,6 +260,17 @@ class AidChoice(unittest.TestCase):
                       "ap_cost=1", "cooldown=2", "future_order=unverified"):
             self.assertIn(token, self.records[0][1])
         self.assertEqual(["standard", "standard"], self.source.ActionPoints)
+
+    def test_only_a_chosen_move_exports_the_recipient_route(self):
+        """With two recorded routes, keep all caller outputs untouched if Aid wins."""
+        self.t.RememberMove(self.source, UCArray([0, 1]), 31, "specialist")
+        self.t.RememberMove(self.mover, UCArray([10, 30, 11]), 26, "recipient")
+        self.source.upgrade = True
+        result = self.t.Compare(self.source, self.mover, self.aid, self.action, 0, 32.8,
+                                self.h.GetCurrentHistoryIndex(), self.visible, UCArray([99]), 7, "prior")
+        self.assertEqual((0, [99], 7, "prior"), result)
+        self.source.upgrade = False
+        self.assertEqual((True, self.mover, 0, 26, [10, 30, 11], "recipient"), self.choose(remember=False))
 
     def test_no_movement_points_beat_a_higher_original_score(self):
         """Redirect a currently legal cast to a stranded soldier, preserving its actual index."""
