@@ -13,7 +13,10 @@ from test_ui_gating import function_body
 
 def new_snapshot():
     """Supply the UE defaults of a new decision-owned knowledge object."""
-    return NS(SnapshotHistory=None, SnapshotIndex=0, SnapshotPlayerID=0, SnapshotBounds=UCArray())
+    return NS(SnapshotHistory=None, SnapshotIndex=0, SnapshotPlayerID=0, SnapshotBounds=UCArray(),
+              FutureBounds=UCArray(), FutureIDs=UCArray(), FutureOrigins=UCArray(), FutureDamage=UCArray(),
+              CheckedIDs=UCArray(), ThreatenedIDs=UCArray(), UnresolvedIDs=UCArray(),
+              Contacts=UCArray(), bContactsRead=False, RemainingAbilities=0, RemainingPaths=0)
 
 
 class ReadyExplosionMoveTests(unittest.TestCase):
@@ -55,11 +58,11 @@ class ReadyExplosionMoveTests(unittest.TestCase):
             [self.other] if alternatives is None else alternatives, [1024, 128, 512], [],
             ready_bounds=bounds, **inputs)
 
-    def mark(self, low, high=None, *, floor=0, ready=True):
+    def mark(self, low, high=None, *, floor=0, ready=True, object_id=40):
         """Attach a positive native damage event with configurable inclusive bounds."""
         event = self.reader.radial(native.Tile(low, 0, floor),
                                    native.Tile(low if high is None else high, 0, floor))
-        return self.reader.destructible(40, event, ready=ready)
+        return self.reader.destructible(object_id, event, ready=ready)
 
     def test_active_fuse_prevents_prefix_and_alternative_wins(self):
         """A legal prefix wins until its destination acquires a positive active fuse."""
@@ -97,7 +100,7 @@ class ReadyExplosionMoveTests(unittest.TestCase):
         self.mark(-300, -200, floor=1)
         self.snapshot = new_snapshot()
         self.assertEqual(self.prefix, self.move()[1])
-        self.mark(-200)
+        self.mark(-200, object_id=41)
         self.snapshot = new_snapshot()
         self.assertFalse(self.move(hazards=[self.other[1]])[0])
 

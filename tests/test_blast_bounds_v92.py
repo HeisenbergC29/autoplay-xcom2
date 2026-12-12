@@ -1,9 +1,70 @@
 """#366. Compare potential scenery damage with active fuses in one decision."""
+import math
+import os
+from pathlib import Path
+import re
 import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
 
+import test_flank_forecast as flank
+import test_ready_explosion_move as movement
 import test_ready_explosion_melee as native
 from test_live_unit_stats import UCArray
 from test_ready_explosion_move import new_snapshot
+from test_map_sweep_fallback_v57 import Tile
+from test_routine_contact_budget_v55 import compile_fragment
+from test_ui_gating import CHECKS, function_body
+from uc_math import load_uc_function
+
+
+def bind_risks(fixture, enemy, route):
+    """Run UC from native observation through the position cost, adapting struct copies and out slots."""
+    source = CHECKS.without_comments(fixture.source)
+    env = dict(enemy.env, **vars(fixture.uc))
+    fixture.history.objects.update(enemy.objects)
+    fixture.history.index = enemy.history_index
+    env.update(XCOMHISTORY=fixture.history, XWORLD=NS(CanSeeTileToTile=enemy.sight),
+               XComGameState_Unit=lambda unit:unit, EnemyKnowledge=env["Knowledge"],
+               FullIntel=env["Intel"], Full=NS(EnableFullIntel=True), Route=route,
+               Forecast=NS(**enemy.env), FMin=min, FMax=max, Abs=abs, Square=lambda n:n*n,
+               CopyTile=lambda t:NS(X=t.X, Y=t.Y, Z=t.Z), Sqrt=math.sqrt,
+               NewSnapshot=new_snapshot, eStat_HP="hp",
+               ExplosiveCoverPenalty=load_uc_function(native.COVER, "ExplosiveCoverPenalty"),
+               RemainingInspectionBudget=load_uc_function(native.COVER, "RemainingInspectionBudget"),
+               BlastExtentsContain=load_uc_function(native.COVER, "BlastExtentsContain"))
+    for kind in ("X2AbilityMultiTarget_Cone", "X2AbilityTarget_Cursor", "X2AbilityTarget_Single",
+                 "X2Effect_ApplyDirectionalWorldDamage"):
+        env[kind] = lambda obj, kind=kind: obj if getattr(obj, "Class", "") == kind else None
+
+    for name in ("DamagesScenery", "SceneryReach", "InSceneryReach", "ApproachTile",
+                 "ApproachOpportunity", "EnemyOpportunity", "ObjectOpportunity", "FutureRisk",
+                 "RiskAtTile", "StandingRisk", "InspectRiskAtTile"):
+        signature = re.search(r"function \w+ " + name + r"\(([^)]*)\)", source)[1]
+        args = ",".join(part.split()[-1] for part in signature.split(","))
+        args = args.replace(",bStanding", ",bStanding=False")
+        body = function_body(source, name)
+        body = body.replace("class'APX_FlankRoute'.static.", "Route.")
+        body = body.replace("class'APX_FlankForecast'.static.", "Forecast.")
+        body = body.replace("class'APX_FlankForecast'.const.Supported", "Supported")
+        body = body.replace("class'APX_FullIntel'.default.", "Full.")
+        body = body.replace("class'X2CharacterTemplateManager'.default.", "Character.")
+        body = body.replace("new class'APX_ExplosiveCoverKnowledge'", "NewSnapshot()")
+        for const, value in (("WORLD_StepSizeSquared", 9216), ("WORLD_StepSize", 96),
+                             ("WORLD_FloorHeight", 64), ("WORLD_METERS_TO_UNITS_MULTIPLIER", 64)):
+            body = body.replace("class'XComWorldData'.const." + const, str(value))
+        body = body.replace("Destination = Origin;", "Destination = CopyTile(Origin);")
+        body = re.sub(r"local (?:int|float) ([^;]+);",
+                      lambda m:"".join(f"{key.strip()} = 0;" for key in m[1].split(",")), body)
+        body = body.replace("local XComGameState_Ability Ability, Move;", "Move = none;")
+        body = body.replace("local GameRulesCache_VisibilityInfo Visibility;", "Visibility = none;")
+        body = re.sub(r"--Snapshot\.(\w+);", r"Snapshot.\1 -= 1;", body)
+        body = re.sub(r"for \(Index = 0; Index < ([\w.]+); \+\+Index\)", r"for Index in range(\1)", body)
+        body = body.replace("Status = Route.Read(", "Status, PathCost = Route.Read(")
+        body = body.replace("Status = Forecast.ReadMovementCost(", "Status, MovePoints = Forecast.ReadMovementCost(")
+        body = body.replace("Status = Forecast.ReadCost(", "Status, Required = Forecast.ReadCost(")
+        env[name] = compile_fragment(name, args, body, env)
+    return NS(**env)
 
 
 class BlastBoundsTests(unittest.TestCase):
@@ -20,8 +81,247 @@ class BlastBoundsTests(unittest.TestCase):
         origin = state.TileLocation
         self.assertNotIn((origin.X, origin.Y, origin.Z), old_sample)
         snapshot = new_snapshot()
-        snapshot.FutureBounds = UCArray()
         ready = UCArray()
         fixture.uc.ReadDecisionExplosionBounds(fixture.observer, ready, snapshot)
         self.assertEqual([], ready)
         self.assertTrue(fixture.uc.IsInReadyExplosionBounds(tile, snapshot.FutureBounds))
+
+
+class BlastChoiceTests(unittest.TestCase):
+    """Exercise installed costs and movement decisions without simulating future hits."""
+
+    def setUp(self):
+        """Install a player, a known contact with an area action, and a bounded route reader."""
+        self.fx = movement.ReadyExplosionMoveTests()
+        self.fx.setUp()
+        self.actor = self.fx.reader
+        self.unit = self.fx.unit
+        self.unit.ObjectID = self.actor.observer.ObjectID
+        self.actor.history.objects[self.unit.ObjectID] = self.unit
+        self.unit.GetMyTemplate = lambda:NS(bCanTakeCover=True)
+        self.enemy = flank.FlankForecastTests()
+        self.enemy.setUp()
+        self.enemy.enemy.bRemoved = False
+        self.enemy.enemy.TileLocation = native.Tile(0, 0, 0)
+        self.enemy.enemy.GetVisibilityRadius = lambda:15.0
+        self.enemy.ranged_damage.EnvironmentalDamageAmount = 8
+        self.enemy.weapon.iEnvironmentDamage = 0
+        self.enemy.weapon.iRange = -1
+        self.route = NS(Read=Mock(return_value=(1, 6.0)))
+        self.enemy.env["Intel"].CanPlanAtTile = lambda *_:True
+        self.uc = bind_risks(self.actor, self.enemy, self.route)
+        self.template = self.enemy.action_template
+        self.template.AbilityTargetStyle = NS(Class="X2AbilityTarget_Cursor",
+            bRestrictToWeaponRange=False, FixedAbilityRange=288)
+        self.template.AbilityMultiTargetStyle = NS(Class="X2AbilityMultiTarget_Cone",
+            bUseWeaponRangeForLength=False, ConeLength=288)
+        self.template.AbilityMultiTargetEffects = self.template.AbilityTargetEffects
+        self.enemy.action_cost.bConsumeAllPoints = True
+        self.snapshot = self.fx.snapshot
+        self.origin = native.Tile(7, 0, 0)
+
+    def install(self, low, high, *, object_id=40, ready=False, extra=()):
+        """Place one visible prop with a separately controlled native box and source."""
+        event = self.actor.radial(low, high)
+        state, actor = self.actor.destructible(object_id, event, *extra, ready=ready)
+        state.TileLocation = self.origin
+        return state, actor
+
+    def risk(self, tile, standing=False, budget=6):
+        """Read a real production position cost using the unit's current snapshot."""
+        if standing:
+            self.unit.TileLocation = tile
+            return self.uc.StandingRisk(self.unit, self.enemy.known, self.snapshot)
+        return self.uc.InspectRiskAtTile(self.unit, tile, self.enemy.known, budget, self.snapshot)
+
+    def test_world_damage_requires_effect_metadata_and_owned_equipment(self):
+        """Base damage alone cannot turn a passive effect into environmental damage."""
+        read = self.uc.DamagesScenery
+        effects = self.template.AbilityMultiTargetEffects
+        self.assertTrue(read(effects, None))
+        self.enemy.ranged_damage.EnvironmentalDamageAmount = 0
+        self.assertFalse(read(effects, self.enemy.weapon))
+        self.enemy.weapon.iEnvironmentDamage = 5
+        self.assertTrue(read(effects, self.enemy.weapon))
+        self.enemy.ranged_damage.bIgnoreBaseDamage = True
+        self.assertFalse(read(effects, self.enemy.weapon))
+        direction = NS(Class="X2Effect_ApplyDirectionalWorldDamage", EnvironmentalDamageAmount=3,
+                       bHitSourceTile=True, bUseWeaponEnvironmentalDamage=False)
+        self.assertFalse(read(UCArray([direction]), None))
+        direction.bHitSourceTile = False
+        self.assertTrue(read(UCArray([direction]), None))
+        self.assertFalse(read(UCArray([direction]*17), None))
+
+    def test_range_uses_declared_cone_length_and_direct_sight(self):
+        """Check template shape, player input and world distance including height."""
+        reach = lambda:self.uc.SceneryReach(self.enemy.enemy, self.template, self.enemy.weapon)
+        self.assertEqual(288, reach())
+        self.template.AbilityMultiTargetStyle.ConeLength = 192
+        self.assertEqual(192, reach())
+        self.template.AbilityMultiTargetStyle = None
+        self.template.AbilityTargetStyle = NS(Class="X2AbilityTarget_Single")
+        self.assertEqual(960, reach())
+        self.enemy.weapon.iRange = 4
+        self.assertEqual(384, reach())
+        self.template.AbilityToHitCalc.bReactionFire = True
+        self.assertEqual(0, reach())
+        self.assertTrue(self.uc.InSceneryReach(Tile(0), Tile(3), 288))
+        self.assertFalse(self.uc.InSceneryReach(Tile(0), native.Tile(3, 0, 1), 288))
+        self.enemy.sight.return_value = False
+        self.assertFalse(self.uc.InSceneryReach(Tile(0), Tile(2), 288))
+
+    def test_approach_requires_a_reachable_tile_and_post_move_action(self):
+        """Use actual movement and action cost readers across the blue/dash boundary."""
+        dest = self.uc.ApproachTile(Tile(0), self.origin, 288)
+        self.assertEqual((4, 0, 0), (dest.X, dest.Y, dest.Z))
+        self.install(Tile(5), Tile(9))
+        for status, cost, required, expected in ((1,6,1,22), (1,6.01,1,0), (1,6,2,0), (0,5,1,0), (-1,5,1,0)):
+            with self.subTest(cost=cost, status=status, ap=required):
+                self.snapshot = new_snapshot()
+                self.route.Read.return_value = status, cost
+                self.enemy.action_cost.iNumPoints = required
+                self.assertEqual(expected, self.risk(Tile(5)))
+        self.assertEqual(4, self.route.Read.call_count)
+        self.enemy.enemy.Abilities.reverse()
+        self.snapshot = new_snapshot()
+        self.route.Read.return_value = 1, 6
+        self.assertEqual(22, self.risk(Tile(5)))
+        self.enemy.action_cost.AllowedTypes = UCArray(["special"])
+        self.snapshot = new_snapshot()
+        self.assertEqual(0, self.risk(Tile(5)))
+
+    def test_standing_attack_needs_no_move_and_inactive_contact_is_ignored(self):
+        """A stationary two-point ability remains plausible without movement metadata."""
+        self.enemy.enemy.TileLocation = Tile(5)
+        self.enemy.enemy.Abilities = UCArray([native.ref(21)])
+        self.enemy.action_cost.iNumPoints = 2
+        self.install(Tile(5), Tile(9))
+        self.assertEqual(22, self.risk(Tile(5), True))
+        self.route.Read.assert_not_called()
+        self.enemy.enemy.IsIncapacitated = lambda:True
+        self.snapshot = new_snapshot()
+        self.assertEqual(0, self.risk(Tile(5), True))
+
+    def test_xyz_duplicates_visibility_and_cache(self):
+        """Check inclusive XYZ extrema, event overlap and one forecast per object."""
+        low, high = native.Tile(5, -2, 0), native.Tile(8, 1, 2)
+        state, actor = self.install(low, high, extra=(self.actor.radial(low, low, 2),))
+        self.actor.history.rows[native.DESTRUCTIBLE_STATE].append(state)
+        self.install(low, high, object_id=41)
+        self.assertEqual(26, self.risk(low))
+        self.assertEqual(22, self.risk(high, True))
+        self.assertEqual(0, self.risk(native.Tile(8, 1, 3)))
+        self.assertEqual(0, self.risk(native.Tile(9, 1, 2)))
+        self.assertEqual([40, 40, 41], self.snapshot.FutureIDs)
+        self.assertEqual(2, self.route.Read.call_count)
+        self.assertEqual(3, self.actor.history.visits[native.DESTRUCTIBLE_STATE])
+        self.actor.visibility.CanSquadSeeLocation.return_value = False
+        self.snapshot = new_snapshot()
+        self.assertEqual(0, self.risk(low))
+        self.actor.visibility.CanSquadSeeLocation.return_value = True
+        actor.destroyed_states.add("_Destroyed")
+        self.actor.history.objects[41].Health = 0
+        self.snapshot = new_snapshot()
+        self.assertEqual(0, self.risk(low))
+
+    def test_exhaustion_never_manufactures_a_trigger_or_departure_bonus(self):
+        """Conservative unknown endpoints cannot create a reason to abandon the origin."""
+        self.install(Tile(5), Tile(9))
+        self.assertEqual(42, self.risk(Tile(5), budget=0))
+        self.assertIsNone(self.snapshot.SnapshotHistory)
+        for key in ("RemainingAbilities", "RemainingPaths"):
+            self.snapshot = new_snapshot()
+            self.uc.ReadDecisionExplosionBounds(self.unit, UCArray(), self.snapshot)
+            setattr(self.snapshot, key, 0)
+            self.assertEqual(42, self.risk(Tile(5)))
+            self.assertEqual(0, self.risk(Tile(5), True))
+            self.assertEqual([40], self.snapshot.UnresolvedIDs)
+            self.assertEqual([], self.snapshot.ThreatenedIDs)
+        self.route.Read.assert_not_called()
+        self.actor.history.index += 1
+        self.assertEqual(0, self.risk(Tile(5), True))
+        self.assertEqual(42, self.risk(Tile(5)))
+
+    def test_fuse_survives_exhausted_dormant_events_without_any_contact(self):
+        """An active box never needs a future action or the future event budget."""
+        self.install(Tile(5), Tile(9), extra=(None,)*63)
+        self.install(Tile(0), Tile(3), object_id=41)
+        self.actor.history.rows[native.EFFECT_STATE].append(self.actor.fuse(41))
+        self.enemy.known.clear()
+        self.assertEqual(42, self.risk(Tile(0), True))
+        self.assertEqual(0, self.risk(Tile(0)))  # intermediate step, landing checked separately
+        self.assertEqual([40], self.snapshot.FutureIDs)
+        self.assertEqual(0, self.risk(Tile(5)))
+        self.route.Read.assert_not_called()
+
+    def choose(self, gains, prefix=()):
+        """Drive actual prefix, local ranking and fallback with the production risk API."""
+        self.unit.TileLocation = Tile(0)
+        bounds = UCArray()
+        self.uc.ReadDecisionExplosionBounds(self.unit, bounds, self.snapshot)
+        candidates = [[Tile(0), Tile(x)] for x in gains]
+        self.diagnostic = []
+        return self.fx.routes.choose_route(self.unit, list(map(Tile, prefix)), candidates,
+            [1024, 128, 512], [], gains=gains, ready_bounds=bounds, single=False,
+            explosion=self.uc, snapshot=self.snapshot, diagnostic=self.diagnostic)[:2]
+
+    def test_e2e_safe_alternative_wins_and_only_progress_remains_available(self):
+        """A forecast demotes the endpoint while an active fuse excludes it entirely."""
+        _, actor = self.install(Tile(5), Tile(9))
+        self.assertEqual((True, [0, -4]), self.choose({5:18, -4:9}))
+        self.assertEqual((True, [0, -4]), self.choose({-4:9}, prefix=(0, 5)))
+        self.assertEqual((True, [0, 5]), self.choose({5:18}))
+        self.snapshot = new_snapshot()
+        actor.IsReadyToExplode.return_value = True
+        self.assertFalse(self.choose({5:18})[0])
+
+    def test_e2e_side_step_only_for_actual_improvement(self):
+        """An exit with zero base gain beats staying, an equally exposed step does not."""
+        self.origin = native.Tile(2, 1, 0)
+        self.install(Tile(0), native.Tile(3, 1, 0))
+        self.assertEqual((True, [0, -1]), self.choose({1:0, -1:0}))
+        self.assertIn("blast_origin_risk=22", self.diagnostic[0])
+        self.assertIn("blast_origin_ready=False", self.diagnostic[0])
+        self.assertFalse(self.choose({1:0})[0])
+        self.enemy.sight.return_value = False
+        self.snapshot = new_snapshot()
+        self.assertFalse(self.choose({-1:0})[0])
+        self.assertNotIn("blast_origin_risk=", self.diagnostic[0])
+
+    def test_ready_origin_can_be_left_without_an_enemy(self):
+        """A ready fuse contributes to the baseline even in normal fog with no enemy."""
+        self.install(Tile(0), Tile(2), ready=True)
+        self.enemy.known.clear()
+        self.uc.Full.EnableFullIntel = False
+        self.assertEqual((True, [0, -1]), self.choose({1:0, -1:0}))
+        self.assertIn("blast_origin_ready=True", self.diagnostic[0])
+        self.route.Read.assert_not_called()
+
+    def test_bounded_scan_does_not_spend_path_budget_on_remote_actors(self):
+        """Insufficient travel under the ordinary AP budget needs no native path."""
+        self.origin = Tile(30)
+        self.install(Tile(28), Tile(32))
+        self.assertEqual(0, self.risk(Tile(28)))
+        self.assertEqual(12, self.snapshot.RemainingPaths)
+        self.route.Read.assert_not_called()
+
+
+@unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
+class BlastSDKTests(unittest.TestCase):
+    """Check stock shape and units behind the synthetic scenario."""
+
+    def test_actor_and_action_source_contract(self):
+        """Validate native XYZ loops, deployed action cost and effect metadata."""
+        sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame/Classes"
+        reader = function_body((sdk / "XComDestructibleActor.uc").read_text(encoding="utf-8-sig"),
+                               "GetRadialDamageTiles")
+        self.assertIn("GetBlastExtents", reader)
+        for axis in "XYZ":
+            self.assertRegex(reader, rf"{axis}\s*<=\s*Max\.{axis}")
+        action = function_body((sdk / "X2Ability_Faceless.uc").read_text(encoding="utf-8-sig"),
+                               "CreateScythingClawsAbility")
+        for field in ("ConeMultiTarget.ConeLength", "CursorTarget.FixedAbilityRange",
+                      "PhysicalDamageEffect.EnvironmentalDamageAmount",
+                      "Template.AddMultiTargetEffect(PhysicalDamageEffect)", "ActionPointCost.iNumPoints = 1",
+                      "ActionPointCost.bConsumeAllPoints = true"):
+            self.assertIn(field, action)

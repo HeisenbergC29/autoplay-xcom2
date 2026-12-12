@@ -180,7 +180,7 @@ def compile_actual(name,args,body,env):
                             "Index, Gain, CandidateGoal, Gate = Mission.RankShortPreparationTile(")
         body = re.sub(r"return ([^;]+);", r"return (\1, EndpointsChecked, Gate);", body)
     # Adapt the one actual retry's native out arguments without changing its gate.
-    body=re.sub(r"if \(Mission.TryFinishBudgetPreparation\((.*?)\)\)",
+    body=re.sub(r"if \(Mission.TryFinishBudgetPreparation\((.*?), ExplosionSnapshot\)\)",
                 r"bBudgetClear, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence, PreContactRetryStage = Mission.TryFinishBudgetPreparation(\1); if (bBudgetClear)",
                 body,flags=re.S)
     return previous.compile_fragment(name,args,body,env)
@@ -1314,7 +1314,7 @@ class PreContactPoisonTests(unittest.TestCase):
             body("BlueRouteExplosiveSafe").replace("return false;","return (false,RemainingTempoCoverChecks);")
                  .replace("return true;","return (true,RemainingTempoCoverChecks);"),env)
         remaining=[128]
-        def checked_cover(unit,path,enemies,_):
+        def checked_cover(unit,path,enemies,_,snapshot=None):
             """Propagate the original UC budget out through the fixture."""
             ok,remaining[0]=explosive(unit,path,enemies,remaining[0])
             return ok
@@ -1329,7 +1329,7 @@ class PreContactPoisonTests(unittest.TestCase):
         body=body.replace("local array<float> MeleeThreatReaches, ThreatWeights;",
                           "MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();")
         # Translate the native integer out value at the existing full-path gate.
-        body=body.replace("if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks)",
+        body=body.replace("if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot)",
                           "bCoverSafe, RemainingTempoCoverChecks = CoverWithBudget(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks); if (!bCoverSafe")
         for value in ("true","false"):
             body=body.replace("return "+value+";",

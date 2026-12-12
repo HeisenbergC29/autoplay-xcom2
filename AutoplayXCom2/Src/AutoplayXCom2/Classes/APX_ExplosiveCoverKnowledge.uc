@@ -1,12 +1,22 @@
-// Read-only estimate of dangerous exploding cover near a proposed move tile.
-// Uses stock destruction extents and known enemy weapon/ability templates.
-// No enemy AP, ammo, aim rolls, cooldowns or hidden AI actions are inspected.
-class APX_ExplosiveCoverKnowledge extends Object;
+/** Observe ready blasts and estimate future scenery damage for one decision.
+ * Read only declared capabilities, observed geometry and nominal costs.
+ */
+class APX_ExplosiveCoverKnowledge extends Object
+    dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase);
 
 // Owned by one synchronous controller decision; empty results also spend the scan.
 var private XComGameStateHistory SnapshotHistory;
 var private int SnapshotIndex, SnapshotPlayerID;
 var private array<TTile> SnapshotBounds;
+
+// One aligned record per dormant radial event. Each bounds pair has one
+// object ID, source tile and nominal damage. Events of a prop stay adjacent.
+var private array<TTile> FutureBounds, FutureOrigins;
+var private array<int> FutureIDs, CheckedIDs, ThreatenedIDs, UnresolvedIDs;
+var private array<float> FutureDamage;
+var private array<StateObjectReference> Contacts;
+var private int RemainingPaths, RemainingAbilities;
+var private bool bContactsRead;
 
 /** Return the current local XCOM owner for this observer, or zero if this
  * unit or its tactical world cannot supply current player-visible evidence.
@@ -52,13 +62,16 @@ static function ReadDecisionExplosionBounds(XComGameState_Unit Observer,
         Snapshot.SnapshotHistory = History;
         Snapshot.SnapshotIndex = History.GetCurrentHistoryIndex();
         Snapshot.SnapshotPlayerID = PlayerID;
-        CollectReadyExplosionBounds(Observer, Snapshot.SnapshotBounds);
+        Snapshot.RemainingPaths = 12;
+        Snapshot.RemainingAbilities = 512;
+        CollectReadyExplosionBounds(Observer, Snapshot.SnapshotBounds, Snapshot);
     }
     if (Snapshot.SnapshotHistory == `XCOMHISTORY && Snapshot.SnapshotPlayerID == PlayerID
         && Snapshot.SnapshotIndex == History.GetCurrentHistoryIndex())
         Bounds = Snapshot.SnapshotBounds;
 }
 
+/** Native radial bounds include both endpoints on each axis. */
 static function bool BlastExtentsContain(int X, int Y, int Z,
     int MinX, int MinY, int MinZ, int MaxX, int MaxY, int MaxZ)
 {
@@ -66,6 +79,7 @@ static function bool BlastExtentsContain(int X, int Y, int Z,
         && Z >= MinZ && Z <= MaxZ;
 }
 
+/** Ignore wreckage, including actors midway through destruction. */
 static function bool FutureBlastStillPossible(int Health, bool bDestroyed,
     bool bDead, bool bDestructionStarted)
 {
@@ -114,10 +128,12 @@ static function CollectDestructionFuseIDs(XComGameStateHistory History, out arra
 
 /** Resolve positive detonation evidence for a currently observable destructible.
  * Check the native visibility of its object or tile, since some scenery is not
- * a unit target. The caller supplies the current object and its verified fuse.
+ * a unit target. A dormant observable prop can contribute forecast data only
+ * when the caller provides a decision snapshot and a separate event budget.
  */
 static function XComDestructibleActor ReadReadyExplosiveActor(
-    XComGameState_Destructible ObjectState, int PlayerID, bool bHasFuse)
+    XComGameState_Destructible ObjectState, int PlayerID, bool bHasFuse,
+    optional APX_ExplosiveCoverKnowledge Snapshot, optional out int RemainingFutureEvents)
 {
     local XComDestructibleActor Destructible;
     local TTile ObjectTile;
@@ -138,17 +154,25 @@ static function XComDestructibleActor ReadReadyExplosiveActor(
         return none;
     // Pristine actors with alternate annihilation events use a different action list.
     if ((!Destructible.bDamaged && Destructible.AnnihilatedEvents.Length > 0)
-        || Destructible.DestroyedEvents.Length > 64
-        || (!bHasFuse && (Destructible.Toughness == none || !Destructible.IsReadyToExplode())))
+        || Destructible.DestroyedEvents.Length > 64)
         return none;
-    return Destructible;
+    if (bHasFuse || (Destructible.Toughness != none && Destructible.IsReadyToExplode()))
+        return Destructible;
+    if (Snapshot != none && RemainingFutureEvents > 0 && Destructible.Toughness != none
+        && (!Destructible.Toughness.bInvincible || Destructible.Toughness.bSuccumbsToDamage)
+        && !`XWORLD.IsTileOutOfRange(ObjectTile) && Destructible.HasRadialDamage())
+        AppendReadyExplosionBounds(Destructible, Snapshot.FutureBounds, RemainingFutureEvents,
+            Snapshot, ObjectTile);
+    return none;
 }
 
 /** Append native inclusive XYZ boxes, as min/max tile pairs, for enabled
  * destruction actions that damage units. Charge the budget per inspected event.
+ * Only the separate dormant list uses the optional metadata destination.
  */
 static function AppendReadyExplosionBounds(XComDestructibleActor Destructible,
-    out array<TTile> Bounds, out int RemainingEvents)
+    out array<TTile> Bounds, out int RemainingEvents,
+    optional APX_ExplosiveCoverKnowledge Future, optional TTile Origin)
 {
     local XComDestructibleActor_Action_RadialDamage RadialEvent;
     local TTile MinTile, MaxTile;
@@ -167,20 +191,27 @@ static function AppendReadyExplosionBounds(XComDestructibleActor Destructible,
             continue;
         Bounds.AddItem(MinTile);
         Bounds.AddItem(MaxTile);
+        if (Future != none)
+        {
+            Future.FutureIDs.AddItem(Destructible.ObjectID);
+            Future.FutureDamage.AddItem(RadialEvent.UnitDamage);
+            Future.FutureOrigins.AddItem(Origin);
+        }
     }
 }
 
 /** Snapshot observed ready explosions for the current local XCOM planner.
- * Read at most 256 current destructible states and 64 destruction events.
+ * Read at most 256 current destructible states and 64 events per list.
  * The output contains positive evidence only and expires with this decision.
  */
-static function CollectReadyExplosionBounds(XComGameState_Unit Observer, out array<TTile> Bounds)
+static function CollectReadyExplosionBounds(XComGameState_Unit Observer, out array<TTile> Bounds,
+    optional APX_ExplosiveCoverKnowledge Snapshot)
 {
     local XComGameStateHistory History;
     local XComGameState_Destructible ObjectState;
     local XComDestructibleActor Destructible;
-    local array<int> FuseIDs;
-    local int HistoryIndex, PlayerID, Checked, RemainingEvents;
+    local array<int> FuseIDs, SeenIDs;
+    local int HistoryIndex, PlayerID, Checked, RemainingEvents, RemainingFutureEvents;
 
     Bounds.Length = 0;
     History = `XCOMHISTORY;
@@ -191,15 +222,18 @@ static function CollectReadyExplosionBounds(XComGameState_Unit Observer, out arr
     HistoryIndex = History.GetCurrentHistoryIndex();
     CollectDestructionFuseIDs(History, FuseIDs);
     RemainingEvents = 64;
+    if (Snapshot != none)
+        RemainingFutureEvents = 64;
     foreach History.IterateByClassType(class'XComGameState_Destructible', ObjectState)
     {
-        if (Checked >= 256 || RemainingEvents == 0)
+        if (Checked >= 256 || (RemainingEvents == 0 && RemainingFutureEvents == 0))
             break;
         ++Checked;
-        if (ObjectState == none)
+        if (ObjectState == none || SeenIDs.Find(ObjectState.ObjectID) != INDEX_NONE)
             continue;
+        SeenIDs.AddItem(ObjectState.ObjectID);
         Destructible = ReadReadyExplosiveActor(ObjectState, PlayerID,
-            FuseIDs.Find(ObjectState.ObjectID) != INDEX_NONE);
+            FuseIDs.Find(ObjectState.ObjectID) != INDEX_NONE, Snapshot, RemainingFutureEvents);
         if (Destructible != none)
             AppendReadyExplosionBounds(Destructible, Bounds, RemainingEvents);
     }
@@ -224,15 +258,18 @@ static function bool IsInReadyExplosionBounds(TTile Tile, const out array<TTile>
     return false;
 }
 
+/** Charge a single endpoint lookup without allowing negative budgets. */
 static function int RemainingInspectionBudget(int RemainingChecks)
 {
     return Max(0, RemainingChecks - 1);
 }
 
-// The controller owns one budget across all unit movement searches. Unknown
-// endpoints do not receive a cheaper score than the largest known penalty.
+/** A shared endpoint budget bounds movement searches. Keep the existing
+ * conservative cost of uninspected destinations separate from observed damage.
+ */
 static function float InspectRiskAtTile(XComGameState_Unit UnitState, TTile Tile,
-    const out array<StateObjectReference> VisibleEnemies, out int RemainingCoverChecks)
+    const out array<StateObjectReference> VisibleEnemies, out int RemainingCoverChecks,
+    optional APX_ExplosiveCoverKnowledge Snapshot)
 {
     if (UnitState == none || `XWORLD == none || `XCOMHISTORY == none)
         return 0.0;
@@ -241,9 +278,10 @@ static function float InspectRiskAtTile(XComGameState_Unit UnitState, TTile Tile
     if (RemainingCoverChecks <= 0)
         return 42.0;
     RemainingCoverChecks = RemainingInspectionBudget(RemainingCoverChecks);
-    return RiskAtTile(UnitState, Tile, VisibleEnemies);
+    return RiskAtTile(UnitState, Tile, VisibleEnemies, Snapshot);
 }
 
+/** Cap the soft cost of one object, using nominal damage and own health. */
 static function float ExplosiveCoverPenalty(float NativeUnitDamage,
     bool bPossibleCoverDetonation, float HealthFraction)
 {
@@ -253,142 +291,322 @@ static function float ExplosiveCoverPenalty(float NativeUnitDamage,
         + (1.0 - FClamp(HealthFraction, 0.0, 1.0)) * 12.0);
 }
 
-// Installed melee capability is enough to consider a future accidental
-// cover detonation. This is a bounded reach estimate, not an assumption that
-// an enemy will move, attack or have AP in the next turn.
-static function bool MayDamageCoverFromPosition(bool bMeleeOnly,
-    bool bHasRangedDamage, bool bHasAreaAbility, float MoveTiles,
-    int DeltaX, int DeltaY, int DeltaZ)
+/** Only count world damage declared by the effect or its owned equipment.
+ * Ammo bonuses and directional hits on the attacker are outside this model.
+ */
+static function bool DamagesScenery(const out array<X2Effect> Effects, X2WeaponTemplate Weapon)
 {
-    local float ApproximateMeleeReach;
+    local X2Effect Effect;
+    local X2Effect_ApplyWeaponDamage Hit;
+    local X2Effect_ApplyDirectionalWorldDamage Directional;
+    local int Amount;
 
-    if (Abs(DeltaZ) > 2)
+    if (Effects.Length > 16)
         return false;
-    if (bMeleeOnly)
+    foreach Effects(Effect)
     {
-        // One move plus a three-tile swing buffer covers stock ScythingClaws.
-        // This capped square estimate is not an exact path/cone forecast.
-        ApproximateMeleeReach = FClamp(MoveTiles + 3.0, 4.0, 16.0);
-        return Abs(DeltaX) <= ApproximateMeleeReach
-            && Abs(DeltaY) <= ApproximateMeleeReach;
-    }
-    return (bHasRangedDamage || bHasAreaAbility)
-        && Abs(DeltaX) <= 22 && Abs(DeltaY) <= 22;
-}
-
-static function bool HasRelevantDestructionThreat(
-    XComGameState_Unit UnitState, TTile Position,
-    const out array<StateObjectReference> VisibleEnemies)
-{
-    local XComGameState_Unit Enemy;
-    local StateObjectReference Ref;
-    local int Checked;
-
-    foreach VisibleEnemies(Ref)
-    {
-        if (++Checked > 32)
-            return true; // Uninspected contacts may still threaten scenery.
-        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
-        if (Enemy == none || !Enemy.IsAlive() || Enemy.IsIncapacitated()
-            || Enemy.bRemovedFromPlay || !UnitState.IsEnemyUnit(Enemy))
-            continue;
-        // A nearby Faceless/other melee unit can damage destructible scenery
-        // even without an equipped ranged weapon. Read installed capabilities
-        // and public mobility, not enemy current AP/cooldowns or future intent.
-        if (MayDamageCoverFromPosition(
-            Enemy.IsMeleeOnly(),
-            class'APX_EnemyKnowledge'.static.PrimaryWeaponMeanDamage(Enemy) > 0.0,
-            (class'APX_EnemyKnowledge'.static.CapabilityFlags(Enemy) & 2) != 0,
-            FMax(0.0, Enemy.GetCurrentStat(eStat_Mobility))
-                * class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER
-                / class'XComWorldData'.const.WORLD_StepSize,
-            Enemy.TileLocation.X - Position.X,
-            Enemy.TileLocation.Y - Position.Y,
-            Enemy.TileLocation.Z - Position.Z))
-            return true;
+        Hit = X2Effect_ApplyWeaponDamage(Effect);
+        if (Hit != none)
+        {
+            Amount = Hit.EnvironmentalDamageAmount;
+            if (!Hit.bIgnoreBaseDamage && Weapon != none)
+                Amount += Weapon.iEnvironmentDamage;
+            if (Amount > 0)
+                return true;
+        }
+        Directional = X2Effect_ApplyDirectionalWorldDamage(Effect);
+        if (Directional != none && !Directional.bHitSourceTile)
+        {
+            Amount = Directional.EnvironmentalDamageAmount;
+            if (Directional.bUseWeaponEnvironmentalDamage && Weapon != none)
+                Amount = Weapon.iEnvironmentDamage;
+            if (Amount > 0)
+                return true;
+        }
     }
     return false;
 }
 
-static function float RiskAtTile(XComGameState_Unit UnitState, TTile Tile,
-    const out array<StateObjectReference> VisibleEnemies)
+/** Return a nominal reach in world units for an offensive cone or direct
+ * attack. A zero result means there is no supported way to affect this prop.
+ */
+static function float SceneryReach(XComGameState_Unit Enemy, X2AbilityTemplate Template,
+    X2WeaponTemplate Weapon)
 {
-    local array<Actor> Actors;
-    local array<StateObjectReference> ThreatRefs;
-    local array<Actor> Seen;
-    local XComDestructibleActor Destructible;
-    local XComDestructibleActor_Action_RadialDamage RadialEvent;
-    local Actor Candidate;
-    local TTile ProbeTile, MinTile, MaxTile;
-    local int Probe, Index, SampledActors, SampledEvents;
-    local float Damage, HealthFraction, WorstRisk;
+    local X2AbilityMultiTarget_Cone Cone;
+    local X2AbilityTarget_Cursor Cursor;
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local float Sight;
 
-    if (UnitState == none || `XWORLD == none || `XCOMHISTORY == none)
+    if (Template == none || Template.Hostility != eHostility_Offensive
+        || !class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Template))
         return 0.0;
-    ThreatRefs = VisibleEnemies;
-    if (class'APX_FullIntel'.default.EnableFullIntel)
-        class'APX_FullIntel'.static.GetKnownEnemies(UnitState, ThreatRefs);
-    if (!HasRelevantDestructionThreat(UnitState, Tile, ThreatRefs))
+    Cone = X2AbilityMultiTarget_Cone(Template.AbilityMultiTargetStyle);
+    Cursor = X2AbilityTarget_Cursor(Template.AbilityTargetStyle);
+    if (Cone != none && Cursor != none && !Cone.bUseWeaponRangeForLength
+        && !Cursor.bRestrictToWeaponRange && Cursor.FixedAbilityRange > 0
+        && DamagesScenery(Template.AbilityMultiTargetEffects, Weapon))
+        return FMin(Cone.ConeLength, float(Cursor.FixedAbilityRange));
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Aim == none || Aim.bReactionFire || Aim.bIndirectFire || Aim.bMeleeAttack
+        || Aim.bMultiTargetOnly || Template.AbilityMultiTargetStyle != none
+        || X2AbilityTarget_Single(Template.AbilityTargetStyle) == none
+        || Weapon == none || Weapon.iRange == 0 || Weapon.iRange < -1
+        || !DamagesScenery(Template.AbilityTargetEffects, Weapon))
         return 0.0;
+    Sight = Enemy.GetVisibilityRadius() * class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER;
+    if (Weapon.iRange > 0)
+        Sight = FMin(Sight, Weapon.iRange * class'XComWorldData'.const.WORLD_StepSize);
+    return Sight;
+}
 
-    HealthFraction = UnitState.GetCurrentStat(eStat_HP)
-        / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
-    // Sample only the destination and its four cardinal neighbors, not every
-    // object on the whole map. A car immediately beside cover is included.
-    for (Probe = 0; Probe < 5; ++Probe)
+/** Test one line to the object's source tile. A clear line is only an
+ * opportunity for collateral damage, never a native target or hit result.
+ */
+static function bool InSceneryReach(TTile FromTile, TTile Origin, float Reach)
+{
+    local GameRulesCache_VisibilityInfo Visibility;
+    local float DistanceSq;
+
+    DistanceSq = (Square(float(Origin.X - FromTile.X)) + Square(float(Origin.Y - FromTile.Y)))
+        * class'XComWorldData'.const.WORLD_StepSizeSquared
+        + Square(float(Origin.Z - FromTile.Z) * class'XComWorldData'.const.WORLD_FloorHeight);
+    return Reach > 0.0 && DistanceSq > 0.0 && DistanceSq <= Square(Reach)
+        && `XWORLD.CanSeeTileToTile(FromTile, Origin, Visibility);
+}
+
+/** Sample a same-level approach just inside the action's range. Round
+ * toward the prop, then check the actual distance and line separately.
+ */
+static function TTile ApproachTile(TTile Start, TTile Origin, float Reach)
+{
+    local float Distance, Fraction;
+    local TTile Destination;
+
+    Destination = Origin;
+    Distance = Sqrt(Square(float(Start.X - Origin.X)) + Square(float(Start.Y - Origin.Y)));
+    if (Distance > 1.0)
     {
-        ProbeTile = Tile;
-        switch (Probe)
-        {
-        case 1: ++ProbeTile.X; break;
-        case 2: --ProbeTile.X; break;
-        case 3: ++ProbeTile.Y; break;
-        case 4: --ProbeTile.Y; break;
-        }
-        if (`XWORLD.IsTileOutOfRange(ProbeTile))
-            continue;
-        Actors = `XWORLD.GetActorsOnTile(ProbeTile, true);
-        foreach Actors(Candidate)
-        {
-            // Count actor entries, including duplicates, to bound iteration
-            // as well as the expensive event inspections across all probes.
-            if (SampledActors >= 16)
-                return 42.0;
-            ++SampledActors;
-            if (Candidate == none || Seen.Find(Candidate) != INDEX_NONE)
-                continue;
-            Seen.AddItem(Candidate);
-            Destructible = XComDestructibleActor(Candidate);
-            if (Destructible == none)
-                continue;
-            if (!FutureBlastStillPossible(Destructible.Health,
-                Destructible.IsInState('_Destroyed'), Destructible.IsInState('Dead'),
-                Destructible.IsInState('_DestructionStarted')))
-                continue;
-            // GetRadialDamageTiles builds an unbounded UC tile array. Read
-            // the same stock event extents directly without enumerating it.
-            if (Destructible.DestroyedEvents.Length > 32 - SampledEvents)
-                return 42.0;
-            Damage = 0.0;
-            for (Index = 0; Index < Destructible.DestroyedEvents.Length; ++Index)
-            {
-                if (SampledEvents >= 32)
-                    return 42.0;
-                ++SampledEvents;
-                RadialEvent = XComDestructibleActor_Action_RadialDamage(
-                    Destructible.DestroyedEvents[Index].Action);
-                if (RadialEvent == none || RadialEvent.UnitDamage <= 0.0)
-                    continue;
-                RadialEvent.GetBlastExtents(MinTile, MaxTile);
-                if (BlastExtentsContain(Tile.X, Tile.Y, Tile.Z,
-                    MinTile.X, MinTile.Y, MinTile.Z, MaxTile.X, MaxTile.Y, MaxTile.Z))
-                    Damage += RadialEvent.UnitDamage;
-            }
-            // Sum only nominal event damage whose extents contain this tile;
-            // do not add different cars as though all must detonate together.
-            WorstRisk = FMax(WorstRisk,
-                ExplosiveCoverPenalty(Damage, true, HealthFraction));
-        }
+        Fraction = FMin(Distance - 1.0, Reach / class'XComWorldData'.const.WORLD_StepSize) / Distance;
+        Destination.X += int(float(Start.X - Origin.X) * Fraction);
+        Destination.Y += int(float(Start.Y - Origin.Y) * Fraction);
     }
-    return WorstRisk;
+    return Destination;
+}
+
+/** Verify a plain path and a separate affordable action in a fresh turn.
+ * Return -1 for exhausted native work, zero for no supported sample, one
+ * for a nominal opportunity. Never inspect current enemy readiness.
+ */
+static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+    XComGameState_Ability Move, TTile Origin, float Reach, int Points, int Required,
+    APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local TTile Destination;
+    local array<TTile> Path;
+    local float PathCost, MaxTravel;
+    local int MovePoints, Status;
+
+    if (Move == none || Points <= 1 || Required >= Points || Enemy.TileLocation.Z != Origin.Z)
+        return 0;
+    Destination = ApproachTile(Enemy.TileLocation, Origin, Reach);
+    // Plain edges cost at least one per tile along the longest axis.
+    MaxTravel = Enemy.GetCurrentStat(eStat_Mobility) * (Points - Max(1, Required));
+    if (Destination == Origin || Destination == Enemy.TileLocation
+        || FMax(Abs(Destination.X - Enemy.TileLocation.X), Abs(Destination.Y - Enemy.TileLocation.Y)) > MaxTravel
+        || !class'APX_FullIntel'.static.CanPlanAtTile(Observer, Destination)
+        || !InSceneryReach(Destination, Origin, Reach))
+        return 0;
+    if (Snapshot.RemainingPaths <= 0)
+        return -1;
+    --Snapshot.RemainingPaths;
+    Status = class'APX_FlankRoute'.static.Read(Observer, Enemy, Snapshot.SnapshotIndex,
+        Enemy.TileLocation, Destination, Path, PathCost, Snapshot.Contacts);
+    if (Status != class'APX_FlankForecast'.const.Supported)
+        return 0;
+    Status = class'APX_FlankForecast'.static.ReadMovementCost(Enemy, Move, PathCost, Points, MovePoints);
+    if (Status == class'APX_FlankForecast'.const.Supported && MovePoints > 0
+        && MovePoints < Points && Required <= Points - MovePoints)
+        return 1;
+    return 0;
+}
+
+/** Inspect each owned declaration once per contact and object. Try all
+ * standing actions before spending native paths on independent follow-ups.
+ */
+static function int EnemyOpportunity(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+    TTile Origin, APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Ability Ability, Move;
+    local X2AbilityTemplate Template;
+    local X2WeaponTemplate Weapon;
+    local array<float> Ranges;
+    local array<int> Costs;
+    local int Points, Required, Status, Index;
+    local float Reach;
+
+    Points = class'X2CharacterTemplateManager'.default.StandardActionsPerTurn;
+    if (Points <= 0 || Points > 8 || Enemy.Abilities.Length > 64)
+        return -1;
+    foreach Enemy.Abilities(Ref)
+    {
+        if (Snapshot.RemainingAbilities <= 0)
+            return -1;
+        --Snapshot.RemainingAbilities;
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+            Ref.ObjectID, eReturnType_Reference, Snapshot.SnapshotIndex));
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
+            continue;
+        Template = Ability.GetMyTemplate();
+        if (class'APX_FlankForecast'.static.SupportsPlainMove(Template)
+            && class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Template))
+        {
+            Move = Ability;
+            continue;
+        }
+        if (Template == none || Template.Hostility != eHostility_Offensive)
+            continue;
+        Weapon = class'APX_FlankForecast'.static.SourceTemplate(Enemy, Ability, Snapshot.SnapshotIndex);
+        Reach = SceneryReach(Enemy, Template, Weapon);
+        if (!(Reach > 0.0 && Reach < 100000.0))
+            continue;
+        Status = class'APX_FlankForecast'.static.ReadCost(Template, Weapon, 0, Required);
+        if (Status != class'APX_FlankForecast'.const.Supported || Required > Points)
+            continue;
+        if (InSceneryReach(Enemy.TileLocation, Origin, Reach))
+            return 1;
+        Ranges.AddItem(Reach);
+        Costs.AddItem(Required);
+    }
+    for (Index = 0; Index < Ranges.Length; ++Index)
+    {
+        Status = ApproachOpportunity(Observer, Enemy, Move, Origin, Ranges[Index], Points, Costs[Index], Snapshot);
+        if (Status != 0)
+            return Status;
+    }
+    return 0;
+}
+
+/** Use the local player's authorized contact list once per decision.
+ * Keep budget exhaustion distinct from a supported trigger.
+ */
+static function int ObjectOpportunity(XComGameState_Unit Observer, int ObjectID, TTile Origin,
+    APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local XComGameState_Unit Enemy;
+    local StateObjectReference Ref;
+    local int Checked, Result, Status;
+
+    if (Snapshot.ThreatenedIDs.Find(ObjectID) != INDEX_NONE)
+        return 1;
+    if (Snapshot.UnresolvedIDs.Find(ObjectID) != INDEX_NONE)
+        return -1;
+    if (Snapshot.CheckedIDs.Find(ObjectID) != INDEX_NONE)
+        return 0;
+    if (!Snapshot.bContactsRead)
+    {
+        class'APX_FullIntel'.static.GetKnownEnemies(Observer, Snapshot.Contacts);
+        Snapshot.bContactsRead = true;
+    }
+    foreach Snapshot.Contacts(Ref)
+    {
+        if (Checked >= 32)
+        {
+            Result = -1;
+            break;
+        }
+        ++Checked;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID,
+            eReturnType_Reference, Snapshot.SnapshotIndex));
+        if (Enemy == none || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive()
+            || Enemy.IsIncapacitated() || !Observer.IsEnemyUnit(Enemy))
+            continue;
+        Status = EnemyOpportunity(Observer, Enemy, Origin, Snapshot);
+        if (Status == 1)
+        {
+            Snapshot.ThreatenedIDs.AddItem(ObjectID);
+            return 1;
+        }
+        if (Status < 0)
+            Result = -1;
+    }
+    if (Result < 0)
+        Snapshot.UnresolvedIDs.AddItem(ObjectID);
+    else
+        Snapshot.CheckedIDs.AddItem(ObjectID);
+    return Result;
+}
+
+/** Combine overlapping events of one prop, then take the worst single
+ * prop. Unknown work may penalize an endpoint but cannot reward departure.
+ */
+static function float FutureRisk(XComGameState_Unit Observer, TTile Tile,
+    APX_ExplosiveCoverKnowledge Snapshot, bool bStanding)
+{
+    local TTile Low, High;
+    local int Index, ObjectID, Status;
+    local float HealthFraction, Damage, Worst;
+
+    HealthFraction = Observer.GetCurrentStat(eStat_HP) / FMax(1.0, Observer.GetMaxStat(eStat_HP));
+    for (Index = 0; Index < Snapshot.FutureIDs.Length; ++Index)
+    {
+        Low = Snapshot.FutureBounds[Index * 2];
+        High = Snapshot.FutureBounds[Index * 2 + 1];
+        ObjectID = Snapshot.FutureIDs[Index];
+        if (BlastExtentsContain(Tile.X, Tile.Y, Tile.Z, Low.X, Low.Y, Low.Z, High.X, High.Y, High.Z))
+            Damage += Snapshot.FutureDamage[Index];
+        if (Index + 1 < Snapshot.FutureIDs.Length && Snapshot.FutureIDs[Index + 1] == ObjectID)
+            continue;
+        if (Damage > 0.0)
+        {
+            Status = ObjectOpportunity(Observer, ObjectID, Snapshot.FutureOrigins[Index], Snapshot);
+            if (Status < 0 && !bStanding)
+                return 42.0;
+            Worst = FMax(Worst, ExplosiveCoverPenalty(Damage, Status == 1, HealthFraction));
+        }
+        Damage = 0.0;
+    }
+    return Worst;
+}
+
+/** Reuse the same decision geometry for the path and its origin.
+ * A stale observer cannot supply positive evidence or certify a cheap move.
+ */
+static function float RiskAtTile(XComGameState_Unit UnitState, TTile Tile,
+    const out array<StateObjectReference> VisibleEnemies, optional APX_ExplosiveCoverKnowledge Snapshot,
+    optional bool bStanding)
+{
+    local array<TTile> Bounds;
+    local float Risk;
+
+    if (Snapshot == none)
+        Snapshot = new class'APX_ExplosiveCoverKnowledge';
+    if (Snapshot.SnapshotHistory == none)
+        ReadDecisionExplosionBounds(UnitState, Bounds, Snapshot);
+    if (Snapshot.SnapshotHistory != none && Snapshot.SnapshotHistory == `XCOMHISTORY
+        && Snapshot.SnapshotIndex == `XCOMHISTORY.GetCurrentHistoryIndex()
+        && Snapshot.SnapshotPlayerID == ReadyExplosionPlayerID(UnitState, `XCOMHISTORY))
+    {
+        // The movement planner already vetoes ready *landings*. Its route
+        // readers may cross the same box before the pending detonation.
+        if (bStanding && IsInReadyExplosionBounds(Tile, Snapshot.SnapshotBounds))
+            return 42.0;
+        if (VisibleEnemies.Length == 0 && !class'APX_FullIntel'.default.EnableFullIntel)
+            return 0.0;
+        Risk = FutureRisk(UnitState, Tile, Snapshot, bStanding);
+        if (Snapshot.SnapshotHistory == `XCOMHISTORY
+            && Snapshot.SnapshotIndex == `XCOMHISTORY.GetCurrentHistoryIndex())
+            return Risk;
+    }
+    if (bStanding)
+        return 0.0;
+    return 42.0;
+}
+
+/** Score remaining at the origin only when evidence supports the danger. */
+static function float StandingRisk(XComGameState_Unit Observer,
+    const out array<StateObjectReference> VisibleEnemies, APX_ExplosiveCoverKnowledge Snapshot)
+{
+    return RiskAtTile(Observer, Observer.TileLocation, VisibleEnemies, Snapshot, true);
 }

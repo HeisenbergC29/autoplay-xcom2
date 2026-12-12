@@ -194,7 +194,8 @@ class SafeContactOpeningTests(unittest.TestCase):
         choose = function_body(self.mission, 'ChooseMove')
         self.assertEqual(choose.count('.static.InspectRiskAtTile('), 2)
         for call in choose.split('.static.InspectRiskAtTile(')[1:]:
-            self.assertIn('VisibleEnemies, RemainingCoverChecks)', call.split(';', 1)[0])
+            self.assertIn('VisibleEnemies, RemainingCoverChecks, ExplosionSnapshot)',
+                          ' '.join(call.split(';', 1)[0].split()))
         self.assertNotIn('.static.RiskAtTile(', choose)
         self.assertNotIn('++CoverChecks', choose)
         self.assertNotIn('RemainingCoverChecks =', choose)

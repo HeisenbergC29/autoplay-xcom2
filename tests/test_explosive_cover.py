@@ -24,8 +24,6 @@ class ExplosiveCoverContracts(unittest.TestCase):
         cls.contains=staticmethod(load_uc_function(COVER,'BlastExtentsContain'))
         cls.live_cover=staticmethod(load_uc_function(COVER,'FutureBlastStillPossible'))
         cls.consume=staticmethod(load_uc_function(COVER,'RemainingInspectionBudget'))
-        cls.melee_threat=staticmethod(
-            load_uc_function(COVER,'MayDamageCoverFromPosition'))
 
     def test_risk_depends_on_real_native_damage_and_enemy_capability(self):
         self.assertEqual(self.penalty(5,False,1.0),0)
@@ -36,17 +34,17 @@ class ExplosiveCoverContracts(unittest.TestCase):
         self.assertGreaterEqual(self.penalty(1,True,1.0),12)
 
     def test_scans_actual_world_destructibles_not_names_or_fake_explosions(self):
-        risk=function_body(self.source,'RiskAtTile')
-        for phrase in ('GetActorsOnTile(ProbeTile, true)', 'XComDestructibleActor(Candidate)',
+        """Read the current observable state and never synthesize an explosion."""
+        for phrase in ("IterateByClassType(class'XComGameState_Destructible'",
                        'RadialEvent.GetBlastExtents(MinTile, MaxTile)',
                        'Destructible.DestroyedEvents[Index].Action',
-                       'RadialEvent.UnitDamage', 'Seen.Find(Candidate)',
-                       'SampledActors >= 16', 'Probe < 5', 'BlastExtentsContain('):
+                       'RadialEvent.UnitDamage', 'SeenIDs.Find(ObjectState.ObjectID)',
+                       'CanSquadSeeLocation(', 'CanSquadSeeTarget('):
             with self.subTest(phrase=phrase):
-                self.assertIn(phrase,risk)
+                self.assertIn(phrase,self.source)
+        self.assertNotIn('GetActorsOnTile(', self.source)
         self.assertNotIn('GetRadialDamageTiles(', self.source)
         self.assertNotIn('GetDestroyedDamagePreview(', self.source)
-        self.assertNotIn('array<TTile>', risk)
         for prohibited in ('CreateNewGameState','SubmitGameState',
                            'ApplyDamage','GetUnitValue(','.Ammo','GetCurrentActionPoints('):
             self.assertNotIn(prohibited,self.source)
@@ -71,7 +69,7 @@ class ExplosiveCoverContracts(unittest.TestCase):
         self.assertFalse(self.live_cover(0,False,False,False))
         for states in ((True,False,False),(False,True,False),(False,False,True)):
             self.assertFalse(self.live_cover(10,*states))
-        risk=function_body(self.source,'RiskAtTile')
+        risk=function_body(self.source,'ReadReadyExplosiveActor')
         gate=risk.index('FutureBlastStillPossible(')
         self.assertLess(gate,risk.index('DestroyedEvents.Length'))
         for state in ("'_Destroyed'","'Dead'","'_DestructionStarted'"):
@@ -79,18 +77,14 @@ class ExplosiveCoverContracts(unittest.TestCase):
         self.assertNotIn("IsInState('_Damaged')",risk)
 
     def test_native_work_caps_are_checked_before_event_inspection(self):
-        risk=function_body(self.source,'RiskAtTile')
-        self.assertLess(risk.index('SampledActors >= 16'),
-                        risk.index('XComDestructibleActor(Candidate)'))
-        self.assertLess(risk.index('DestroyedEvents.Length > 32 - SampledEvents'),
-                        risk.index('for (Index = 0;'))
-        self.assertLess(risk.index('if (SampledEvents >= 32)'),
-                        risk.index('RadialEvent.GetBlastExtents('))
-        for guard in ('if (SampledActors >= 16)',
-                      'if (Destructible.DestroyedEvents.Length > 32 - SampledEvents)',
-                      'if (SampledEvents >= 32)'):
-            after=risk.split(guard,1)[1].lstrip()
-            self.assertTrue(after.startswith('return 42.0;'),guard)
+        """Bound both kinds of events before the native extents read."""
+        scan=function_body(self.source,'CollectReadyExplosionBounds')
+        self.assertLess(scan.index('Checked >= 256'),scan.index('ReadReadyExplosiveActor('))
+        self.assertIn('RemainingEvents = 64;',scan)
+        self.assertIn('RemainingFutureEvents = 64;',scan)
+        append=function_body(self.source,'AppendReadyExplosionBounds')
+        self.assertLess(append.index('RemainingEvents > 0'),append.index('--RemainingEvents;'))
+        self.assertLess(append.index('--RemainingEvents;'),append.index('RadialEvent.GetBlastExtents('))
 
     def test_exhausted_shared_budget_is_uncertain_not_zero_or_eight(self):
         remaining=6
@@ -110,52 +104,19 @@ class ExplosiveCoverContracts(unittest.TestCase):
         self.assertNotIn('return 8.0;',inspect)
         self.assertIn('RemainingInspectionBudget(RemainingCoverChecks)',inspect)
 
-    def test_melee_can_destroy_explosive_scenery_without_ranged_weapon(self):
-        # The helper receives movement converted to tiles, not raw mobility.
-        # Faceless-like public mobility permits considering a nearby melee hit
-        # even when no primary weapon is equipped. This is a possibility only.
-        move_tiles=14.0*64.0/96.0
-        self.assertTrue(self.melee_threat(True,False,False,move_tiles,8,8,1))
-        self.assertTrue(self.melee_threat(True,False,False,move_tiles,0,12,2))
-        self.assertFalse(self.melee_threat(True,False,False,move_tiles,13,0,1))
-        self.assertFalse(self.melee_threat(True,False,False,move_tiles,3,3,3))
-        self.assertTrue(self.melee_threat(True,False,False,0.0,4,4,0))
-        self.assertFalse(self.melee_threat(True,False,False,0.0,5,0,0))
-        self.assertTrue(self.melee_threat(True,False,False,300.0,16,16,0))
-        self.assertFalse(self.melee_threat(True,False,False,300.0,17,0,0))
-        self.assertFalse(self.melee_threat(False,False,False,14.0,0,0,0))
-        self.assertTrue(self.melee_threat(False,True,False,0,22,22,0))
-        self.assertTrue(self.melee_threat(False,False,True,0,22,22,0))
-        self.assertFalse(self.melee_threat(False,True,False,0,23,0,0))
-        self.assertFalse(self.melee_threat(False,False,True,0,0,0,3))
-
-    def test_faceless_move_then_cone_is_not_lost_by_mobility_conversion(self):
-        # Stock movement=12*64/96=8 tiles, followed by ScythingClaws length3.
-        # The proposed Mobility*.5+2 gate excluded distances9..11.
-        move_tiles=12.0*64.0/96.0
-        for distance in (9,10,11):
-            self.assertTrue(self.melee_threat(True,False,False,move_tiles,distance,0,0))
-        self.assertFalse(self.melee_threat(True,False,False,move_tiles,12,0,0))
-
-    def test_threats_use_only_installed_ability_capabilities_and_enemy_positions(self):
-        threats=function_body(self.source,'HasRelevantDestructionThreat')
-        self.assertIn("class'APX_EnemyKnowledge'.static.PrimaryWeaponMeanDamage",threats)
-        self.assertIn("class'APX_EnemyKnowledge'.static.CapabilityFlags",threats)
-        self.assertIn('Enemy.IsMeleeOnly()',threats)
-        self.assertIn('Enemy.GetCurrentStat(eStat_Mobility)',threats)
-        self.assertIn("* class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER",threats)
-        self.assertIn("/ class'XComWorldData'.const.WORLD_StepSize",threats)
-        self.assertIn('MayDamageCoverFromPosition(',threats)
-        self.assertNotIn('|| Enemy.IsMeleeOnly()',threats)
-        risk=function_body(self.source,'RiskAtTile')
-        self.assertIn('HasRelevantDestructionThreat(UnitState, Tile, ThreatRefs)',risk)
-        self.assertIn('DestroyedEvents[Index].Action',risk)
-        self.assertNotIn('Enemy.NumActionPoints(',threats)
-        self.assertIn('!UnitState.IsEnemyUnit(Enemy)',threats)
-        self.assertIn('Checked > 32',threats)
-        risk=function_body(self.source,'RiskAtTile')
-        self.assertIn("class'APX_FullIntel'.default.EnableFullIntel",risk)
-        self.assertIn('GetKnownEnemies(UnitState, ThreatRefs)',risk)
+    def test_actions_use_known_contacts_and_nominal_points_only(self):
+        """Guard the knowledge and path boundary independently of the gameplay fixtures."""
+        contact=function_body(self.source,'ObjectOpportunity')
+        self.assertIn('GetKnownEnemies(Observer, Snapshot.Contacts)',contact)
+        self.assertIn('!Observer.IsEnemyUnit(Enemy)',contact)
+        self.assertIn('Checked >= 32',contact)
+        for forbidden in ('Enemy.NumActionPoints(', 'Enemy.ActionPoints', 'GetAvailableActions(',
+                          'GetItemEnvironmentDamage(', 'GetSourceAmmo(', 'IsMeleeOnly('):
+            self.assertNotIn(forbidden,self.source)
+        forecast=function_body(self.source,'ApproachOpportunity')
+        self.assertIn("class'APX_FlankRoute'.static.Read(",forecast)
+        self.assertIn("class'APX_FlankForecast'.static.ReadMovementCost(",forecast)
+        self.assertIn('Required <= Points - MovePoints',forecast)
 
     def test_routine_move_reassesses_early_route_and_bounded_local_endpoints(self):
         move=function_body(self.mission,'ChooseMove')

@@ -134,7 +134,7 @@ class RevealedShooterSourceContracts(unittest.TestCase):
             "ExposureRisk(", "IsSupportedCombatDestination(",
             "VisibleEnemies.Length == 0", "VisibleEnemies.Length > 64",
             "Reaches.Length != VisibleEnemies.Length", "Weights.Length != VisibleEnemies.Length",
-            "InspectRiskAtTile(", "VisibleEnemies, RemainingTempoCoverChecks)",
+            "InspectRiskAtTile(", "VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot)",
         ):
             self.assertIn(token, f)
         order = [f.index(token) for token in (

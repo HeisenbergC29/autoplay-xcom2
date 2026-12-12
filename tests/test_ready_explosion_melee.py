@@ -20,8 +20,8 @@ COVER = CLASSES / "APX_ExplosiveCoverKnowledge.uc"
 METHODS = (
     "ActiveDestructionFuseTarget",
     "CollectDestructionFuseIDs",
-    "ReadReadyExplosiveActor",
     "AppendReadyExplosionBounds",
+    "ReadReadyExplosiveActor",
     "ReadyExplosionPlayerID",
     "CollectReadyExplosionBounds",
     "ReadDecisionExplosionBounds",
@@ -69,7 +69,17 @@ def bind_readers(source, environment):
     for name in METHODS:
         signature = re.search(r"\bfunction\s+(?:\w+\s+)?" + name + r"\s*\(([^)]*)\)", declarations)
         args = ", ".join(part.split()[-1] for part in signature[1].split(","))
+        args = args.replace(", Future, Origin", ", Future=None, Origin=None")
+        args = args.replace(", Snapshot, RemainingFutureEvents", ", Snapshot=None, RemainingFutureEvents=0")
+        if args.endswith(", Snapshot"):
+            args += "=None"
         body = function_body(declarations, name)
+        body = body.replace("local array<int> FuseIDs, SeenIDs;", "FuseIDs = UCArray(); SeenIDs = UCArray();")
+        if name == "ReadReadyExplosiveActor":
+            body = body.replace("AppendReadyExplosionBounds(", "RemainingFutureEvents = AppendReadyExplosionBounds(")
+            body = re.sub(r"return (none|Destructible);", r"return (\1, RemainingFutureEvents);", body)
+        body = body.replace("Destructible = ReadReadyExplosiveActor(",
+                            "Destructible, RemainingFutureEvents = ReadReadyExplosiveActor(")
         body = body.replace("class'X2TacticalVisibilityHelpers'.static.", "Visibility.")
         body = re.sub(r"\blocal int ([^;]+);",
                       lambda match: "".join(f"{key.strip()} = 0;" for key in match[1].split(",")), body)
@@ -92,7 +102,9 @@ def bind_readers(source, environment):
         body = re.sub(r"AppendReadyExplosionBounds\((\w+)\s*,\s*(\w+)\s*,\s*(\w+)\);",
                       r"\3 = AppendReadyExplosionBounds(\1, \2, \3);", body)
         env[name] = compile_fragment(name, args, body, env)
-    return NS(**{name: env[name] for name in METHODS})
+    api = NS(**{name: env[name] for name in METHODS})
+    api.ReadReadyExplosiveActor = lambda *args: env["ReadReadyExplosiveActor"](*args)[0]
+    return api
 
 
 class StockHistory:
@@ -172,13 +184,14 @@ class ReadyExplosionTests(unittest.TestCase):
     def radial(self, low=None, high=None, unit_damage=5, enabled=True):
         """Return documented radial metadata and an independently given native extent."""
         return NS(kind=RADIAL, UnitDamage=unit_damage, bEnabled=enabled,
-                  GetBlastExtents=Mock(return_value=(low or self.low, high or self.high)))
+                  GetBlastExtents=Mock(return_value=(self.low if low is None else low, self.high if high is None else high)))
 
     def destructible(self, object_id=40, *actions, ready=False):
         """Install a current actor/state pair with explicit readiness and event data."""
         actor = NS(kind=ACTOR, ObjectID=object_id, Health=3, destroyed_states=set(),
-                   bDeleteMe=False, bDamaged=True, Toughness=NS(), AnnihilatedEvents=UCArray(),
+                   bDeleteMe=False, bDamaged=True, Toughness=NS(bInvincible=False), AnnihilatedEvents=UCArray(),
                    IsReadyToExplode=Mock(return_value=ready),
+                   HasRadialDamage=Mock(return_value=any(cast(item, RADIAL) for item in actions)),
                    DestroyedEvents=UCArray(NS(Action=action) for action in actions))
         actor.IsInState = Mock(side_effect=actor.destroyed_states.__contains__)
         current = NS(kind=DESTRUCTIBLE_STATE, ObjectID=object_id, bRemoved=False,

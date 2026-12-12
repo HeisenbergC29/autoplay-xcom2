@@ -126,6 +126,8 @@ class CivilianChoiceTests(unittest.TestCase):
     def bind(self, source, name, args):
         """Translate native constants, iteration, and explicit output arguments."""
         body = function_body(source.read_text(encoding="utf-8-sig"), name)
+        # This fixture supplies the per-step risk double independently of cached geometry.
+        body = body.replace(", ExplosionSnapshot)", ")")
         body = body.replace("class'X2TacticalVisibilityHelpers'.static.", "Visibility.")
         body = body.replace("class'APX_CivilianRescueKnowledge'.static.", "Rescue.")
         body = body.replace("class'APX_FullIntel'.default.", "FullIntelDefaults.")
@@ -214,7 +216,7 @@ class CivilianChoiceTests(unittest.TestCase):
             "if (CivilianMargin >= 0 && BestScore < 107.0) {"
             "Found, CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
             " CandidatePath, Score, CivilianCandidateID = ChooseCivilianMove(")
-        step = step.replace("CandidatePath, Score, CivilianCandidateID)\n            && CanUseMove(",
+        step = step.replace("CandidatePath, Score, CivilianCandidateID, ExplosionSnapshot)\n            && CanUseMove(",
                             "CandidatePath); if (Found && CanUseMove(") + "}"
         step = step.replace("CivilianMedicalChoice = CompareCivilianSelfHeal(",
                             "CivilianMedicalChoice, CivilianMedicalComparisons, CivilianMedicalChecks,"

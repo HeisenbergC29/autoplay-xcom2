@@ -480,7 +480,8 @@ private static function bool GainsDirectionalCover(XComGameState_Unit Soldier, T
 /** Qualify the normal planner's chosen endpoint against the post-reaction snapshot. */
 static function bool QualifiesPostOpeningCoverMove(XComGameState_Unit Soldier,
     const out array<TTile> Path, int PlayerID, int HistoryIndex,
-    out int RemainingLOS, out int RemainingCoverChecks, out int RemainingConcealmentChecks)
+    out int RemainingLOS, out int RemainingCoverChecks, out int RemainingConcealmentChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local array<StateObjectReference> VisibleEnemies;
     local array<float> MeleeThreatReaches, ThreatWeights;
@@ -517,7 +518,7 @@ static function bool QualifiesPostOpeningCoverMove(XComGameState_Unit Soldier,
         && class'APX_MissionPlanner'.static.BlueRouteExposureSafe(
             Soldier, Path, VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk)
         && class'APX_MissionPlanner'.static.BlueRouteExplosiveSafe(
-            Soldier, Path, VisibleEnemies, RemainingCoverChecks)
+            Soldier, Path, VisibleEnemies, RemainingCoverChecks, ExplosionSnapshot)
         && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
 }
 
@@ -564,7 +565,8 @@ function bool ChooseApproach(XComGameState_Unit Soldier,
     out int RemainingDetectors, out int RemainingTiles, out int RemainingLOS,
     out array<TTile> Path, out float Score, out string Reason,
     optional out int RemainingConcealmentChecks,
-    optional out int RemainingCoverChecks)
+    optional out int RemainingCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local array<TTile> Tiles, CandidatePath;
@@ -668,7 +670,7 @@ function bool ChooseApproach(XComGameState_Unit Soldier,
             continue;
         Lanes = CountVariantLanes(Soldier, Tile, Waypoint, RemainingLOS);
         CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-            Soldier, Tile, VisibleEnemies, RemainingCoverChecks);
+            Soldier, Tile, VisibleEnemies, RemainingCoverChecks, ExplosionSnapshot);
         PositionGain = class'APX_MissionPlanner'.static.SquadPositionScore(Soldier, Tile)
             - class'APX_MissionPlanner'.static.SquadPositionScore(
                 Soldier, Soldier.TileLocation);

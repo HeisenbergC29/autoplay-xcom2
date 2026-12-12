@@ -1032,7 +1032,7 @@ class ReloadReserveTests(unittest.TestCase):
                  RoutineEndpointBlocked=endpoint,RoutineBlockedEndpoints=UCArray(),
                  Cover=NS(IsInReadyExplosionBounds=self.route.ready_explosion_at), ReadyExplosionBounds=UCArray(),
                  bPrioritizeRoutineContact=False,iEmergencyRoute=proposal.emergency,
-                 bSabotageRush=False,bCoverUrgent=True,bInspectContact=False,
+                 bSabotageRush=False,bCoverUrgent=True,bInspectContact=False,StandingCoverRisk=0,
                  bSecondBlue=False,bSingleBlue=False,bConcealmentUrgent=True,
                  ContactStatus=0,CurrentContactEvidence="",RouteTempo=None,
                  VisibleEnemies=UCArray(),MeleeThreatReaches=UCArray(),ThreatWeights=UCArray(),

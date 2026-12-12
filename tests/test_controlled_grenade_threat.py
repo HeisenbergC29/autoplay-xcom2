@@ -143,7 +143,7 @@ class ControlledGrenadeTests(unittest.TestCase):
                 ("Index = (Sample", "if (Probes >= 6 || RemainingCover <= 0) break; Index = (Sample"),
                 (" / Max(1, Count - 1)", " // Max(1, Count - 1)"),
                 ("if (!Cache.BuildPathToTile(Tile, Path) ||", "Built, Path = Cache.BuildPathToTile(Tile); if (!Built ||"),
-                ("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))",
+                ("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))",
                  "if (MoveAP == 0) continue; Safe, ExtraRisk, RemainingConcealment, RemainingCover = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover); if (!Safe)"),
                 ("Result = Path;", "Result = UCArray(Path);")):
             path = path.replace(native, fixture)
@@ -154,7 +154,7 @@ class ControlledGrenadeTests(unittest.TestCase):
         body = "bCompetitive = false; Score = -10000;" + body.replace("class'APX_MissionPlanner'.static.", "Mission.")
         body = re.sub(r"if \(Mission.ChooseControlledGrenadeDispersal\((.*?)\)\)",
                       r"Found, RemainingConcealment, RemainingCover, Path, Score = Mission.ChooseControlledGrenadeDispersal(\1); if (Found)", body, flags=re.S)
-        body = body.replace("RemainingConcealment, RemainingCover, Path, Score);", "RemainingConcealment, RemainingCover, Path);")
+        body = body.replace("RemainingConcealment, RemainingCover, Path, Score, ExplosionSnapshot);", "RemainingConcealment, RemainingCover, Path);")
         body = re.sub(r"return ([^;]+);", r"return (\1, Path, Score);", body)
         self.compare = compile_fragment("compare", "Soldier,Forecast,VisibleEnemies,WinningScore,WinningAbilityID,RemainingConcealment,RemainingCover,Path", body, env)
 
@@ -166,7 +166,7 @@ class ControlledGrenadeTests(unittest.TestCase):
         body = body[start:finish]
         body = re.sub(r"&& CompareControlledGrenadeMove\((.*?)\)\)\s*\{",
                       r") { Competes, CandidatePath, Score = CompareControlledGrenadeMove(\1); } else { Competes = false; } if (Competes) {", body, flags=re.S)
-        body = body.replace("RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score);",
+        body = body.replace("RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score, ExplosionSnapshot);",
                             "RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath);")
         preamble = ("bMove = false; bArea = false; BestUnit = UnitState;"
                     'BestMovePlanner = ""; BestPath = UCArray(); CandidatePath = UCArray(); BestLocations = UCArray();')

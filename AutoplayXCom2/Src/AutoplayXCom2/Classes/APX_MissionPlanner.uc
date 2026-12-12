@@ -2069,7 +2069,8 @@ static function bool ChooseMedicalMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score, out int PatientID,
     optional out int RemainingCoverChecks,
     optional out int RemainingConcealmentChecks,
-    optional out int RemainingMedicalSamples)
+    optional out int RemainingMedicalSamples,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XComGameState_Unit Patient;
     local StateObjectReference AbilityRef;
@@ -2236,7 +2237,7 @@ static function bool ChooseMedicalMove(XComGameState_Unit UnitState,
                         break;
                     }
                     CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-                        UnitState, CandidatePath[Step], Enemies, RemainingCoverChecks);
+                        UnitState, CandidatePath[Step], Enemies, RemainingCoverChecks, ExplosionSnapshot);
                     if (CoverRisk > 0.0)
                     {
                         bSafe = false;
@@ -2454,7 +2455,8 @@ static function bool ChooseSabotageCCRecoveryMove(XComGameState_Unit Soldier,
     out int RemainingContactDetectors, out int RemainingContactTiles,
     out int RemainingContactLOS, out int RemainingCoverChecks,
     out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks,
-    optional const out array<TTile> VisitedEndpoints)
+    optional const out array<TTile> VisitedEndpoints,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XComGameState_BattleData BattleData;
     local XGUnit Visualizer;
@@ -2598,7 +2600,7 @@ static function bool ChooseSabotageCCRecoveryMove(XComGameState_Unit Soldier,
             continue;
         }
         if (!BlueRouteExplosiveSafe(Soldier, CandidatePath, KnownEnemies,
-            RemainingTempoCoverChecks))
+            RemainingTempoCoverChecks, ExplosionSnapshot))
         {
             ++RejectedExplosive;
             ++Rejected;
@@ -2616,7 +2618,7 @@ static function bool ChooseSabotageCCRecoveryMove(XComGameState_Unit Soldier,
         }
         // Reuse the existing explosion budget for endpoint too.
         if (class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-            Soldier, Tile, KnownEnemies, RemainingCoverChecks) > 0.0)
+            Soldier, Tile, KnownEnemies, RemainingCoverChecks, ExplosionSnapshot) > 0.0)
         {
             ++RejectedExplosive;
             ++Rejected;
@@ -2750,7 +2752,8 @@ private static function XComGameState_Unit NearestRescueCivilian(TTile Origin,
  */
 private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUnit Visualizer,
     XComGameState_Unit Civilian, bool bShort, int Margin, int RetainedAP, float StartSupport,
-    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score)
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local TTile Origin, Goal, Tile;
     local float Before, After, Radius, Cost, ExtraRisk;
@@ -2785,7 +2788,7 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
         return false;
     if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) || Path.Length < 2
         || Path[0] != Origin || Path[Path.Length - 1] != Tile
-        || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
+        || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
         return false;
 
     Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
@@ -2799,7 +2802,8 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
 static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
     const out array<StateObjectReference> Civilians, int Margin, int HistoryIndex,
     out int RemainingProbes, out int RemainingConcealment, out int RemainingCover,
-    out array<TTile> Result, out float Score, out int CivilianID)
+    out array<TTile> Result, out float Score, out int CivilianID,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local XComGameState_Unit Civilian;
@@ -2833,7 +2837,7 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
         {
             --RemainingProbes;
             if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Branch > 0, Margin,
-                RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover, Path, CandidateScore))
+                RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover, Path, CandidateScore, ExplosionSnapshot))
                 continue;
             if (CandidateScore > Score)
             {
@@ -3078,7 +3082,8 @@ static function float ScoreTimedBerserkerLastAP(float Progress, int TimerTurns,
  */
 static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out float ExtraRisk,
-    out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks)
+    out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local array<StateObjectReference> KnownEnemies;
     local array<float> Reaches, Weights;
@@ -3102,7 +3107,7 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
         if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Path[Step])
             || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Path[Step])
             || class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-                Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks) > 0.0)
+                Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks, ExplosionSnapshot) > 0.0)
             return false;
         StepRisk = ExposureRisk(Soldier, Path[Step], KnownEnemies, Reaches, Weights);
         ExtraRisk = FMax(ExtraRisk, StepRisk - OriginRisk);
@@ -3152,7 +3157,8 @@ static function int ReadDetonationPathAP(X2ReachableTilesCache Cache,
 static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
     APX_HazardKnowledge Hazards, float Risk, const out array<StateObjectReference> VisibleEnemies,
     out int RemainingConcealment, out int RemainingCover,
-    out array<TTile> Result, out int ExitAP, out float Score)
+    out array<TTile> Result, out int ExitAP, out float Score,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
@@ -3205,7 +3211,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
             continue;
         MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP);
         if (MoveAP == 0
-            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
+            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
             continue;
         if (MoveAP == 2)
             LostAttack = BestNow;
@@ -3238,7 +3244,8 @@ static function float ScoreControlledGrenadeDispersal(float Before, float After,
 static function bool ChooseControlledGrenadeDispersal(XComGameState_Unit Soldier,
     APX_ControlledGrenadeThreat Forecast, float Before,
     const out array<StateObjectReference> VisibleEnemies, const out array<TTile> BlockedEndpoints,
-    out int RemainingConcealment, out int RemainingCover, out array<TTile> Result, out float Score)
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Result, out float Score,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
@@ -3290,7 +3297,7 @@ static function bool ChooseControlledGrenadeDispersal(XComGameState_Unit Soldier
             continue;
         MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP);
         if (MoveAP == 0
-            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))
+            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
             continue;
         if (MoveAP == 2)
             LostAttack = BestNow;
@@ -3312,7 +3319,8 @@ static function bool ChooseControlledGrenadeDispersal(XComGameState_Unit Soldier
 static function bool ChooseTimedBerserkerObjective(XComGameState_Unit Soldier,
     XComGameState_BattleData Battle, int TimerTurns, out array<TTile> Path,
     out float Score, out string Reason, out int RemainingConcealmentChecks,
-    out int RemainingTempoCoverChecks)
+    out int RemainingTempoCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local TTile GoalTile;
@@ -3354,7 +3362,7 @@ static function bool ChooseTimedBerserkerObjective(XComGameState_Unit Soldier,
     {
         Reason = "unsafe_native_path";
         if (CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealmentChecks,
-            RemainingTempoCoverChecks))
+            RemainingTempoCoverChecks, ExplosionSnapshot))
         {
             Score = ScoreTimedBerserkerLastAP(Progress, TimerTurns, ExtraRisk, true);
             Reason = Soldier.NumActionPoints() == 1 ? "timed_x4_native_one_ap" : "timed_x4_native_blue";
@@ -3874,7 +3882,8 @@ static function bool BlueRouteExposureSafe(XComGameState_Unit UnitState,
 static function bool BlueRouteExplosiveSafe(XComGameState_Unit UnitState,
     const out array<TTile> Path,
     const out array<StateObjectReference> VisibleEnemies,
-    out int RemainingTempoCoverChecks)
+    out int RemainingTempoCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local int Index;
 
@@ -3885,7 +3894,7 @@ static function bool BlueRouteExplosiveSafe(XComGameState_Unit UnitState,
     {
         --RemainingTempoCoverChecks;
         if (class'APX_ExplosiveCoverKnowledge'.static.RiskAtTile(
-            UnitState, Path[Index], VisibleEnemies) > 0.0)
+            UnitState, Path[Index], VisibleEnemies, ExplosionSnapshot) > 0.0)
             return false;
     }
     return true;
@@ -3996,7 +4005,8 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
     const out array<StateObjectReference> ContactInteractives, bool bSnapshotComplete,
     string SnapshotReason, int HistoryIndex, out int RemainingContactDetectors,
     out int RemainingContactTiles, out int RemainingContactLOS, out int RemainingTempoCoverChecks,
-    out string Evidence, out string RetryStage)
+    out string Evidence, out string RetryStage,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local array<StateObjectReference> VisibleEnemies;
     local array<float> MeleeThreatReaches, ThreatWeights;
@@ -4035,7 +4045,7 @@ static function bool TryFinishBudgetPreparation(XComGameState_Unit UnitState,
         ThreatWeights, CurrentRisk))
         return false;
     RetryStage = "explosive_rejected";
-    if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks))
+    if (!BlueRouteExplosiveSafe(UnitState, Path, VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot))
         return false;
     RetryStage = "history_changed";
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
@@ -4421,7 +4431,8 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
     out int RemainingConcealmentChecks, out array<TTile> Path,
     out float Score, TTile SelectedRouteGoal, out string Evidence, out string Reason,
     out string QueryDiagnostic, optional const out array<TTile> ReadyExplosionBounds,
-    optional out array<TTile> AttemptedSweepGoal, optional const out array<TTile> ExcludedSweepGoal)
+    optional out array<TTile> AttemptedSweepGoal, optional const out array<TTile> ExcludedSweepGoal,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XComGameState_BattleData BattleData;
     local TTile AlternativeGoal, Destination;
@@ -4497,7 +4508,7 @@ private static function bool TryMapSweepFallback(XComGameState_Unit UnitState,
         return false;
     }
     Reason = "sweep_explosive_or_cover_budget";
-    if (!BlueRouteExplosiveSafe(UnitState, CandidatePath, VisibleEnemies, RemainingTempoCoverChecks))
+    if (!BlueRouteExplosiveSafe(UnitState, CandidatePath, VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot))
         return false;
     if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(UnitState, CandidatePath,
         ConcealmentReason, RemainingConcealmentChecks))
@@ -4635,7 +4646,8 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     bool bContactSnapshotComplete, string ContactSnapshotReason, APX_HazardKnowledge Hazards,
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
-    out string Evidence, out string Reason, optional out float PeakRisk)
+    out string Evidence, out string Reason, optional out float PeakRisk,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local int Step, ContactStatus;
     local float StartSupport, StartRisk;
@@ -4672,7 +4684,7 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
         return false;
     }
     Reason = "sweep_local_explosive_or_cover_budget";
-    if (!BlueRouteExplosiveSafe(UnitState, Path, Enemies, RemainingTempoCoverChecks))
+    if (!BlueRouteExplosiveSafe(UnitState, Path, Enemies, RemainingTempoCoverChecks, ExplosionSnapshot))
         return false;
     if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(UnitState, Path,
         ConcealmentReason, RemainingConcealmentChecks))
@@ -4853,7 +4865,7 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
         if (!CheckSweepLocalPath(Soldier, Cache, MaxCost, Tile, CandidatePath, Bounds,
             Enemies, Reaches, Weights, OtherDetectors, ContactInteractives, true, "repeat_overwatch",
             Hazards, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
-            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidateEvidence, Reason, Risk))
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidateEvidence, Reason, Risk, ExplosionSnapshot))
             continue;
         Reason = "opening_unverified";
         if (bOpening && !ConfirmRepeatOpening(Soldier, CandidatePath, ContactUnits, ContactInteractives,
@@ -4890,7 +4902,8 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out array<TTile> Path, out float Score, out string Evidence, out string Reason,
-    out int Sampled, out int Probes, int SampleLimit, int ProbeLimit)
+    out int Sampled, out int Probes, int SampleLimit, int ProbeLimit,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local X2ReachableTilesCache Cache;
     local TTile Origin, Destination;
@@ -4944,7 +4957,7 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
             ReadyExplosionBounds, Enemies, Reaches, Weights, ContactUnits, ContactInteractives,
             bContactSnapshotComplete, ContactSnapshotReason, Hazards, RemainingContactDetectors,
             RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
-            RemainingConcealmentChecks, Evidence, Reason))
+            RemainingConcealmentChecks, Evidence, Reason,, ExplosionSnapshot))
             continue;
         if (!UnitState.IsAbleToAct() || UnitState.NumActionPoints('standard') < 2
             || UnitState.NumActionPointsForMoving() < 2 || !HasLegalMove(UnitState))
@@ -5041,7 +5054,7 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
             BlockedEndpoints, bContactSnapshotComplete, ContactSnapshotReason, RouteTempo, CurrentTurn,
             RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
             RemainingConcealmentChecks, Path, Score, MarkerGoal, Evidence, Reason, QueryDiagnostic,
-            ReadyExplosionBounds, AttemptedSweepGoal, FailedSweepGoal))
+            ReadyExplosionBounds, AttemptedSweepGoal, FailedSweepGoal, ExplosionSnapshot))
         {
             Evidence = DescribeRouteSource(Evidence, 'sweep_stop_alternative');
             return true;
@@ -5068,7 +5081,7 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
         RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
         RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, Evidence, Reason,
         LocalSampled, LocalProbes, SweepWorkShare(SamplesLeft, SoldiersLeft),
-        SweepWorkShare(ProbesLeft, SoldiersLeft));
+        SweepWorkShare(ProbesLeft, SoldiersLeft), ExplosionSnapshot);
     SamplesLeft -= LocalSampled;
     ProbesLeft -= LocalProbes;
     QueryDiagnostic = QueryDiagnostic @ "sweep_local_sampled=" $ LocalSampled
@@ -5154,7 +5167,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local string CurrentContactEvidence, RiskyContactEvidence, BestContactEvidence;
     local string LocalContactEvidence, MemoryContactEvidence;
     local int Index, PathIndex, SampleIndex, SampleCount;
-    local float CoverRisk, RiskyRouteCoverRisk, LocalFallbackCoverRisk, RiskyRouteScore;
+    local float StandingCoverRisk, CoverRisk, RiskyRouteCoverRisk, LocalFallbackCoverRisk, RiskyRouteScore;
     local float CurrentScore, CandidateScore, BestScore, CurrentRisk, CandidateRisk, PathCost, StartSupport, BestRisk;
     local float BestAttackNow, BestAttackAfterMove, HealthFraction;
     local float LocalFallbackScore, LocalFallbackRisk;
@@ -5281,6 +5294,16 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     if (!bCoverUrgent && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
         class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(
             UnitState, ReadyExplosionBounds, ExplosionSnapshot);
+    StandingCoverRisk = 0.0;
+    if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover
+        && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
+        StandingCoverRisk = class'APX_ExplosiveCoverKnowledge'.static.StandingRisk(
+            UnitState, VisibleEnemies, ExplosionSnapshot);
+    if (StandingCoverRisk > 0.0)
+        MoveDiagnostic = MoveDiagnostic @ "blast_origin_risk=" $ StandingCoverRisk
+            @ "blast_unit=" $ UnitState.ObjectID @ "blast_origin_ready="
+            $ string(class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
+                UnitState.TileLocation, ReadyExplosionBounds));
     // One movement-search snapshot for the early A* endpoint and later local
     // fallback. No re-scan per candidate tile.
     GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);
@@ -5351,7 +5374,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 CoverRisk = 0.0;
                 if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
                     CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-                        UnitState, Path[Path.Length - 1], VisibleEnemies, RemainingCoverChecks);
+                        UnitState, Path[Path.Length - 1], VisibleEnemies, RemainingCoverChecks, ExplosionSnapshot);
+                Score += FMax(0.0, StandingCoverRisk - CoverRisk);
                 bObserveBudgetPreparation = false;
                 if (bInspectContact)
                 {
@@ -5378,7 +5402,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     bTempoCurrentPathSafe = BlueRouteExposureSafe(UnitState, Path,
                         VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk)
                         && BlueRouteExplosiveSafe(UnitState, Path,
-                            VisibleEnemies, RemainingTempoCoverChecks);
+                            VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot);
                 if (bSecondBlue && (ContactStatus != 0 || CoverRisk > 0.0
                     || !bTempoCurrentPathSafe))
                 {
@@ -5525,8 +5549,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             1, UnitState.ObjectID, "sample_limit");
     CurrentScore = PositionScore(UnitState, UnitState.TileLocation, GoalTile,
         bCombatGoal, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    // Only a verified reduction may justify a sideways step. Keep the
+    // unpenalized progress threshold for the last-resort route.
+    LocalFallbackScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
+    CurrentScore -= StandingCoverRisk;
     BestScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
-    LocalFallbackScore = BestScore;
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     HealthFraction = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     // Apply the low-health band used by the objective risk policy to routine travel.
@@ -5695,7 +5722,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     CandidatePath, VisibleEnemies, MeleeThreatReaches,
                     ThreatWeights, CurrentRisk)
                     && BlueRouteExplosiveSafe(UnitState, CandidatePath,
-                        VisibleEnemies, RemainingTempoCoverChecks);
+                        VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot);
             if (bSecondBlue && !bTempoCurrentPathSafe)
                 continue;
             // Preserve one real, legal local move BEFORE soft cover/stealth
@@ -5722,9 +5749,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
             {
                 CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-                    UnitState, Tile, VisibleEnemies, RemainingCoverChecks);
+                    UnitState, CandidatePath[CandidatePath.Length - 1], VisibleEnemies,
+                    RemainingCoverChecks, ExplosionSnapshot);
                 if (LocalFallbackPath.Length > 1
-                    && LocalFallbackPath[LocalFallbackPath.Length - 1] == Tile)
+                    && LocalFallbackPath[LocalFallbackPath.Length - 1] == CandidatePath[CandidatePath.Length - 1])
                     LocalFallbackCoverRisk = CoverRisk;
             }
             bStealthRisk = false;
@@ -5879,6 +5907,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     {
         Path = LocalFallbackPath;
         BestScore = LocalFallbackScore;
+        // Credit only the relief retained by this emergency fallback.
+        CurrentScore += FMin(StandingCoverRisk, LocalFallbackCoverRisk);
         BestRisk = LocalFallbackRisk;
         BestContactEvidence = LocalContactEvidence;
         bUsedLocalFallback = true;
@@ -5903,7 +5933,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             RouteTempo, CurrentTurn, RemainingContactDetectors, RemainingContactTiles,
             RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
             Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic,
-            ReadyExplosionBounds, FailedSweepGoal))
+            ReadyExplosionBounds, FailedSweepGoal,, ExplosionSnapshot))
         {
             FailedSweepGoal.Length = 0;
             SelectedContactEvidence = DescribeRouteSource(SelectedContactEvidence, 'sweep_fallback');

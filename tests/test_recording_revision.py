@@ -16,7 +16,7 @@ from test_mission_log import TOOL, record
 from test_ui_gating import CHECKS, function_body
 
 CLASSES = Path(__file__).resolve().parents[1] / 'AutoplayXCom2/Src/AutoplayXCom2/Classes'
-REVISION = 'mission-report-v91'
+REVISION = 'mission-report-v92'
 
 
 class RecordingRevisionTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class RecordingRevisionTests(unittest.TestCase):
                 self.assertEqual(len(tokens), body.count('revision=' + REVISION))
 
     def test_cli_preserves_historical_and_current_recordings(self):
-        """Analyze a ZIP containing historical reports and the current revision.
+        """Analyze bounded ZIPs containing historical reports and the current revision.
 
         Every recording retains its exact revision within the APXREC v=1 schema.
         """
@@ -102,8 +102,19 @@ class RecordingRevisionTests(unittest.TestCase):
             'mission-report-v88': 'Logs/Launch-backup-88.log',
             'mission-report-v89': 'Logs/Launch-backup-89.log',
             'mission-report-v90': 'Logs/Launch-backup-90.log',
+            'mission-report-v91': 'Logs/Launch-backup-91.log',
             REVISION: 'Logs/Launch.log',
         }
+        # Exercise each historical revision alongside the current marker
+        # without exceeding the analyzer's unchanged archive entry limit.
+        current = expected_logs.pop(REVISION)
+        history = list(expected_logs.items())
+        for offset in range(0, len(history), 31):
+            with self.subTest(offset=offset):
+                self.check_archive(dict(history[offset:offset + 31]) | {REVISION: current})
+
+    def check_archive(self, expected_logs):
+        """Check session, revision and source-line identity for each file in one ZIP."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             archive = root / 'report.zip'
