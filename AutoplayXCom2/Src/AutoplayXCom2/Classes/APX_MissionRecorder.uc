@@ -51,6 +51,7 @@ var private int RecordedBattleID;
 var private int RecordedStartStateIndex;
 var private int RecordingStartHistory;
 var private int LastObservedMissionHistory;
+var private int LastCommittedObservation;
 var private bool bRecordingEpochInvalid;
 // Only the first interruption and the most recent validation are retained.
 var private string FirstContextFields;
@@ -162,7 +163,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v89|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v90|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -175,13 +176,13 @@ function Start(int PlayerID)
     Observe("start");
 }
 
-// These callbacks only observe UI objective and rescue notifications. Native
-// scoring remains the game's responsibility; never call its Add* scoring APIs.
+/** Observe committed frames and UI events without invoking native award helpers. */
 function RegisterScoreObservers()
 {
     local X2EventManager EventManager;
     local Object Listener;
 
+    RecordedHistory.RegisterOnNewGameStateDelegate(OnCommittedMissionFrame);
     EventManager = `XEVENTMGR;
     if (EventManager == none)
         return;
@@ -199,11 +200,14 @@ function RegisterScoreObservers()
         OnCivilianRescued, ELD_OnStateSubmitted);
 }
 
+/** Detach from the originally observed history even if the live world has changed. */
 function UnregisterScoreObservers()
 {
     local X2EventManager EventManager;
     local Object Listener;
 
+    if (RecordedHistory != none)
+        RecordedHistory.UnRegisterOnNewGameStateDelegate(OnCommittedMissionFrame);
     if (NativeScoreProbe != none)
     {
         NativeScoreProbe.Cleanup();
@@ -217,6 +221,144 @@ function UnregisterScoreObservers()
     EventManager.UnRegisterFromEvent(Listener, 'MissionObjectiveMarkedFailed');
     EventManager.UnRegisterFromEvent(Listener, 'ChallengeObjectiveFailed');
     EventManager.UnRegisterFromEvent(Listener, 'CivilianRescued');
+}
+
+/** Accept only the current, committed delta of the original tactical history.
+ * A replacement at the same numeric start index also invalidates later polls.
+ */
+private function bool IsCommittedMissionFrame(XComGameState HistoryState)
+{
+    local XComGameState StartFrame;
+
+    if (!bStarted || bFinished || bRecordingEpochInvalid || HistoryState == none
+        || !HasRecordingHistory() || RecordedStartFrame == none || RecordedStartStateIndex < 0)
+        return false;
+    if (RecordedHistory.GetCurrentHistoryIndex() >= Max(RecordingStartHistory, LastObservedMissionHistory)
+        && RecordedHistory.FindStartStateIndex() == RecordedStartStateIndex)
+    {
+        StartFrame = RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex);
+        if (StartFrame == none)
+            return false;
+        if (StartFrame != RecordedStartFrame)
+        {
+            NoteRecordingIssue("start_frame_changed", RecordedHistory.GetCurrentHistoryIndex(), true);
+            return false;
+        }
+    }
+    if (!IsRecordingMission() || HistoryState.HistoryIndex != LastObservedMissionHistory
+        || HistoryState.HistoryIndex <= Max(RecordingStartHistory, HistoryCursor)
+        || HistoryState.HistoryIndex <= LastCommittedObservation)
+        return false;
+    return RecordedHistory.GetGameStateFromHistory(HistoryState.HistoryIndex) == HistoryState;
+}
+
+/** Record only measured changes to a living squad member. Death requires
+ * the native predicate, independently of HP, removal and score penalties.
+ */
+private function bool RecordCommittedLoss(XComGameState_Unit BeforeUnit,
+    XComGameState_Unit Target, int HistoryIndex)
+{
+    local float PreviousHP, CurrentHP;
+    local bool bDead;
+
+    if (BeforeUnit == none || BeforeUnit.ObjectID != Target.ObjectID
+        || BeforeUnit.GetAssociatedPlayerID() != OwnerPlayerID || !BeforeUnit.IsAlive())
+        return false;
+    PreviousHP = BeforeUnit.GetCurrentStat(eStat_HP);
+    CurrentHP = Target.GetCurrentStat(eStat_HP);
+    bDead = Target.IsDead() && !Target.IsAlive();
+    if (CurrentHP >= PreviousHP && !bDead)
+        return false;
+    Emit("unit_loss", "|scope=friendly|id=" $ Target.ObjectID
+        $ "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+        $ "|hp_before=" $ PreviousHP $ "|hp=" $ CurrentHP
+        $ "|shield_before=" $ BeforeUnit.GetCurrentStat(eStat_ShieldHP)
+        $ "|shield=" $ Target.GetCurrentStat(eStat_ShieldHP)
+        $ "|alive_before=true|alive=" $ Target.IsAlive() $ "|dead=" $ bDead);
+    return true;
+}
+
+/** Inspect only the delta. A missing adjacent state cannot prove an HP change.
+ * Fresh native hits also schedule the usual drain for shield-only damage.
+ */
+private function bool RecordCommittedLosses(XComGameState HistoryState)
+{
+    local XComGameState_Unit Target, BeforeUnit;
+    local int Visited, PreviousIndex, LastResult;
+    local bool bDrain;
+
+    PreviousIndex = HistoryState.HistoryIndex - 1;
+    if (PreviousIndex < RecordingStartHistory || PreviousIndex < 0
+        || RecordedHistory.GetGameStateFromHistory(PreviousIndex) == none)
+        return false;
+    foreach HistoryState.IterateByClassType(class'XComGameState_Unit', Target)
+    {
+        if (bLimitReported)
+            break;
+        if (++Visited > 256)
+        {
+            Emit("damage_history_gap", "|history=" $ HistoryState.HistoryIndex $ "|reason=loss_unit_budget");
+            break;
+        }
+        if (Target.ObjectID <= 0 || Target.GetAssociatedPlayerID() != OwnerPlayerID
+            || Target.GetTeam() != eTeam_XCom || Target.GetMyTemplate() == none
+            || Target.GetMyTemplate().bIsCosmetic)
+            continue;
+        BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
+            Target.ObjectID, eReturnType_Reference, PreviousIndex));
+        if (RecordCommittedLoss(BeforeUnit, Target, HistoryState.HistoryIndex))
+            bDrain = true;
+        LastResult = Target.DamageResults.Length - 1;
+        if (LastResult >= 0 && HistoryState.GetContext() != none
+            && Target.DamageResults[LastResult].Context == HistoryState.GetContext())
+            bDrain = true;
+    }
+    return bDrain;
+}
+
+/** A committed winner can follow an outgoing action. Capture incoming
+ * attempts even on a miss, while leaving ordinary outgoing orders to polling.
+ */
+private function bool NeedsCommittedResults(XComGameState HistoryState)
+{
+    local XComGameState_BattleData BattleData;
+    local XComGameStateContext_Ability Context;
+    local StateObjectReference TargetRef;
+    local int HistoryIndex, Visited;
+
+    BattleData = XComGameState_BattleData(HistoryState.GetGameStateForObjectID(RecordedBattleID));
+    if (BattleData != none && BattleData.VictoriousPlayer.ObjectID > 0)
+        return true;
+    Context = XComGameStateContext_Ability(HistoryState.GetContext());
+    HistoryIndex = HistoryState.HistoryIndex;
+    if (Context == none || Context.InputContext.SourceObject.ObjectID <= 0
+        || IsOwnUnitAcrossResult(Context.InputContext.SourceObject.ObjectID, HistoryIndex, HistoryIndex - 1))
+        return false;
+    if (IsOwnUnitAcrossResult(Context.InputContext.PrimaryTarget.ObjectID, HistoryIndex, HistoryIndex - 1))
+        return true;
+    foreach Context.InputContext.MultiTargets(TargetRef)
+    {
+        if (++Visited > 256)
+            break;
+        if (IsOwnUnitAcrossResult(TargetRef.ObjectID, HistoryIndex, HistoryIndex - 1))
+            return true;
+    }
+    return false;
+}
+
+/** History notifies after insertion, before deferred score listeners may
+ * submit another delta. Keep score revisions independently of the cursor.
+ * Never invoke the controller, tactical previews or final score getter here.
+ */
+private function OnCommittedMissionFrame(XComGameState HistoryState)
+{
+    if (!IsCommittedMissionFrame(HistoryState))
+        return;
+    LastCommittedObservation = HistoryState.HistoryIndex;
+    if (RecordCommittedLosses(HistoryState) || (!bLimitReported && NeedsCommittedResults(HistoryState)))
+        RecordResults();
+    if (!bLimitReported && HistoryCursor < HistoryState.HistoryIndex)
+        RecordScoreDeltas(HistoryState);
 }
 
 function int TurnAtHistory(int HistoryIndex)
@@ -678,6 +820,10 @@ function RecordScoreDeltas(XComGameState HistoryState)
 
     foreach HistoryState.IterateByClassType(class'XComGameState_ChallengeScore', ScoreState)
     {
+        if (bLimitReported)
+            break;
+        if (ScoreState.ObjectID <= 0)
+            continue;
         // Native award helpers may revise an existing object. Keep each history
         // observation without treating its fields as a summable award ledger.
         ScoreKey = HistoryState.HistoryIndex $ ":" $ ScoreState.ObjectID;

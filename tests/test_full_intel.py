@@ -95,7 +95,7 @@ class FullIntelContracts(unittest.TestCase):
         recorder=(CLASSES/'APX_MissionRecorder.uc').read_text()
         dlc=(CLASSES/'X2DownloadableContentInfo_AutoplayXCom2.uc').read_text()
         for source in (recorder,dlc,self.hud):
-            self.assertIn('mission-report-v89',source)
+            self.assertIn('mission-report-v90',source)
 
 
 class FullIntelPolicyScenarios(unittest.TestCase):

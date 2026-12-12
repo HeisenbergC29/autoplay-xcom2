@@ -343,7 +343,7 @@ def summarize_recording_context(records: list[dict], conflicting: bool = False) 
         return None
     row = terminals[0]
     missing = {'history_missing', 'recorded_history_missing', 'battle_data_missing'}
-    invalid = {'history_changed', 'start_index_changed', 'history_rewound', 'recorded_battle_missing',
+    invalid = {'history_changed', 'start_index_changed', 'start_frame_changed', 'history_rewound', 'recorded_battle_missing',
                'battle_id_changed', 'mission_type_changed'}
     status = row.get('context_status')
     final = row.get('context_final')
@@ -392,6 +392,8 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     known_friendly_ids = {record['id'] for record in records
                           if record['event'] == 'unit' and record.get('scope') == 'friendly'
                           and 'id' in record}
+    losses = DAMAGE.committed_losses(records, invalid_damage_sequences or set())
+    known_friendly_ids.update(unit for unit, _ in losses)
     known_enemy_ids = {record['id'] for record in records
                        if record['event'] == 'unit' and record.get('scope') == 'visible_enemy'
                        and 'id' in record}
@@ -420,6 +422,9 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         if (not isinstance(before, (int, float)) or not isinstance(after, (int, float))
                 or before <= 0 or after > 0 or not isinstance(target, int) or target <= 0):
             continue
+        loss = losses.get((target, DAMAGE.index(result.get('history'))))
+        if loss and not loss['dead']:
+            continue
         scope = 'unknown'
         if target in known_friendly_ids:
             scope = 'friendly'
@@ -429,7 +434,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     observed_losses = Counter()
     deaths = set()
     last_units = {}
-    for record in records:
+    for record in DAMAGE.health_samples(records, losses):
         if record['event'] != 'unit' or 'id' not in record:
             continue
         unit = (str(record.get('scope', 'unknown')), record['id'])
@@ -554,6 +559,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
             for scope, counts in sorted(results_by_source.items())},
         'visibility_loss_events': events['visibility_lost'],
         'observed_hp_loss': dict(sorted(observed_losses.items())),
+        **({'committed_unit_losses': list(losses.values())} if losses else {}),
         'unattributed_damage': DAMAGE.summarize_damage(
             records, sequence_gaps, details_truncated, invalid_damage_sequences or set()),
         'psi_bomb': PSI_BOMB.summarize_marks(records, DAMAGE.native_damage_frames,
@@ -698,6 +704,9 @@ def human_summary(report: dict) -> str:
         if session['recorded_misses_by_source']:
             lines.append('  Misses by source: ' + ', '.join(
                 f'{scope}={count}' for scope, count in session['recorded_misses_by_source'].items()))
+        if session.get('committed_unit_losses'):
+            lines.append(f"  Observed squad HP loss={session['observed_hp_loss'].get('friendly', 0)}, "
+                         f"deaths={session['observed_deaths'].get('friendly', 0)}")
         lines.extend(DAMAGE.damage_summary_lines(session['unattributed_damage']))
         lines.extend(PSI_BOMB.summary_lines(session.get('psi_bomb', [])))
         families = session['action_families']

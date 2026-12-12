@@ -245,11 +245,17 @@ def bleedout_deaths(records, native_frames, legacy_frames, results):
     return deaths, conflicts
 
 
-def native_frame_transition(legacy, native, target, history):
+def native_frame_transition(legacy, native, target, history, loss=None):
     """Join adjacent health evidence by exact group without multiplying net HP by hit count."""
     group = f'{history}:{target}'
     measured = [row for row in legacy if row.get('damage_group') == group]
     measured.extend(row for row in native if row.get('health_delta_scope') == 'frame')
+    if loss and native:
+        # A multi-hit delta has only one exact health pair. Keep it at the
+        # first result sequence so the adjacent sample can reconcile it once.
+        measured.append(dict(seq=native[0]['seq'], turn=loss.get('turn'), decision=loss.get('decision'),
+                             target_hp_before=loss['hp_before'], target_hp_after=loss['hp'],
+                             target_shield_before=loss.get('shield_before'), target_shield_after=loss.get('shield')))
     if not measured:
         return None, False
     transition = target_result(sorted(measured, key=lambda row: row['seq']), target, history)
@@ -258,6 +264,48 @@ def native_frame_transition(legacy, native, target, history):
     ):
         transition['shield_loss'] = max(0, transition['shield_before'] - transition['shield_after'])
     return transition, transition is None
+
+
+def committed_losses(records, invalid_sequences=()):
+    """Index one consistent pair per friendly delta, excluding damaged or contradictory copies."""
+    pairs = {}
+    rejected = set()
+    for row in records:
+        if row['event'] != 'unit_loss' or row.get('scope') != 'friendly':
+            continue
+        key = index(row.get('id')), index(row.get('history'))
+        if not all(key):
+            continue
+        hp = health_pair(row.get('hp_before'), row.get('hp'))
+        alive, dead = row.get('alive'), row.get('dead')
+        if (row['seq'] in invalid_sequences or row.get('alive_before') is not True
+                or type(alive) is not bool or type(dead) is not bool or (alive and dead)
+                or hp is None or (hp[0] <= hp[1] and not dead)):
+            rejected.add(key)
+            continue
+        previous = pairs.setdefault(key, row)
+        if any(previous.get(field) != row.get(field) for field in (
+                'hp_before', 'hp', 'alive', 'dead', 'shield_before', 'shield')):
+            rejected.add(key)
+    return {key: row for key, row in pairs.items() if key not in rejected}
+
+
+def health_samples(records, losses):
+    """Expand only for health accounting. Never fabricate tactical snapshots or score inputs."""
+    for row in records:
+        if row['event'] != 'unit_loss':
+            yield row
+            continue
+        if losses.get((index(row.get('id')), index(row.get('history')))) is not row:
+            continue
+        # Both endpoints belong to the same observation. This also accounts
+        # for healing between the preceding poll and the terminal action.
+        fields = dict(event='unit', scope='friendly', id=row['id'], seq=row['seq'],
+                      decision=row.get('decision'), turn=row.get('turn'))
+        yield dict(fields, history=row['history'] - 1, hp=row['hp_before'],
+                   shield=row.get('shield_before'), alive=True)
+        yield dict(fields, history=row['history'], hp=row['hp'], shield=row.get('shield'),
+                   alive=False if row['dead'] else row['alive'] or None)
 
 
 def live_history(row):
@@ -297,11 +345,14 @@ def friendly_snapshots(records, friendly_ids):
             turn = index(row.get('turn'))
         if row['seq'] not in ceilings:
             continue
-        upper = ceilings[row['seq']]
+        # Each simultaneous casualty carries its own exact pair. The other
+        # unit may already have advanced the shared observation clock.
+        exact = index(row.get('history'))
+        upper = exact if exact is not None else ceilings[row['seq']]
         snapshots[row['id']].append({
             'seq': row['seq'], 'decision': index(row.get('decision')),
             'turn': index(row.get('turn')) if 'turn' in row else turn,
-            'lower': lower, 'upper': upper,
+            'lower': exact if exact is not None else lower, 'upper': upper,
             'hp': row.get('hp'), 'shield': row.get('shield'), 'poisoned': row.get('poisoned'),
         })
     return snapshots
@@ -478,7 +529,7 @@ def attach_attack_evidence(hit, row, observations, after_gap):
     return True
 
 
-def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, results):
+def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, results, losses):
     """Route each native hit once, and use only measured transitions for snapshot reconciliation."""
     periodic = []
     environment = []
@@ -494,7 +545,7 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
         native = list(entries.values())
         legacy = legacy_frames.pop((target, history, None), [])
         transition, conflicting_health = (None, False) if history in after_gap else native_frame_transition(
-            legacy, native, target, history)
+            legacy, native, target, history, losses.get((target, history)))
         conflicts |= conflicting_health
         complete = (not conflicting_health and (target, history) not in conflicted_frames
                     and (target, history) not in gaps and (None, history) not in gaps)
@@ -520,20 +571,25 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
                 observed.append(hit)
             elif hit['reasons']:
                 unknown.append(hit)
+            elif (target, history) in losses and row.get('damage_context') == 'ability':
+                hit.update(source=None, ability=None, reasons=['unverified_source_evidence'])
+                unknown.append(hit)
     return periodic, environment, observed, unknown, unmatched, conflicts, incomplete
 
 
 def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
     """Separate resolved, unattributed friendly loss from an unexplained sample interval."""
     results = defaultdict(list)
+    losses = committed_losses(records, invalid_sequences)
     if invalid_sequences:
         records = [row for row in records if row['seq'] not in invalid_sequences]
     friendly_ids = {row['id'] for row in records if row['event'] == 'unit'
                     and row.get('scope') == 'friendly' and index(row.get('id'))}
+    friendly_ids.update(unit for unit, _ in losses)
     legacy = resolved_targets(records, friendly_ids)
     native, conflicted_native, invalid = native_damage_frames(records)
     periodic, environment, observed, unattributed, unmatched, conflicts, incomplete = reconcile_native_damage(
-        records, native, conflicted_native, legacy, results)
+        records, native, conflicted_native, legacy, results, losses)
     bleedout, bleedout_conflicts = bleedout_deaths(records, native, legacy, results)
     conflicts |= bleedout_conflicts
     for (target, history, _), group in legacy.items():
@@ -543,16 +599,19 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
             continue
         if history is None or (row['hp_before'] is None and row['shield_before'] is None):
             incomplete = True
+        if (target, history) in losses and row['hp_loss'] and not row['reasons']:
+            row['reasons'].append('missing_native_damage_source')
         results[target].append(row)
         if (row['hp_loss'] or row['shield_loss']) and row['reasons']:
             unattributed.append(row)
+    samples = list(health_samples(records, losses)) if losses else records
     return {
         **({'observed_attack_damage': sorted(observed, key=lambda row: row['seq'])} if observed else {}),
         'resolved_target_losses': sorted(unattributed, key=lambda row: row['seq']),
         'periodic_damage': sorted(periodic, key=lambda row: row['seq']),
         'environmental_damage': sorted(environment, key=lambda row: row['seq']),
         'bleedout_deaths': sorted(bleedout, key=lambda row: row['seq']),
-        'unexplained_hp_drops': snapshot_losses(friendly_snapshots(records, friendly_ids), results, native.items()),
+        'unexplained_hp_drops': snapshot_losses(friendly_snapshots(samples, friendly_ids), results, native.items()),
         'coverage': damage_coverage(records, sequence_gaps, truncated, invalid_sequences, conflicts, incomplete,
                                     invalid, unmatched),
     }
