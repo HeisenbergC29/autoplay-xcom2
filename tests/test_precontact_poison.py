@@ -427,7 +427,7 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual((0, 16, "no_supported_option", 0), options(self.preparer, endpoint, self.refs, 16))
 
     def test_preparation_inputs_distinguish_each_missing_prerequisite(self):
-        """Only a successful cache read at the two inclusive limits reaches weapon sampling."""
+        """Only the native action list is counted at the input gate."""
         read = self.helpers["ReadPreparationInputs"]
         unit = self.preparer
         weapon, _, _, _ = self.install_primary(unit, cost=1)
@@ -448,8 +448,6 @@ class PreContactPoisonTests(unittest.TestCase):
         without_rules = self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache")
         self.assertEqual("rules_missing", without_rules(unit, weapon, 8, UCArray(), NS()))
         unit.Abilities.Length = 65
-        self.assertEqual("ability_limit", reason())
-        unit.Abilities.Length = 64
         self.assertEqual("los_budget", reason(budget=0))
         self.env["Mission"].ActionPointsAfterBlueMove = lambda *_: False
         self.assertEqual("blue_cost_unconfirmed", reason())
@@ -461,13 +459,67 @@ class PreContactPoisonTests(unittest.TestCase):
         actions = self.weapon_caches.pop(unit.ObjectID)
         self.assertEqual("cache_unavailable", reason())
         self.weapon_caches[unit.ObjectID] = actions * 65
-        self.assertEqual("action_limit", reason())
+        self.assertEqual("action_limit.refs65.cache65", reason())
         self.weapon_caches[unit.ObjectID].pop()
         points, cache = UCArray(), NS()
         self.assertEqual("", read(unit, weapon, 8, points, cache))
         self.assertEqual((["standard"], 64), (points, cache.AvailableActions.Length))
         self.assertEqual(3, rules.GetGameRulesCache_Unit.call_count)
         self.weapon_sight.assert_not_called()
+
+    def test_primary_shots_ignore_unrelated_ability_count(self):
+        """A long reference list must not spend any additional history or LOS probes."""
+        read = self.helpers["ReadPreparationWeaponOptions"]
+        for cost, flag, label in ((1, 2, "retained"), (2, 1, "lost")):
+            self.install_primary(self.preparer, cost)
+            for count in (64, 65, 512):
+                with self.subTest(cost=cost, count=count):
+                    self.preparer.Abilities.Length = count
+                    self.history.GetGameStateForObjectID.reset_mock()
+                    suffix = f".refs{count}.cache1" if count > 64 else ""
+                    self.assertEqual((flag, 15, label + suffix, flag),
+                                     read(self.preparer, self.preparation[-1], self.refs, 16))
+                    self.assertEqual(2, self.history.GetGameStateForObjectID.call_count)
+
+    def test_reaction_scan_at_the_reference_boundary(self):
+        """Accept entry 64 and report uncertainty without opening entry 65."""
+        self.install_primary(self.preparer, cost=2, reaction=True)
+        reaction = self.preparer.Abilities[0]
+        read = self.helpers["ReadPreparationWeaponOptions"]
+        for index in (63, 64):
+            with self.subTest(index=index):
+                self.preparer.Abilities = UCArray([NS(ObjectID=8888)] * 65)
+                self.preparer.Abilities[index] = reaction
+                self.history.GetGameStateForObjectID.reset_mock()
+                result = read(self.preparer, self.preparation[-1], self.refs, 16)
+                if index == 63:
+                    self.assertEqual((1, 15, "lost.refs65.cache1", 1), result)
+                    self.assertEqual(66, self.history.GetGameStateForObjectID.call_count)
+                else:
+                    self.assertEqual((-1, 16, "reaction_limit_lost.refs65.cache1", 0), result)
+                    self.assertEqual(65, self.history.GetGameStateForObjectID.call_count)
+
+    def test_e2e_long_reference_lists_reach_pair_and_verified_endpoint(self):
+        """Drive the short route through the controller with two full weapon lists."""
+        proposals, _, remaining, observation, path = self.short_preparation_scan(True, 45, include_short=False)
+        shooter = proposals[-1].unit
+        for proposal in proposals:
+            proposal.unit.GetItemInSlot = lambda _: None
+        self.install_primary(shooter, 2)
+        self.install_primary(self.preparer, 1)
+        shooter.Abilities.Length = 85
+        self.preparer.Abilities.Length = 72
+        find, cache = self.short_search_reader(path, [Tile(-288), path[-1]])
+        finish, _, _ = self.finish_budget_reader()
+        chosen, _ = self.controller(proposals, finish_budget=finish, budget_remaining=remaining,
+                                    run_rejected=False, budget_observation=observation, short_search=find)
+        evidence = self.chosen_record(chosen, remaining)[0]
+        self.assertEqual((self.preparer, path, 45, False), chosen[:4])
+        self.assertIn("s13.lost.refs85.cache1/m12.retained.refs72.cache1", evidence)
+        self.assertIn("short_weapon_endpoint=m12.retained.refs72.cache1", evidence)
+        self.assertEqual(["standard", "standard"], shooter.ActionPoints)
+        cache.BuildPathToTile.assert_called_once()
+        finish.assert_called_once()
 
     def test_weapon_observations_distinguish_actions_from_geometric_proof(self):
         """Cover every subset of confirmed lines for both action costs."""
