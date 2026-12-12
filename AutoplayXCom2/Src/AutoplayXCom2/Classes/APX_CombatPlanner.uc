@@ -1415,7 +1415,7 @@ private static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker
  * not contribute to the hit preview. Reject burst, custom damage preview,
  * moving/area targeting and multiple hit damage declarations.
  */
-private static function X2Effect_ApplyWeaponDamage BindSingleHitEffect(X2AbilityTemplate Template)
+static function X2Effect_ApplyWeaponDamage BindSingleHitEffect(X2AbilityTemplate Template)
 {
     local X2Effect Effect;
     local X2Effect_ApplyWeaponDamage DamageEffect, Selected;

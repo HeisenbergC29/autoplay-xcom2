@@ -2944,6 +2944,33 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
     return true;
 }
 
+/** Validate the one retained route against the final native action and the
+ * same history frame. A stale comparison never permits an automatic order.
+ */
+function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit Soldier,
+    AvailableAction Action, int TargetIndex, float ShotScore, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, bool bUrgent)
+{
+    local bool bPreferMove;
+    local int Rebuilds;
+
+    if (Soldier == none || Option.UnitID != Soldier.ObjectID || !IsCurrentAidDecision(HistoryIndex)
+        || `XWORLD == none || !CanUseAction(Soldier, Action, TargetIndex))
+        return false;
+    Rebuilds = `XWORLD.NumRebuilds;
+    bPreferMove = Option.PreferMove(Soldier, Action, TargetIndex, HistoryIndex, VisibleEnemies,
+        bUrgent || DetonationDecisionHistory != INDEX_NONE || HasAmbushStationaryHazard(Soldier));
+    if (bPreferMove && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
+        || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)))
+    {
+        Option.Reason = "recheck_failed";
+        bPreferMove = false;
+    }
+    if (MissionRecorder != none)
+        MissionRecorder.QueueRoutineOverwatchMarker("last_soldier", Option.Describe(ShotScore, bPreferMove));
+    return bPreferMove;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -2952,6 +2979,7 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_BattleData FocusBattle;
     local APX_ExplosiveCoverKnowledge ExplosionSnapshot;
     local APX_AidTiming AidTiming;
+    local APX_LastSoldier LastSoldier;
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
@@ -3851,6 +3879,20 @@ function MakeDecision(XComTacticalController PC)
                 ++MoveStopOmitted;
         }
 
+        // Retain just the ordinary losing combat route. Do not rank it until
+        // all native actions and higher-priority mission proposals have competed.
+        if (LastSoldier == none && bVisibleThreats && bCandidateMove && !bMissionMoveAccepted
+            && MissionMovePlanner == "mission" && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0
+            && !bPenalizedMissionMove && Score > 2.0 && !bPatrolActive
+            && class'APX_LastSoldier'.static.IsAlone(UnitState) && CanUseMove(UnitState, CandidatePath))
+        {
+            LastSoldier = new(self) class'APX_LastSoldier';
+            LastSoldier.UnitID = UnitState.ObjectID;
+            LastSoldier.Path = CandidatePath;
+            LastSoldier.MoveScore = Score;
+            LastSoldier.RouteEvidence = CandidateContactEvidence;
+        }
+
         // Retain a losing combat movement proposal for the same recipient.
         if (AidTiming != none && bCandidateMove && MissionMovePlanner == "mission"
             && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0 && !bPenalizedMissionMove
@@ -4064,6 +4106,26 @@ function MakeDecision(XComTacticalController PC)
             return;
         }
     }
+
+    // Keep the original route score and dispatch gates. This is a pairwise
+    // comparison, never a global bonus to retreat or a new movement search.
+    if (LastSoldier != none && bHavePlan && !bMove && !bArea
+        && ChooseLastSoldierMove(LastSoldier, BestUnit, BestAction, BestTargetIndex, BestScore,
+            FocusHistoryIndex, DelayedThreatEnemies, bAnyReadyObjective || bSquadUrgentHealAvailable
+                || CivilianMargin >= 0 || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging()
+                || bFocusedGoal || bNativeStrikeOnly || bRangedFocusGoal))
+    {
+        BestPath = LastSoldier.Path;
+        BestMovePlanner = "mission";
+        BestScore = LastSoldier.MoveScore;
+        BestMissionContactEvidence = LastSoldier.RouteEvidence;
+        bMove = true;
+        bSelectedRoute = false;
+        bSelectedFirstBlue = false;
+        BestLocations.Length = 0;
+    }
+    if (LastSoldier != none && !IsCurrentAidDecision(FocusHistoryIndex))
+        return;
 
     // Compare after all actors have contributed, before the final emergency check.
     if (AidTiming != none && bHavePlan && !bArea && !bMove && BestUnit != none

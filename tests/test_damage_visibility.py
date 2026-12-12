@@ -32,7 +32,7 @@ class DamageVisibilityTests(unittest.TestCase):
         self.api, self.history = self.fx.uc, self.fx.history
         self.ctx = native.NativeContext('ability', 80, 2)
         self.history.put(10, native.NativeContext('other'), (native.unit(2, hp=1),))
-        self.api['Emit']('start', '|history=10|mission=test|revision=mission-report-v85')
+        self.api['Emit']('start', '|history=10|mission=test|revision=mission-report-v86')
 
     def commit(self, history=11, damage=None):
         """Commit a lethal action and expose its independent damage and result records."""
