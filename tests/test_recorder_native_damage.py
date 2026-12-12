@@ -24,7 +24,7 @@ class NativeContext:
         """Expose normal ability input only if the underlying context is an ability."""
         self.kind = kind
         self.InputContext = NS(SourceObject=ref(source), PrimaryTarget=ref(primary),
-                               AbilityTemplateName="FrameAttack",
+                               AbilityTemplateName="FrameAttack", AbilityRef=ref(42),
                                MultiTargets=UCArray(map(ref, extra)))
         self.ResultContext = NS(HitResult="eHit_Success", CalculatedHitChance=80,
                                 MultiTargetHitResults=UCArray(["eHit_Success"] * len(extra)))
@@ -233,13 +233,15 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("EnvironmentCauseFields", "CauseID,HistoryIndex,VisibleEnemies", ""),
             ("EnvironmentDamageFields", "Damage,TargetID,HistoryIndex,bSingleHit,VisibleEnemies",
              "Visited = 0; Potential = 0; PotentialObjects = 0; BestStrength = 0; BestCount = 0; Match = none;"),
-            ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,bSingleHit,VisibleEnemies",
-             'SourceFields = ""; EnvironmentFields = ""; bSourceDisclosed = false;'),
+            ("PreviousVisibleActor", "Context,HistoryIndex,BeforeHistoryIndex,VisibleEnemies", ""),
+            ("MatchesDamageAction", "Damage,TargetID", ""),
+            ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,bSingleHit,VisibleEnemies,PreviousActorID",
+             'SourceFields = ""; EnvironmentFields = ""; bSourceDisclosed = false; bDirectResult = false;'),
             ("NativeDamageSuffixStart", "Target,FrameContext,Limit", ""),
-            ("RecordNativeUnitDamage", "Target,BeforeUnit,FrameContext,HistoryIndex,ContextKind,VisibleEnemies,RemainingHits",
+            ("RecordNativeUnitDamage", "Target,BeforeUnit,FrameContext,HistoryIndex,ContextKind,VisibleEnemies,PreviousActorID,RemainingHits",
              'HealthFields = "";'),
             ("RecordNativeDamageFrame", "HistoryState,BeforeHistoryIndex",
-             "Visited = 0; bSawVisibility = false; bCheckedBeforeFrame = false; bHasBeforeFrame = false;"),
+             "Visited = 0; PreviousActorID = 0; bSawVisibility = false; bCheckedBeforeFrame = false; bHasBeforeFrame = false;"),
             ("ResultPreviousHistoryIndex", "ResultHistoryIndex,StartStateIndex", ""),
             ("ResultInvolvesLocalUnit", "bOwnSourceAfter,bOwnSourceBefore,bOwnTargetEither", ""),
             ("IsOwnUnitAt", "ObjectID,HistoryIndex", ""),
