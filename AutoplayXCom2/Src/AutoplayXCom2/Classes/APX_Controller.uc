@@ -2883,6 +2883,67 @@ private function int CompareCivilianSelfHeal(XComGameState_Unit Soldier,
     return Choice;
 }
 
+/** The visible-contact snapshot exists even when no delayed field was present. */
+function bool IsCurrentAidDecision(int HistoryIndex)
+{
+    return bEnabled && DetonationCaptureHistory != none && `XCOMHISTORY == DetonationCaptureHistory
+        && DetonationCaptureFrame != none && DetonationCaptureHistory.GetCurrentHistoryIndex() == HistoryIndex
+        && DetonationCaptureHistory.GetGameStateFromHistory(HistoryIndex) == DetonationCaptureFrame;
+}
+
+/** Recheck the winning cast, target and native route against this decision.
+ * Update only a verified replacement. True means a move took the cast's place.
+ */
+function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, out XComGameState_Unit BestUnit,
+    AvailableAction BestAction, out int BestTargetIndex, out float BestScore,
+    out array<TTile> BestPath, out string BestMissionContactEvidence)
+{
+    local XComGameState_Unit Mover;
+    local XComGameState_Ability Ability;
+    local array<TTile> ProposedPath;
+    local string ProposedEvidence;
+    local float ProposedScore;
+    local int Choice;
+
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
+    if (Ability == none || Ability.GetMyTemplateName() != 'AidProtocol'
+        || BestTargetIndex < 0 || !CanUseAction(BestUnit, BestAction, BestTargetIndex)
+        || !IsCurrentAidDecision(HistoryIndex) || HasAmbushStationaryHazard(BestUnit))
+        return false;
+    Mover = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+        BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID));
+    if (Mover == none || Mover.GetAssociatedPlayerID() != BestUnit.GetAssociatedPlayerID()
+        || HasAmbushStationaryHazard(Mover))
+        return false;
+    Choice = Timing.Compare(BestUnit, Mover, Ability, BestAction, BestTargetIndex, BestScore,
+        HistoryIndex, VisibleEnemies, ProposedPath, ProposedScore, ProposedEvidence);
+    if (Timing.Reason == "")
+        return false;
+    if ((Choice == 1 && !CanUseMove(Mover, ProposedPath))
+        || (Choice == 2 && !CanUseAction(BestUnit, BestAction, Timing.OtherIndex))
+        || !IsCurrentAidDecision(HistoryIndex))
+    {
+        Timing.Reason = "recheck_failed";
+        Choice = 0;
+    }
+    if (MissionRecorder != none)
+        MissionRecorder.QueueRoutineOverwatchMarker("aid_timing",
+            Timing.Describe(BestUnit.ObjectID, Mover.ObjectID, Choice));
+    if (Choice == 2)
+    {
+        BestTargetIndex = Timing.OtherIndex;
+        BestScore = ProposedScore;
+    }
+    if (Choice != 1)
+        return false;
+    BestUnit = Mover;
+    BestPath = ProposedPath;
+    BestScore = ProposedScore;
+    BestMissionContactEvidence = ProposedEvidence;
+    return true;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -2890,6 +2951,7 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
     local APX_ExplosiveCoverKnowledge ExplosionSnapshot;
+    local APX_AidTiming AidTiming;
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
@@ -3236,6 +3298,9 @@ function MakeDecision(XComTacticalController PC)
         MissionRecorder.Marker("recent_contacts", "count=" $ RecentContacts.Length);
 
     ExplosionSnapshot = new(self) class'APX_ExplosiveCoverKnowledge';
+    if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && !bSquadUrgentHealAvailable
+        && CivilianMargin < 0 && IsCurrentAidDecision(FocusHistoryIndex))
+        AidTiming = new(self) class'APX_AidTiming';
     BestScore = -10000.0;
     // Start the squad decision with empty immediate and deferred preparation candidates.
     PreContactUnit = none;
@@ -3786,6 +3851,12 @@ function MakeDecision(XComTacticalController PC)
                 ++MoveStopOmitted;
         }
 
+        // Retain a losing combat movement proposal for the same recipient.
+        if (AidTiming != none && bCandidateMove && MissionMovePlanner == "mission"
+            && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0 && !bPenalizedMissionMove
+            && !bPatrolActive && CanUseMove(UnitState, CandidatePath))
+            AidTiming.RememberMove(UnitState, CandidatePath, Score, CandidateContactEvidence);
+
         // Capture the route only for this native arm order. The final choice
         // uses the pair only when one of the two still wins the squad ranking.
         if (UnitOverwatchPosition.UnitID > 0 && bCandidateMove && MissionMovePlanner == "mission"
@@ -3993,6 +4064,22 @@ function MakeDecision(XComTacticalController PC)
             return;
         }
     }
+
+    // Compare after all actors have contributed, before the final emergency check.
+    if (AidTiming != none && bHavePlan && !bArea && !bMove && BestUnit != none
+        && !bAnyReadyObjective && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging()
+        && ApplyAidTiming(AidTiming, FocusHistoryIndex, DelayedThreatEnemies,
+            BestUnit, BestAction, BestTargetIndex, BestScore, BestPath, BestMissionContactEvidence))
+    {
+        bMove = true;
+        BestMovePlanner = "mission";
+        bSelectedRoute = false;
+        bSelectedFirstBlue = false;
+        BestLocations.Length = 0;
+    }
+
+    if (AidTiming != none && !IsCurrentAidDecision(FocusHistoryIndex))
+        return;
 
     // A concealed offensive order uses one preparation decision. The patrol
     // arm-only path still serves orders outside this concealed coordinator.
