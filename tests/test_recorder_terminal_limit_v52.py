@@ -21,6 +21,9 @@ SOURCE = (ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc
     encoding="utf-8-sig")
 STATE = ("bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
          "RecordedHistory,LastObservedMissionHistory,bEndPending,LastEndHistory,HistoryCursor,"
+         "CurrentContextIssue,FirstContextFields,ContextObservedHistory,SessionID,OwnerPlayerID,"
+         "RecordingStartHistory,RecordedStartStateIndex,RecordedBattleID,RecordedMissionType,"
+         "RecordedStartFrame,RecordedRules,LastNativeDamageHistory,LastPsiGap,"
          "bTerminalScoreWritten,bHasLadderScore,RecordedLadderID,RecordedLadderIndex,RecordedLadderRung,"
          "NativeScoreProbe,LastGameScore,bWaitingForTerminalScore,TerminalScoreElapsed,UntilTerminalScoreProbe")
 
@@ -32,7 +35,8 @@ def uc_concat(expression):
 
 def compile_lifecycle(environment):
     """Run the actual recorder lifecycle and score paths against the supplied native doubles."""
-    namespace = dict(bWaitingForTerminalScore=False, TerminalScoreElapsed=0.0, UntilTerminalScoreProbe=0.0,
+    namespace = dict(FirstContextFields="", CurrentContextIssue="", ContextObservedHistory=0,
+                     bWaitingForTerminalScore=False, TerminalScoreElapsed=0.0, UntilTerminalScoreProbe=0.0,
                      TerminalScoreWaitSeconds=30.0, TerminalScoreProbeSeconds=0.5, FMax=max, INDEX_NONE=-1)
     namespace.update(environment)
     specs = (
@@ -42,8 +46,13 @@ def compile_lifecycle(environment):
         ("MatchesRecordedLadder", "Ladder"),
         ("RecordGameScore", "Phase"),
         ("RecordTerminalGameScore", "bNativeTacticalEnd,BattleData,NativeEndIndex"),
-        ("RecordingEpochMatches", "bSameHistory,StartStateIndex,CurrentStartStateIndex,"
-                                  "MinimumHistory,CurrentHistory,BattleID,CurrentBattleID"),
+        ("Start", "PlayerID"),
+        ("RecordingEpochMismatch", "StartStateIndex,CurrentStartStateIndex,"
+                                   "MinimumHistory,CurrentHistory,BattleID,CurrentBattleID"),
+        ("NoteRecordingIssue", "Cause,ObservedIndex,bInvalid"),
+        ("HasRecordingHistory", ""),
+        ("RecordingContextFields", ""),
+        ("CloseLostRecording", ""),
         ("IsRecordingMission", "bAllowTerminal=False"),
         ("AwaitingTerminalScore", ""),
         ("TerminalScoreProbeDue", "Reason,DeltaTime"),
@@ -51,6 +60,10 @@ def compile_lifecycle(environment):
     )
     for name, args in specs:
         body = function_body(SOURCE, name)
+        if name == "Start":
+            body = re.sub(r"GetSystemTime\((.*?)\);", r"\1 = GetSystemTime();", body)
+            body = re.sub(r"class'APX_\w+'\.default\.(\w+)", r"Defaults.\1", body)
+            body = re.sub(r"SessionID = ([^;]+);", lambda m: "SessionID = " + uc_concat(m[1]) + ";", body)
         body = body.replace("++Sequence", "Sequence += 1")
         body = body.replace("class'XComGameState_BattleData'", "'XComGameState_BattleData'")
         body = body.replace("class'XComGameState_LadderProgress'", "'XComGameState_LadderProgress'")
@@ -65,8 +78,10 @@ def compile_lifecycle(environment):
                             "bPointsKnown, MissionPoints = NativeScoreProbe.ReadNativeMissionPoints()")
         body = re.sub(r'(\bFields)\s*\$=\s*([^;]+);',
                       lambda m: m[1]+" = "+uc_concat(m[1]+" $ "+m[2])+";", body)
-        body = re.sub(r'(\b(?:Fields|Settlement)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
+        body = re.sub(r'(\b(?:Fields|Settlement|FirstContextFields)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
                       lambda m: m[1]+uc_concat(m[2])+";", body)
+        body = re.sub(r'return\s+([^;{}]*\$[^;{}]*);',
+                      lambda m: 'return ' + uc_concat(m[1]) + ';', body)
         body = re.sub(r'EmitTerminalScore\(([^;]+)\);',
                       lambda m: 'EmitTerminalScore('+uc_concat(m[1])+');', body)
         body = body.replace('BattleData.bLocalPlayerWon ? "win" : "loss"',
@@ -471,11 +486,13 @@ class TerminalLifecycleTests(unittest.TestCase):
 
     def test_native_epoch_predicate(self):
         """The production identity/start/history/battle conditions are unchanged."""
-        f = self.uc["RecordingEpochMatches"]
-        self.assertTrue(f(True, 2, 2, 10, 11, 8, 8))
-        for args in ((False, 2, 2, 10, 11, 8, 8), (True, 2, 3, 10, 11, 8, 8),
-                     (True, 2, 2, 10, 9, 8, 8), (True, 2, 2, 10, 11, 8, 9)):
-            self.assertFalse(f(*args))
+        mismatch = self.uc["RecordingEpochMismatch"]
+        self.assertTrue(self.uc["HasRecordingHistory"]())
+        self.uc["XCOMHISTORY"] = History()
+        self.assertFalse(self.uc["HasRecordingHistory"]())
+        self.assertEqual("", mismatch(2, 2, 10, 11, 8, 8))
+        for args in ((2, 3, 10, 11, 8, 8), (2, 2, 10, 9, 8, 8), (2, 2, 10, 11, 8, 9)):
+            self.assertNotEqual("", mismatch(*args))
 
     def test_uncapped_end_and_destroyed_unknown(self):
         """An ordinary finish retains details; destroy cannot invent a winner."""

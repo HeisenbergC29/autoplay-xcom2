@@ -59,6 +59,21 @@ class LegacyNativeOutcomeTests(unittest.TestCase):
         verdict = session['attempt_verdict']
         self.assertEqual(('fail', 'mission_lost', None), (verdict['status'], verdict['reason'], verdict['score']))
 
+    def test_explicit_context_change_vetoes_a_later_loss_on_the_same_ruleset(self):
+        """An engine state name alone cannot overcome a confirmed break in session identity."""
+        for status, cause, expected in (('invalid', 'history_changed', 'unknown'),
+                                        ('invalid', 'history_rewound', 'unknown'),
+                                        ('unavailable', 'battle_data_missing', 'loss')):
+            with self.subTest(cause=cause):
+                details = (CONTEXT + f'|context_status={status}|context_first={cause}|context_final={cause}'
+                           '|context_first_valid=14|context_first_cursor=12|context_first_observed=10'
+                           '|context_last_valid=14|history=12|context_observed=10')
+                session, = analyze(*lost_context(reason=details), END, FAILED)
+                self.assertEqual(expected, session['outcome'])
+                self.assertEqual(expected == 'loss', 'outcome_evidence' in session)
+                self.assertEqual(cause, session['recording_context']['first'])
+                self.assertFalse(session['mission_points']['confirmed'])
+
     def test_incomplete_or_unrelated_native_entries_cannot_prove_defeat(self):
         """Require complete same-ruleset evidence in the terminal window."""
         for suffix in ([], [END], [FAILED], [END, FAILED[:-3]], [FAILED, END],

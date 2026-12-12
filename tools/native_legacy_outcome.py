@@ -59,6 +59,10 @@ class LegacyLossReader:
 
     def pending_loss(self, record: dict, line: int) -> dict | None:
         """Tie the failed UI objective and lost context to this start and ruleset."""
+        # A v89 identity veto breaks continuity even without a native map-load
+        # line. Missing data alone preserves the existing independent log checks.
+        if record.get('context_status', 'unavailable') != 'unavailable':
+            return None
         if (not self.ruleset or not self.legacy_started or not self.objective
                 or record.get('reason') != 'history_or_mission_changed'):
             return None

@@ -6,7 +6,7 @@ Source checks do not replace a Windows WOTC SDK compile or gameplay. A
 from pathlib import Path
 import unittest
 from test_ui_gating import function_body
-from uc_math import load_uc_function
+from test_recorder_terminal_limit_v52 import compile_lifecycle
 
 ROOT=Path(__file__).resolve().parents[1]
 FILE=ROOT/'AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc'
@@ -85,26 +85,29 @@ class CriticalObjectiveRelayContracts(unittest.TestCase):
 
 
     def test_failure_observers_and_relay_scan_stay_in_original_mission_epoch(self):
-        match = load_uc_function(FILE, 'RecordingEpochMatches')
-        self.assertTrue(match(True, 2, 2, 50, 50, 91, 91))
-        self.assertTrue(match(True, 2, 2, 50, 80, 91, 91))
+        """Protect the original epoch contract while retaining its concrete rejection reason."""
+        mismatch = compile_lifecycle({})["RecordingEpochMismatch"]
+        self.assertEqual("", mismatch(2, 2, 50, 50, 91, 91))
+        self.assertEqual("", mismatch(2, 2, 50, 80, 91, 91))
         # Same mission type is insufficient after world replacement, new start
         # state, history rewind or a different battle in the same world.
-        for args in ((False, 2, 2, 50, 80, 91, 91),
-                     (True, 2, 3, 50, 80, 91, 91),
-                     (True, 2, 2, 50, 49, 91, 91),
-                     (True, 2, 2, 5000, 3000, 91, 91),
-                     (True, 2, 2, 50, 80, 91, 92),
-                     (True, 2, 2, 50, 80, 0, 0)):
+        for args in ((2, 3, 50, 80, 91, 91),
+                     (2, 2, 50, 49, 91, 91),
+                     (2, 2, 5000, 3000, 91, 91),
+                     (2, 2, 50, 80, 91, 92),
+                     (2, 2, 50, 80, 0, 0)):
             with self.subTest(args=args):
-                self.assertFalse(match(*args))
+                self.assertNotEqual("", mismatch(*args))
         guard = function_body(self.source, 'IsRecordingMission')
-        for token in ('RecordingEpochMatches(RecordedHistory == `XCOMHISTORY,',
-                      'RecordedStartStateIndex, `XCOMHISTORY.FindStartStateIndex()',
+        self.assertLess(guard.index('!HasRecordingHistory()'), guard.index('BattleData ='))
+        identity = function_body(self.source, 'HasRecordingHistory')
+        self.assertIn('RecordedHistory != `XCOMHISTORY', identity)
+        self.assertIn('NoteRecordingIssue("history_changed"', identity)
+        for token in ('RecordingEpochMismatch(RecordedStartStateIndex, `XCOMHISTORY.FindStartStateIndex()',
                       'Max(RecordingStartHistory, LastObservedMissionHistory), CurrentHistory',
                       'RecordedBattleID, BattleData.ObjectID',
                       'BattleData.MapData.ActiveMission.sType != RecordedMissionType',
-                      'bRecordingEpochInvalid = true;',
+                      'NoteRecordingIssue(Mismatch, CurrentHistory, true);',
                       'LastObservedMissionHistory = CurrentHistory;'):
             self.assertIn(token,guard)
         start = function_body(self.source, 'Start')
@@ -114,6 +117,7 @@ class CriticalObjectiveRelayContracts(unittest.TestCase):
                       'LastObservedMissionHistory = HistoryCursor;',
                       'RecordedBattleID = BattleData.ObjectID;'):
             self.assertIn(token,start)
+        self.assertIn('bRecordingEpochInvalid = true;', function_body(self.source, 'NoteRecordingIssue'))
         self.assertIn('bRecordingEpochInvalid', guard.split('BattleData =', 1)[0])
         self.assertNotIn('bRecordingEpochInvalid = false', guard)
         self.assertNotIn('LastObservedMissionHistory =', guard.split('return false;', 2)[0])
@@ -124,6 +128,9 @@ class CriticalObjectiveRelayContracts(unittest.TestCase):
         finish = function_body(self.source, 'Finish')
         self.assertIn('return bAllowTerminal || !bLimitReported;', guard)
         lost = finish.split('if (!IsRecordingMission(true))',1)[1].split('if (`XCOMHISTORY != none)',1)[0]
+        self.assertIn('CloseLostRecording();', lost)
+        self.assertNotIn('Emit("end"', lost)
+        lost = function_body(self.source, 'CloseLostRecording')
         self.assertIn('Emit("recording_context_lost"',lost)
         self.assertIn('UnregisterScoreObservers();',lost)
         self.assertIn('bFinished = true;',lost)

@@ -145,6 +145,58 @@ Nie zmienia kodu UnrealScript, AI, punktacji HUD ani
 kryteriów akceptacji. Automatyczne testy źródłowe nie są
 kompilacją SDK Windows ani próbą w grze.
 
+## Przerwa w odczycie historii od v89
+
+W [#360](https://github.com/HeisenbergC29/autoplay-xcom2/issues/360)
+rejestrator zachowuje pierwszą przyczynę przerwy oraz stan w chwili zamykania
+sesji. Jeśli gra potwierdzi tę samą bitwę po chwilowym braku danych, szczegóły
+trafią do zwykłego `end`. Gdy zamknięcie nastąpi bez potwierdzenia bitwy,
+pozostaje `recording_context_lost` z dotychczasowym
+`reason=history_or_mission_changed`. Nie powstaje dodatkowe zdarzenie.
+Sam limit szczegółów ma nadal własne pole `details_truncated`.
+
+| Wartość `context_first` lub `context_final` | Obserwacja |
+|---|---|
+| `history_missing` | Brak bieżącego obiektu historii. |
+| `recorded_history_missing` | Brak zapamiętanego obiektu historii. |
+| `battle_data_missing` | Chwilowo nie można odczytać danych bitwy. |
+| `history_changed` | Bieżący obiekt historii jest inny. Rejestrator nie odczytuje z niego danych bitwy. |
+| `start_index_changed` | Zmienił się indeks stanu początkowego. |
+| `history_rewound` | Bieżący indeks jest wcześniejszy niż początek nagrania lub ostatnia potwierdzona obserwacja. |
+| `recorded_battle_missing` | Przy rozpoczęciu zabrakło prawidłowego identyfikatora bitwy. |
+| `battle_id_changed` | Identyfikator bitwy różni się od zapamiętanego. |
+| `mission_type_changed` | Zmienił się typ misji. |
+| `same_mission` | Przy zamknięciu po przerwie wszystkie warunki zgodności znów były spełnione. |
+
+`context_status=unavailable` oznacza brak danych przy zamknięciu.
+`recovered` potwierdza odzyskanie dostępu do tej samej bitwy.
+`invalid` oznacza trwałe odrzucenie tożsamości. W tym przypadku analizator
+nie przypisze sesji porażki z późniejszych komunikatów silnika, nawet jeśli
+nazwa obiektu reguł gry pozostała taka sama. W starszych raportach nadal
+obowiązują warunki powiązania niezależnych wpisów natywnych.
+
+| Granica | Przy pierwszym problemie | Przy ostatniej kontroli |
+|---|---|---|
+| Ostatni potwierdzony indeks tej bitwy | `context_first_valid` | `context_last_valid` |
+| Kursor przetworzonych klatek | `context_first_cursor` | `history` |
+| Indeks widoczny w bieżącym obiekcie historii | `context_first_observed` | `context_observed` |
+
+Przykładowo kursor 10, ostatnia potwierdzona klatka 32 i bieżący indeks 31
+wskazują cofnięcie historii mimo zaległości w odczycie. Po trwałym odrzuceniu
+rejestrator zamraża diagnozę. Bieżący indeks może pochodzić z innego świata,
+więc nie obliczamy z niego liczby pominiętych klatek. Wartość `-1` oznacza
+brak odczytu. W podsumowaniu JSON `recording_context` odpowiada jej `null`.
+Pola w tym obiekcie zachowują nazwy z tabeli bez przedrostka `context_`.
+Analizator pomija podsumowanie przy niekompletnych lub sprzecznych danych.
+Starszy sam wpis o utracie kontekstu nie wystarcza do ustalenia przyczyny.
+
+Weryfikacja w Windows WOTC obejmuje zwykły koniec misji Legacy, powtórne
+wczytanie i przejście do innej mapy. Porównaj identyfikatory sesji i jedyny
+wpis zamykający każdą z nich, o ile silnik zdążył wywołać zamknięcie.
+Wczytanie może zmienić kilka warunków naraz. Diagnoza podaje pierwszą
+zaobserwowaną rozbieżność. Samo cofnięcie indeksu nie dowodzi, kto ani co
+je wywołało. Ten etap nie odtwarza brakujących obrażeń ani punktów.
+
 ## Zbudowanie i pierwsza próba
 
 1. Pobierz zatwierdzone źródła v20, rozpakuj je i zbuduj jak poprzednio na zachowanym
