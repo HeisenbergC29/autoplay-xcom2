@@ -151,7 +151,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v83|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v84|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1800,6 +1800,141 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
     }
 }
 
+/** Only a living local combatant can be a squad target immediately before an attack. */
+private function bool IsHunkerSquadMember(XComGameState_Unit Soldier)
+{
+    return Soldier != none && Soldier.GetAssociatedPlayerID() == OwnerPlayerID
+        && Soldier.GetTeam() == eTeam_XCom && Soldier.IsAlive() && !Soldier.bRemovedFromPlay
+        && !Soldier.IsCivilian() && Soldier.GetMyTemplate() != none && !Soldier.GetMyTemplate().bIsCosmetic;
+}
+
+/** Record the real stance and fire transition only on a resolved local self-cast. */
+private function string HunkerActivationFields(int SourceID, int BeforeIndex, int ResultIndex)
+{
+    local XComGameState_Unit BeforeUnit, AfterUnit;
+
+    BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
+        SourceID, eReturnType_Reference, BeforeIndex));
+    AfterUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
+        SourceID, eReturnType_Reference, ResultIndex));
+    if (!IsHunkerSquadMember(BeforeUnit) || !IsHunkerSquadMember(AfterUnit))
+        return "|hunker_after=unknown";
+    return "|hunker_after=" $ AfterUnit.IsHunkeredDown()
+        $ "|burning_before=" $ BeforeUnit.IsBurning() $ "|burning_after=" $ AfterUnit.IsBurning();
+}
+
+/** One bounded pre-impact snapshot per incoming action, including attacks on partners.
+ * Missing or oversized snapshots cannot certify that the effect expired.
+ */
+private function string HunkerRosterAt(int BeforeIndex)
+{
+    local XComGameState_Unit Soldier;
+    local int Checked;
+    local string Roster;
+
+    foreach RecordedHistory.IterateByClassType(class'XComGameState_Unit', Soldier,
+        eReturnType_Reference, false, BeforeIndex)
+    {
+        if (++Checked > 256)
+            return "unknown";
+        if (!IsHunkerSquadMember(Soldier) || !Soldier.IsHunkeredDown())
+            continue;
+        if (Roster != "")
+            Roster $= ",";
+        Roster $= string(Soldier.ObjectID);
+    }
+    if (Roster == "")
+        return "none";
+    return Roster;
+}
+
+/** Classify the installed hit calculation, never roll it again. A bypass
+ * concerns Defense only. Dodge and conditional hit overrides are separate.
+ */
+private static function string HunkerDefenseRule(X2AbilityTemplate Template, bool bSecondary,
+    bool bPrimaryMiss)
+{
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local X2AbilityToHitCalc_StatCheck_UnitVsUnit Contest;
+
+    if (Template == none)
+        return "unclassified";
+    if (Template.Hostility != eHostility_Offensive)
+        return "not_attack";
+    if (Template.AbilityToHitCalc == none)
+        return "unknown";
+    if (Template.AbilityToHitCalc.Class == class'X2AbilityToHitCalc_DeadEye')
+        return "bypass";
+    Contest = X2AbilityToHitCalc_StatCheck_UnitVsUnit(Template.AbilityToHitCalc);
+    if (Contest != none && Contest.Class == class'X2AbilityToHitCalc_StatCheck_UnitVsUnit')
+    {
+        if (bSecondary)
+            return "unknown";
+        if (Contest.DefenderStat == eStat_Defense)
+            return "possible";
+        return "bypass";
+    }
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Aim == none || (Aim.Class != class'X2AbilityToHitCalc_StandardAim'
+        && Aim.Class != class'X2AbilityToHitCalc_StandardMelee'))
+        return "unknown";
+    if ((bSecondary && Aim.bOnlyMultiHitWithSuccess && bPrimaryMiss)
+        || (!bSecondary && Aim.bMultiTargetOnly))
+        return "no_roll";
+    if (Aim.bGuaranteedHit || Aim.bIndirectFire)
+        return "bypass";
+    return "possible";
+}
+
+/** Use the visible source's own installed template. Redacted sources never reach this lookup. */
+private function string VisibleDefenseRule(XComGameStateContext_Ability Context, int ResultIndex, bool bSecondary)
+{
+    local XComGameState_Ability Ability;
+
+    Ability = XComGameState_Ability(RecordedHistory.GetGameStateForObjectID(
+        Context.InputContext.AbilityRef.ObjectID, eReturnType_Reference, ResultIndex));
+    if (Ability == none || Ability.OwnerStateObject.ObjectID != Context.InputContext.SourceObject.ObjectID
+        || Ability.GetMyTemplateName() != Context.InputContext.AbilityTemplateName)
+        return "unclassified";
+    return HunkerDefenseRule(Ability.GetMyTemplate(), bSecondary,
+        class'XComGameStateContext_Ability'.static.IsHitResultMiss(Context.ResultContext.HitResult));
+}
+
+/** Extend existing resolved rows after redaction. The primary carries one
+ * roster even for a cursor ability with only secondary friendly targets.
+ */
+private function string HunkerResultFields(XComGameStateContext_Ability Context, string SourceScope,
+    int TargetID, int BeforeIndex, int ResultIndex, bool bSecondary)
+{
+    local XComGameState_Unit BeforeUnit;
+    local string Fields;
+
+    if (SourceScope == "friendly" && (bSecondary || Context.InputContext.AbilityTemplateName != 'HunkerDown'
+        || TargetID != Context.InputContext.SourceObject.ObjectID))
+        return "";
+    if (BeforeIndex < 0 || BeforeIndex < RecordingStartHistory || BeforeIndex + 1 != ResultIndex
+        || RecordedHistory.GetGameStateFromHistory(BeforeIndex) == none)
+        return "|hunker_frame=unknown";
+    if (SourceScope == "friendly")
+        return HunkerActivationFields(TargetID, BeforeIndex, ResultIndex);
+    if (!bSecondary)
+    {
+        Fields $= "|hunker_roster=" $ HunkerRosterAt(BeforeIndex);
+        if (Context.InputContext.MultiTargets.Length > Context.ResultContext.MultiTargetHitResults.Length)
+            Fields $= "|incomplete_targets=true";
+    }
+    if (TargetID <= 0)
+        return Fields;
+    BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
+        TargetID, eReturnType_Reference, BeforeIndex));
+    if (!IsHunkerSquadMember(BeforeUnit))
+        return Fields $ "|squad_target=false";
+    Fields $= "|squad_target=true";
+    if (SourceScope != "visible_enemy")
+        return Fields $ "|defense_test=unclassified";
+    return Fields $ "|defense_test=" $ VisibleDefenseRule(Context, ResultIndex, bSecondary);
+}
+
 /** Drain bounded native frames, reporting unreadable history and resolved results with redacted targets. */
 function RecordResults()
 {
@@ -1904,6 +2039,7 @@ function RecordResults()
             $ "|interruption=" $ string(Context.InterruptionStatus)
             $ PatrolReactionFields(bOwnAction, Context.InputContext.AbilityTemplateName, SourceID, TargetID,
                 BeforeHistoryIndex, HistoryCursor)
+            $ HunkerResultFields(Context, SourceScope, TargetID, BeforeHistoryIndex, HistoryCursor, false)
             $ TargetHealthFields(TargetID, HistoryCursor));
         for (TargetIndex = 0; TargetIndex < Context.InputContext.MultiTargets.Length; ++TargetIndex)
         {
@@ -1920,6 +2056,7 @@ function RecordResults()
                 $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName)
                 $ "|target_index=" $ TargetIndex
                 $ "|hit=" $ string(Context.ResultContext.MultiTargetHitResults[TargetIndex])
+                $ HunkerResultFields(Context, SourceScope, TargetID, BeforeHistoryIndex, HistoryCursor, true)
                 $ TargetHealthFields(TargetID, HistoryCursor));
         }
     }

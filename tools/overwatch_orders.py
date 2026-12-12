@@ -9,13 +9,14 @@ from operator import itemgetter
 import re
 
 
-def read_orders(records, patrol):
+def read_orders(records, patrol, stances=None):
     """Freeze each accepted order with its last pre-submission clock and friendly AP.
 
     Unit rows are change-only snapshots. Never carry AP across a new player turn,
     loss of control, or another accepted command for the same actor. A result's
     decision number is its emission context and cannot identify the original order.
     """
+    tracked = patrol.OVERWATCH_STANCES if stances is None else stances
     turn = history = -1
     available = {}
     manual = False
@@ -43,7 +44,7 @@ def read_orders(records, patrol):
         actor = patrol.native_index(row.get('unit'))
         prior = available.pop(actor, -1)
         ability = str(row.get('ability', '')).casefold()
-        if row.get('kind') in ('move', 'explore') or ability not in patrol.OVERWATCH_STANCES:
+        if row.get('kind') in ('move', 'explore') or ability not in tracked:
             continue
         order_turn = patrol.native_index(row.get('turn', turn))
         ap = patrol.native_index(row.get('ap_before', prior if order_turn == turn else -1))
