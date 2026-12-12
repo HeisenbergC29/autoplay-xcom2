@@ -39,6 +39,7 @@ EXPECTED_CLASSES = {
 # inspection of an installer depend on a source tree being present.
 OPTIONAL_CLASSES = {
     "APX_ActionEconomy": "Object",
+    "APX_AidTiming": "Object",
     "APX_BerserkerFocus": "Object",
     "APX_CivilianRescueKnowledge": "Object",
     "APX_ComparisonScore": "Object",

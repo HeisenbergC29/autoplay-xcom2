@@ -309,7 +309,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         start = self.decision.index("if (bCandidateMove\n            && TraceCandidateMove",end)
         end = self.decision.index("bCompareTimedObjective =",start)
         move = self.decision[start:end]
-        env = dict(self.env, MissionRecorder=recorder, UnitOverwatchPosition=NS(UnitID=0),
+        env = dict(self.env, MissionRecorder=recorder, UnitOverwatchPosition=NS(UnitID=0), AidTiming=None,
                    ChooseCompetitiveReposition=Mock(return_value=proposed),
                    TraceCandidateMove=Mock(side_effect=AssertionError("Rejected candidate traced")),
                    CanUseMove=Mock(side_effect=AssertionError("Rejected candidate accepted")))
@@ -369,14 +369,16 @@ class NoPlanMoveScanTests(unittest.TestCase):
                         self.move_body.index("if (!HasLegalMove(UnitState))"))
 
     def test_diagnostics_follow_actual_selection_and_only_emit_on_stop(self):
-        """Diagnostics do not re-query paths; #140 adds one retained candidate gate."""
+        """Diagnostics never re-query paths. Retained preparation and Aid routes check visits."""
         decision = self.decision
         start = decision.index("MissionMoveDiagnostic = ")
         end = decision.index("bCompareTimedObjective =", start)
         selection = decision[start:end]
         self.assertEqual(1, selection.count("ChooseContactSearchMove("))
         self.assertEqual(1, selection.count(".static.ChooseMove("))
-        self.assertEqual(3, selection.count("CanUseMove("))
+        self.assertEqual(4, selection.count("CanUseMove("))
+        self.assertIn("!bPatrolActive && CanUseMove(UnitState, CandidatePath)", selection)
+        self.assertEqual(1, selection.count("AidTiming.RememberMove("))
         self.assertIn("IsClearPreparationEvidence(", selection)
         self.assertIn("DeferredBudgetPrefix.Length > 1", selection)
         self.assertIn("DeferredBudgetScore > BestScore", selection)

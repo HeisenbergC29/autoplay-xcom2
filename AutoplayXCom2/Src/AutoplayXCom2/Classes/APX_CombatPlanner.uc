@@ -150,6 +150,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local XComGameState_Destructible ObjectiveTarget;
     local X2AbilityTemplate AbilityTemplate;
     local array<StateObjectReference> VisibleEnemies;
+    local array<StateObjectReference> AidContacts;
+    local array<int> AidReactions;
     local array<TTile> ReadyExplosionBounds, MeleePath;
     local TTile AttackTile;
     local name AbilityName;
@@ -382,11 +384,13 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         }
         else if (default.SupportAbilities.Find(AbilityName) != INDEX_NONE)
         {
+            // Count only contacts for which the defense stat could matter.
+            class'APX_AidTiming'.static.ReadContacts(UnitState, VisibleEnemies, AidContacts, AidReactions);
             for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)
             {
                 TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
                     Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
-                CandidateScore = ScoreSupport(UnitState, TargetUnit, AbilityName, VisibleEnemies);
+                CandidateScore = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts);
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
