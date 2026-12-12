@@ -284,6 +284,16 @@ class AidChoice(unittest.TestCase):
         self.assertEqual("no_move_points", self.t.OtherBasis)
         self.assertIn("reason=other_remains_exposed order=2", self.records[0][1])
 
+    def test_without_recipient_route_still_compare_stranded_alternative(self):
+        """A missing proposal must not suppress a better legal native recipient."""
+        self.offer_other()
+        self.mover.ap = 0
+        self.exposed[10] = 8
+        moved, actor, index, score, path, evidence = self.choose(score=20.48, remember=False)
+        self.assertEqual((False, self.source, 1, [], ""), (moved, actor, index, path, evidence))
+        self.assertAlmostEqual(16 + 0.4*33.6, score)
+        self.assertEqual("no_move_points", self.t.OtherBasis)
+
     def test_only_exposed_destinations(self):
         """An ally able to move but exposed across the entire cache also qualifies."""
         self.offer_other()
