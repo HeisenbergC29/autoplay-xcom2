@@ -6,6 +6,9 @@ class APX_PreContactPoison extends Object;
 
 const LosesWeaponAction = 1;
 const RetainsWeaponAction = 2;
+const UnverifiedStationaryAction = 4;
+const PreparationReactionLimit = 64;
+const PreparationActionLimit = 64;
 
 /** Supported persistent poison cylinder, caster position and optional movement allowance. */
 struct PoisonEnvelope
@@ -500,27 +503,17 @@ private static function bool IsPreparationShot(X2AbilityTemplate Template,
             & class'APX_FlankForecast'.const.Damage) != 0;
 }
 
-/** Resolve the installed movement reaction for a standard weapon-point reserve. */
-private static function XComGameState_Ability FindPreparationReaction(XComGameState_Unit Soldier,
-    X2AbilityTemplate ArmTemplate, int WeaponID, X2WeaponTemplate Weapon)
+/** Read the point reserved by an actual arm action before inspecting any unit references. */
+private static function name PreparationReservePoint(X2AbilityTemplate ArmTemplate, X2WeaponTemplate Weapon)
 {
     local X2Effect Effect;
     local X2Effect_ReserveOverwatchPoints Reserve;
     local name ReservePoint;
-    local StateObjectReference Ref;
-    local XComGameState_Ability Shot;
-    local X2AbilityTemplate Template;
-    local X2AbilityTrigger Trigger;
-    local X2AbilityTrigger_EventListener Listener;
-    local X2AbilityCost Cost;
-    local X2AbilityCost_ReserveActionPoints ReservedCost;
-    local bool bSpendsReservedPoint;
 
-    if (ArmTemplate.AbilityTargetStyle == none
+    if (ArmTemplate == none || ArmTemplate.AbilityTargetStyle == none
         || ArmTemplate.AbilityTargetStyle.Class != class'X2AbilityTarget_Self'
         || ArmTemplate.AbilityMultiTargetStyle != none || ArmTemplate.AbilityTargetEffects.Length > 16)
-        return none;
-    ReservePoint = '';
+        return '';
     foreach ArmTemplate.AbilityTargetEffects(Effect)
     {
         Reserve = X2Effect_ReserveOverwatchPoints(Effect);
@@ -529,36 +522,65 @@ private static function XComGameState_Ability FindPreparationReaction(XComGameSt
         ReservePoint = Reserve.ReserveType;
         if (ReservePoint == class'X2Effect_ReserveOverwatchPoints'.default.ReserveType && Weapon.OverwatchActionPoint != '')
             ReservePoint = Weapon.OverwatchActionPoint;
-        break;
+        return ReservePoint;
     }
+    return '';
+}
+
+/** Match the installed reaction's point cost and the movement event that can trigger it. */
+private static function bool MatchesPreparationReaction(X2AbilityTemplate Template,
+    X2WeaponTemplate Weapon, name ReservePoint)
+{
+    local X2AbilityTrigger Trigger;
+    local X2AbilityTrigger_EventListener Listener;
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ReserveActionPoints ReservedCost;
+    local bool bSpendsReservedPoint;
+
+    if (!IsPreparationShot(Template, Weapon, true)
+        || Template.AbilityCosts.Length > 8 || Template.AbilityTriggers.Length > 16)
+        return false;
+    bSpendsReservedPoint = false;
+    foreach Template.AbilityCosts(Cost)
+    {
+        ReservedCost = X2AbilityCost_ReserveActionPoints(Cost);
+        if (ReservedCost != none && ReservedCost.iNumPoints == 1
+            && ReservedCost.AllowedTypes.Find(ReservePoint) != INDEX_NONE)
+            bSpendsReservedPoint = true;
+    }
+    if (!bSpendsReservedPoint)
+        return false;
+    foreach Template.AbilityTriggers(Trigger)
+    {
+        Listener = X2AbilityTrigger_EventListener(Trigger);
+        if (Listener != none && Listener.ListenerData.EventID == 'ObjectMoved')
+            return true;
+    }
+    return false;
+}
+
+/** Inspect a bounded prefix for one reserve. The caller distinguishes a truncated miss. */
+private static function XComGameState_Ability FindPreparationReaction(XComGameState_Unit Soldier,
+    name ReservePoint, int WeaponID, X2WeaponTemplate Weapon)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Ability Shot;
+    local int Checked;
+
     if (ReservePoint == '')
         return none;
+    Checked = 0;
     foreach Soldier.Abilities(Ref)
     {
+        if (Checked >= PreparationReactionLimit)
+            break;
+        ++Checked;
         Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
         if (Shot == none || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID
             || Shot.SourceWeapon.ObjectID != WeaponID)
             continue;
-        Template = Shot.GetMyTemplate();
-        if (!IsPreparationShot(Template, Weapon, true)
-            || Template.AbilityCosts.Length > 8 || Template.AbilityTriggers.Length > 16)
-            continue;
-        bSpendsReservedPoint = false;
-        foreach Template.AbilityCosts(Cost)
-        {
-            ReservedCost = X2AbilityCost_ReserveActionPoints(Cost);
-            if (ReservedCost != none && ReservedCost.iNumPoints == 1
-                && ReservedCost.AllowedTypes.Find(ReservePoint) != INDEX_NONE)
-                bSpendsReservedPoint = true;
-        }
-        if (!bSpendsReservedPoint)
-            continue;
-        foreach Template.AbilityTriggers(Trigger)
-        {
-            Listener = X2AbilityTrigger_EventListener(Trigger);
-            if (Listener != none && Listener.ListenerData.EventID == 'ObjectMoved')
-                return Shot;
-        }
+        if (MatchesPreparationReaction(Shot.GetMyTemplate(), Weapon, ReservePoint))
+            return Shot;
     }
     return none;
 }
@@ -635,6 +657,29 @@ private static function bool HasPreparationPointCost(X2AbilityTemplate Template)
     return bHasCost;
 }
 
+/** Keep a compact distinction between reference slots, cached actions and partial reactions. */
+private static function string DescribePreparationRead(string Detail, int AbilityCount, int ActionCount,
+    optional int LimitedOptions)
+{
+    local string LimitReason;
+
+    if (AbilityCount <= PreparationReactionLimit && ActionCount <= PreparationActionLimit)
+        return Detail;
+    if (LimitedOptions != 0)
+    {
+        LimitReason = "reaction_limit_both";
+        if (LimitedOptions == LosesWeaponAction)
+            LimitReason = "reaction_limit_lost";
+        else if (LimitedOptions == RetainsWeaponAction)
+            LimitReason = "reaction_limit_retained";
+        if (Detail == "no_supported_option")
+            Detail = LimitReason;
+        else
+            Detail = Detail $ "." $ LimitReason;
+    }
+    return Detail $ ".refs" $ AbilityCount $ ".cache" $ ActionCount;
+}
+
 /** Return the first failed prerequisite, or an empty string with a usable cache
  * and a local AP projection. Never read a second cache just to explain failure.
  */
@@ -647,8 +692,6 @@ private static function string ReadPreparationInputs(XComGameState_Unit Soldier,
         return "range_unsupported";
     if (`TACTICALRULES == none)
         return "rules_missing";
-    if (Soldier.Abilities.Length > 64)
-        return "ability_limit";
     if (RemainingLOS <= 0)
         return "los_budget";
     if (!class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterBlue))
@@ -657,8 +700,8 @@ private static function string ReadPreparationInputs(XComGameState_Unit Soldier,
         return "no_ap_after_blue";
     if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
         return "cache_unavailable";
-    if (Cache.AvailableActions.Length > 64)
-        return "action_limit";
+    if (Cache.AvailableActions.Length > PreparationActionLimit)
+        return DescribePreparationRead("action_limit", Soldier.Abilities.Length, Cache.AvailableActions.Length);
     return "";
 }
 
@@ -690,7 +733,21 @@ private static function string DescribePreparationOptions(int Options, int LaneC
     return "no_supported_option";
 }
 
-/** Return lost/retained primary-action flags, or -1 for incomplete evidence.
+/** Classify the cost of the same installed primary action before and after the blue move. */
+private static function int PreparationActionCost(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    int PrimaryID, const out array<name> PointsAfterBlue)
+{
+    if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || Ability.SourceWeapon.ObjectID != PrimaryID || !HasPreparationPointCost(Ability.GetMyTemplate())
+        || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, Soldier.ActionPoints))
+        return 0;
+    if (class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, PointsAfterBlue))
+        return RetainsWeaponAction;
+    return LosesWeaponAction;
+}
+
+/** Return primary-action flags, or -1 when no usable assessment is available.
+ * A truncated stationary reaction blocks movement even with a proven mobile shot.
  * LaneCandidates uses the same flags for supported actions before the geometry check.
  * Observation describes this read only, including failure before the first probe.
  */
@@ -705,11 +762,12 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
     local XComGameState_Ability Ability, Shot;
     local X2AbilityTemplate Template;
     local array<name> PointsAfterBlue;
-    local int Options, Option;
+    local int Options, Option, LimitedOptions;
+    local name ReservePoint;
     local TTile Position;
-    local bool bFits;
 
     Options = 0;
+    LimitedOptions = 0;
     LaneCandidates = 0;
     Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
     Weapon = none;
@@ -724,28 +782,25 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
             || (Candidate.AvailableCode != 'AA_Success' && Candidate.AvailableCode != 'AA_NoTargets'))
             continue;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
-        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
-            || Ability.SourceWeapon.ObjectID != Primary.ObjectID)
+        Option = PreparationActionCost(Soldier, Ability, Primary.ObjectID, PointsAfterBlue);
+        if (Option == 0 || (Options & Option) != 0)
             continue;
         Template = Ability.GetMyTemplate();
-        if (!HasPreparationPointCost(Template)
-            || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, Soldier.ActionPoints))
-            continue;
-        bFits = class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, PointsAfterBlue);
-        Option = LosesWeaponAction;
         Position = Soldier.TileLocation;
-        if (bFits)
-        {
-            Option = RetainsWeaponAction;
+        if (Option == RetainsWeaponAction)
             Position = Destination;
-        }
-        if ((Options & Option) != 0)
-            continue;
         Shot = none;
         if (IsPreparationShot(Template, Weapon, false))
             Shot = Ability;
         else if (Candidate.AvailableCode == 'AA_Success')
-            Shot = FindPreparationReaction(Soldier, Template, Primary.ObjectID, Weapon);
+        {
+            ReservePoint = PreparationReservePoint(Template, Weapon);
+            if (ReservePoint == '')
+                continue;
+            Shot = FindPreparationReaction(Soldier, ReservePoint, Primary.ObjectID, Weapon);
+            if (Shot == none && Soldier.Abilities.Length > PreparationReactionLimit)
+                LimitedOptions = LimitedOptions | Option;
+        }
         if (Shot == none)
             continue;
         LaneCandidates = LaneCandidates | Option;
@@ -753,11 +808,17 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
             Options = Options | Option;
         if (RemainingLOS <= 0)
         {
-            Observation = "los_budget";
+            Observation = DescribePreparationRead("los_budget", Soldier.Abilities.Length,
+                Cache.AvailableActions.Length, LimitedOptions);
             return -1;
         }
     }
-    Observation = DescribePreparationOptions(Options, LaneCandidates);
+    Observation = DescribePreparationRead(DescribePreparationOptions(Options, LaneCandidates),
+        Soldier.Abilities.Length, Cache.AvailableActions.Length, LimitedOptions);
+    if (LimitedOptions != 0 && LaneCandidates == 0)
+        return -1;
+    if ((LimitedOptions & LosesWeaponAction) != 0 && (Options & LosesWeaponAction) == 0)
+        Options = Options | UnverifiedStationaryAction;
     return Options;
 }
 
@@ -858,7 +919,7 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
                 {
                     PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID,
                         ShooterRead, "unchecked");
-                    if (Options < 0)
+                    if (Options < 0 || (Options & UnverifiedStationaryAction) != 0)
                         bOptionsUnavailable = true;
                     else if ((LaneCandidates & LosesWeaponAction) != 0)
                         bShooterLaneUnconfirmed = true;
@@ -871,7 +932,7 @@ private static function XComGameState_Unit FindShortPreparationPartner(XComGameS
             PairTrace = AppendPreparationPair(PairTrace, Stationary.UnitID, Nearby.UnitID, ShooterRead, PartnerRead);
             // Moving can open a lane. It cannot create a supported post-blue
             // action in the same snapshot used for the mandatory endpoint check.
-            if (PartnerOptions < 0)
+            if (PartnerOptions < 0 || (PartnerOptions & UnverifiedStationaryAction) != 0)
                 bOptionsUnavailable = true;
             else if ((PartnerOptions & LosesWeaponAction) != 0)
                 bPartnerLosesAction = true;
@@ -1023,7 +1084,7 @@ static function bool FindShortPreparation(XComGameState_Unit Opener,
     {
         if (RemainingLOS <= 0)
             Gate = "los_budget";
-        else if (PartnerOptions >= 0)
+        else if (PartnerOptions >= 0 && (PartnerOptions & UnverifiedStationaryAction) == 0)
             Gate = "partner_retained_action_not_observed";
         Path.Length = 0;
         Score = 0.0;
