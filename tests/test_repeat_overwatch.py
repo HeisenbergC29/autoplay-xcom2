@@ -161,7 +161,7 @@ class RepeatDecision(unittest.TestCase):
                       r"Safe, PeakRisk = BlueRouteExposureSafe(\1); if (!Safe)", body, flags=re.S)
         return bind("CheckSweepLocalPath", "UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,"
                     "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
-                    "ContactSnapshotReason,Hazards," + BUDGET + ",Evidence,Reason,PeakRisk",
+                    "ContactSnapshotReason,Hazards," + BUDGET + ",Evidence,Reason,PeakRisk,ExplosionSnapshot=None",
                     outputs(body, BUDGET + ",Evidence,Reason,PeakRisk"), env)
 
     def bind_planner(self):

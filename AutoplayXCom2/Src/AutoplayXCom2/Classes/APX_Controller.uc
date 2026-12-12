@@ -1494,7 +1494,8 @@ function bool SelectSquadSabotageRecovery(XGPlayer SquadPlayer,
     const out array<StateObjectReference> ContactInteractives,
     bool bSnapshotComplete, string SnapshotReason, out int RemainingContactDetectors,
     out int RemainingContactTiles, out int RemainingContactLOS, out int RemainingCoverChecks,
-    out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks)
+    out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGSquad Squad;
     local XComGameState_Unit Soldier;
@@ -1523,7 +1524,7 @@ function bool SelectSquadSabotageRecovery(XGPlayer SquadPlayer,
             Soldier, CandidatePath, Score, Reason, ContactUnits, ContactInteractives,
             bSnapshotComplete, SnapshotReason, RemainingContactDetectors, RemainingContactTiles,
             RemainingContactLOS, RemainingCoverChecks, RemainingConcealmentChecks,
-            RemainingTempoCoverChecks, VisitedEndpoints);
+            RemainingTempoCoverChecks, VisitedEndpoints, ExplosionSnapshot);
         if (MissionRecorder != none)
             MissionRecorder.Marker("objective_recovery_scan", "unit=" $ Soldier.ObjectID
                 @ "found=" $ string(bFound) @ "reason=" $ Reason
@@ -1553,7 +1554,8 @@ function bool SelectSquadSabotageRecovery(XGPlayer SquadPlayer,
  * a losing score from a same-turn revisit without running the planner twice.
  */
 function bool ChooseCompetitiveReposition(XComGameState_Unit UnitState, float BestScore,
-    out array<TTile> CandidatePath, out float Score, out int RemainingTempoCoverChecks)
+    out array<TTile> CandidatePath, out float Score, out int RemainingTempoCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local int SupportedShots, ImprovedShots, SafeRoutes;
     local bool bProposed, bCompetitive, bMaterialShotGain;
@@ -1561,7 +1563,7 @@ function bool ChooseCompetitiveReposition(XComGameState_Unit UnitState, float Be
 
     CandidatePath.Length = 0;
     bProposed = class'APX_RepositionPlanner'.static.ChooseMove(UnitState, CandidatePath,
-        Score, RemainingTempoCoverChecks, ScanReason, SupportedShots, ImprovedShots, SafeRoutes);
+        Score, RemainingTempoCoverChecks, ScanReason, SupportedShots, ImprovedShots, SafeRoutes, ExplosionSnapshot);
     if (bProposed)
     {
         // Spacing can justify a fresh blue endpoint while retaining the same
@@ -1909,7 +1911,8 @@ function bool SameDetonationPath(const out array<TTile> First, const out array<T
  */
 function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out int RemainingConcealment, out int RemainingCover,
-    out int ExitAP, out float MoveCost, out float ExtraRisk, out string Reason)
+    out int ExitAP, out float MoveCost, out float ExtraRisk, out string Reason,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
@@ -1969,7 +1972,7 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
         return false;
     Reason = "retained_exit_other_path_hazard";
     if (!class'APX_MissionPlanner'.static.CheckTimedObjectPath(Soldier, NativePath,
-        ExtraRisk, RemainingConcealment, RemainingCover))
+        ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
         return false;
     Reason = "retained_exit_path_verified";
     return true;
@@ -1982,7 +1985,8 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
  */
 function bool TryRetainedDetonationExit(XComGameState_Unit Soldier, int HistoryIndex,
     const out array<StateObjectReference> VisibleEnemies, out int RemainingConcealment,
-    out int RemainingCover, out array<TTile> Path, out int ExitAP, out float Score, out string Reason)
+    out int RemainingCover, out array<TTile> Path, out int ExitAP, out float Score, out string Reason,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local array<TTile> CandidatePath;
     local int Index, CandidateAP;
@@ -2008,7 +2012,7 @@ function bool TryRetainedDetonationExit(XComGameState_Unit Soldier, int HistoryI
         CandidatePath[CandidatePath.Length - 1], Relief, Reason))
         return false;
     if (!VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover,
-        CandidateAP, MoveCost, ExtraRisk, Reason))
+        CandidateAP, MoveCost, ExtraRisk, Reason, ExplosionSnapshot))
         return false;
     Reason = "retained_exit_stale_history";
     if (!IsCurrentDetonationDecision(HistoryIndex))
@@ -2239,7 +2243,8 @@ function string AmbushOpeningReason(XComGameState_Unit Opener, bool bCompleteSna
  */
 function bool CompareControlledGrenadeMove(XComGameState_Unit Soldier, APX_ControlledGrenadeThreat Forecast,
     const out array<StateObjectReference> VisibleEnemies, float WinningScore, int WinningAbilityID,
-    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score)
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XComGameState_Ability Ordinary;
     local array<TTile> BlockedEndpoints;
@@ -2254,7 +2259,7 @@ function bool CompareControlledGrenadeMove(XComGameState_Unit Soldier, APX_Contr
     Outcome = "no_verified_improvement";
     CollectRoutineBlockedEndpoints(Soldier.ObjectID, BlockedEndpoints);
     if (class'APX_MissionPlanner'.static.ChooseControlledGrenadeDispersal(Soldier, Forecast,
-        Before, VisibleEnemies, BlockedEndpoints, RemainingConcealment, RemainingCover, Path, Score))
+        Before, VisibleEnemies, BlockedEndpoints, RemainingConcealment, RemainingCover, Path, Score, ExplosionSnapshot))
     {
         After = Forecast.EstimateRisk(Soldier.ObjectID, Path[Path.Length - 1]);
         Outcome = "existing_order_preferred";
@@ -2293,7 +2298,8 @@ function bool CompareControlledGrenadeMove(XComGameState_Unit Soldier, APX_Contr
 function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
     const out array<StateObjectReference> VisibleEnemies, bool bMove,
     int AbilityID, out XComGameState_Unit BestUnit, out array<TTile> BestPath,
-    out float BestScore, out int RemainingConcealment, optional bool bUrgentRescue)
+    out float BestScore, out int RemainingConcealment, optional bool bUrgentRescue,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XComGameState_Unit Soldier, ExitUnit;
     local XComGameState_Ability OrdinaryAbility;
@@ -2353,11 +2359,11 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
             {
                 bFound = class'APX_MissionPlanner'.static.ChooseDetonationExit(Soldier,
                     DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover,
-                    Path, ExitAP, Score) && CanUseMove(Soldier, Path, true);
+                    Path, ExitAP, Score, ExplosionSnapshot) && CanUseMove(Soldier, Path, true);
                 if (!bFound)
                 {
                     bRetainedFound = TryRetainedDetonationExit(Soldier, HistoryIndex, VisibleEnemies,
-                        RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason);
+                        RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason, ExplosionSnapshot);
                     bFound = bRetainedFound;
                 }
             }
@@ -3572,7 +3578,7 @@ function MakeDecision(XComTacticalController PC)
         if (ControlledGrenades != none && ControlledGrenades.IsCurrent()
             && CompareControlledGrenadeMove(UnitState, ControlledGrenades, DelayedThreatEnemies, BestScore,
                 ((!bMove && BestUnit == UnitState) ? BestAction.AbilityObjectRef.ObjectID : 0),
-                RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score))
+                RemainingConcealmentChecks, RemainingTempoCoverChecks, CandidatePath, Score, ExplosionSnapshot))
         {
             BestPath = CandidatePath;
             BestMovePlanner = "controlled_grenade_disperse";
@@ -3587,7 +3593,7 @@ function MakeDecision(XComTacticalController PC)
         if (CivilianMargin >= 0 && BestScore < 107.0
             && class'APX_MissionPlanner'.static.ChooseCivilianMove(UnitState, RescueCivilians,
                 CivilianMargin, FocusHistoryIndex, CivilianProbes, RemainingConcealmentChecks,
-                RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID)
+                RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID, ExplosionSnapshot)
             && CanUseMove(UnitState, CandidatePath))
         {
             Score = ScoreDetonationMove(UnitState, CandidatePath, Score, CivilianMargin <= 1);
@@ -3638,7 +3644,7 @@ function MakeDecision(XComTacticalController PC)
             }
         }
         if (ChooseCompetitiveReposition(UnitState, BestScore,
-            CandidatePath, Score, RemainingTempoCoverChecks))
+            CandidatePath, Score, RemainingTempoCoverChecks, ExplosionSnapshot))
         {
             BestPath = CandidatePath;
             BestMovePlanner = "offensive_reposition";
@@ -3709,6 +3715,9 @@ function MakeDecision(XComTacticalController PC)
                 ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason);
             if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " wounded_compare=") != INDEX_NONE)
                 MissionRecorder.Marker("wounded_move_comparison", MissionMoveDiagnostic);
+            // Observation of a position cost precedes the final squad choice.
+            if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " blast_origin_risk=") != INDEX_NONE)
+                MissionRecorder.Marker("blast_origin", MissionMoveDiagnostic);
             // Keep each eligible actor's own marker and failed pursuit for this decision.
             if (!bCandidateMove && FailedSweepGoal.Length == 1)
                 RememberSweepOption(SweepOptions, UnitState, FailedSweepGoal[0], CandidateRouteGoal, FailedSweepReason);
@@ -3926,7 +3935,7 @@ function MakeDecision(XComTacticalController PC)
         {
             bTimedMoveFound = class'APX_MissionPlanner'.static.ChooseTimedBerserkerObjective(
                 UnitState, FocusBattle, TimedNativeTimer, CandidatePath, Score, TimedMoveReason,
-                RemainingConcealmentChecks, RemainingTempoCoverChecks);
+                RemainingConcealmentChecks, RemainingTempoCoverChecks, ExplosionSnapshot);
             if (MissionRecorder != none)
                 MissionRecorder.Marker("timed_objective_comparison",
                     "unit=" $ UnitState.ObjectID
@@ -3980,7 +3989,7 @@ function MakeDecision(XComTacticalController PC)
                 bSquadUrgentHealAvailable, RemainingMedicalSamples)
             && class'APX_MissionPlanner'.static.ChooseMedicalMove(
                 UnitState, CandidatePath, Score, MedicalPatientID,
-                RemainingCoverChecks, RemainingConcealmentChecks, RemainingMedicalSamples)
+                RemainingCoverChecks, RemainingConcealmentChecks, RemainingMedicalSamples, ExplosionSnapshot)
             && RankDetonationMove(UnitState, CandidatePath, Score)
             && Score > BestScore
             && CanUseMove(UnitState, CandidatePath, MedicalPatientID > 0))
@@ -4017,7 +4026,7 @@ function MakeDecision(XComTacticalController PC)
                 bContactSnapshotComplete, ContactSnapshotReason,
                 RemainingContactDetectors, RemainingContactTiles,
                 RemainingContactLOS, PatrolApproachPath, PatrolApproachScore,
-                PatrolApproachReason, RemainingConcealmentChecks, RemainingCoverChecks)
+                PatrolApproachReason, RemainingConcealmentChecks, RemainingCoverChecks, ExplosionSnapshot)
             && PatrolApproachScore > BestScore + 6.0
             && RankDetonationMove(UnitState, PatrolApproachPath, PatrolApproachScore)
             && (BestScore <= 2.0 || PatrolApproachScore > BestScore + 6.0)
@@ -4240,7 +4249,7 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, ContactSnapshotInteractives, bContactSnapshotComplete,
             ContactSnapshotReason, RemainingContactDetectors, RemainingContactTiles,
             RemainingContactLOS, RemainingCoverChecks, RemainingConcealmentChecks,
-            RemainingTempoCoverChecks))
+            RemainingTempoCoverChecks, ExplosionSnapshot))
     {
         BestMovePlanner = "objective_recovery";
         bMove = true;
@@ -4413,7 +4422,7 @@ function MakeDecision(XComTacticalController PC)
                     BudgetPreparationUnit, BudgetPreparationPath, ContactSnapshotUnits,
                     ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
                     FocusHistoryIndex, RemainingRoutineContactChecks, RemainingContactTiles,
-                    RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence, PreContactRetryStage))
+                    RemainingContactLOS, RemainingTempoCoverChecks, PreContactEvidence, PreContactRetryStage, ExplosionSnapshot))
                 {
                     PreContactUnit = BudgetPreparationUnit;
                     PreContactPath = BudgetPreparationPath;
@@ -4506,7 +4515,7 @@ function MakeDecision(XComTacticalController PC)
     // Final emergency comparison uses the normal native submission below.
     if (CompareDetonationExits(PlayerRef.ObjectID, FocusHistoryIndex, DelayedThreatEnemies, bMove,
         BestAction.AbilityObjectRef.ObjectID, BestUnit, BestPath, BestScore, RemainingConcealmentChecks,
-        bMove && (BestMovePlanner == "rescue" || (BestMovePlanner == "civilian_rescue" && CivilianMargin <= 1))))
+        bMove && (BestMovePlanner == "rescue" || (BestMovePlanner == "civilian_rescue" && CivilianMargin <= 1)), ExplosionSnapshot))
     {
         bHavePlan = true;
         bMove = true;
@@ -4709,7 +4718,7 @@ function MakeDecision(XComTacticalController PC)
         if (bPostOpeningCheck && CanUseMove(BestUnit, BestPath))
             bPostOpeningCoverMove = class'APX_PatrolAmbushPlanner'.static.QualifiesPostOpeningCoverMove(
                 BestUnit, BestPath, PlayerRef.ObjectID, FocusHistoryIndex,
-                RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks);
+                RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, ExplosionSnapshot);
         OwnedAbilityID = 0;
         OwnedSourceID = 0;
         OwnedActionContext = none;

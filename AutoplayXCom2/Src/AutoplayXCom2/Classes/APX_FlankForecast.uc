@@ -8,7 +8,7 @@ const Supported = 1;
 const Damage = 8; // Other action flags use APX_EnemyKnowledge values.
 
 /** Resolve the declared equip source without using loaded ammunition or item charges. */
-private static function X2WeaponTemplate SourceTemplate(XComGameState_Unit Enemy,
+static function X2WeaponTemplate SourceTemplate(XComGameState_Unit Enemy,
     XComGameState_Ability Ability, int HistoryIndex)
 {
     local XComGameState_Item Item;
@@ -31,7 +31,7 @@ private static function X2WeaponTemplate SourceTemplate(XComGameState_Unit Enemy
  * Ammo and charge costs describe separate readiness conditions, which this
  * nominal test does not observe.
  */
-private static function int ReadCost(X2AbilityTemplate Template, X2WeaponTemplate Weapon,
+static function int ReadCost(X2AbilityTemplate Template, X2WeaponTemplate Weapon,
     int MovePoints, out int Points)
 {
     local X2AbilityCost Cost;
@@ -149,7 +149,7 @@ private static function bool AuthorizedCandidate(XComGameState_Unit OwnUnit,
 }
 
 /** Match the ordinary path template by its declared movement and target shape. */
-private static function bool SupportsPlainMove(X2AbilityTemplate Template)
+static function bool SupportsPlainMove(X2AbilityTemplate Template)
 {
     return Template != none && Template.Hostility == eHostility_Movement
         && Template.AbilityTargetStyle != none && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Path'
@@ -158,7 +158,7 @@ private static function bool SupportsPlainMove(X2AbilityTemplate Template)
 }
 
 /** Calculate the nominal blue/dash price in the same units as native path cost. */
-private static function int ReadMovementCost(XComGameState_Unit Enemy, XComGameState_Ability Move,
+static function int ReadMovementCost(XComGameState_Unit Enemy, XComGameState_Ability Move,
     float PathCost, int StandardPoints, out int Points)
 {
     local X2AbilityTemplate Template;

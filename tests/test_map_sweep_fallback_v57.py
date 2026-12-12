@@ -179,7 +179,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.consider=compile_actual(source,"ConsiderGoal",
             "UnitState,CandidateTile,Priority,bCombat,Goal",self.env)
         self.select=compile_actual(source,"SelectMapSweepFallbackGoal",
-            "UnitState,Enemies,Destination,ExcludedSweepGoal=UCArray()",
+            "UnitState,Enemies,Destination,ExcludedSweepGoal=UCArray(),ExplosionSnapshot=None",
             dict(self.env,ConsiderGoal=self.consider),
             (("class'APX_CombatPlanner'.static.","Combat."),
              ("local MissionGoal AlternativeGoal;","AlternativeGoal = MakeGoal();"),
@@ -259,7 +259,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
             return match[1]+value+";"
         body=re.sub(r"((?:Reason|Evidence|QueryDiagnostic)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
         self.recover=previous.compile_fragment("TryMapSweepFallback",
-            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason,QueryDiagnostic=\"\",ReadyExplosionBounds=UCArray(),AttemptedSweepGoal=UCArray(),ExcludedSweepGoal=UCArray()",
+            "UnitState,UnitVisualizer,VisibleEnemies,MeleeThreatReaches,ThreatWeights,ContactUnits,ContactInteractives,BlockedEndpoints,bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,SelectedRouteGoal,Evidence,Reason,QueryDiagnostic=\"\",ReadyExplosionBounds=UCArray(),AttemptedSweepGoal=UCArray(),ExcludedSweepGoal=UCArray(),ExplosionSnapshot=None",
             body.replace("class'XComGameState_BattleData'","'battle'"),env)
 
     def test_native_sweep_qualification_and_scope(self):
@@ -691,7 +691,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         check_args=("UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,Enemies,Reaches,Weights,"
                     "ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,Hazards,"
                     +remaining+",Evidence,Reason")
-        body=function_body(source,"CheckSweepLocalPath")
+        body=function_body(source,"CheckSweepLocalPath").replace(", ExplosionSnapshot)", ")")
         # Sweep only consumes the safety result. Peak exposure ranks repeat Overwatch routes.
         body=body.replace("Weights, StartRisk, PeakRisk)", "Weights, StartRisk)")
         body='ContactReason = ""; ConcealmentReason = "";'+body
@@ -706,8 +706,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.local_check=compile_diagnostic_body("CheckSweepLocalPath",check_args,body,env)
         args=("UnitState,UnitVisualizer,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,ReadyExplosionBounds,"
               "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
-              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6")
-        body=function_body(source,"TrySweepLocalStep")
+              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6,ExplosionSnapshot=None")
+        body=function_body(source,"TrySweepLocalStep").replace("Reason,, ExplosionSnapshot)", "Reason)")
         body=body.replace("local array<LocalRouteCandidate> Candidates;","Candidates = RouteCandidateArray();")
         body=body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
                           "Origin, MaxCost = Cache.GetCacheOriginAndMaxCost();")

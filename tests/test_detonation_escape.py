@@ -332,7 +332,7 @@ class DetonationDecisionTests(unittest.TestCase):
                             "for Sample in range(Count)").replace("Index = (Sample", "if (Probes >= 6 || RemainingCover <= 0) break; Index = (Sample")
         body = body.replace(" / Max(1, Count - 1)", " // Max(1, Count - 1)")
         body = body.replace("if (!Cache.BuildPathToTile(Tile, Path) ||", "Built, Path = Cache.BuildPathToTile(Tile); if (!Built ||")
-        body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover))",
+        body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))",
                             "if (MoveAP == 0) continue; Safe, ExtraRisk, RemainingConcealment, RemainingCover = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover); if (!Safe)")
         body = body.replace("if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin\n            || !Hazards.CanReduceDelayedRisk(Tile, Risk, Relief)",
                             "Reduces, Relief = Hazards.CanReduceDelayedRisk(Tile, Risk); if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin || !Reduces")
@@ -481,7 +481,7 @@ class DetonationDecisionTests(unittest.TestCase):
         capture = capture.replace(", DelayedThreatEnemies);", ");")
         gate = body[start:stop]
         gate = gate.replace("if (CompareDetonationExits(", "Found, BestUnit, BestPath, BestScore, RemainingConcealmentChecks = CompareDetonationExits(")
-        gate = gate.replace('CivilianMargin <= 1))))', 'CivilianMargin <= 1))); if (Found)')
+        gate = gate.replace('CivilianMargin <= 1)), ExplosionSnapshot))', 'CivilianMargin <= 1))); if (Found)')
         gate = "bArea = bSelectedRoute = bSelectedPatrolMove = bSelectedPatrolReaction = bPreContactChoice = true; BestMovePlanner = InitialMovePlanner; bHavePlan = true;" + gate
         rank = ("if (OrdinaryProposal != none) { BestPath, BestScore, bMove, InitialMovePlanner = "
                 "PickOrdinaryMove(BestUnit, *OrdinaryProposal, BestPath, BestScore, bMove, InitialMovePlanner); }")

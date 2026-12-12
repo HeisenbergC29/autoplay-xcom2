@@ -866,7 +866,8 @@ static function bool ForecastBluePathSafe(XComGameState_Unit UnitState,
     const out array<StateObjectReference> VisibleEnemies,
     const out array<float> Reaches, const out array<float> Weights,
     float OriginRisk, float OriginSupport,
-    out int RemainingTempoCoverChecks)
+    out int RemainingTempoCoverChecks,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local int Step;
     local TTile Destination;
@@ -894,7 +895,7 @@ static function bool ForecastBluePathSafe(XComGameState_Unit UnitState,
                     UnitState.ControllingPlayer.ObjectID, CandidatePath[Step]))
             // Inspect and charge each visited step before the per-contact LOS queries.
             || class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-                UnitState, CandidatePath[Step], VisibleEnemies, RemainingTempoCoverChecks) > 0.0
+                UnitState, CandidatePath[Step], VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot) > 0.0
             || !class'APX_MissionPlanner'.static.IsSupportedAdvanceStep(
                 OriginSupport, class'APX_MissionPlanner'.static.NearestSupportDistance(
                     UnitState, CandidatePath[Step]))
@@ -985,7 +986,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score,
     optional out int RemainingTempoCoverChecks,
     optional out string ScanReason, optional out int SupportedShots,
-    optional out int ImprovedShots, optional out int SafeRoutes)
+    optional out int ImprovedShots, optional out int SafeRoutes,
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
     local XComGameState_Unit FirstSquadEnemy;
@@ -1145,7 +1147,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             continue;
         if (!ForecastBluePathSafe(UnitState, CandidatePath, VisibleEnemies,
             Reaches, Weights, CurrentRisk, CurrentSupport,
-            RemainingTempoCoverChecks))
+            RemainingTempoCoverChecks, ExplosionSnapshot))
             continue;
         ++SafeRoutes;
         Path = CandidatePath;

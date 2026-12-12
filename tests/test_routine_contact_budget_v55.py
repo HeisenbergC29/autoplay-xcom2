@@ -51,6 +51,11 @@ def compile_fragment(name, params, body, env):
         body = body.replace("class'" + cls + "'.default.", alias + "Defaults.")
     if "Poison.NotePreparation" in body and "Poison" not in env:
         env=dict(env,Poison=preparation_helpers())
+    # Narrow fixtures pass an independent scenery double. The integrated
+    # position fixture provides the real snapshot and risk readers instead.
+    if name in ("ChooseApproach", "QualifiesPostOpeningCoverMove", "BlueRouteExplosiveSafe",
+                "TryMapSweepFallback", "CheckSweepLocalPath"):
+        body = body.replace(", ExplosionSnapshot)", ")")
     # Adapt actual scalar out parameters, not a mutable foreign result struct.
     # Both sides of the tuple are derived from the production argument list.
     body = re.sub(r"((?:Poison\.)?NotePreparation(?:Trace|Budget))\(\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+),",
@@ -300,7 +305,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
                      current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False,
-                     sweep_failure=None):
+                     sweep_failure=None, explosion=None, snapshot=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require,slot=None):
             """Model UC out parameters and capture the work of each candidate."""
@@ -352,7 +357,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    TryMapSweepFallback=sweep_recovery,
                    GoalSource=goal_source,
                    RecoveryEnemies=self.fixture.refs if sweep_recovery is not None else UCArray(),
-                   Hazard=NS(HasBlockingHazard=lambda _,tile:tile in hazards),
+                   Hazard=NS(HasBlockingHazard=lambda _,tile:tile in hazards, NeedsPoisonEscape=lambda _:False),
                    UnitVisualizer=visualizer or NS(m_kReachableTilesCache=NS(BuildPathToTile=build)),
                    ApplyConstructiveSoftPenalty=load_uc_function(MISSION,"ApplyConstructiveSoftPenalty"),
                    ScoreOrdinaryRouteCandidate=load_uc_function(MISSION,"ScoreOrdinaryRouteCandidate"),
@@ -374,7 +379,9 @@ class RoutineContactBudgetTests(unittest.TestCase):
                    # Existing cover_risk describes a local alternative, not the
                    # earlier prefix. Keep independent native endpoint inputs.
                    ReadyExplosionBounds=UCArray(ready_bounds),
-                   Cover=NS(IsInReadyExplosionBounds=self.ready_explosion_at,
+                   ExplosionSnapshot=snapshot, Defaults=NS(MinimumPositionGain=4),
+                   Cover=explosion or NS(IsInReadyExplosionBounds=self.ready_explosion_at,
+                            StandingRisk=lambda *_:0,
                             InspectRiskAtTile=lambda _,tile,*__:0 if path and tile==path[-1] else cover_risk),
                    RouteTempo=tempo, GoalTile=goal, CurrentTurn=turn,
                    ConcealmentDefaults=NS(ConcealmentRiskPenalty=18))
@@ -388,6 +395,11 @@ class RoutineContactBudgetTests(unittest.TestCase):
         # Carry the actual ordinary-goal urgency into prefix and local ranking.
         urgency = self.choose[self.choose.index("bCoverUrgent ="):
                               self.choose.index("bPrioritizeRoutineContact =")]
+        origin_cost = self.choose[self.choose.index("StandingCoverRisk = 0.0;"):
+                                  self.choose.index("GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);")]
+        thresholds = self.choose[self.choose.index("LocalFallbackScore = CurrentScore", end):
+                                 self.choose.index("CurrentRisk = ExposureRisk(", end)]
+        thresholds = thresholds.replace("default.MinimumPositionGain", "Defaults.MinimumPositionGain")
         local_origin = self.choose[self.choose.index("HealthFraction = UnitState.GetCurrentStat", end):
                                    self.choose.index("BestRisk = CurrentRisk;", end)]
         # Reuse actual sampled-endpoint storage/order and the native path/hazard
@@ -401,6 +413,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         local=self.choose[loop_start:end+len("\n    }")]
         fallback=self.choose[end+len("\n    }\n"):]
         # UC out parameters become an explicit tuple only at this actual call.
+        # The independent sweep fixture supplies its own optional geometry.
+        fallback = fallback.replace("FailedSweepGoal,, ExplosionSnapshot)", "FailedSweepGoal)")
         fallback=re.sub(r"if \(TryMapSweepFallback\((.*?)\)\)",
             r"bSweepRecovered, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, SelectedRouteGoal, SelectedContactEvidence, SweepFallbackReason, SweepQueryDiagnostic = TryMapSweepFallback(\1); if (bSweepRecovered)",
             fallback,flags=re.S)
@@ -420,10 +434,10 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
             "Score = 0; SelectedRouteGoal = GoalTile; SweepFallbackReason = \"\"; SweepQueryDiagnostic = \"\"; MoveDiagnostic = \"goal=\" $ GoalSource;"
-            + urgency + "bPrefixFound = Path.Length > 1;"
+            + urgency + origin_cost + "bPrefixFound = Path.Length > 1;"
             + "if (Path.Length > 1) {" + prefix + "}"
             + "CurrentRisk = OriginRisk;" + local_origin
-            + "CurrentScore = 0; BestScore = 4; LocalFallbackScore = 4; BestRisk = CurrentRisk;"
+            + "CurrentScore = 0;" + thresholds + "BestRisk = CurrentRisk;"
             "LocalFallbackPath = UCArray(); CandidatePath = UCArray();"
             "bBestBlueFullyClear = false; bUsedLocalFallback = false;"
             "SampleCount = len(Candidates); EndpointRejected = 0; GainRejected = 0;"

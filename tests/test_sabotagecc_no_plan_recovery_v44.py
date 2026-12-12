@@ -225,7 +225,7 @@ class NativeRecoverySourceSafety(unittest.TestCase):
         gather = select.index('GetVisitedRecoveryEndpoints(Soldier.ObjectID, VisitedEndpoints);')
         planner = select.index('ChooseSabotageCCRecoveryMove(', gather)
         guard = select.index('CanUseMove(Soldier, CandidatePath)', planner)
-        self.assertIn('RemainingTempoCoverChecks, VisitedEndpoints);', select[planner:guard])
+        self.assertIn('RemainingTempoCoverChecks, VisitedEndpoints, ExplosionSnapshot);', select[planner:guard])
 
     def test_recovery_rereads_squad_member_and_rejects_missing_removed_or_hostile_state(self):
         """Reject stale visualizers and units that cannot issue the native move."""
