@@ -248,7 +248,7 @@ class RecorderChoiceTests(unittest.TestCase):
                         IsMiss=lambda hit: hit == 'eHit_Miss', RosterAt=self.roster)
         bind_hunker(self.api)
         self.history.put(10, native.NativeContext('other'), (member(2, burning=True), member(3)))
-        self.api['Emit']('start', '|mission=test|revision=mission-report-v85')
+        self.api['Emit']('start', '|mission=test|revision=mission-report-v86')
         self.api['Emit']('phase', '|history=10|history_drained=10|phase=decision|turn=4')
         self.api['Emit']('chosen', '|kind=action|accepted=True|unit=2|target=2|ability=HunkerDown|reason=extinguish_burning')
         cast = native.NativeContext('ability', 2, 2)

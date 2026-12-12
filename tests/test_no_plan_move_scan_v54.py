@@ -35,6 +35,8 @@ def compile_fragment(name, args, body, env):
     body = body.replace("class'APX_MissionPlanner'.default.", "MissionDefaults.")
     body = body.replace("++MoveStopOmitted", "MoveStopOmitted += 1")
     body = body.replace("class'APX_PlantInteractionKnowledge'.static.", "Plant.")
+    body = body.replace("class'APX_LastSoldier'.static.", "LastPolicy.")
+    body = body.replace("new(self) class'APX_LastSoldier'", "NewLastSoldier()")
     body = body.replace("for (ActionIndex = 0; ActionIndex < Min(64, Cache.AvailableActions.Length); ++ActionIndex)",
                         "for ActionIndex in range(min(64, Cache.AvailableActions.Length))")
     body = re.sub(r"\belse\s+(?!if\b)", "if (__ELSE__) ", body)
@@ -310,10 +312,12 @@ class NoPlanMoveScanTests(unittest.TestCase):
         end = self.decision.index("bCompareTimedObjective =",start)
         move = self.decision[start:end]
         env = dict(self.env, MissionRecorder=recorder, UnitOverwatchPosition=NS(UnitID=0), AidTiming=None,
+                   bVisibleThreats=True,
+                   NewLastSoldier=Mock(side_effect=AssertionError("Rejected path retained")),
                    ChooseCompetitiveReposition=Mock(return_value=proposed),
                    TraceCandidateMove=Mock(side_effect=AssertionError("Rejected candidate traced")),
                    CanUseMove=Mock(side_effect=AssertionError("Rejected candidate accepted")))
-        body = ("BestScore = 2.0; bHavePlan = true; Score = -10000.0;"
+        body = ("LastSoldier = none; BestScore = 2.0; bHavePlan = true; Score = -10000.0;"
                 "CandidatePath = UCArray(); RemainingTempoCoverChecks = 1;"
                 "MoveStopDiagnostics = UCArray(); MoveStopOmitted = 0;"
                 'MissionMovePlanner = "mission"; MissionMoveOutcome = "not_proposed";'
@@ -369,14 +373,15 @@ class NoPlanMoveScanTests(unittest.TestCase):
                         self.move_body.index("if (!HasLegalMove(UnitState))"))
 
     def test_diagnostics_follow_actual_selection_and_only_emit_on_stop(self):
-        """Diagnostics never re-query paths. Retained preparation and Aid routes check visits."""
+        """Diagnostics never re-query paths. Each retained route checks prior visits."""
         decision = self.decision
         start = decision.index("MissionMoveDiagnostic = ")
         end = decision.index("bCompareTimedObjective =", start)
         selection = decision[start:end]
         self.assertEqual(1, selection.count("ChooseContactSearchMove("))
         self.assertEqual(1, selection.count(".static.ChooseMove("))
-        self.assertEqual(4, selection.count("CanUseMove("))
+        self.assertEqual(5, selection.count("CanUseMove("))
+        self.assertIn("IsAlone(UnitState) && CanUseMove(UnitState, CandidatePath)", selection)
         self.assertIn("!bPatrolActive && CanUseMove(UnitState, CandidatePath)", selection)
         self.assertEqual(1, selection.count("AidTiming.RememberMove("))
         self.assertIn("IsClearPreparationEvidence(", selection)

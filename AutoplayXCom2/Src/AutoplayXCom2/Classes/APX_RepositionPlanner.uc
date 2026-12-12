@@ -208,7 +208,7 @@ static function float MissDamageValue(int HitChance, float MissDamage)
  * Unsupported or ambiguous definitions contribute zero. This uses template
  * fields and known armor/shield, without executing item or effect delegates.
  */
-private static function float ReadNominalMissDamage(X2AbilityTemplate Template,
+static function float ReadNominalMissDamage(X2AbilityTemplate Template,
     XComGameState_Item Weapon, XComGameState_Unit Target)
 {
     local array<name> Names;

@@ -3456,7 +3456,7 @@ private static function int PoisonExitTick(XComGameState_Unit Soldier, int Histo
  * bonuses. Count the primary effect only, even when a cone repeats it on
  * the multi-target list. Unsupported effects leave damage unknown.
  */
-private static function float PoisonMeleeHit(XComGameState_Ability Ability, float Armor)
+static function float PoisonMeleeHit(XComGameState_Ability Ability, float Armor)
 {
     local X2Effect Effect;
     local X2Effect_ApplyWeaponDamage Hit;
