@@ -71,6 +71,8 @@ struct RejectedAreaPlan
 };
 
 var private array<RejectedAreaPlan> RejectedAreaPlans;
+// Index plus one. Do not retry a rejected environmental offer in an unchanged frame.
+var private int RejectedEnvironmentFrame;
 var private XComGameStateHistory AreaRejectionHistory;
 var private int AreaRejectionPlayerID;
 var private int AreaRejectionTurn;
@@ -214,6 +216,7 @@ function RefreshAreaRejectionScope(int PlayerID, int PlayerTurn)
         || AreaRejectionTurn != PlayerTurn || CurrentHistory < AreaRejectionLastHistory)
     {
         RejectedAreaPlans.Length = 0;
+        RejectedEnvironmentFrame = 0;
         bAreaRejectionSaturated = false;
         AreaRejectionHistory = `XCOMHISTORY;
         AreaRejectionPlayerID = PlayerID;
@@ -3478,6 +3481,11 @@ function MakeDecision(XComTacticalController PC)
         MissionRecorder.Marker("recent_contacts", "count=" $ RecentContacts.Length);
 
     ExplosionSnapshot = new(self) class'APX_ExplosiveCoverKnowledge';
+    if (bVisibleThreats && RejectedEnvironmentFrame != FocusHistoryIndex + 1)
+    {
+        ExplosionSnapshot.Environment = new(self) class'APX_EnvironmentTarget';
+        ExplosionSnapshot.Environment.BeginDecision(FocusHistoryIndex);
+    }
     if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && !bSquadUrgentHealAvailable
         && CivilianMargin < 0 && IsCurrentAidDecision(FocusHistoryIndex))
         AidTiming = new(self) class'APX_AidTiming';
@@ -5039,6 +5047,10 @@ function MakeDecision(XComTacticalController PC)
             UntilDecision = FMax(0.25, DecisionInterval);
             return;
         }
+        if (!bArea && ExplosionSnapshot != none && ExplosionSnapshot.Environment != none
+            && !CheckEnvironmentOrder(ExplosionSnapshot.Environment, BestUnit, BestAction,
+                BestTargetIndex, FocusHistoryIndex))
+            return;
         // Cache ownership before submitting; the action may create a hack UI.
         OwnedAbilityID = BestAction.AbilityObjectRef.ObjectID;
         OwnedSourceID = BestUnit.ObjectID;
@@ -5275,6 +5287,33 @@ simulated event Destroyed()
     SweepProbeHistory = none;
     SweepProbeFrame = none;
     super.Destroyed();
+}
+
+/** Reject a stale environmental choice before ownership or submission.
+ * Replan on the next tick without this offer in the same frame. Ordinary
+ * orders keep their existing gates, including the independent area solver.
+ */
+function bool CheckEnvironmentOrder(APX_EnvironmentTarget Options, XComGameState_Unit Soldier,
+    out AvailableAction Order, int Slot, int HistoryIndex)
+{
+    local bool bApproved;
+    local string Reason;
+
+    bApproved = Options.Approve(Soldier, Order, Slot);
+    Reason = Options.ChoiceReason();
+    if (bApproved && Reason == "selected" && !CanUseAction(Soldier, Order, Slot))
+    {
+        bApproved = false;
+        Reason = "submission_gate";
+    }
+    if (Reason != "" && MissionRecorder != none)
+        MissionRecorder.NoteEnvironmentChoice(HistoryIndex, Reason);
+    if (!bApproved)
+    {
+        RejectedEnvironmentFrame = HistoryIndex + 1;
+        UntilDecision = FMax(0.25, DecisionInterval);
+    }
+    return bApproved;
 }
 
 /** Verify ownership, evacuation/Overwatch policy, native availability and per-target submission budget. */

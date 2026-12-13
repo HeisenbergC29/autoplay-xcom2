@@ -338,6 +338,11 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     AttackTile = UnitState.TileLocation;
                     CandidateScore = ScoreObjectiveAttack(UnitState, Ability,
                         Candidate.AvailableTargets[Index], VisibleEnemies, AttackTile);
+                    // Preserve objective priorities. Only a separate, current
+                    // environmental offer may qualify an ordinary destructible.
+                    if (CandidateScore <= -1000.0 && ExplosionSnapshot != none
+                        && ExplosionSnapshot.Environment != none)
+                        CandidateScore = ExplosionSnapshot.Environment.Evaluate(UnitState, Candidate, Index, VisibleEnemies);
                     // Keep a confirmed relay legal during the brief opening,
                     // but prefer a safe focused native punch if available.
                     if (bBerserkerOpeningContact

@@ -119,9 +119,11 @@ private function string VisibleType(XComGameState_Unit Soldier, AvailableTarget 
     Objective = XComGameState_Destructible(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
     if (Objective == none || Objective.bRemoved || Objective.Health <= 0
         || !class'X2TacticalVisibilityHelpers'.static.CanXComSquadSeeTarget(TargetID)
-        || !Objective.IsTargetable(Soldier.GetTeam()) || !Soldier.TargetIsEnemy(TargetID)
-        || !class'Helpers'.static.IsObjectiveTarget(TargetID))
+        || !Objective.IsTargetable(Soldier.GetTeam()) || !Soldier.TargetIsEnemy(TargetID))
         return "";
+    // Only qualified attack rows reach this method. A scene object has no unit template.
+    if (!class'Helpers'.static.IsObjectiveTarget(TargetID))
+        return "EnvironmentObject";
     if (class'APX_CombatPlanner'.static.IsTransmitterRelay(Objective))
         return "TransmitterRelay";
     return string(Objective.Class.Name);
