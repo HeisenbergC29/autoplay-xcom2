@@ -52,6 +52,9 @@ var private int RecordedStartStateIndex;
 var private int RecordingStartHistory;
 var private int LastObservedMissionHistory;
 var private int LastCommittedObservation;
+// Empty notifications may run ahead of the readable history. Never drain to this index.
+var private int PendingNotificationIndex;
+var private XComGameState ConfirmedFrame;
 var private bool bRecordingEpochInvalid;
 // Only the first interruption and the most recent validation are retained.
 var private string FirstContextFields;
@@ -135,11 +138,12 @@ function Start(int PlayerID)
     SessionID = string(Year) $ "-" $ Month $ "-" $ Day $ "_" $ Hour
         $ "-" $ Minute $ "-" $ Second $ "-" $ Millisecond $ "_" $ PlayerID;
     RecordedHistory = `XCOMHISTORY;
+    HistoryCursor = RecordedHistory.GetCurrentHistoryIndex();
     RecordedStartStateIndex = RecordedHistory.FindStartStateIndex();
-    if (RecordedStartStateIndex >= 0)
+    if (RecordedStartStateIndex >= 0 && RecordedStartStateIndex <= HistoryCursor)
         RecordedStartFrame = RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex);
     RecordedRules = class'APX_MissionScore'.static.CurrentTacticalScoreRules();
-    HistoryCursor = RecordedHistory.GetCurrentHistoryIndex();
+    PendingNotificationIndex = INDEX_NONE;
     LastNativeDamageHistory = HistoryCursor;
     LastPsiGap = INDEX_NONE;
     RecordingStartHistory = HistoryCursor;
@@ -151,8 +155,11 @@ function Start(int PlayerID)
     {
         Mission = BattleData.MapData.ActiveMission.sType;
         RecordedBattleID = BattleData.ObjectID;
-        if (RecordedBattleID > 0)
+        if (RecordedBattleID > 0 && HistoryCursor >= 0)
+        {
             LastObservedMissionHistory = HistoryCursor;
+            ConfirmedFrame = RecordedHistory.GetGameStateFromHistory(HistoryCursor);
+        }
     }
     if (BattleData == none)
         NoteRecordingIssue("battle_data_missing", HistoryCursor, false);
@@ -163,7 +170,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v98|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v99|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -223,33 +230,15 @@ function UnregisterScoreObservers()
     EventManager.UnRegisterFromEvent(Listener, 'CivilianRescued');
 }
 
-/** Accept only the current, committed delta of the original tactical history.
- * A replacement at the same numeric start index also invalidates later polls.
+/**
+ * Reject stale delegates before reading losses. Check the trusted boundary
+ * even for duplicates because a smaller current index can signal a reload.
  */
 private function bool IsCommittedMissionFrame(XComGameState HistoryState)
 {
-    local XComGameState StartFrame;
-
-    if (!bStarted || bFinished || bRecordingEpochInvalid || HistoryState == none
-        || !HasRecordingHistory() || RecordedStartFrame == none || RecordedStartStateIndex < 0)
-        return false;
-    if (RecordedHistory.GetCurrentHistoryIndex() >= Max(RecordingStartHistory, LastObservedMissionHistory)
-        && RecordedHistory.FindStartStateIndex() == RecordedStartStateIndex)
-    {
-        StartFrame = RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex);
-        if (StartFrame == none)
-            return false;
-        if (StartFrame != RecordedStartFrame)
-        {
-            NoteRecordingIssue("start_frame_changed", RecordedHistory.GetCurrentHistoryIndex(), true);
-            return false;
-        }
-    }
-    if (!IsRecordingMission() || HistoryState.HistoryIndex != LastObservedMissionHistory
-        || HistoryState.HistoryIndex <= Max(RecordingStartHistory, HistoryCursor)
-        || HistoryState.HistoryIndex <= LastCommittedObservation)
-        return false;
-    return RecordedHistory.GetGameStateFromHistory(HistoryState.HistoryIndex) == HistoryState;
+    return HistoryState != none && IsRecordingMission(false, HistoryState)
+        && HistoryState.HistoryIndex > Max(RecordingStartHistory, HistoryCursor)
+        && HistoryState.HistoryIndex > LastCommittedObservation;
 }
 
 /** Record only measured changes to a living squad member. Death requires
@@ -352,13 +341,24 @@ private function bool NeedsCommittedResults(XComGameState HistoryState)
  */
 private function OnCommittedMissionFrame(XComGameState HistoryState)
 {
+    local int PriorSequence, PriorCursor;
+
     if (!IsCommittedMissionFrame(HistoryState))
         return;
-    LastCommittedObservation = HistoryState.HistoryIndex;
+    PriorSequence = Sequence;
+    PriorCursor = HistoryCursor;
     if (RecordCommittedLosses(HistoryState) || (!bLimitReported && NeedsCommittedResults(HistoryState)))
         RecordResults();
     if (!bLimitReported && HistoryCursor < HistoryState.HistoryIndex)
         RecordScoreDeltas(HistoryState);
+    // Published observations, including score-only rows, cannot be rolled back.
+    if (Sequence != PriorSequence || HistoryCursor != PriorCursor)
+    {
+        LastCommittedObservation = HistoryState.HistoryIndex;
+        LastObservedMissionHistory = HistoryState.HistoryIndex;
+        ConfirmedFrame = HistoryState;
+        PendingNotificationIndex = INDEX_NONE;
+    }
 }
 
 function int TurnAtHistory(int HistoryIndex)
@@ -400,7 +400,8 @@ private function NoteRecordingIssue(string Cause, int ObservedIndex, bool bInval
         FirstContextFields = "|context_first=" $ Cause
             $ "|context_first_valid=" $ LastObservedMissionHistory
             $ "|context_first_cursor=" $ HistoryCursor
-            $ "|context_first_observed=" $ ObservedIndex;
+            $ "|context_first_observed=" $ ObservedIndex
+            $ "|context_first_notification=" $ PendingNotificationIndex;
     CurrentContextIssue = Cause;
     ContextObservedHistory = ObservedIndex;
     if (bInvalid)
@@ -456,17 +457,79 @@ private function bool HasRecordingHistory()
     return true;
 }
 
-/** Validate the same battle even after the detail budget is exhausted.
- * A transient absence may recover only after every identity check passes.
+/** Require the original object at a trusted index. An absent view may
+ * return later, but a different object at the same index seals this session.
  */
-function bool IsRecordingMission(optional bool bAllowTerminal)
+private function bool MatchesRecordingFrame(int FrameIndex, XComGameState Expected,
+    int CurrentHistory, string Failure)
+{
+    local XComGameState Actual;
+
+    if (Expected == none || FrameIndex < 0 || FrameIndex > CurrentHistory)
+    {
+        NoteRecordingIssue("frame_unavailable", CurrentHistory, false);
+        return false;
+    }
+    Actual = RecordedHistory.GetGameStateFromHistory(FrameIndex);
+    if (Actual == none)
+    {
+        NoteRecordingIssue("frame_unavailable", CurrentHistory, false);
+        return false;
+    }
+    if (Actual != Expected)
+    {
+        NoteRecordingIssue(Failure, CurrentHistory, true);
+        return false;
+    }
+    return true;
+}
+
+/** Validate the prefix before probing the live head. An interrupt may still
+ * be removed by the ruleset. It cannot authorize publication or a new boundary.
+ */
+private function XComGameState StableRecordingHead(int CurrentHistory)
+{
+    local XComGameState Head;
+
+    if (!MatchesRecordingFrame(RecordedStartStateIndex, RecordedStartFrame,
+        CurrentHistory, "start_frame_changed")
+        || !MatchesRecordingFrame(LastObservedMissionHistory, ConfirmedFrame,
+            CurrentHistory, "confirmed_frame_changed"))
+        return none;
+    if (CurrentHistory == LastObservedMissionHistory)
+        Head = ConfirmedFrame;
+    else
+        Head = RecordedHistory.GetGameStateFromHistory(CurrentHistory);
+    if (Head == none)
+    {
+        NoteRecordingIssue("frame_unavailable", CurrentHistory, false);
+        return none;
+    }
+    if (Head.GetContext() != none && Head.GetContext().InterruptionStatus == eInterruptionStatus_Interrupt)
+    {
+        NoteRecordingIssue("tentative_interrupt", CurrentHistory, false);
+        return none;
+    }
+    return Head;
+}
+
+/** Only an independent read or a published delta can advance the trusted
+ * boundary. Never ask the history for a notification above the current view.
+ */
+function bool IsRecordingMission(optional bool bAllowTerminal, optional XComGameState Notification)
 {
     local XComGameState_BattleData BattleData;
+    local XComGameState Head;
     local int CurrentHistory;
     local string Mismatch;
 
     if (!bStarted || bFinished || bRecordingEpochInvalid || !HasRecordingHistory())
         return false;
+    if (RecordedRules != none && (RecordedRules.BuildingLatentGameState || RecordedRules.IsDoingLatentSubmission()))
+    {
+        NoteRecordingIssue("latent_update", INDEX_NONE, false);
+        return false;
+    }
     BattleData = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
     CurrentHistory = `XCOMHISTORY.GetCurrentHistoryIndex();
@@ -478,6 +541,8 @@ function bool IsRecordingMission(optional bool bAllowTerminal)
     Mismatch = RecordingEpochMismatch(RecordedStartStateIndex, `XCOMHISTORY.FindStartStateIndex(),
         Max(RecordingStartHistory, LastObservedMissionHistory), CurrentHistory,
         RecordedBattleID, BattleData.ObjectID);
+    if (Mismatch == "" && CurrentHistory < HistoryCursor)
+        Mismatch = "history_rewound";
     if (Mismatch == "" && BattleData.MapData.ActiveMission.sType != RecordedMissionType)
         Mismatch = "mission_type_changed";
     if (Mismatch != "")
@@ -485,8 +550,22 @@ function bool IsRecordingMission(optional bool bAllowTerminal)
         NoteRecordingIssue(Mismatch, CurrentHistory, true);
         return false;
     }
+    Head = StableRecordingHead(CurrentHistory);
+    if (Head == none)
+        return false;
+    if (Notification != none && (Notification.HistoryIndex != CurrentHistory || Notification != Head))
+        return false;
+    if (CurrentHistory < PendingNotificationIndex)
+        NoteRecordingIssue("notification_receded", CurrentHistory, false);
     CurrentContextIssue = "";
-    LastObservedMissionHistory = CurrentHistory;
+    if (Notification != none)
+        PendingNotificationIndex = CurrentHistory;
+    else
+    {
+        ConfirmedFrame = Head;
+        LastObservedMissionHistory = CurrentHistory;
+        PendingNotificationIndex = INDEX_NONE;
+    }
     return bAllowTerminal || !bLimitReported;
 }
 
@@ -3093,6 +3172,23 @@ private function CloseLostRecording()
     bFinished = true;
 }
 
+/**
+ * Retry a temporary view on the existing terminal clock. A real rollback,
+ * teardown or timeout must still close once without borrowing another result.
+ */
+private function bool DeferRecordingClose(string Reason)
+{
+    if (Reason != "tactical_game_ended" || bRecordingEpochInvalid
+        || TerminalScoreElapsed >= TerminalScoreWaitSeconds)
+        return false;
+    if (CurrentContextIssue != "latent_update" && CurrentContextIssue != "tentative_interrupt"
+        && CurrentContextIssue != "frame_unavailable")
+        return false;
+    bWaitingForTerminalScore = true;
+    UntilTerminalScoreProbe = TerminalScoreProbeSeconds;
+    return true;
+}
+
 /** Close exactly once in the original epoch, with a separate native score snapshot and outcome.
  * Preserve the actual number of pending detail frames, including after the cap.
  */
@@ -3107,7 +3203,8 @@ function Finish(string Reason, optional float DeltaTime)
         return;
     if (!IsRecordingMission(true))
     {
-        CloseLostRecording();
+        if (!DeferRecordingClose(Reason))
+            CloseLostRecording();
         return;
     }
     if (`XCOMHISTORY != none)
@@ -3159,14 +3256,16 @@ function Finish(string Reason, optional float DeltaTime)
     // Revalidate before deriving pending frames or attaching a native result.
     if (!IsRecordingMission(true))
     {
-        CloseLostRecording();
+        if (!DeferRecordingClose(Reason))
+            CloseLostRecording();
         return;
     }
     PendingHistory = Max(0, LastObservedMissionHistory - HistoryCursor);
     Settlement = RecordTerminalGameScore(bNativeTacticalEnd, BattleData, NativeEndIndex);
     if (CurrentContextIssue != "")
     {
-        CloseLostRecording();
+        if (!DeferRecordingClose(Reason))
+            CloseLostRecording();
         return;
     }
     Outcome = "unknown";

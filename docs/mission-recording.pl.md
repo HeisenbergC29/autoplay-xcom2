@@ -162,6 +162,12 @@ Sam limit szczegółów ma nadal własne pole `details_truncated`.
 | `battle_data_missing` | Chwilowo nie można odczytać danych bitwy. |
 | `history_changed` | Bieżący obiekt historii jest inny. Rejestrator nie odczytuje z niego danych bitwy. |
 | `start_index_changed` | Zmienił się indeks stanu początkowego. |
+| `start_frame_changed` | Pod tym samym indeksem początku znajduje się inna klatka. |
+| `confirmed_frame_changed` | Zmieniono ostatnią potwierdzoną klatkę. Sesja zostaje trwale odcięta. |
+| `frame_unavailable` | Nie udało się potwierdzić referencji do wymaganej klatki. |
+| `latent_update` | Odczyt wstrzymano na czas asynchronicznej aktualizacji. |
+| `tentative_interrupt` | Ostatnia widoczna klatka to potencjalnie odwracalne przerwanie. |
+| `notification_receded` | Widok kończy się przed ostatnim niepotwierdzonym powiadomieniem, przy zachowanej ciągłości. |
 | `history_rewound` | Bieżący indeks jest wcześniejszy niż początek nagrania lub ostatnia potwierdzona obserwacja. |
 | `recorded_battle_missing` | Przy rozpoczęciu zabrakło prawidłowego identyfikatora bitwy. |
 | `battle_id_changed` | Identyfikator bitwy różni się od zapamiętanego. |
@@ -197,6 +203,53 @@ Wczytanie może zmienić kilka warunków naraz. Diagnoza podaje pierwszą
 zaobserwowaną rozbieżność. Samo cofnięcie indeksu nie dowodzi, kto ani co
 je wywołało. Ten etap nie odtwarza brakujących obrażeń ani punktów.
 
+## Granica potwierdzonej historii od v99
+
+W [#380](https://github.com/HeisenbergC29/autoplay-xcom2/issues/380) powiadomienie
+bez opublikowanych danych i bez przesunięcia kursora zachowuje tylko indeks
+pomocniczy. Niezależny odczyt rejestratora albo publikacja danych przez delegata
+potwierdza klatkę. Dotyczy to również wpisu z samą zmianą punktów.
+Przed wznowieniem muszą zgadzać się obiekt historii, indeks i obiekt początku,
+identyfikator bitwy, typ misji i referencja ostatniej potwierdzonej klatki.
+Cofnięcie za tę granicę lub kursor kończy zapis także przy różnicy jednej klatki.
+
+Przykład z testu. Rejestrator potwierdził indeks 11, otrzymał puste powiadomienie
+12 i ponownie zobaczył 11. Sprawdza tylko dostępne klatki do 11 włącznie.
+W pierwszej diagnozie `context_first_notification=12` odróżnia powiadomienie
+od `context_first_valid=11` i `context_first_observed=11`. W JSON odpowiada mu
+`first_notification`. Brak indeksu to `-1` w logu i `null` w JSON. Starsze
+raporty mogą nie mieć tego pola. Po potwierdzeniu tej samej historii można
+zapisać kolejne zdarzenia. `recovered` nie potwierdza kompletności strat i punktów.
+
+SDK WOTC w `X2GameRuleset.SubmitGameStateContext_Internal` dopuszcza
+usunięcie tymczasowego przerwania po wywołaniu obserwatorów.
+`XComGameStateHistory` opisuje drugi widok podczas aktualizacji, a
+`X2GameRuleset.Tick` kończy aktualizację przed wyzerowaniem
+`BuildingLatentGameState`. Rejestrator pomija odczyt w obu fazach tej pracy
+i wstrzymuje publikację przy końcowej klatce `eInterruptionStatus_Interrupt`.
+Na końcu misji ponawia próbę co 0,5 s w istniejącym limicie 30 s. Zniszczenie
+kontrolera zamyka sesję od razu. SDK potwierdza możliwość takich przejść.
+Sam starszy indeks w raporcie nie rozstrzyga przyczyny.
+
+### Sprawdzenie na Windows WOTC
+
+1. Skompiluj wskazany w PR commit i sprawdź rewizję `mission-report-v99`
+   na początku nowej sesji. W Legacy Operations uruchom Blast from the Past,
+   Gas Station. Włącz F8 przed pierwszą decyzją.
+2. Przywołaj ruch z reakcją Overwatch oraz ruch bez reakcji. Doprowadź misję
+   do rozstrzygnięcia i poczekaj na podsumowanie. Porównaj z logiem kolejność
+   reakcji, późniejszą decyzję, zmianę HP i ostatnią zmianę punktów. Przeanalizuj
+   ZIP narzędziem `tools/analyze-mission-log.py`. Sprawdź pojedyncze zamknięcie,
+   brak podwójnego wpisu po ponownym użyciu indeksu i brak danych z innej bitwy.
+3. Powtórz próbę z ponownym rozpoczęciem misji, a następnie przejdź do kolejnej
+   mapy. Sprawdź rozdzielenie sesji. Gdy stary rejestrator zobaczy wymianę
+   potwierdzonej klatki, oczekiwane jest `invalid` bez wyniku nowej bitwy.
+4. Odnotuj, czy wystąpiło przerwanie lub cofnięcie widoku. Bez takiego śladu
+   dana ścieżka pozostaje niezweryfikowana w grze. Testy automatyczne wykonują
+   zaadaptowane metody UC z atrapami historii i rzeczywisty analizator ZIP.
+   Nie odwzorowują czasu pracy wątków silnika. Osobne zadanie sprawdzi odzyskanie
+   wszystkich pominiętych strat i zmian punktów.
+
 ## Ostatnia akcja i skutki w historii od v90
 
 W [#362](https://github.com/HeisenbergC29/autoplay-xcom2/issues/362) rejestrator
@@ -204,8 +257,8 @@ po F8 nasłuchuje `OnNewGameStateDelegate` w historii bieżącej bitwy.
 W SDK `X2GameRuleset.SubmitGameStateInternal` dodaje stan do historii przed
 `OnGameStateSubmitted`. Procedury `XComGameState_LadderProgress` mogą
 później zgłosić osobne stany z punktami za ranę lub stratę żołnierza.
-Powiadomienie jest miejscem odczytu już zatwierdzonej zmiany. W tym miejscu
-mod nie uruchamia kolejnej decyzji ani odczytu punktacji końcowej.
+Od v99 rejestrator sprawdza, czy powiadomienie pozwala odczytać trwałą zmianę.
+W tym miejscu mod nie uruchamia kolejnej decyzji ani odczytu punktacji końcowej.
 
 Rejestrator sprawdza zgodność z v89, referencję stanu początkowego oraz
 tożsamość bieżącej klatki w historii. Inny obiekt pod tym samym indeksem

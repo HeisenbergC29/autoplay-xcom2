@@ -80,7 +80,7 @@ def ability(source, ability_id, name, interruption="none"):
 
 def rule(kind, player=1):
     """Native player-turn boundary, not the UI clock or a skip request."""
-    return NS(kind="rule", PlayerRef=NS(ObjectID=player), GameRuleType=kind)
+    return NS(kind="rule", PlayerRef=NS(ObjectID=player), GameRuleType=kind, InterruptionStatus="none")
 
 
 class History:
@@ -809,6 +809,8 @@ class RecorderBudgetTests(unittest.TestCase):
             Decision=56,SessionID="fixture",HistoryCursor=index,RecordingStartHistory=index,
             LastObservedMissionHistory=index,RecordedHistory=self.h,XCOMHISTORY=self.h,
             RecordedStartStateIndex=self.h.start,RecordedBattleID=self.h.battle,
+            RecordedStartFrame=self.h.frames[self.h.start],ConfirmedFrame=self.h.frames[index],
+            eInterruptionStatus_Interrupt="interrupt",
             RecordedMissionType="Test",Clamp=lambda v,lo,hi:max(lo,min(hi,v)),Max=max,
             Safe=str,XComGameState_BattleData=lambda x:x,Join=lambda *xs:"".join(map(str,xs)),
             Log=logs.append,OwnerPlayerID=1,eReturnType_Reference="reference",

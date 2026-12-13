@@ -246,6 +246,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
             Decision=56,SessionID="fixture",HistoryCursor=10,RecordingStartHistory=10,
             LastObservedMissionHistory=10,RecordedHistory=history,XCOMHISTORY=history,
             RecordedStartStateIndex=2,RecordedBattleID=8,RecordedMissionType="Test",
+            RecordedStartFrame=history.start_frame,ConfirmedFrame=history.GetGameStateFromHistory(10),
             Clamp=lambda v,lo,hi:max(lo,min(hi,v)),Max=max,Safe=str,
             XComGameState_BattleData=lambda x:x,Join=lambda *xs:"".join(map(str,xs)),
             Log=logs.append,TurnAtHistory=lambda _:16))
