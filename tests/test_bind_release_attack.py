@@ -24,7 +24,7 @@ def ref(oid):
 
 def effect_template(cls, name="", **overrides):
     """Explicit native class identity and declaration, independent of ability names."""
-    fields=dict(Class=cls,EffectName=name,bApplyOnHit=True,bAppliesDamage=False,
+    fields=dict(Class=cls,EffectName=name,bApplyOnHit=True,bApplyOnMiss=False,bAppliesDamage=False,
                 ApplyChanceFn=None,ApplyChance=0,MinStatContestResult=0,MaxStatContestResult=0,
                 bIgnoreArmor=False,IsExplosiveDamage=lambda:False,
                 IsA=lambda kind:cls==kind)
@@ -43,7 +43,8 @@ def ability_template(effects):
     """Stock normal single-target declaration, not a template-name allowlist."""
     return NS(AbilityTargetStyle=effect_template("X2AbilityTarget_Single"),
               AbilityMultiTargetStyle=None,AbilityMultiTargetEffects=UCArray(),
-              AbilityToHitCalc=NS(Class="X2AbilityToHitCalc_StandardAim",bMeleeAttack=False),
+              AbilityToHitCalc=NS(Class="X2AbilityToHitCalc_StandardAim",bMeleeAttack=False,
+                                     bReactionFire=False,bIndirectFire=False,bMultiTargetOnly=False),
               DamagePreviewFn=None,bUseThrownGrenadeEffects=False,bUseLaunchedGrenadeEffects=False,
               AbilityTargetEffects=UCArray(effects),TargetingMethod=None)
 
@@ -60,8 +61,8 @@ def adapt_attack_contact_outputs(scan):
     scan=scan.replace("AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(",
         "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
         "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
-    scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance = ScoreAttackWithKill(")
-    scan=scan.replace("RescueCivilianTiles), KillChance);","RescueCivilianTiles));")
+    scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance = ScoreAttackWithEvidence(")
+    scan=scan.replace("RescueCivilianTiles), KillChance, BindMissChance);","RescueCivilianTiles));")
     return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
 
@@ -93,7 +94,11 @@ class BindReleaseTests(unittest.TestCase):
         self.other.stats["eStat_HP"]=10
         self.victim.stats["eStat_HP"]=2
         self.victim.IsAbleToAct=lambda:False
-        self.history=NS(GetGameStateForObjectID=Mock(side_effect=self.objects.get),
+        self.frame=object()
+        self.redirectors=UCArray()
+        self.item_manager=None
+        self.history=NS(GetGameStateFromHistory=lambda _:self.frame,
+                        GetGameStateForObjectID=Mock(side_effect=self.objects.get),
                         GetCurrentHistoryIndex=lambda:self.index)
         self.rules=NS(GetLocalClientPlayerObjectID=lambda:1)
         self.sustain=effect_template("X2Effect_ViperBindSustained","CustomSustain",
@@ -140,7 +145,12 @@ class BindReleaseTests(unittest.TestCase):
                       X2AbilityToHitCalc_StandardAim=lambda x:x,
                       eTeam_XCom="XCom",eStat_HP="eStat_HP",eStat_ShieldHP="eStat_ShieldHP",
                       eStat_Mobility="eStat_Mobility",MODOP_PostMultiplication="MODOP_PostMultiplication",
-                      eHit_Success="success",eHit_Crit="crit",INDEX_NONE=-1,
+                      eHit_Success="success",eHit_Crit="crit",eHit_Graze="graze",eHit_Miss="miss",INDEX_NONE=-1,
+                      eStat_ArmorPiercing="eStat_ArmorPiercing",RedirectorsConfig=self.redirectors,
+                      ItemTemplateManager=lambda:self.item_manager,X2WeaponTemplate=lambda x:x,
+                      X2AmmoTemplate=lambda x:x,eInvSlot_Unknown="unknown",
+                      Equipped=lambda slot:slot not in ("backpack","loot"),
+                      X2WeaponUpgradeTemplate=lambda x:x,
                       NativeClasses={name:name for name in (
                           "X2Effect_PersistentStatChange","X2Effect_ViperBindSustained",
                           "X2AbilityTarget_Single","X2Effect_ApplyWeaponDamage","X2Effect_Shredder",
@@ -166,8 +176,15 @@ class BindReleaseTests(unittest.TestCase):
         for name in ("PreviewDamageAfterArmor","EstimatedKillChance","ScoreDamage",
                      "BurstKillChance","ScoreSourceBenefits"):
             self.env[name]=load_uc_function(COMBAT,name)
+        miss_source=(CLASSES/"APX_BindMiss.uc").read_text(encoding="utf-8-sig")
+        for name,params in re.findall(r"\bfunction\s+\w+\s+(\w+)\s*\(([^)]*)\)\s*\{",miss_source):
+            arguments=",".join(part.split()[-1] for part in params.split(","))
+            body=function_body(miss_source,name).replace(
+                "class'X2AbilityTemplateManager'.default.AffectingEffectRedirectors","RedirectorsConfig")
+            body=body.replace("class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped","Equipped")
+            self.bind(name,arguments,body)
         for name,args in (
-                ("BindReleaseBonus","Threshold,MinDamage,Armor,Pierce,Shield,FullHitChance"),
+                ("BindReleaseBonus","Threshold,MinDamage,Armor,Pierce,Shield,FullHitChance,QualifiedMissChance=0"),
                 ("ReadBindLink","History,EffectID"),
                 ("IsActiveBindChild","EffectTemplate"),
                 ("HasActiveBindChild","History,Enemy,Victim,SustainState"),
@@ -187,9 +204,12 @@ class BindReleaseTests(unittest.TestCase):
                           "MinDamage, MaxDamage, AllowsShield = Ability.GetDamagePreview(Target.PrimaryTarget);")
         body=body.replace("GetKnownSourceBenefits(SourceUnit, TargetUnit, ReleasedAllies, LinkedEnemies);",
                           "ReleasedAllies, LinkedEnemies = GetKnownSourceBenefits(SourceUnit, TargetUnit);")
-        body=re.sub(r"return ([^;]+);",r"return (\1, KillChance);",body)
-        score=self.bind("ScoreAttackWithKill","Ability,Target,TargetUnit,bNativeBindRelease=False,"
+        body=body.replace("Result += ScoreBindReleaseAttack(", "{ ReleaseBonus, BindMissChance = ScoreBindReleaseAttack(")
+        body=body.replace("MinDamage, RawArmor, BindMissChance);","MinDamage, RawArmor); Result += ReleaseBonus; }")
+        body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance);",body)
+        score=self.bind("ScoreAttackWithEvidence","Ability,Target,TargetUnit,bNativeBindRelease=False,"
                         "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False",body)
+        self.env["ScoreAttackWithKill"]=lambda *args,**kwargs:score(*args,**kwargs)[:2]
         self.env["ScoreAttack"]=lambda *args,**kwargs:score(*args,**kwargs)[0]
         # Native stationary single-target route gate, stopping before any moving-melee search.
         body=function_body(self.source,"HasRequiredMeleePath")
@@ -209,6 +229,9 @@ class BindReleaseTests(unittest.TestCase):
         """Adapt known syntax and out-boundaries, never duplicate the scoring rule."""
         if body is None:
             body=function_body(self.source,name)
+        if name=="ScoreBindReleaseAttack":
+            body=body.replace("class'APX_BindMiss'.static.","")
+            body=re.sub(r"return ([^;]+);",r"return (\1, BindMissChance);",body)
         body=body.replace("for (Index = 0; Index < Bound.m_aStatChanges.Length; ++Index)",
                           "for Index in range(Bound.m_aStatChanges.Length)")
         body=body.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
@@ -226,7 +249,7 @@ class BindReleaseTests(unittest.TestCase):
     def shot_preview(self,target):
         """Explicit native UI hit table including grazes; no roll."""
         _,_,_,hit,graze=self.preview[target.PrimaryTarget.ObjectID]
-        return hit,NS(ResultTable={"success":hit-graze,"crit":0})
+        return hit,NS(FinalHitChance=hit,ResultTable={"success":hit-graze,"crit":0,"graze":graze,"miss":100-hit})
 
     def damage_preview(self,target):
         """Native raw damage range, not a damage execution."""
@@ -242,7 +265,7 @@ class BindReleaseTests(unittest.TestCase):
         hit,table=self.shot_preview(self.targets[0])
         low,_,_=self.damage_preview(ref(10))
         return self.env["ScoreBindReleaseAttack"](self.attacker,self.enemy,self.ability,
-                self.targets[0],table,hit,low,self.enemy.GetArmorMitigationForUnitFlag())
+                self.targets[0],table,hit,low,self.enemy.GetArmorMitigationForUnitFlag())[0]
 
     def choose(self, **contact):
         """Actual ChooseAction native scan, attack and medical branches.

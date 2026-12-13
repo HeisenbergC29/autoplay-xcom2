@@ -160,7 +160,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int Index, SelfIndex, RevivalPoints, RevivalCharges;
     local float CandidateScore, MeleePenalty, RetainedAttackValue, KillChance, ContactPenalty;
     local float BestStasisEvidenceScore;
-    local int FollowUpAbilityID, FollowUpTargetID;
+    local int FollowUpAbilityID, FollowUpTargetID, BindMissChance;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
     local string Detail, StasisTargetGate;
@@ -280,7 +280,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
                         CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
-                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance);
+                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -331,7 +331,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     }
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
-                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate");
+                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance);
                 }
                 else
                 {
@@ -1484,31 +1484,36 @@ static function X2Effect_ApplyWeaponDamage BindSingleHitEffect(X2AbilityTemplate
     return Selected;
 }
 
-/** Conservative lower bound: no artificial one-HP floor, no shred benefit,
- * crit/graze damage, shield bypass or accumulated previous hits.
+/** One bounded utility for disjoint release outcomes. The full-hit test retains
+ * its conservative shield and armor policy. Misses have their own damage proof.
  */
 static function float BindReleaseBonus(int Threshold, float MinDamage, float Armor,
-    float Pierce, float Shield, int FullHitChance)
+    float Pierce, float Shield, int FullHitChance, optional int QualifiedMissChance)
 {
-    if (Threshold <= 0 || MinDamage <= 0.0 || Armor < 0.0 || Pierce < 0.0
-        || Shield != 0.0 || FullHitChance <= 0
-        || MinDamage - FMax(0.0, Armor - Pierce) < float(Threshold))
+    local int ReleaseChance;
+
+    if (Threshold <= 0 || Shield < 0.0 || Armor < 0.0)
         return 0.0;
-    return 40.0 * float(Clamp(FullHitChance, 0, 100)) / 100.0;
+    ReleaseChance = Clamp(QualifiedMissChance, 0, 100);
+    if (MinDamage > 0.0 && Pierce >= 0.0 && Shield == 0.0 && FullHitChance > 0
+        && MinDamage - FMax(0.0, Armor - Pierce) >= float(Threshold))
+        ReleaseChance += Clamp(FullHitChance, 0, 100);
+    return 40.0 * float(Min(ReleaseChance, 100)) / 100.0;
 }
 
-/** Only the existing native single-target attack scan calls this consumer.
- * One stock hit preview and the native full-hit probability, excluding graze,
- * support a bounded utility bonus; no claim that the next shot will hit.
+/** Only the native single-target attack scan opts in. Keep graze out of both
+ * branches and expose the qualified miss share in percentage points for this target.
  */
 private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     XComGameState_Unit Enemy, XComGameState_Ability Ability, AvailableTarget Target,
-    ShotBreakdown Breakdown, int HitChance, WeaponDamageValue MinDamage, float Armor)
+    ShotBreakdown Breakdown, int HitChance, WeaponDamageValue MinDamage, float Armor,
+    out int BindMissChance)
 {
     local X2Effect_ApplyWeaponDamage DamageEffect;
     local int Threshold, FullHitChance;
     local float Shield;
 
+    BindMissChance = 0;
     if (Attacker == none || Enemy == none || Ability == none
         || Target.PrimaryTarget.ObjectID != Enemy.ObjectID || Target.AdditionalTargets.Length != 0
         || Ability.OwnerStateObject.ObjectID != Attacker.ObjectID
@@ -1518,26 +1523,26 @@ private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker
     if (DamageEffect == none)
         return 0.0;
     Shield = Enemy.GetCurrentStat(eStat_ShieldHP);
-    if (Shield != 0.0)
-        return 0.0;
     Threshold = ReadBindReleaseThreshold(Attacker, Enemy);
     if (Threshold <= 0)
         return 0.0;
+    BindMissChance = class'APX_BindMiss'.static.QualifiedShare(Attacker, Enemy, Ability,
+        Breakdown, HitChance, Threshold, Armor, Shield);
     if (DamageEffect.bIgnoreArmor)
         Armor = 0.0;
     FullHitChance = Min(HitChance,
         Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
     return BindReleaseBonus(Threshold, MinDamage.Damage, Armor, MinDamage.Pierce,
-        Shield, FullHitChance);
+        Shield, FullHitChance, BindMissChance);
 }
 
-/** Rank an attack and optionally expose its existing preview-based kill chance.
+/** Rank an attack and expose its kill estimate and qualified miss percentage independently.
  * Release and civilian stakes apply only to the native legal single-target scan.
  */
 static function float ScoreAttack(XComGameState_Ability Ability,
     AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease,
     optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian,
-    optional out float KillChance)
+    optional out float KillChance, optional out int BindMissChance)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
@@ -1547,6 +1552,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result;
 
     KillChance = 0.0;
+    BindMissChance = 0;
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
         return -10000.0;
     SourceUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ability.OwnerStateObject.ObjectID));
@@ -1593,7 +1599,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     }
     if (bNativeBindRelease && Result > -1000.0)
         Result += ScoreBindReleaseAttack(SourceUnit, TargetUnit, Ability, Target,
-            Breakdown, HitChance, MinDamage, RawArmor);
+            Breakdown, HitChance, MinDamage, RawArmor, BindMissChance);
     // Spend free attacks before turn-ending shots and conserve scarce attacks
     // when an ordinary shot gives essentially the same outcome.
     if (Ability.GetMyTemplateName() == 'LightningHands'
