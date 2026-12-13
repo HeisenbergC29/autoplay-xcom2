@@ -28,18 +28,24 @@ static function bool IsSupportedPreparation(name AbilityName)
         || AbilityName == 'MedikitStabilize' || AbilityName == 'GremlinStabilize';
 }
 
+/** Spend a supported nonmovement action on a private copy of typed points.
+ * Start from the actor unless the caller supplies an earlier projection.
+ * A false result invalidates the entire local sequence.
+ */
 static function bool ProjectAfterAction(XComGameState_Ability Ability,
-    XComGameState_Unit UnitState, out array<name> RemainingPoints)
+    XComGameState_Unit UnitState, out array<name> RemainingPoints, optional bool bFromRemaining)
 {
     local X2AbilityCost Cost;
     local X2AbilityCost_ActionPoints APCost;
     local int TypeIndex, PointIndex, Required, Allowed, Consumed;
 
-    RemainingPoints.Length = 0;
+    if (!bFromRemaining)
+        RemainingPoints.Length = 0;
     if (Ability == none || Ability.GetMyTemplate() == none || UnitState == none
         || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID)
         return false;
-    RemainingPoints = UnitState.ActionPoints;
+    if (!bFromRemaining)
+        RemainingPoints = UnitState.ActionPoints;
     foreach Ability.GetMyTemplate().AbilityCosts(Cost)
     {
         APCost = X2AbilityCost_ActionPoints(Cost);

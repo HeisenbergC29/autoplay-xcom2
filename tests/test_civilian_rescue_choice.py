@@ -460,25 +460,10 @@ class CivilianMedicalChoiceTests(unittest.TestCase):
         economy = MISSION.with_name("APX_ActionEconomy.uc")
         body = function_body(economy.read_text(), "ProjectAfterAction")
         body = re.sub(r"return (true|false);",r"return (\1,RemainingPoints);",body)
-        project = reload.compile_actual("ProjectAfterAction","Ability,UnitState,RemainingPoints",body,
+        project = reload.compile_actual("ProjectAfterAction","Ability,UnitState,RemainingPoints,bFromRemaining=False",body,
             dict(self.env,MeetsPointRequirement=load_uc_function(economy,"MeetsPointRequirement")))
         self.env["Economy"] = NS(ProjectAfterAction=project,HasVisibleRulerReaction=lambda *_:self.ruler)
-        body = function_body(MISSION.read_text(),"CanAttackWithActionPoints")
-        body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)","for Cost in Ability.GetMyTemplate().AbilityCosts")
-        body = body.replace("for (TypeIndex = 0; TypeIndex < APCost.AllowedTypes.Length; ++TypeIndex)","for TypeIndex in range(APCost.AllowedTypes.Length)")
-        body = body.replace("for (PointIndex = 0; PointIndex < Points.Length; ++PointIndex)","for PointIndex in range(Points.Length)")
-        affordable = compile_fragment("CanAttackWithActionPoints","Ability,UnitState,Points",body,self.env)
-        body = function_body(MISSION.read_text(),"ActionPointsAfterBlueMove")
-        body = body.replace("RemainingPoints = UnitState.ActionPoints;","RemainingPoints = MakePoints(UnitState.ActionPoints);")
-        body = body.replace("foreach MoveAbility.GetMyTemplate().AbilityCosts(Cost)","for Cost in MoveAbility.GetMyTemplate().AbilityCosts")
-        body = re.sub(r"for \(TypeIndex = APCost.AllowedTypes.Length - 1;\s*TypeIndex >= 0 && Consumed < PointCost; --TypeIndex\)",
-                      "for TypeIndex in range(APCost.AllowedTypes.Length-1,-1,-1)",body)
-        body = re.sub(r"for \(PointIndex = RemainingPoints.Length - 1;\s*PointIndex >= 0 && Consumed < PointCost; --PointIndex\)",
-                      "for PointIndex in range(RemainingPoints.Length-1,-1,-1)",body)
-        body = body.replace("if (RemainingPoints[PointIndex] == APCost.AllowedTypes[TypeIndex])",
-                            "if (Consumed < PointCost && RemainingPoints[PointIndex] == APCost.AllowedTypes[TypeIndex])")
-        body = re.sub(r"return (true|false);",r"return (\1,RemainingPoints);",body)
-        blue = compile_fragment("ActionPointsAfterBlueMove","UnitState,RemainingPoints",body,self.env)
+        affordable, blue = reload.bind_movement_points(self.env)
         self.env["Mission"] = NS(ActionPointsAfterBlueMove=blue,CanAttackWithActionPoints=affordable,TileDistance=distance,
                                   GetImmediateThreats=lambda *_:UCArray(self.visible))
         self.base.env["ActionPointsAfterBlueMove"] = lambda soldier:blue(soldier,UCArray())

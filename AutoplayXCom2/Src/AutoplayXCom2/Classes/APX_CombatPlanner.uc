@@ -1373,8 +1373,10 @@ private static function bool HasActiveBindChild(XComGameStateHistory History,
  * links (64 max), with a matching currently owned living victim. Return
  * zero on incomplete, contradictory or unsupported evidence; do not sum
  * prior damage, predict removal callbacks or grant any action points.
+ * Only a positive result permits use of the optional matching sustain.
  */
-private static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker, XComGameState_Unit Enemy)
+static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker, XComGameState_Unit Enemy,
+    optional out XComGameState_Effect ActiveBind)
 {
     local XComGameStateHistory History;
     local XComGameState_Effect EffectState;
@@ -1428,6 +1430,7 @@ private static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker
             || Victim.GetMyTemplate().bIsCosmetic
             || !HasActiveBindChild(History, Enemy, Victim, EffectState))
             return 0;
+        ActiveBind = EffectState;
         Threshold = Sustain.FragileAmount;
     }
     if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex)
@@ -1501,10 +1504,11 @@ static function float BindReleaseBonus(int Threshold, float MinDamage, float Arm
     return 40.0 * float(Min(ReleaseChance, 100)) / 100.0;
 }
 
-/** Only the native single-target attack scan opts in. Keep graze out of both
+/** Shared by the native single-target scan and a read-only reload forecast.
+ * Neither proof grants a target or issues a shot. Keep graze out of both
  * branches and expose the qualified miss share in percentage points for this target.
  */
-private static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
+static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     XComGameState_Unit Enemy, XComGameState_Ability Ability, AvailableTarget Target,
     ShotBreakdown Breakdown, int HitChance, WeaponDamageValue MinDamage, float Armor,
     out int BindMissChance)

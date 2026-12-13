@@ -42,6 +42,7 @@ OPTIONAL_CLASSES = {
     "APX_AidTiming": "Object",
     "APX_TargetAlternative": "Object",
     "APX_BindMiss": "Object",
+    "APX_BindReload": "Object",
     "APX_AidExposure": "Object",
     "APX_AreaExit": "Object",
     "APX_BerserkerFocus": "Object",
