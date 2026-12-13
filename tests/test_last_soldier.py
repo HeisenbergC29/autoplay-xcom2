@@ -213,6 +213,18 @@ class LastSoldierTests(unittest.TestCase):
         self.t.Members.clear()
         self.assertFalse(self.t.IsAlone(self.own))
 
+    def test_two_points_still_leave_one_combatant(self):
+        """The roster is independent of the last soldier's action budget."""
+        self.own.ap = 2
+        self.own.ActionPoints = UCArray(['standard', 'standard'])
+        self.assertTrue(self.t.IsAlone(self.own))
+
+    def test_missing_route_is_visible_in_a_shot_decision(self):
+        """A missing proposal must not silently look like a considered retreat."""
+        self.assertFalse(controller_decision(self.t, bCandidateMove=False)[0])
+        self.assertEqual('no_candidate', self.t.Reason)
+        self.assertIn('route_status=no_candidate', self.markers[0][1])
+
     def test_standard_last_point_and_revealed_only(self):
         """Reject extra, special and unavailable AP, and a concealed actor."""
         for available, standard in ((2, 2), (2, 1), (1, 0), (0, 0)):
