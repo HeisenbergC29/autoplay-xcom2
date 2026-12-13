@@ -1,13 +1,16 @@
 """Exercise the actual last-soldier comparison through MakeDecision with native state doubles."""
+import os
+from pathlib import Path
 import re
 from types import FunctionType, SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock
 
+import test_reload_reserve_v58 as reload
 from test_aid_timing import ref, soldier
 from test_live_unit_stats import UCArray
 from test_routine_contact_budget_v55 import compile_fragment
-from test_ui_gating import CLASSES, function_body
+from test_ui_gating import CHECKS, CLASSES, function_body
 from uc_math import load_uc_function
 
 
@@ -23,6 +26,17 @@ def adapt(body):
     body = body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)",
                         "foreach Members(Member)")
     body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
+    body = body.replace("class'X2AbilityCost_ActionPoints'", "'ActionPointsCost'")
+    body = body.replace("foreach Shot.GetMyTemplate().AbilityCosts(Cost)",
+                        "for Cost in Shot.GetMyTemplate().AbilityCosts")
+    body = body.replace("local int Count;", "Count=0;")
+    body = body.replace("local float Risk, Total, Worst;", "Total=0; Worst=0;")
+    body = body.replace("if (Enemy == none || Shot == none\n"
+                        "        || !APX_MissionPlanner.ActionPointsAfterBlueMove(Soldier, Points)\n"
+                        "        || Points.Length != StartingAP - 1)",
+                        "if (Enemy == none || Shot == none) return false;"
+                        "ok,Points=APX_MissionPlanner.ActionPointsAfterBlueMove(Soldier, Points);"
+                        "if (!ok || Points.Length != StartingAP - 1)")
     body = re.sub(r"class'(\w+)'", r"'\1'", body)
     body = body.replace("for (Index = 0; Index < Known.Length; ++Index)", "for Index in range(Known.Length)")
     body = body.replace("Ability.GetDamagePreview(Target.PrimaryTarget, Minimum, Maximum, AllowsShield);",
@@ -44,7 +58,7 @@ def bind(instance):
     for kind, names in re.findall(r"^var (\S+) (.*?);", SOURCE, re.M):
         for name in names.split(', '):
             fields.append(name)
-            env[name] = {'array<TTile>': UCArray(), 'string': ''}.get(kind, 0)
+            env[name] = {'array<TTile>': UCArray(), 'array<float>': UCArray(), 'string': '', 'bool': False}.get(kind, 0)
     for name, args in re.findall(r"\bfunction\s+\w+\s+(\w+)\(([^)]*)\)", SOURCE, re.S):
         params = ','.join(part.split()[-1] for part in args.split(',') if part.strip())
         body = 'global ' + ','.join(fields) + ';' + adapt(function_body(SOURCE, name))
@@ -62,16 +76,23 @@ def bind(instance):
 
 def controller_decision(instance, **changes):
     """Run the actual capture and final selection blocks before native dispatch."""
+    start = DECISION.index('LastShotScore = 0.0;')
+    before = DECISION[start:DECISION.index('iCandidateRoutine = 0;', start)]
+    start = DECISION.index("if (bCandidateMove\n            && TraceCandidateMove", start)
+    rank = DECISION[start:DECISION.index('if (MissionMoveOutcome != "selected"', start)]
     start = DECISION.index('if (LastSoldier == none')
     capture = DECISION[start:DECISION.index('if (AidTiming != none && bCandidateMove', start)]
     start = DECISION.index('if (LastSoldier != none && bHavePlan')
     choose = DECISION[start:DECISION.index('if (AidTiming != none && bHavePlan', start)]
     capture = capture.replace("new(self) class'APX_LastSoldier'", 'Option')
-    body = ('LastSoldier=none; BestPath=UCArray(); BestMovePlanner=""; BestScore=ShotScore;'
+    body = ('global iCandidateRoutine,iCandidateEmergencyRoute,CandidatePath,CandidateContactEvidence,Score;'
+            'BestUnit=UnitState; bHavePlan=true; bArea=false; LastSoldier=none; BestPath=UCArray(); BestMovePlanner=""; BestScore=ShotScore;'
             'BestMissionContactEvidence=""; bMove=false; bSelectedRoute=false; bSelectedFirstBlue=false;'
-            + capture + choose + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence);')
+            + before + rank + capture + 'if (LaterWinner != none) BestUnit=LaterWinner;' + choose + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence);')
     values = dict(vars(instance), APX_LastSoldier=instance, Option=instance, bVisibleThreats=True,
-                  bCandidateMove=True, bMissionMoveAccepted=False, MissionMovePlanner='mission',
+                  bCandidateMove=True, MissionMovePlanner='mission', MissionMoveDiagnostic='reason=no_legal_move',
+                  TraceCandidateMove=lambda *_: True, DeferredBudgetPrefix=UCArray(), LaterWinner=None,
+                  CandidateRouteGoal=0, bContactSearch=False, iCandidateFirstBlue=0, RangedTargetID=50,
                   iCandidateRoutine=0, iCandidateEmergencyRoute=0, bPenalizedMissionMove=False, Score=16,
                   bPatrolActive=False, UnitState=instance.own, CandidatePath=instance.route,
                   CandidateContactEvidence='route', AreaExits=None, bHavePlan=True, bArea=False, BestUnit=instance.own,
@@ -89,7 +110,7 @@ class LastSoldierTests(unittest.TestCase):
     def setUp(self):
         """One wounded unit, one potential lethal reply and an ordinary blue route."""
         self.own = soldier(1, 10, 1)
-        self.own.NumActionPoints = lambda _: self.own.ap
+        self.own.NumActionPoints = lambda kind='standard': self.own.ActionPoints.count(kind)
         self.own.IsConcealed = lambda: False
         self.own.GetCurrentStat = {'hp': 2, 'shield': 0}.__getitem__
         self.own.GetArmorMitigationForUnitFlag = lambda: 0
@@ -146,7 +167,7 @@ class LastSoldierTests(unittest.TestCase):
         hit = compile_fragment('BindSingleHitEffect', 'Template',
                                adapt(function_body(COMBAT.read_text(), 'BindSingleHitEffect')),
                                dict(X2Effect_ApplyWeaponDamage=identity))
-        self.combat = NS(BindSingleHitEffect=hit,
+        self.combat = NS(BindSingleHitEffect=hit, EstimatedKillChance=load_uc_function(COMBAT, 'EstimatedKillChance'),
                          PreviewDamageAfterArmor=load_uc_function(COMBAT, 'PreviewDamageAfterArmor'),
                          IsVisibleHostile=lambda s, enemy, refs: enemy is not None and enemy is not s)
         self.planner = NS(HasActiveMissionDeadline=lambda: False, HasBleedingSquadmate=lambda _: False,
@@ -158,7 +179,7 @@ class LastSoldierTests(unittest.TestCase):
                           GetThreatWeights=lambda s, known, out: out.extend([1] * len(known)),
                           ThreatRiskAtTile=lambda s, e, tile, *args: self.risks[tile],
                           GetMeleeThreatReach=lambda *args: 11, TileDistance=lambda a, b: abs(a-b),
-                          PoisonMeleeHit=lambda *args: 4, ExposureRisk=lambda s, tile, *args: self.risks[tile])
+                          PoisonMeleeHit=lambda *args: 4, CombinedExposure=lambda total, worst, fraction: worst)
         self.flank = NS(EstimateStandingShotDamage=lambda s, e, tile, *args: 4 if tile == 10 else 0,
                         ReadDirectShot=Mock(return_value=1), FindProbeActions=Mock(return_value=True),
                         Assess=Mock(return_value=0))
@@ -167,7 +188,10 @@ class LastSoldierTests(unittest.TestCase):
             (CLASSES / 'APX_AidTiming.uc').read_text(), 'IsBlue')).replace(
             'Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);', 'Origin,MaxCost = Cache.GetCacheOriginAndMaxCost();'),
             dict(XGUnit=identity, APX_MissionPlanner=self.planner))
-        self.t = NS(NS=NS, Max=max, FMax=max, Clamp=lambda n, lo, hi: max(lo, min(n, hi)),
+        self.t = NS(NS=NS, Max=max, Min=min, FMax=max, Left=lambda value, n: value[:n],
+                    Mid=lambda text, start, n: text[start:start+n],
+                    InStr=lambda text, needle: text.find(needle), Repl=lambda text, old, new: text.replace(old, new),
+                    Clamp=lambda n, lo, hi: max(lo, min(n, hi)),
                     FClamp=lambda n, lo, hi: max(lo, min(n, hi)), UCArray=UCArray, string=str, INDEX_NONE=-1,
                     Members=[self.own], own=self.own, action=self.action, visible=self.visible, route=self.route,
                     XCOMHISTORY=history, XWORLD=self.world, DetonationCaptureHistory=history,
@@ -188,9 +212,256 @@ class LastSoldierTests(unittest.TestCase):
         for cls in ('XComGameState_Ability', 'XComGameState_Unit', 'X2WeaponTemplate', 'X2AmmoTemplate',
                     'X2WeaponUpgradeTemplate', 'X2AbilityToHitCalc_StandardAim'):
             setattr(self.t, cls, identity)
+        self.install_points()
         bind(self.t)
         self.t.Path = self.route
         self.t.TargetID = 50
+        self.t.StartingAP = 1
+        self.t.RouteStatus = 'qualified'
+
+    def install_points(self):
+        """Use production movement spending and attack affordability on typed point copies."""
+        self.move_cost = reload.ReloadReserveTests.cost(types=('standard', 'move'),
+                                                        bMoveCost=True, bConsumeAllPoints=False)
+        self.objects[105] = NS(OwnerStateObject=ref(1), bRemoved=False,
+                               GetMyTemplate=lambda: NS(AbilityCosts=UCArray([self.move_cost])))
+        self.template.AbilityCosts = UCArray([reload.ReloadReserveTests.cost(consume_all=True)])
+        self.t.X2AbilityCost_ActionPoints = lambda obj: obj if getattr(obj, 'kind', '') == 'AP' else None
+        self.t.MakePoints = reload.previous.RouteCandidateArray
+        self.planner.CanAttackWithActionPoints, self.planner.ActionPointsAfterBlueMove = reload.bind_movement_points(
+            vars(self.t))
+        cost = function_body((CLASSES / 'APX_BindReload.uc').read_text(), 'ValidCost')
+        self.t.APX_BindReload = NS(ValidCost=compile_fragment('ValidCost', 'Cost,bMovement', adapt(cost), vars(self.t)))
+        self.t.APX_RepositionPlanner.PoisonExitShotLane = Mock(return_value=1)
+        projection = function_body(reload.ECONOMY.read_text(), 'ProjectAfterAction')
+        projection = re.sub(r'return (true|false);', r'return (\1,RemainingPoints);', projection)
+        self.project = reload.compile_actual('ProjectAfterAction', 'Ability,UnitState,RemainingPoints,bFromRemaining=False',
+            projection, dict(vars(self.t), MeetsPointRequirement=load_uc_function(reload.ECONOMY, 'MeetsPointRequirement')))
+        self.t.APX_ActionEconomy.ProjectAfterAction = self.project_shot
+
+    def project_shot(self, shot, actor, output):
+        """Forward a real projected points array through the UC out parameter."""
+        ok, points = self.project(shot, actor, UCArray())
+        output[:] = points
+        return ok
+
+    def two_points(self, second='standard'):
+        """Give the fixture a native two-point turn without changing production state."""
+        self.own.ap = 2
+        self.own.ActionPoints = UCArray(['standard', second])
+
+    def test_two_points_move_then_native_shot_is_reconsidered(self):
+        """A blue escape preserves AP and a lane, but cannot order the next shot."""
+        self.two_points()
+        self.risks[16] = 37
+        self.risks[13] = 39
+        self.assertEqual((True, self.route, 16, 'mission', 'route'), controller_decision(self.t))
+        self.assertEqual((1, True, 1, 0.35),
+                         (self.t.RemainingAP, self.t.bAffordable, self.t.Lane, self.t.RequiredReduction))
+        self.t.APX_RepositionPlanner.PoisonExitShotLane.assert_called_once_with(self.own, 16, self.shot, self.enemy)
+        self.assertEqual((10, ['standard', 'standard']), (self.own.TileLocation, self.own.ActionPoints))
+        self.assertIn('after_move_ap=1', self.markers[0][1])
+        self.assertIn('shot_ap_ok=True', self.markers[0][1])
+        self.assertIn('lane=1', self.markers[0][1])
+        self.action.AvailableCode = 'AA_NoTargets'
+        self.assertFalse(self.t.IsShotCandidate(self.own, self.action, 0, self.visible))
+
+    def test_two_points_blocked_or_unknown_lane(self):
+        """A blocked line loses the movement discount. Unknown geometry keeps the original shot."""
+        for lane, reason in ((0, 'insufficient_relief'), (-1, 'unknown_lane')):
+            self.setUp()
+            self.two_points()
+            self.risks[16] = 37
+            self.t.APX_RepositionPlanner.PoisonExitShotLane.return_value = lane
+            self.assertFalse(controller_decision(self.t)[0])
+            self.assertEqual((reason, lane), (self.t.Reason, self.t.Lane))
+        self.setUp()
+        self.two_points()
+        self.t.APX_RepositionPlanner.PoisonExitShotLane.return_value = 0
+        self.assertTrue(controller_decision(self.t)[0])
+        self.assertEqual(0.5, self.t.RequiredReduction)
+
+    def test_two_point_sniper_cannot_retain_an_unaffordable_shot(self):
+        """Use the declared two-point attack even if the single remaining point is standard."""
+        self.two_points()
+        self.risks[16] = 37
+        self.template.AbilityCosts[0] = reload.ReloadReserveTests.cost(2, consume_all=True, bAddWeaponTypicalCost=True)
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual((1, False, -1), (self.t.RemainingAP, self.t.bAffordable, self.t.Lane))
+        self.t.APX_RepositionPlanner.PoisonExitShotLane.assert_not_called()
+        self.assertEqual('insufficient_relief', self.t.Reason)
+
+    def test_special_ap_retention_depends_on_actual_types(self):
+        """Movement consumes its own point first. A spare incompatible point cannot fire."""
+        for spare, retained in (('move', True), ('runandgun', True), ('special', False)):
+            self.setUp()
+            self.two_points(spare)
+            self.assertTrue(controller_decision(self.t)[0])
+            self.assertEqual(retained, self.t.bAffordable)
+            self.assertEqual(['standard', spare], self.own.ActionPoints)
+            self.assertEqual(int(retained), self.t.APX_RepositionPlanner.PoisonExitShotLane.call_count)
+
+    def test_unsupported_points_and_free_or_repeatable_shots(self):
+        """Skip unknown native costs and preserve a shot that can leave another action."""
+        self.two_points()
+        self.move_cost.bFreeCost = True
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('unknown_cost', self.t.Reason)
+        self.move_cost.bFreeCost = False
+        self.template.AbilityCosts.append(NS(kind="other", Class="CustomCost"))
+        self.assertFalse(self.t.SupportedCosts(self.own, self.shot))
+        self.template.AbilityCosts.pop()
+        self.template.AbilityCosts[0] = reload.ReloadReserveTests.cost(types=('standard', 'standard'), consume_all=True)
+        self.assertFalse(self.t.SupportedCosts(self.own, self.shot))
+        self.template.AbilityCosts[0] = reload.ReloadReserveTests.cost()
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('shot_keeps_ap', self.t.Reason)
+        self.template.AbilityCosts[0] = reload.ReloadReserveTests.cost(free=True)
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('shot_keeps_ap', self.t.Reason)
+
+    def test_finish_estimate_counts_crit_only_once(self):
+        """Separate the normal and critical buckets even for a critical-only finish."""
+        t = self.t
+        t.Low, t.High, t.CritBonus, t.FullHit, t.CritChance = 3, 5, 2, 80, 20
+        for health, expected in ((3, 0.8), (4, 0.6), (5, 0.4), (6, 2 / 15), (7, 1 / 15), (8, 0)):
+            t.TargetHealth = health
+            self.assertAlmostEqual(expected, t.EstimateFinish())
+        t.CritChance, t.TargetHealth = 100, 5
+        self.assertAlmostEqual(0.8, t.EstimateFinish())
+
+    def test_two_points_marginal_kill_vs_credible_kill(self):
+        """Maximum damage alone cannot turn a small chance into a protected finish."""
+        self.two_points()
+        self.stats['hp'], self.chance, self.crit = 5, 30, 0
+        self.assertTrue(controller_decision(self.t)[0])
+        self.assertAlmostEqual(0.1, self.t.FinishChance)
+        self.setUp()
+        self.two_points()
+        self.stats['hp'], self.chance, self.crit = 3, 50, 0
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('possible_finish', self.t.Reason)
+        self.assertAlmostEqual(0.5, self.t.FinishChance)
+
+    def test_winning_move_yields_only_to_a_lost_nominal_finish(self):
+        """A displaced sure shot can return for a lone enemy only when the move loses it."""
+        for lane, chance, extra, expected in ((0, 100, False, False), (1, 100, False, True),
+                                               (0, 99, False, True), (0, 100, True, True)):
+            self.setUp()
+            self.two_points()
+            self.stats['hp'], self.chance, self.crit = 3, chance, 0
+            self.t.APX_RepositionPlanner.PoisonExitShotLane.return_value = lane
+            if extra:
+                self.objects[55] = soldier(55, 24)
+                self.known.append(ref(55))
+            result = controller_decision(self.t, Score=55)
+            self.assertEqual((expected, 55 if expected else 37), (result[0], result[2]))
+            self.assertEqual(not expected, self.t.bRestoreShot)
+            self.assertTrue(self.t.bMoveWon)
+            self.assertEqual([10, 13, 16], self.route)
+
+    def test_focus_and_priority_are_explicit(self):
+        """Preserve unrelated focus and time pressure. Allow the same projected target."""
+        self.two_points()
+        self.assertTrue(controller_decision(self.t, bRangedFocusGoal=True)[0])
+        self.assertFalse(controller_decision(self.t, bRangedFocusGoal=True, RangedTargetID=51)[0])
+        self.assertEqual('preserve_focus', self.t.Reason)
+        self.planner.HasActiveMissionDeadline = lambda: True
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual(('priority', 'deadline'), (self.t.Reason, self.t.Priority))
+        self.assertTrue(controller_decision(self.t, Score=60)[0])
+
+    def test_planner_rejection_and_bleeding_are_independent(self):
+        """Keep native rejection details even when urgent assistance also has priority."""
+        self.two_points()
+        self.planner.HasBleedingSquadmate = lambda _: True
+        diagnostic = 'goal=enemy reason=no_qualified_route samples=8 native_path_rejected=8'
+        self.assertFalse(controller_decision(self.t, bCandidateMove=False, MissionMoveDiagnostic=diagnostic)[0])
+        marker = self.markers[0][1]
+        for field in ('reason=planner_rejected', 'route_status=planner_rejected', 'priority=bleeding',
+                      'start_ap=2', 'scan_reason=no_qualified_route', 'native_path_rejected=8'):
+            self.assertIn(field, marker)
+        self.assertEqual('no_candidate', self.t.ClassifyRoute(False, True, 'x' * 900))
+        self.assertEqual(512, len(self.t.ScanEvidence))
+
+    def test_long_scan_preserves_native_rejection_counts(self):
+        """Keep rejection evidence even with long optional details before the reason."""
+        diagnostic = 'prefix=optional ' * 60 + 'reason=no_qualified_route samples=8 unsafe_path_rejected=8'
+        self.assertEqual('planner_rejected', self.t.ClassifyRoute(False, True, diagnostic))
+        self.assertEqual('scan_reason=no_qualified_route samples=8 unsafe_path_rejected=8', self.t.ScanEvidence)
+
+    def test_reject_invalid_cost_before_projection(self):
+        """Neither unsupported resources nor unlimited type lists may reach a cost callback."""
+        self.t.APX_ActionEconomy.ProjectAfterAction = Mock()
+        self.template.AbilityCosts[0].AllowedTypes = UCArray([str(n) for n in range(17)])
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('unknown_cost', self.t.Reason)
+        self.two_points()
+        self.template.AbilityCosts = UCArray([reload.ReloadReserveTests.cost(consume_all=True)] * 9)
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('unknown_cost', self.t.Reason)
+        self.t.APX_ActionEconomy.ProjectAfterAction.assert_not_called()
+
+    def test_reused_target_slot_cannot_authorize_a_different_target(self):
+        """Recheck the target ID even if the native slot and actor are unchanged."""
+        self.t.UnitID = self.own.ObjectID
+        self.target.PrimaryTarget = ref(55)
+        self.assertFalse(self.t.ChooseLastSoldierMove(self.t, self.own, self.action, 0, 37, 7, self.visible, False))
+        self.assertFalse(self.markers)
+
+    def test_ap_gate_and_controller_rejection_are_distinguishable(self):
+        """Disclose rejected endpoints and an unsupported AP budget without another path search."""
+        self.two_points()
+        self.t.CanUseMove = Mock(return_value=False)
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('controller_rejected', self.t.Reason)
+        self.own.ActionPoints.append('standard')
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('ap_gate', self.t.Reason)
+        self.assertIn('route_status=controller_rejected', self.markers[-1][1])
+        self.t.APX_RepositionPlanner.PoisonExitShotLane.assert_not_called()
+
+    def test_new_intermediate_lane_despite_lower_total(self):
+        """One new lane at the middle step must veto an otherwise safe endpoint."""
+        self.two_points()
+        self.known.append(ref(51))
+        self.objects[51] = soldier(51, 26)
+        self.planner.ThreatRiskAtTile = Mock(side_effect=lambda s, enemy, tile, *args:
+            self.risks[tile] if enemy is self.enemy else {10: 2, 13: 9, 16: 0}[tile])
+        self.planner.CombinedExposure = load_uc_function(MISSION, 'CombinedExposure')
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('new_exposure', self.t.Reason)
+        self.assertEqual(4, self.planner.ThreatRiskAtTile.call_count)
+
+    def test_no_capture_for_another_actor_or_non_enemy(self):
+        """A different actor, unavailable target and a disabled user choice must be respected."""
+        self.two_points()
+        self.assertFalse(controller_decision(self.t, LaterWinner=ref(2))[0])
+        self.assertFalse(self.markers)
+        self.assertFalse(self.t.IsShotCandidate(self.own, self.action, 1, self.visible))
+        self.assertFalse(self.t.IsShotCandidate(self.own, self.action, 0, UCArray()))
+        self.template.Hostility = "defensive"
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertFalse(self.markers)
+
+    def test_recheck_after_geometry_and_before_restoring_shot(self):
+        """A failed final action or world recheck must keep the original ranking."""
+        self.two_points()
+        self.t.CanUseAction = Mock(side_effect=[True, False])
+        self.assertFalse(controller_decision(self.t)[0])
+        self.assertEqual('recheck_failed', self.t.Reason)
+        self.setUp()
+        self.two_points()
+        self.stats['hp'], self.chance, self.crit = 3, 100, 0
+        self.t.APX_RepositionPlanner.PoisonExitShotLane.side_effect = self.rebuild_world
+        self.assertTrue(controller_decision(self.t, Score=50)[0])
+        self.assertFalse(self.t.bRestoreShot)
+        self.assertEqual('recheck_failed', self.t.Reason)
+
+    def rebuild_world(self, *_):
+        """Invalidate the sampled geometry during the read-only preview."""
+        self.world.NumRebuilds += 1
+        return 0
 
     def test_decision_end_to_end(self):
         """A losing route can displace a nonlethal shot without a synthetic score increase."""
@@ -225,14 +496,12 @@ class LastSoldierTests(unittest.TestCase):
         self.assertEqual('no_candidate', self.t.Reason)
         self.assertIn('route_status=no_candidate', self.markers[0][1])
 
-    def test_standard_last_point_and_revealed_only(self):
-        """Reject extra, special and unavailable AP, and a concealed actor."""
-        for available, standard in ((2, 2), (2, 1), (1, 0), (0, 0)):
-            self.own.ap = standard
-            self.own.ActionPoints = UCArray(['point'] * available)
-            self.assertFalse(self.t.IsAlone(self.own))
-        self.own.ap = 1
-        self.own.ActionPoints = UCArray(['standard'])
+    def test_roster_and_point_gate_are_independent(self):
+        """One or two with an ordinary point are supported. Concealment excludes the actor."""
+        for points, valid in ((['standard'], True), (['standard', 'standard'], True), (['standard', 'move'], True),
+                              (['move'], False), (['standard'] * 3, False), ([], False)):
+            self.own.ActionPoints = UCArray(points)
+            self.assertEqual(valid, self.t.SupportedBudget(self.own))
         self.own.IsConcealed = lambda: True
         self.assertFalse(self.t.IsAlone(self.own))
 
@@ -320,21 +589,22 @@ class LastSoldierTests(unittest.TestCase):
             self.risks.update({13: middle, 16: end})
             self.hazards = set(hazards)
             self.t.PeakRisk = 0
-            self.assertFalse(self.t.CheckRoute(self.own))
+            self.assertFalse(self.t.CheckRoute(self.own, self.action) and self.t.HasRelief())
         self.hazards.clear()
         self.risks[16] = 15
-        self.assertTrue(self.t.CheckRoute(self.own))
+        self.assertTrue(self.t.CheckRoute(self.own, self.action))
+        self.assertTrue(self.t.HasRelief())
         self.own.tiles.clear()
-        self.assertFalse(self.t.CheckRoute(self.own))
+        self.assertFalse(self.t.CheckRoute(self.own, self.action))
 
     def test_invalid_cached_route_and_missing_threats(self):
         """No current known threats or an unverified route cannot establish survival."""
         for path in ([10], [11, 16], [10, 10], [10] * 32 + [16]):
             self.t.Path = UCArray(path)
-            self.assertFalse(self.t.CheckRoute(self.own))
+            self.assertFalse(self.t.CheckRoute(self.own, self.action))
         self.t.Path = self.route
         self.known.clear()
-        self.assertFalse(self.t.CheckRoute(self.own))
+        self.assertFalse(self.t.CheckRoute(self.own, self.action))
 
     def test_melee_reach_has_to_be_crossed(self):
         """A large numerical gain inside the same attack envelope is insufficient."""
@@ -349,7 +619,8 @@ class LastSoldierTests(unittest.TestCase):
         self.known.append(ref(51))
         self.objects[51] = soldier(51, 26)
         self.planner.ThreatRiskAtTile = lambda s, e, tile, *args: self.risks[tile] if e is self.enemy else tile
-        self.assertTrue(self.t.HasNewExposure(self.own, UCArray(self.known), UCArray([1, 1]), UCArray([1, 1])))
+        self.assertEqual(60, self.t.StepExposure(self.own, 0, UCArray(self.known), UCArray([1, 1]), UCArray([1, 1])))
+        self.assertLess(self.t.StepExposure(self.own, 1, UCArray(self.known), UCArray([1, 1]), UCArray([1, 1])), 0)
         self.assertFalse(controller_decision(self.t)[0])
         self.assertEqual('new_exposure', self.t.Reason)
         self.assertEqual(0, self.t.Escaped)
@@ -400,7 +671,7 @@ class LastSoldierTests(unittest.TestCase):
     def test_priority_and_emergencies_end_to_end(self):
         """Ready objectives, timed goals, civilian urgency and rescue keep existing priorities."""
         for key in ('bAnyReadyObjective', 'bSquadUrgentHealAvailable', 'CivilianMargin', 'bFocusedGoal',
-                    'bNativeStrikeOnly', 'bRangedFocusGoal'):
+                    'bNativeStrikeOnly'):
             self.assertFalse(controller_decision(self.t, **{key: True})[0])
             self.assertEqual('priority', self.t.Reason)
         for method in ('HasActiveMissionDeadline', 'ShouldEvacuate', 'HasBleedingSquadmate'):
@@ -413,11 +684,12 @@ class LastSoldierTests(unittest.TestCase):
 
     def test_only_retained_ordinary_losing_routes_compete(self):
         """Prevent capture of another planner's route, rejected visits and emergency moves."""
-        for key, value in (('bCandidateMove', False), ('bMissionMoveAccepted', True), ('bPatrolActive', True),
+        for key, value in (('bCandidateMove', False), ('bPatrolActive', True),
                            ('MissionMovePlanner', 'contact_search'), ('bPenalizedMissionMove', True),
                            ('iCandidateRoutine', 1), ('iCandidateEmergencyRoute', 1), ('Score', 2)):
             self.assertFalse(controller_decision(self.t, **{key: value})[0])
-        self.assertEqual([], self.markers)
+        self.assertEqual(7, len(self.markers))
+        self.assertIn('route_status=ineligible_route', self.markers[-1][1])
         self.t.CanUseMove = Mock(side_effect=[True, False])
         self.assertFalse(controller_decision(self.t)[0])
         self.assertEqual('recheck_failed', self.t.Reason)
@@ -438,3 +710,36 @@ class LastSoldierTests(unittest.TestCase):
         """Advance the native timeline before the last recheck."""
         self.current += 1
         return True
+
+
+@unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires WOTC SDK")
+class LastSoldierSDK(unittest.TestCase):
+    """Check assumptions that cannot be established by the simulated rules cache."""
+
+    def source(self, name):
+        """Read a stock class from the optional private SDK tree."""
+        root = CHECKS.find_sdk_root(Path(os.environ["APX_SDK_SOURCE_ROOT"])) / "XComGame/Classes"
+        return (root / (name + ".uc")).read_text(encoding="latin-1")
+
+    def test_move_spends_specific_points_before_standard(self):
+        """The unit counts typed AP. Movement spends a specific type first and charges cost increases."""
+        count = function_body(self.source("XComGameState_Unit"), "NumActionPoints")
+        self.assertIn("InternalNumActionPoints(ActionPoints, Type)", count)
+        move = function_body(self.source("X2Ability_DefaultAbilitySet"), "AddStandardMoveAbility")
+        self.assertIn("ActionPointCost.bMoveCost = true", move)
+        self.assertIn("default.MoveActionPoint", move)
+        self.assertIn("default.RunAndGunActionPoint", move)
+        apply = re.sub(r"\s+", "", function_body(self.source("X2AbilityCost_ActionPoints"), "ApplyCost"))
+        self.assertLess(apply.index("iPointsToTake=1"), apply.index("CostIncreases[i]<=FarthestTile"))
+        self.assertLess(apply.index("i=AllowedTypes.Length-1"), apply.index("j=ModifiedUnitState.ActionPoints.Length-1"))
+        self.assertIn("ModifiedUnitState.ActionPoints[j]==AllowedTypes[i]", apply)
+
+    def test_weapon_cost_and_remote_target_are_distinct(self):
+        """An affordable weapon cost still needs the native remote targeting query."""
+        sniper = function_body(self.source("X2Ability_WeaponCommon"), "Add_SniperStandardFire")
+        self.assertIn("ActionPointCost.bAddWeaponTypicalCost", sniper)
+        points = function_body(self.source("X2AbilityCost_ActionPoints"), "GetPointCost")
+        self.assertIn("iTypicalActionCost", points)
+        target = self.source("X2AbilityTarget_Single")
+        self.assertIn("native function bool ValidatePrimaryTargetOptionFromRemoteLocation(", target)
+        self.assertIn("const out TTile RemoteTile", target)
