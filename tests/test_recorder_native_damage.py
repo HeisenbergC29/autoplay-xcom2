@@ -226,6 +226,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             XComGameState_Effect=lambda value: value, PoisonStatusName="Poisoned",
             X2Effect_BleedingOut=lambda value: value if value.EffectName == "BleedingOut" else None,
             PatrolReactionFields=lambda *_: "", RecordScoreDeltas=lambda _: None,
+            ReconciledHistory=0, ReconcileMissionDeltas=lambda _: False,
             HunkerResultFields=lambda *_: "",
         ))
         self.methods()
@@ -270,7 +271,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("IsOwnUnitAcrossResult", "ObjectID,ResultHistoryIndex,BeforeHistoryIndex", ""),
             ("ObservedTargetHealthFields", "BeforeUnit,AfterUnit", ""),
             ("TargetHealthFields", "TargetID,HistoryIndex", 'GroupField = "";'),
-            ("RecordResults", "", ""),
+            ("RecordResults", "NotificationHead=None", ""),
         ):
             body = setup + function_body(recorder.SOURCE, name)
             if name == "RecordNativeUnitDamage":
@@ -281,6 +282,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
 
     def drain(self):
         """Run production RecordResults and parse its published APXREC text."""
+        self.uc["ConfirmedFrame"] = NS(HistoryIndex=self.history.current)
         self.uc["RecordResults"]()
         return [LOG.parse_record(row) for row in self.logs]
 
