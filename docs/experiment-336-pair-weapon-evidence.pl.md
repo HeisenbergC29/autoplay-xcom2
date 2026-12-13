@@ -6,6 +6,70 @@ W zapisie `chosen` dla ruchu misyjnego pole `short_partner_gate` podaje wspólny
 wynik poszukiwania. Może on dotyczyć kilku par. Szczegóły sprawdzenia broni
 trafiają do tego samego `route_contact_assessment`.
 
+## Reakcje powiązane z wyposażeniem od v104
+
+W [#392](https://github.com/HeisenbergC29/autoplay-xcom2/issues/392) zmienił się
+odczyt używany przed kontaktem. `Soldier.Abilities` zawiera również odwołania do
+zdolności biernych i pomocniczych. W SDK WOTC `UpdateAndAddUnitAbilities` dodaje
+do pamięci także akcje bez `bInputTriggered`. Długa lista może więc zawierać
+tylko jedną gotową akcję gracza.
+
+Po rozpoznaniu dostępnej akcji rezerwującej punkt planer sprawdza powiązanie
+z wyposażonym przedmiotem. Przy 65–512 referencjach najpierw używa
+`XComGameState_Unit.FindAbility` z identyfikatorem tego przedmiotu.
+Klucze pochodzą z `AdditionalAbilities` akcji oraz `Abilities` przedmiotu.
+Tak w SDK połączone są m.in. Long Watch i Long Watch Shot. Nazwa służy
+do wyszukania wpisu. O użyteczności decydują obecność u tego żołnierza,
+właściciel, źródło, rodzaj i koszt rezerwy, zdarzenie ruchu oraz właściwości
+strzału. Zmiana stanu gry lub wyposażenia unieważnia odczyt.
+
+W jednym odczycie planer sprawdza do 16 pozycji każdej listy kluczy i wykonuje
+łącznie do 16 różnych zapytań o reakcje. Jeśli nie znajdzie zgodnej reakcji,
+może jeszcze sprawdzić pierwsze 64 referencje. Przy 64 lub mniej oraz powyżej
+512 referencji stosuje tylko ten przegląd. Brak wyniku przy niepełnym
+przeglądzie pozostaje nierozstrzygnięty. Pamięć do 512 wpisów ma osobny
+limit 64 kwalifikujących się akcji wejściowych przed usunięciem powtórzeń.
+Wliczamy akcje bez swobodnego celowania z kodem `AA_Success` lub
+`AA_NoTargets`. Rezerwacja punktu wymaga `AA_Success`.
+
+W zwykłym porównaniu równorzędnych dróg zapis `primary_weapon_pair` wskazuje
+kolejno żołnierza, który miałby zostać na miejscu, i kandydata do ruchu.
+W krótkiej próbie nadal służą do tego `short_weapon_pairs` i po wybraniu
+trasy `short_weapon_endpoint`. Przykład syntetyczny z testu kontrolera
+
+```text
+primary_weapon_pair=s12.lost.refs65.cache65.input1.ready1.check1.prefix0.find1.los1/m13.retained
+```
+
+| Pole | Co zmierzono |
+|---|---|
+| `refs`, `cache` | Liczbę referencji żołnierza i liczbę wszystkich wierszy w pamięci gry. |
+| `input`, `ready` | Liczbę wierszy wejściowych i podzbiór z `AA_Success`, w tym swobodne celowanie. |
+| `check` | Ile kwalifikujących się kombinacji identyfikatora i kodu faktycznie sprawdzono. |
+| `prefix`, `find` | Ile pozycji z początku listy przejrzano i ile razy wywołano wyszukanie reakcji po kluczu. |
+| `los` | Liczbę wykonanych sprawdzeń widoczności. |
+
+Tu ruch pozbawiłby żołnierza 12 potwierdzonej opcji. Żołnierz 13 zachowuje
+swoją. `lost_lane_unconfirmed` oznacza niepotwierdzoną linię z miejsca,
+`lane_unconfirmed` dotyczy linii sprawdzanej dla opcji mieszczącej się
+w pozostałych AP. `reaction_unverified` i `reaction_limit_*` sygnalizują
+brak potwierdzenia reakcji. `los_budget`, `action_limit` i `cache_limit`
+oznaczają wyczerpanie odpowiedniego limitu. `input_unknown` oznacza pominięcie
+liczenia akcji wejściowych. `unchecked` oznacza pominięcie drugiego odczytu.
+Potwierdzona linia w bieżącym stanie nie gwarantuje wyzwolenia reakcji.
+
+### Próba w Windows WOTC dla #392
+
+W Legacy Operations, Blast from the Past, przed kontaktem bez presji czasu
+porównaj dwie bezpieczne drogi rozdzielające tę samą parę zagrożoną trucizną.
+Przygotuj snajpera z dostępnym Long Watch, widoczną linią i dwiema akcjami
+oraz partnera, który po niebieskim ruchu zachowa użyteczną akcję. Sprawdź
+w `chosen` rozpoznany koszt, `primary_weapon_pair` i decyzję o ruchu partnera.
+Porównaj z ustawieniem bez widoczności lub z akcją dostępną po ruchu.
+Jeśli zapis zawiera ponad 64 referencje, sprawdź liczbę akcji wejściowych
+i zakres wyszukania. Samo `refs65` nie określa pozycji reakcji. Dokładną
+zamianę pozycji 64 i 65 odtwarza test kontrolera w `test_precontact_poison.py`.
+
 ## Wybór spośród kilku par od v88
 
 W [#358](https://github.com/HeisenbergC29/autoplay-xcom2/issues/358)
@@ -59,7 +123,7 @@ parę i zachować linię strzału. Sprawdź w raporcie wybór drugiego partnera,
 stan AP strzelca i wynik końcowej oceny. Powtórz z przesłoniętą linią
 na końcu drogi. Przy aktywnym terminie misji sprawdź pominięcie tej próby.
 
-## Zmiana od v87
+## Historyczne limity w wersjach v87–v103
 
 [#356](https://github.com/HeisenbergC29/autoplay-xcom2/issues/356) rozdziela
 długość listy referencji `Soldier.Abilities` i liczbę akcji w

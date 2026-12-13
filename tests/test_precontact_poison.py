@@ -95,6 +95,13 @@ class Tile(int):
         return 0
 
 
+def preparation_scan():
+    """Initialize the UC-local counters and per-read memoized references."""
+    return NS(Inputs=0, Ready=0, Eligible=0, Checked=0, Prefix=0, ReactionLanes=0,
+              bReaction=False, bLimit=False, Grants=UCArray(), SeenIDs=UCArray(), Linked=UCArray(),
+              CheckedReady=UCArray(), CheckedNoTargets=UCArray())
+
+
 def compile_actual(name,args,body,env):
     """Translate only the real new helper/controller statements and out boundaries."""
     body=re.sub(r"class'APX_UnitStats'\.const\.(\w+)",r"Facts['\1']",body)
@@ -135,26 +142,37 @@ def compile_actual(name,args,body,env):
         for op,part in zip(parts[1::2],parts[2::2]):
             result+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
         return match[1]+result+";"
-    body=re.sub(r"(\b(?:Reason|PreContactEvidence|BestMissionContactEvidence|Gate|Evidence|WeaponEvidence)\s*=(?!=)\s*)([^;{}]*[@$][^;{}]*);",
+    body=re.sub(r"(\b(?:Reason|PreContactEvidence|BestMissionContactEvidence|Gate|Evidence|WeaponEvidence|Observation)\s*=(?!=)\s*)([^;{}]*[@$][^;{}]*);",
                 concat,body)
     body=re.sub(r"bPreContactChoice = Poison.ComparePreparation\((.*?)\);",
                 r"bPreContactChoice, PreContactComparedScore, PreContactReason, RemainingContactLOS, iUseAlternatePreContact = Poison.ComparePreparation(\1);",
                 body,flags=re.S)
+    if name == "FindGrantedReaction":
+        body = "WeaponRef = MakeStruct();" + body
+    if name == "FindPreparationReaction":
+        body = body.replace("while (Scan.Prefix < Soldier.Abilities.Length && Scan.Prefix < PreparationReactionLimit)",
+                            "for _ in range(Scan.Prefix, Min(Soldier.Abilities.Length, PreparationReactionLimit))")
+    if name == "ReadPreparationInputs":
+        body = "if (Scan == none) Scan = MakeScan();" + body
     if name == "HasPreparationWeaponLane":
         body = "Visibility = MakeStruct();" + body
         body = re.sub(r"return (true|false);", r"return (\1, RemainingLOS);", body)
     if name == "ReadPreparationWeaponOptions":
-        body = "Cache = MakeStruct();" + body
+        body = "Cache = MakeStruct(); Scan = MakeScan();" + body
         body = re.sub(r"if \(HasPreparationWeaponLane\((.*?)\)\)",
                       r"bHasLane, RemainingLOS = HasPreparationWeaponLane(\1); if (bHasLane)", body, flags=re.S)
         body = re.sub(r"return (-1|Options);", r"return (\1, RemainingLOS, Observation, LaneCandidates);", body)
     if name == "PreservesPreparationAction":
-        body = re.sub(r"((?:First|Alternate)Options) = ReadPreparationWeaponOptions\(",
-                      r"\1, RemainingLOS, _, _ = ReadPreparationWeaponOptions(", body)
-        body = re.sub(r"return ([^;]+);", r"return (\1, RemainingLOS);", body)
+        body = body.replace("FirstOptions = ReadPreparationWeaponOptions(",
+                            "FirstOptions, RemainingLOS, FirstRead, _ = ReadPreparationWeaponOptions(")
+        body = body.replace("AlternateOptions = ReadPreparationWeaponOptions(",
+                            "AlternateOptions, RemainingLOS, OtherRead, _ = ReadPreparationWeaponOptions(")
+        body = 'FirstRead = ""; OtherRead = "";' + body
+        body = re.sub(r"return ([^;]+);", r"return (\1, RemainingLOS, WeaponEvidence);", body)
     if name == "ComparePreparation":
+        body = 'WeaponEvidence = "";' + body
         body = re.sub(r"if \(PreservesPreparationAction\((.*?)\)\)",
-                      r"bPreserves, RemainingLOS = PreservesPreparationAction(\1); if (bPreserves)", body, flags=re.S)
+                      r"bPreserves, RemainingLOS, WeaponEvidence = PreservesPreparationAction(\1); if (bPreserves)", body, flags=re.S)
     if name == "ReadShortWeaponOnce":
         body = body.replace("local ShortWeaponRead Row;", 'Row = MakeStruct(Detail="", Lanes=0);')
         body = body.replace("Row.Options = ReadPreparationWeaponOptions(",
@@ -217,6 +235,7 @@ class PreContactPoisonTests(unittest.TestCase):
         for unit in self.roster:
             self.prepare_unit(unit)
         self.history=self.reader.history
+        self.history.GetGameStateFromHistory = Mock(return_value=object())
         self.history.GetGameStateForObjectID.side_effect=lambda oid,return_type="reference",history_index=None: \
             self.history.lookup(oid,return_type,self.history.index if history_index is None else history_index)
         self.route=previous.RoutineContactBudgetTests()
@@ -259,7 +278,7 @@ class PreContactPoisonTests(unittest.TestCase):
                       eTeam_XCom="XCom",InStr=lambda s,part,right=False:s.rfind(part) if right else s.find(part),
                       Len=len,Left=lambda value,count:value[:count],
                       Min=min,Max=max,FMin=min,FMax=max,Abs=abs,Square=lambda x:x*x,VSizeSq=lambda v:v.squared(),
-                      Sqrt=sqrt,Vector=Vector,MakeStruct=NS)
+                      Sqrt=sqrt,Vector=Vector,MakeStruct=NS,MakeScan=preparation_scan)
         for fixture in ("X2Effect_ReserveOverwatchPoints", "X2AbilityCost_ReserveActionPoints",
                         "X2AbilityCost_ActionPoints", "X2AbilityTrigger_EventListener"):
             self.env[fixture] = self.class_cast(fixture)
@@ -290,17 +309,23 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("IsPreparationShot", "Template,Weapon,bReaction")
         self.bind("PreparationReservePoint", "ArmTemplate,Weapon")
         self.bind("MatchesPreparationReaction", "Template,Weapon,ReservePoint")
-        self.bind("FindPreparationReaction", "Soldier,ReservePoint,WeaponID,Weapon")
+        self.bind("ReadReactionRef", "Soldier,AbilityID,WeaponID,Weapon,ReservePoint,Scan,Grant=''")
+        self.bind("FindGrantedReaction", "Soldier,ReservePoint,WeaponID,Weapon,Grants,Scan")
+        self.bind("FindPreparationReaction", "Soldier,ReservePoint,WeaponID,Weapon,ArmTemplate,Scan")
         self.bind("HasPreparationWeaponLane", "Soldier,Position,Shot,Weapon,Enemies,RemainingLOS")
-        self.bind("DescribePreparationRead", "Detail,AbilityCount,ActionCount,LimitedOptions=0")
-        self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache")
+        self.bind("DescribePreparationRead", "Detail,AbilityCount,ActionCount,LimitedOptions=0,bIncludeCounts=False")
+        self.bind("DescribePreparationScan", "Detail,AbilityCount,ActionCount,Scan,LimitedOptions,LOSUsed")
+        self.bind("IsPreparationInput", "Candidate")
+        self.bind("CurrentPreparationRead", "History,HistoryIndex,Frame,Soldier,Primary")
+        self.bind("FirstPreparationInput", "Candidate,Scan")
+        self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache,Scan=None")
         self.bind("DescribePreparationOptions", "Options,LaneCandidates")
         self.bind("PreparationActionCost", "Soldier,Ability,PrimaryID,PointsAfterBlue")
         self.bind("ReadPreparationWeaponOptions", "Soldier,Destination,Enemies,RemainingLOS,Observation='',LaneCandidates=0")
         self.bind("AppendPreparationPair", "Prior,StationaryID,MovingID,StationaryRead,MovingRead")
         self.bind("ShortPreparationOutcome", "RetryStage,OrdinaryScore,bCompared,bChosen,AlternateChoice,ComparisonReason")
         self.bind("DescribeShortPreparation", "Gate,EndpointsChecked")
-        self.bind("PreservesPreparationAction", "Preparer,Destination,Alternate,AlternateDestination,Enemies,RemainingLOS")
+        self.bind("PreservesPreparationAction", "Preparer,Destination,Alternate,AlternateDestination,Enemies,RemainingLOS,WeaponEvidence=''")
         self.bind("ComparePreparation","Opener,OpeningPath,OpeningScore,Preparer,PreparationPath,OrdinaryScore,"
                   "Enemies,HistoryIndex,Score,Reason,Alternate=None,AlternatePath=UCArray(),AlternateOrdinaryScore=0,"
                   "RemainingLOS=0,iUseAlternate=0,ShooterID=0,bApproachPairs=False",
@@ -344,6 +369,8 @@ class PreContactPoisonTests(unittest.TestCase):
     def read_weapon_cache(self, ref, out):
         """Return the controlled native available actions for one owner."""
         actions = self.weapon_caches.get(ref.ObjectID)
+        out.UnitObjectRef = ref
+        out.LastUpdateHistoryIndex = self.history.index
         out.AvailableActions = UCArray(actions or [])
         return actions is not None
 
@@ -355,8 +382,9 @@ class PreContactPoisonTests(unittest.TestCase):
 
     def install_primary(self, unit, cost, reaction=False):
         """Install a renamed firearm action, plus a weapon-linked reaction if requested."""
-        weapon = NS(iRange=-1, iTypicalActionCost=cost, OverwatchActionPoint="")
-        item = NS(ObjectID=unit.ObjectID*100+10, GetMyTemplate=lambda:weapon)
+        weapon = NS(iRange=-1, iTypicalActionCost=cost, OverwatchActionPoint="", Abilities=UCArray())
+        item = NS(ObjectID=unit.ObjectID*100+10, GetMyTemplate=lambda:weapon, bRemoved=False,
+                  OwnerStateObject=NS(ObjectID=unit.ObjectID))
         unit.GetItemInSlot = lambda _:item
         unit.GetReference = lambda:NS(ObjectID=unit.ObjectID)
         target = NS(Class="X2AbilityTarget_Single", OnlyIncludeTargetsInsideWeaponRange=True,
@@ -371,12 +399,22 @@ class PreContactPoisonTests(unittest.TestCase):
                   AbilityTriggers=UCArray())
         activation = shot
         unit.Abilities = UCArray()
+
+        def find_ability(grant, source):
+            """Model the SDK name and source filter without implementing the UC eligibility checks."""
+            for ref in unit.Abilities:
+                obj = self.history.objects.get(ref.ObjectID)
+                if obj and obj.GetMyTemplateName() == grant and obj.SourceWeapon.ObjectID == source.ObjectID:
+                    return ref
+            return NS(ObjectID=0)
+
+        unit.FindAbility = Mock(side_effect=find_ability)
         if reaction:
             shot.AbilityCosts = UCArray([NS(Class="X2AbilityCost_ReserveActionPoints", iNumPoints=1,
                                            AllowedTypes=UCArray(["overwatch"]))])
             shot.AbilityTriggers = UCArray([NS(Class="X2AbilityTrigger_EventListener",
                                                ListenerData=NS(EventID="ObjectMoved"))])
-            activation = NS(AbilityTargetStyle=NS(Class="X2AbilityTarget_Self"), AbilityMultiTargetStyle=None,
+            activation = NS(AdditionalAbilities=UCArray(), AbilityTargetStyle=NS(Class="X2AbilityTarget_Self"), AbilityMultiTargetStyle=None,
                             AbilityCosts=UCArray([ap_cost]),
                             AbilityTargetEffects=UCArray([NS(Class="X2Effect_ReserveOverwatchPoints",
                                                              ReserveType="overwatch", NumPoints=1)]))
@@ -461,7 +499,7 @@ class PreContactPoisonTests(unittest.TestCase):
             self.assertEqual("range_unsupported", reason())
         weapon.iRange = -1
         self.env["TACTICALRULES"] = None
-        without_rules = self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache")
+        without_rules = self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache,Scan=None")
         self.assertEqual("rules_missing", without_rules(unit, weapon, 8, UCArray(), NS()))
         unit.Abilities.Length = 65
         self.assertEqual("los_budget", reason(budget=0))
@@ -475,7 +513,7 @@ class PreContactPoisonTests(unittest.TestCase):
         actions = self.weapon_caches.pop(unit.ObjectID)
         self.assertEqual("cache_unavailable", reason())
         self.weapon_caches[unit.ObjectID] = actions * 65
-        self.assertEqual("action_limit.refs65.cache65", reason())
+        self.assertEqual("action_limit.refs65.cache65.input65.ready65.check0.prefix0.find0.los0", reason())
         self.weapon_caches[unit.ObjectID].pop()
         points, cache = UCArray(), NS()
         self.assertEqual("", read(unit, weapon, 8, points, cache))
@@ -510,13 +548,39 @@ class PreContactPoisonTests(unittest.TestCase):
                 with self.subTest(cost=cost, count=count):
                     self.preparer.Abilities.Length = count
                     self.history.GetGameStateForObjectID.reset_mock()
-                    suffix = f".refs{count}.cache1" if count > 64 else ""
+                    suffix = f".refs{count}.cache1.input1.ready1.check1.prefix0.find0.los1" if count > 64 else ""
                     self.assertEqual((flag, 15, label + suffix, flag),
                                      read(self.preparer, self.preparation[-1], self.refs, 16))
-                    self.assertEqual(2, self.history.GetGameStateForObjectID.call_count)
+                    # The two extra, constant reads verify the owner before and after the cache scan.
+                    self.assertEqual(4, self.history.GetGameStateForObjectID.call_count)
+                    self.preparer.FindAbility.assert_not_called()
+
+    def test_e2e_same_equipped_reaction_at_64_and_65(self):
+        """Swap only two references in a 65-entry list, preserving the real arming action and its cost."""
+        proposals = self.weapon_preparation_proposals()
+        opening, sniper, ally = proposals
+        weapon, arm, _, _ = self.install_primary(sniper.unit, 2, reaction=True)
+        self.install_primary(ally.unit, 1)
+        reaction, ready = sniper.unit.Abilities
+        weapon.Abilities = UCArray(["RenamedReaction"])
+        arm.AdditionalAbilities = UCArray()
+        self.history.objects[reaction.ObjectID].GetMyTemplateName = lambda: "RenamedReaction"
+        refs = UCArray([ready] + [NS(ObjectID=8800 + n) for n in range(63)])
+        refs.insert(63, reaction)
+        sniper.unit.Abilities = refs
+        for position in (64, 65):
+            with self.subTest(position=position):
+                self.assertIs(refs[position - 1], reaction)
+                chosen, _ = self.controller([opening, ally, sniper])
+                self.assertEqual(ally.unit.ObjectID, chosen[0].ObjectID)
+                self.assertEqual(ally.path, chosen[1])
+                self.assertIn("primary_action_preserved=true", chosen[4].casefold())
+                self.assertEqual(1, len(self.weapon_caches[sniper.unit.ObjectID]))
+                self.assertEqual(["standard", "standard"], sniper.unit.ActionPoints)
+            refs[63], refs[64] = refs[64], refs[63]
 
     def test_reaction_scan_at_the_reference_boundary(self):
-        """Accept entry 64 and report uncertainty without opening entry 65."""
+        """Without a grant link, keep the old prefix limit and explicit uncertainty."""
         self.install_primary(self.preparer, cost=2, reaction=True)
         reaction = self.preparer.Abilities[0]
         read = self.helpers["ReadPreparationWeaponOptions"]
@@ -527,11 +591,12 @@ class PreContactPoisonTests(unittest.TestCase):
                 self.history.GetGameStateForObjectID.reset_mock()
                 result = read(self.preparer, self.preparation[-1], self.refs, 16)
                 if index == 63:
-                    self.assertEqual((1, 15, "lost.refs65.cache1", 1), result)
-                    self.assertEqual(66, self.history.GetGameStateForObjectID.call_count)
+                    self.assertEqual((1, 15, "lost.refs65.cache1.input1.ready1.check1.prefix64.find0.los1", 1), result)
+                    self.assertEqual(6, self.history.GetGameStateForObjectID.call_count)
                 else:
-                    self.assertEqual((-1, 16, "reaction_limit_lost.refs65.cache1", 0), result)
-                    self.assertEqual(65, self.history.GetGameStateForObjectID.call_count)
+                    self.assertEqual((-1, 16, "reaction_limit_lost.refs65.cache1.input1.ready1.check1.prefix64.find0.los0", 0), result)
+                    self.assertEqual(4, self.history.GetGameStateForObjectID.call_count)
+                self.assertEqual(1, sum(call.args[0] == 8888 for call in self.history.GetGameStateForObjectID.call_args_list))
 
     def test_reserve_and_listener_require_the_same_point(self):
         """Only a weapon-linked movement listener can consume the declared reserve."""
@@ -548,8 +613,8 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertFalse(matches(shot, weapon, point(arm, weapon)))
         shot.AbilityCosts[0].AllowedTypes[0] = "custom"
         self.assertTrue(matches(shot, weapon, "custom"))
-        self.assertIsNone(find(self.preparer, "", action.SourceWeapon.ObjectID, weapon))
-        self.assertIsNone(find(self.preparer, "custom", action.SourceWeapon.ObjectID + 1, weapon))
+        self.assertIsNone(find(self.preparer, "", action.SourceWeapon.ObjectID, weapon, arm, preparation_scan()))
+        self.assertIsNone(find(self.preparer, "custom", action.SourceWeapon.ObjectID + 1, weapon, arm, preparation_scan()))
         arm.AbilityTargetEffects[0].NumPoints = 0
         self.assertEqual("", point(arm, weapon))
         shot.AbilityTriggers[0].ListenerData.EventID = "OtherEvent"
@@ -586,7 +651,7 @@ class PreContactPoisonTests(unittest.TestCase):
         for order in range(2):
             with self.subTest(order=order):
                 result = read(unit, unit.TileLocation, self.refs, 16)
-                self.assertEqual((6, 15, "retained.reaction_limit_lost.refs65.cache2", 2), result)
+                self.assertEqual((6, 15, "retained.reaction_limit_lost.refs65.cache2.input2.ready1.check2.prefix64.find0.los1", 2), result)
                 self.assertFalse(self.helpers["PreservesPreparationAction"](
                     self.opener, self.opener.TileLocation, unit, unit.TileLocation, self.refs, 16)[0])
                 selection = pair(self.opener, self.opener.TileLocation, positions, envelopes,
@@ -595,7 +660,7 @@ class PreContactPoisonTests(unittest.TestCase):
                 self.assertEqual("weapon_options_unconfirmed", selection[-2])
                 cache.reverse()
         arm.AbilityCosts[0].GetPointCost = lambda: 1
-        self.assertEqual((2, 15, "retained.reaction_limit_retained.refs65.cache2", 2),
+        self.assertEqual((2, 15, "retained.reaction_limit_retained.refs65.cache2.input2.ready1.check2.prefix64.find0.los1", 2),
                          read(unit, unit.TileLocation, self.refs, 16))
 
     def test_e2e_long_reference_lists_reach_pair_and_verified_endpoint(self):
@@ -614,8 +679,9 @@ class PreContactPoisonTests(unittest.TestCase):
                                     run_rejected=False, budget_observation=observation, short_search=find)
         evidence = self.chosen_record(chosen, remaining)[0]
         self.assertEqual((self.preparer, path, 45, False), chosen[:4])
-        self.assertIn("s13.lost.refs85.cache1/m12.retained.refs72.cache1", evidence)
-        self.assertIn("short_weapon_endpoint=m12.retained.refs72.cache1", evidence)
+        detail = ".input1.ready1.check1.prefix0.find0.los1"
+        self.assertIn(f"s13.lost.refs85.cache1{detail}/m12.retained.refs72.cache1{detail}", evidence)
+        self.assertIn(f"short_weapon_endpoint=m12.retained.refs72.cache1{detail}", evidence)
         self.assertEqual(["standard", "standard"], shooter.ActionPoints)
         cache.BuildPathToTile.assert_called_once()
         finish.assert_called_once()
@@ -667,16 +733,18 @@ class PreContactPoisonTests(unittest.TestCase):
         weapon, arm, shot, action = self.install_primary(self.preparer, cost=2, reaction=True)
         read = self.helpers["FindPreparationReaction"]
         reserve = self.helpers["PreparationReservePoint"](arm, weapon)
-        expected = read(self.preparer, reserve, action.SourceWeapon.ObjectID, weapon)
+        expected = read(self.preparer, reserve, action.SourceWeapon.ObjectID, weapon, arm, preparation_scan())
         self.assertIs(shot, expected.GetMyTemplate())
         options = self.helpers["ReadPreparationWeaponOptions"]
-        self.assertEqual((1, 15, "lost", 1), options(self.preparer, self.preparation[-1], self.refs, 16))
+        self.assertEqual((1, 15, "lost.refs2.cache1.input1.ready1.check1.prefix1.find0.los1", 1),
+                         options(self.preparer, self.preparation[-1], self.refs, 16))
         shot.AbilityTriggers[0].ListenerData.EventID = "OtherEvent"
-        self.assertIsNone(read(self.preparer, reserve, action.SourceWeapon.ObjectID, weapon))
-        self.assertEqual((0, 16, "no_supported_option", 0), options(self.preparer, self.preparation[-1], self.refs, 16))
+        self.assertIsNone(read(self.preparer, reserve, action.SourceWeapon.ObjectID, weapon, arm, preparation_scan()))
+        self.assertEqual((-1, 16, "no_supported_option.reaction_unverified.refs2.cache1.input1.ready1.check1.prefix2.find0.los0", 0),
+                         options(self.preparer, self.preparation[-1], self.refs, 16))
         shot.AbilityTriggers[0].ListenerData.EventID = "ObjectMoved"
         shot.AbilityCosts[0].AllowedTypes[0] = "different_reserve"
-        self.assertIsNone(read(self.preparer, reserve, action.SourceWeapon.ObjectID, weapon))
+        self.assertIsNone(read(self.preparer, reserve, action.SourceWeapon.ObjectID, weapon, arm, preparation_scan()))
 
     def test_primary_action_rejects_multiple_point_costs_and_unknown_components(self):
         """The nominal AP comparison accepts one ordinary point-cost component."""
@@ -1790,7 +1858,8 @@ class PreContactPoisonTests(unittest.TestCase):
                 logs = self.chosen_record(chosen, remaining)
                 self.assertEqual(1, len(logs))
                 initial = "lane_unconfirmed" if scenario == "new_lane" else "retained"
-                self.assertIn(f"s13.lost/m11.{first_result},s13.lost/m12.{initial} ", logs[0])
+                fixed = "s13.lost.refs2.cache1.input1.ready1.check1.prefix1.find0.los1"
+                self.assertIn(f"{fixed}/m11.{first_result},{fixed}/m12.{initial} ", logs[0])
                 self.assertIn("short_weapon_endpoint=m12.retained", logs[0])
                 self.assertEqual(1, logs[0].count("short_weapon_pairs="))
                 self.assertEqual(self.preparer, chosen[0])
@@ -2007,7 +2076,10 @@ class PreContactPoisonTests(unittest.TestCase):
                 else:
                     self.assertIn("short_partner_scope=caster_move_estimate", evidence)
                     partner_read = {"missing_cache": "cache_unavailable", "unusable": "no_supported_option"}
-                    self.assertIn("s13.lost/m12." + partner_read.get(scenario, "retained"), evidence)
+                    fixed = "s13.lost"
+                    if scenario == "long_watch":
+                        fixed += ".refs2.cache1.input1.ready1.check1.prefix1.find0.los1"
+                    self.assertIn(fixed + "/m12." + partner_read.get(scenario, "retained"), evidence)
                 if scenario in ("no_los", "unusable", "missing_cache", "no_split", "hazard"):
                     self.assertNotIn("short_weapon_endpoint=", evidence)
                 else:
