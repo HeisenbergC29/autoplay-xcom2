@@ -9,6 +9,22 @@ const RetainsWeaponAction = 2;
 const UnverifiedStationaryAction = 4;
 const PreparationReactionLimit = 64;
 const PreparationActionLimit = 64;
+const PreparationListLimit = 512;
+const PreparationGrantLimit = 16;
+
+/** Local to one unit, equipped item and position. Share probes between arm
+ * actions without retaining any game state across decisions or endpoints.
+ */
+struct PreparationScan
+{
+    var int Inputs, Ready, Eligible, Checked, Prefix, ReactionLanes;
+    var bool bReaction, bLimit;
+    var array<name> Grants;
+    var array<int> SeenIDs;
+    var array<int> CheckedReady;
+    var array<int> CheckedNoTargets;
+    var array<XComGameState_Ability> Linked;
+};
 
 /** Supported persistent poison cylinder, caster position and optional movement allowance. */
 struct PoisonEnvelope
@@ -586,29 +602,103 @@ private static function bool MatchesPreparationReaction(X2AbilityTemplate Templa
     return false;
 }
 
-/** Inspect a bounded prefix for one reserve. The caller distinguishes a truncated miss. */
-private static function XComGameState_Ability FindPreparationReaction(XComGameState_Unit Soldier,
-    name ReservePoint, int WeaponID, X2WeaponTemplate Weapon)
+/** Resolve an installed reference once. Template names are lookup keys only.
+ * Always verify the actual state, owner, source item and reaction mechanics.
+ */
+private static function XComGameState_Ability ReadReactionRef(XComGameState_Unit Soldier,
+    int AbilityID, int WeaponID, X2WeaponTemplate Weapon, name ReservePoint,
+    out PreparationScan Scan, optional name Grant)
 {
-    local StateObjectReference Ref;
     local XComGameState_Ability Shot;
+
+    if (AbilityID <= 0 || Scan.SeenIDs.Find(AbilityID) != INDEX_NONE)
+        return none;
+    Scan.SeenIDs.AddItem(AbilityID);
+    Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityID));
+    if (Shot == none || Shot.bRemoved || Shot.ObjectID != AbilityID
+        || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID || Shot.SourceWeapon.ObjectID != WeaponID
+        || (Grant != '' && Shot.GetMyTemplateName() != Grant))
+        return none;
+    Scan.Linked.AddItem(Shot);
+    if (MatchesPreparationReaction(Shot.GetMyTemplate(), Weapon, ReservePoint))
+        return Shot;
+    return none;
+}
+
+/** Query the installed grants of the arm action and equipped item. The native
+ * lookup can also visit subsystems, so require a direct soldier reference.
+ * Bound both the inspected grant slots and distinct native calls per read.
+ */
+private static function XComGameState_Ability FindGrantedReaction(XComGameState_Unit Soldier,
+    name ReservePoint, int WeaponID, X2WeaponTemplate Weapon, const out array<name> Grants,
+    out PreparationScan Scan)
+{
+    local StateObjectReference WeaponRef, Ref;
+    local XComGameState_Ability Shot;
+    local name Grant;
     local int Checked;
 
-    if (ReservePoint == '')
-        return none;
+    WeaponRef.ObjectID = WeaponID;
     Checked = 0;
-    foreach Soldier.Abilities(Ref)
+    foreach Grants(Grant)
     {
-        if (Checked >= PreparationReactionLimit)
-            break;
+        if (Checked >= PreparationGrantLimit || Scan.Grants.Length >= PreparationGrantLimit)
+        {
+            Scan.bLimit = true;
+            return none;
+        }
         ++Checked;
-        Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
-        if (Shot == none || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID
-            || Shot.SourceWeapon.ObjectID != WeaponID)
+        if (Grant == '' || Scan.Grants.Find(Grant) != INDEX_NONE)
             continue;
+        Scan.Grants.AddItem(Grant);
+        Ref = Soldier.FindAbility(Grant, WeaponRef);
+        if (Ref.ObjectID <= 0 || Soldier.Abilities.Find('ObjectID', Ref.ObjectID) == INDEX_NONE)
+            continue;
+        Shot = ReadReactionRef(Soldier, Ref.ObjectID, WeaponID, Weapon, ReservePoint, Scan, Grant);
+        if (Shot != none)
+            return Shot;
+    }
+    return none;
+}
+
+/** Long lists use weapon-qualified grants first. The ordinary bounded scan
+ * remains available for grants installed by other means, including mods.
+ * Each reserve must independently match a movement trigger and a point cost.
+ */
+private static function XComGameState_Ability FindPreparationReaction(XComGameState_Unit Soldier,
+    name ReservePoint, int WeaponID, X2WeaponTemplate Weapon, X2AbilityTemplate ArmTemplate,
+    out PreparationScan Scan)
+{
+    local XComGameState_Ability Shot;
+    local int AbilityID;
+
+    if (ReservePoint == '' || WeaponID <= 0 || Weapon == none || ArmTemplate == none)
+        return none;
+    Scan.bReaction = true;
+    foreach Scan.Linked(Shot)
+    {
         if (MatchesPreparationReaction(Shot.GetMyTemplate(), Weapon, ReservePoint))
             return Shot;
     }
+    if (Soldier.Abilities.Length > PreparationReactionLimit && Soldier.Abilities.Length <= PreparationListLimit)
+    {
+        Shot = FindGrantedReaction(Soldier, ReservePoint, WeaponID, Weapon, ArmTemplate.AdditionalAbilities, Scan);
+        if (Shot != none)
+            return Shot;
+        Shot = FindGrantedReaction(Soldier, ReservePoint, WeaponID, Weapon, Weapon.Abilities, Scan);
+        if (Shot != none)
+            return Shot;
+    }
+    while (Scan.Prefix < Soldier.Abilities.Length && Scan.Prefix < PreparationReactionLimit)
+    {
+        AbilityID = Soldier.Abilities[Scan.Prefix].ObjectID;
+        Scan.Prefix += 1;
+        Shot = ReadReactionRef(Soldier, AbilityID, WeaponID, Weapon, ReservePoint, Scan);
+        if (Shot != none)
+            return Shot;
+    }
+    if (Scan.Prefix < Soldier.Abilities.Length)
+        Scan.bLimit = true;
     return none;
 }
 
@@ -686,11 +776,11 @@ private static function bool HasPreparationPointCost(X2AbilityTemplate Template)
 
 /** Keep a compact distinction between reference slots, cached actions and partial reactions. */
 private static function string DescribePreparationRead(string Detail, int AbilityCount, int ActionCount,
-    optional int LimitedOptions)
+    optional int LimitedOptions, optional bool bIncludeCounts)
 {
     local string LimitReason;
 
-    if (AbilityCount <= PreparationReactionLimit && ActionCount <= PreparationActionLimit)
+    if (!bIncludeCounts && AbilityCount <= PreparationReactionLimit && ActionCount <= PreparationActionLimit)
         return Detail;
     if (LimitedOptions != 0)
     {
@@ -707,12 +797,66 @@ private static function string DescribePreparationRead(string Detail, int Abilit
     return Detail $ ".refs" $ AbilityCount $ ".cache" $ ActionCount;
 }
 
+/** Separate native list sizes, input-triggered actions and eligible checks.
+ * Prefix counts positions, find counts native queries, los counts tile probes.
+ * The leading detail describes confirmed lanes separately from lookup status.
+ */
+private static function string DescribePreparationScan(string Detail, int AbilityCount, int ActionCount,
+    const out PreparationScan Scan, int LimitedOptions, int LOSUsed)
+{
+    if (!Scan.bReaction && AbilityCount <= PreparationReactionLimit && ActionCount <= PreparationActionLimit)
+        return Detail;
+    Detail = DescribePreparationRead(Detail, AbilityCount, ActionCount, LimitedOptions, true);
+    if (ActionCount > PreparationListLimit)
+        return Detail $ ".input_unknown";
+    return Detail $ ".input" $ Scan.Inputs $ ".ready" $ Scan.Ready $ ".check" $ Scan.Checked
+        $ ".prefix" $ Scan.Prefix $ ".find" $ Scan.Grants.Length $ ".los" $ LOSUsed;
+}
+
+/** Availability includes passive and event-driven entries in the WOTC cache.
+ * Charge the existing action budget only for supported input states. Never
+ * use a partial list as proof that no stationary option would be lost.
+ */
+private static function bool IsPreparationInput(const out AvailableAction Candidate)
+{
+    return Candidate.bInputTriggered && !Candidate.bFreeAim
+        && (Candidate.AvailableCode == 'AA_Success' || Candidate.AvailableCode == 'AA_NoTargets');
+}
+
+/** Do not spend the LOS budget twice on a repeated cache row. A no-target
+ * entry cannot suppress the successful activation of a reserve action.
+ */
+private static function bool FirstPreparationInput(const out AvailableAction Candidate, out PreparationScan Scan)
+{
+    local int AbilityID;
+
+    AbilityID = Candidate.AbilityObjectRef.ObjectID;
+    if (AbilityID <= 0)
+        return false;
+    if (Candidate.AvailableCode == 'AA_Success')
+    {
+        if (Scan.CheckedReady.Find(AbilityID) != INDEX_NONE)
+            return false;
+        Scan.CheckedReady.AddItem(AbilityID);
+    }
+    else
+    {
+        if (Scan.CheckedNoTargets.Find(AbilityID) != INDEX_NONE)
+            return false;
+        Scan.CheckedNoTargets.AddItem(AbilityID);
+    }
+    return true;
+}
+
 /** Return the first failed prerequisite, or an empty string with a usable cache
  * and a local AP projection. Never read a second cache just to explain failure.
  */
 private static function string ReadPreparationInputs(XComGameState_Unit Soldier, X2WeaponTemplate Weapon,
-    int RemainingLOS, out array<name> PointsAfterBlue, out GameRulesCache_Unit Cache)
+    int RemainingLOS, out array<name> PointsAfterBlue, out GameRulesCache_Unit Cache,
+    out PreparationScan Scan)
 {
+    local AvailableAction Candidate;
+
     if (Weapon == none)
         return "weapon_missing";
     if (Weapon.iRange < -1 || Weapon.iRange == 0)
@@ -727,8 +871,23 @@ private static function string ReadPreparationInputs(XComGameState_Unit Soldier,
         return "no_ap_after_blue";
     if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
         return "cache_unavailable";
-    if (Cache.AvailableActions.Length > PreparationActionLimit)
-        return DescribePreparationRead("action_limit", Soldier.Abilities.Length, Cache.AvailableActions.Length);
+    if (Cache.UnitObjectRef.ObjectID != Soldier.ObjectID
+        || Cache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
+        return "stale_cache";
+    if (Cache.AvailableActions.Length > PreparationListLimit)
+        return DescribePreparationScan("cache_limit", Soldier.Abilities.Length, Cache.AvailableActions.Length, Scan, 0, 0);
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (!Candidate.bInputTriggered)
+            continue;
+        Scan.Inputs += 1;
+        if (Candidate.AvailableCode == 'AA_Success')
+            Scan.Ready += 1;
+        if (IsPreparationInput(Candidate))
+            Scan.Eligible += 1;
+    }
+    if (Scan.Eligible > PreparationActionLimit)
+        return DescribePreparationScan("action_limit", Soldier.Abilities.Length, Cache.AvailableActions.Length, Scan, 0, 0);
     return "";
 }
 
@@ -773,10 +932,25 @@ private static function int PreparationActionCost(XComGameState_Unit Soldier, XC
     return LosesWeaponAction;
 }
 
+/** Reject a changed frame, stale owner or a replacement item. The ID in
+ * the native action list alone does not establish a current equipment link.
+ */
+private static function bool CurrentPreparationRead(XComGameStateHistory History, int HistoryIndex,
+    XComGameState Frame, XComGameState_Unit Soldier, XComGameState_Item Primary)
+{
+    return History != none && History == `XCOMHISTORY && Frame != none
+        && History.GetCurrentHistoryIndex() == HistoryIndex
+        && History.GetGameStateFromHistory(HistoryIndex) == Frame
+        && Soldier != none && !Soldier.bRemoved && !Soldier.bRemovedFromPlay
+        && History.GetGameStateForObjectID(Soldier.ObjectID) == Soldier
+        && Primary != none && !Primary.bRemoved && Primary.ObjectID > 0
+        && Primary.OwnerStateObject.ObjectID == Soldier.ObjectID
+        && Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon) == Primary;
+}
+
 /** Return primary-action flags, or -1 when no usable assessment is available.
- * A truncated stationary reaction blocks movement even with a proven mobile shot.
- * LaneCandidates uses the same flags for supported actions before the geometry check.
- * Observation describes this read only, including failure before the first probe.
+ * A possible stationary reaction without a verified lane cannot authorize a move.
+ * Keep independent, confirmed options while marking a partial assessment.
  */
 private static function int ReadPreparationWeaponOptions(XComGameState_Unit Soldier, TTile Destination,
     const out array<StateObjectReference> Enemies, out int RemainingLOS,
@@ -789,26 +963,46 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
     local XComGameState_Ability Ability, Shot;
     local X2AbilityTemplate Template;
     local array<name> PointsAfterBlue;
-    local int Options, Option, LimitedOptions;
+    local int Options, Option, LimitedOptions, Unconfirmed, HistoryIndex, InitialLOS;
     local name ReservePoint;
     local TTile Position;
+    local PreparationScan Scan;
+    local XComGameStateHistory History;
+    local XComGameState Frame;
 
     Options = 0;
     LimitedOptions = 0;
+    Unconfirmed = 0;
     LaneCandidates = 0;
+    InitialLOS = RemainingLOS;
+    History = `XCOMHISTORY;
+    if (Soldier == none || History == none)
+    {
+        Observation = "state_missing";
+        return -1;
+    }
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
     Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
     Weapon = none;
     if (Primary != none)
         Weapon = X2WeaponTemplate(Primary.GetMyTemplate());
-    Observation = ReadPreparationInputs(Soldier, Weapon, RemainingLOS, PointsAfterBlue, Cache);
+    Observation = ReadPreparationInputs(Soldier, Weapon, RemainingLOS, PointsAfterBlue, Cache, Scan);
     if (Observation != "")
         return -1;
+    if (!CurrentPreparationRead(History, HistoryIndex, Frame, Soldier, Primary))
+    {
+        Observation = "stale_equipment_or_frame";
+        return -1;
+    }
     foreach Cache.AvailableActions(Candidate)
     {
-        if (!Candidate.bInputTriggered || Candidate.bFreeAim
-            || (Candidate.AvailableCode != 'AA_Success' && Candidate.AvailableCode != 'AA_NoTargets'))
+        if (!IsPreparationInput(Candidate) || !FirstPreparationInput(Candidate, Scan))
             continue;
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        Scan.Checked += 1;
+        Ability = XComGameState_Ability(History.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Ability == none || Ability.ObjectID != Candidate.AbilityObjectRef.ObjectID)
+            continue;
         Option = PreparationActionCost(Soldier, Ability, Primary.ObjectID, PointsAfterBlue);
         if (Option == 0 || (Options & Option) != 0)
             continue;
@@ -824,9 +1018,15 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
             ReservePoint = PreparationReservePoint(Template, Weapon);
             if (ReservePoint == '')
                 continue;
-            Shot = FindPreparationReaction(Soldier, ReservePoint, Primary.ObjectID, Weapon);
-            if (Shot == none && Soldier.Abilities.Length > PreparationReactionLimit)
-                LimitedOptions = LimitedOptions | Option;
+            Shot = FindPreparationReaction(Soldier, ReservePoint, Primary.ObjectID, Weapon, Template, Scan);
+            if (Shot == none)
+            {
+                Unconfirmed = Unconfirmed | Option;
+                if (Scan.bLimit)
+                    LimitedOptions = LimitedOptions | Option;
+            }
+            else
+                Scan.ReactionLanes = Scan.ReactionLanes | Option;
         }
         if (Shot == none)
             continue;
@@ -835,31 +1035,45 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
             Options = Options | Option;
         if (RemainingLOS <= 0)
         {
-            Observation = DescribePreparationRead("los_budget", Soldier.Abilities.Length,
-                Cache.AvailableActions.Length, LimitedOptions);
+            Observation = DescribePreparationScan("los_budget", Soldier.Abilities.Length,
+                Cache.AvailableActions.Length, Scan, LimitedOptions, InitialLOS - RemainingLOS);
             return -1;
         }
     }
-    Observation = DescribePreparationRead(DescribePreparationOptions(Options, LaneCandidates),
-        Soldier.Abilities.Length, Cache.AvailableActions.Length, LimitedOptions);
-    if (LimitedOptions != 0 && LaneCandidates == 0)
+    if (!CurrentPreparationRead(History, HistoryIndex, Frame, Soldier, Primary))
+    {
+        Observation = "stale_equipment_or_frame";
+        LaneCandidates = 0;
         return -1;
-    if ((LimitedOptions & LosesWeaponAction) != 0 && (Options & LosesWeaponAction) == 0)
+    }
+    Observation = DescribePreparationOptions(Options, LaneCandidates);
+    if (Unconfirmed != LimitedOptions)
+        Observation = Observation $ ".reaction_unverified";
+    Observation = DescribePreparationScan(Observation, Soldier.Abilities.Length, Cache.AvailableActions.Length,
+        Scan, LimitedOptions, InitialLOS - RemainingLOS);
+    if (Unconfirmed != 0 && LaneCandidates == 0)
+        return -1;
+    if (((Unconfirmed | Scan.ReactionLanes) & LosesWeaponAction) != 0 && (Options & LosesWeaponAction) == 0)
         Options = Options | UnverifiedStationaryAction;
     return Options;
 }
 
-/** Prefer preserving a useful stationary option when the moving ally retains its own. */
+/** Prefer preserving a useful stationary option when the moving ally retains its own.
+ * Pass both reads to the ordinary comparison as well as the separate short route trace.
+ */
 private static function bool PreservesPreparationAction(XComGameState_Unit Preparer, TTile Destination,
     XComGameState_Unit Alternate, TTile AlternateDestination, const out array<StateObjectReference> Enemies,
-    out int RemainingLOS)
+    out int RemainingLOS, optional out string WeaponEvidence)
 {
     local int FirstOptions, AlternateOptions;
+    local string FirstRead, OtherRead;
 
-    FirstOptions = ReadPreparationWeaponOptions(Preparer, Destination, Enemies, RemainingLOS);
+    FirstOptions = ReadPreparationWeaponOptions(Preparer, Destination, Enemies, RemainingLOS, FirstRead);
+    WeaponEvidence = AppendPreparationPair("", Preparer.ObjectID, Alternate.ObjectID, FirstRead, "unchecked");
     if (FirstOptions < 0 || (FirstOptions & LosesWeaponAction) == 0)
         return false;
-    AlternateOptions = ReadPreparationWeaponOptions(Alternate, AlternateDestination, Enemies, RemainingLOS);
+    AlternateOptions = ReadPreparationWeaponOptions(Alternate, AlternateDestination, Enemies, RemainingLOS, OtherRead);
+    WeaponEvidence = AppendPreparationPair("", Preparer.ObjectID, Alternate.ObjectID, FirstRead, OtherRead);
     return AlternateOptions == RetainsWeaponAction;
 }
 
@@ -1332,6 +1546,7 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
     local int CurrentPairs, OpeningPairs, PreparedPairs, PreparedOpeningPairs, OpenerIndex;
     local TTile Destination, OpeningDestination, AlternateDestination;
     local float AlternateScore;
+    local string WeaponEvidence;
 
     Score = -10000.0;
     iUseAlternate = 0;
@@ -1390,13 +1605,15 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
         if (AlternateScore > OpeningScore
             && CountPotentialPairs(Positions, Envelopes, Alternate.ObjectID, AlternateDestination) == PreparedPairs)
         {
-            if (PreservesPreparationAction(Preparer, Destination, Alternate, AlternateDestination, Enemies, RemainingLOS))
+            if (PreservesPreparationAction(Preparer, Destination, Alternate, AlternateDestination, Enemies,
+                RemainingLOS, WeaponEvidence))
             {
                 iUseAlternate = 1;
                 Score = AlternateScore;
                 Reason = Reason @ "primary_action_preserved=true"
                     @ "ordinary_losing_unit=" $ Preparer.ObjectID @ "alternate_ordinary_score=" $ AlternateOrdinaryScore;
             }
+            Reason = Reason @ "primary_weapon_pair=" $ WeaponEvidence;
         }
         if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         {
