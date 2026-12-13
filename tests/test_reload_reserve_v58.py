@@ -61,6 +61,27 @@ def compile_actual(name,args,body,env):
     return previous.compile_fragment(name,args,body,env)
 
 
+def bind_movement_points(env):
+    """Adapt both production typed movement methods for shared sequence fixtures."""
+    body = function_body(MISSION.read_text(),"CanAttackWithActionPoints")
+    body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)","for Cost in Ability.GetMyTemplate().AbilityCosts")
+    body = body.replace("for (TypeIndex = 0; TypeIndex < APCost.AllowedTypes.Length; ++TypeIndex)","for TypeIndex in range(APCost.AllowedTypes.Length)")
+    body = body.replace("for (PointIndex = 0; PointIndex < Points.Length; ++PointIndex)","for PointIndex in range(Points.Length)")
+    affordable = previous.compile_fragment("CanAttackWithActionPoints","Ability,UnitState,Points",body,env)
+    body = function_body(MISSION.read_text(),"ActionPointsAfterBlueMove")
+    body = body.replace("RemainingPoints = UnitState.ActionPoints;","RemainingPoints = MakePoints(UnitState.ActionPoints);")
+    body = body.replace("foreach MoveAbility.GetMyTemplate().AbilityCosts(Cost)","for Cost in MoveAbility.GetMyTemplate().AbilityCosts")
+    body = re.sub(r"for \(TypeIndex = APCost.AllowedTypes.Length - 1;\s*TypeIndex >= 0 && Consumed < PointCost; --TypeIndex\)",
+                  "for TypeIndex in range(APCost.AllowedTypes.Length-1,-1,-1)",body)
+    body = re.sub(r"for \(PointIndex = RemainingPoints.Length - 1;\s*PointIndex >= 0 && Consumed < PointCost; --PointIndex\)",
+                  "for PointIndex in range(RemainingPoints.Length-1,-1,-1)",body)
+    body = body.replace("if (RemainingPoints[PointIndex] == APCost.AllowedTypes[TypeIndex])",
+                        "if (Consumed < PointCost && RemainingPoints[PointIndex] == APCost.AllowedTypes[TypeIndex])")
+    body = re.sub(r"return (true|false);",r"return (\1,RemainingPoints);",body)
+    blue = previous.compile_fragment("ActionPointsAfterBlueMove","UnitState,RemainingPoints",body,env)
+    return affordable, blue
+
+
 class ReloadReserveTests(unittest.TestCase):
     """Exercise all new methods and the actual normal self-action/controller flow."""
 
@@ -175,7 +196,7 @@ class ReloadReserveTests(unittest.TestCase):
         body=function_body(ECONOMY.read_text(encoding="utf-8-sig"),"ProjectAfterAction")
         body=body.replace("return false;","return (false,RemainingPoints);")
         body=body.replace("return true;","return (true,RemainingPoints);")
-        project=self.bind("ProjectAfterAction","Ability,UnitState,RemainingPoints",body,
+        project=self.bind("ProjectAfterAction","Ability,UnitState,RemainingPoints,bFromRemaining=False",body,
                           dict(MeetsPointRequirement=load_uc_function(ECONOMY,"MeetsPointRequirement")))
         self.env["Economy"]=NS(ProjectAfterAction=project,
             ScoreWithRetainedAttack=lambda unit,ability,score,enemies,*_: (score,0,0,0))

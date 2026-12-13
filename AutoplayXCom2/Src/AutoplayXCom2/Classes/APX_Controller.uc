@@ -2956,6 +2956,42 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
     return true;
 }
 
+/** Resolve only the final winner's own pair. A priority veto, rejected
+ * endpoint or changing frame cannot authorize a replacement. A return of
+ * one selects the native reload, two selects the existing blue path.
+ */
+function int CompareBindReload(APX_BindReload Option, XComGameState_Unit Soldier, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, bool bUrgent)
+{
+    local int Rebuilds, Choice;
+
+    if (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none || Soldier == none
+        || Soldier.ObjectID != Option.UnitID)
+        return 0;
+    Rebuilds = `XWORLD.NumRebuilds;
+    Option.Reason = "priority";
+    if (!bUrgent && DetonationDecisionHistory == INDEX_NONE && !HasAmbushStationaryHazard(Soldier)
+        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        && !class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier)
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier))
+    {
+        Option.Reason = "route_unavailable";
+        if (Option.Path.Length > 1 && CanUseMove(Soldier, Option.Path)
+            && CanUseAction(Soldier, Option.ReloadAction, Option.ReloadIndex))
+            Choice = Option.Evaluate(Soldier, VisibleEnemies);
+    }
+    if (Choice != 0 && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
+        || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)
+        || !CanUseAction(Soldier, Option.ReloadAction, Option.ReloadIndex)))
+    {
+        Option.Reason = "recheck_failed";
+        Choice = 0;
+    }
+    if (MissionRecorder != none)
+        MissionRecorder.QueueRoutineOverwatchMarker("bind_reload", Option.Describe(Choice));
+    return Choice;
+}
+
 /** Validate the one retained route against the final native action and the
  * same history frame. A stale comparison never permits an automatic order.
  */
@@ -3081,6 +3117,8 @@ function MakeDecision(XComTacticalController PC)
     local APX_AidTiming AidTiming;
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
+    local APX_BindReload BindReload, UnitBindReload;
+    local int BindChoice;
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
@@ -3516,6 +3554,7 @@ function MakeDecision(XComTacticalController PC)
         }
         if (bCombatThreats || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging())
             RoutineOverwatch.ExcludeFromStreak();
+        UnitBindReload = none;
         // Do not change reload timing in actual/recent combat, an active
         // preparation, or an emergency. All action candidates remain native.
         bRoutineReloadPolicy = !bCombatThreats && !bPatrolActive
@@ -3553,6 +3592,19 @@ function MakeDecision(XComTacticalController PC)
             Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(Score,
                 class'APX_SquadPlanner'.static.UnsupportedOpeningPenaltyForAction(
                     UnitState, Candidate, TargetIndex));
+            // A previous actor may have outscored this reload while the
+            // wounded actor's own movement has yet to compete.
+            if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && IsCurrentAidDecision(FocusHistoryIndex)
+                && class'APX_BindReload'.static.IsCandidate(UnitState, Candidate))
+            {
+                UnitBindReload = new(self) class'APX_BindReload';
+                UnitBindReload.UnitID = UnitState.ObjectID;
+                UnitBindReload.ReloadAction = Candidate;
+                UnitBindReload.ReloadIndex = TargetIndex;
+                UnitBindReload.ReloadScore = Score;
+                if (bRangedFocusGoal)
+                    UnitBindReload.FocusID = RangedTargetID;
+            }
             if (TraceCandidateAction(UnitState, "combat", Candidate, TargetIndex, Score)
                 && Score > BestScore && CanUseAction(UnitState, Candidate, TargetIndex))
             {
@@ -3993,6 +4045,23 @@ function MakeDecision(XComTacticalController PC)
                 ++MoveStopOmitted;
         }
 
+        // Save only the pair that owns the current winning order. No
+        // new path search and no displacement of a different actor's order.
+        if (UnitBindReload != none && bHavePlan && !bArea && BestUnit == UnitState
+            && (bMissionMoveAccepted || (!bMove
+                && BestAction.AbilityObjectRef.ObjectID == UnitBindReload.ReloadAction.AbilityObjectRef.ObjectID)))
+        {
+            BindReload = UnitBindReload;
+            if (bCandidateMove && MissionMovePlanner == "mission" && iCandidateRoutine == 0
+                && iCandidateEmergencyRoute == 0 && !bPenalizedMissionMove && Score > 2.0
+                && CandidatePath.Length <= 32 && DeferredBudgetPrefix.Length == 0)
+            {
+                BindReload.Path = CandidatePath;
+                BindReload.MoveScore = Score;
+                BindReload.RouteEvidence = CandidateContactEvidence;
+            }
+        }
+
         // Retain just the ordinary losing combat route. Do not rank it until
         // all native actions and higher-priority mission proposals have competed.
         if (LastSoldier == none && bVisibleThreats && bCandidateMove && !bMissionMoveAccepted
@@ -4218,6 +4287,41 @@ function MakeDecision(XComTacticalController PC)
         {
             Status = StatusWaiting;
             return;
+        }
+    }
+
+    // A choice is local to this decision. The next frame rescans legal
+    // actions and current bind evidence, even when reload wins this pair.
+    if (BindReload != none && bHavePlan && !bArea && BestUnit != none && BestUnit.ObjectID == BindReload.UnitID
+        && ((bMove && BestMovePlanner == "mission")
+            || (!bMove && BestAction.AbilityObjectRef.ObjectID == BindReload.ReloadAction.AbilityObjectRef.ObjectID)))
+    {
+        BindChoice = CompareBindReload(BindReload, BestUnit, FocusHistoryIndex, DelayedThreatEnemies,
+            bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0
+            || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging()
+            || bFocusedGoal || bNativeStrikeOnly);
+        if (!IsCurrentAidDecision(FocusHistoryIndex))
+            return;
+        if (BindChoice == 1 && bMove)
+        {
+            BestAction = BindReload.ReloadAction;
+            BestTargetIndex = BindReload.ReloadIndex;
+            BestScore = BindReload.ReloadScore;
+            BestPath.Length = 0;
+            BestMovePlanner = "";
+            BestMissionContactEvidence = "";
+            bMove = false;
+        }
+        if (BindChoice == 2 && !bMove)
+        {
+            BestPath = BindReload.Path;
+            BestMovePlanner = "mission";
+            BestScore = BindReload.MoveScore;
+            BestMissionContactEvidence = BindReload.RouteEvidence;
+            bMove = true;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+            BestLocations.Length = 0;
         }
     }
 
