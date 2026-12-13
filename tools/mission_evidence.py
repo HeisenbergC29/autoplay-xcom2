@@ -1,0 +1,415 @@
+"""Reconcile controller traces, receipt identities and native results without replaying orders."""
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from operator import itemgetter
+import re
+
+
+PREFIX = r'(?:\[\d+(?:\.\d+)?\]\s+)?AutoplayXCom2: '
+SUFFIX = r' score -?\d+(?:\.\d+)? AP before \d+'
+MOVE = re.compile(PREFIX + r'Move unit (\d{1,10}) tiles \d+ to (-?\d{1,10}) (-?\d{1,10}) (-?\d{1,10})' + SUFFIX)
+ACTION = re.compile(PREFIX + r'Ability (\w+) unit (\d{1,10}) target (\d{1,10}) target index -?\d+' + SUFFIX)
+DEATH = 'Kismet: << Handling death of an XCOM controlled unit >>'
+
+
+def controller_trace(line):
+    """The controller logs a native call but does not print the returned boolean."""
+    if found := MOVE.fullmatch(line):
+        return dict(kind='move', unit=int(found[1]), destination=list(map(int, found.groups()[1:])))
+    if found := ACTION.fullmatch(line):
+        return dict(kind='action', unit=int(found[2]), ability=found[1], target=int(found[3]))
+    return None
+
+
+class TraceReader:
+    """Bind console evidence between consecutive records within one physical log and attempt."""
+
+    def __init__(self, filename, native, observations):
+        self.filename = filename
+        self.native = native
+        self.observations = observations
+        self.reset()
+
+    def reset(self):
+        self.session = self.decision = self.seq = None
+        self.pending = []
+
+    def observe_native(self, line, number):
+        if self.session is None:
+            return
+        native = self.native.NATIVE_LINE.fullmatch(line)
+        if native and (native[1].startswith(self.native.ATTEMPT_BOUNDARIES)
+                       or self.native.RULESET_STATE.fullmatch(native[1])):
+            self.reset()
+            return
+        if native and native[1] == DEATH:
+            row = dict(kind='death_notice')
+        elif self.decision and (trace := controller_trace(line)):
+            row = dict(trace, decision=self.decision)
+        else:
+            return
+        # A normal interval contains one submission and at most a squad of notices.
+        if len(self.pending) >= 64:
+            self.reset()
+            return
+        self.pending.append(dict(row, log_line=number, log_file=self.filename, after_seq=self.seq))
+
+    def observe_record(self, row):
+        event, session, seq = row['event'], row['session'], row['seq']
+        if event == 'start':
+            self.reset()
+            self.session = session
+        elif session != self.session or seq <= self.seq:
+            self.reset()
+            return
+        elif seq != self.seq + 1:
+            # Drop this interval. A later explicit decision can start a new one.
+            self.pending.clear()
+            self.decision = None
+        self.finish_interval()
+        self.seq = seq
+        if event in ('end', 'recording_context_lost', 'limit'):
+            self.reset()
+        elif event == 'decision':
+            self.decision = positive(row.get('decision'))
+        elif ((event == 'marker' and row.get('kind') == 'autoplay_stop')
+              or (event == 'phase' and row.get('phase') == 'manual')):
+            self.decision = None
+
+    def finish_interval(self):
+        """Keep a validated interval also at EOF, where no later APXREC row may exist."""
+        for offset, entry in enumerate(self.pending):
+            # Backup files can repeat the entire interval with different line numbers.
+            key = self.seq, offset
+            entries = self.observations[self.session]
+            prior = entries.setdefault(key, entry)
+            if prior and any(prior.get(k) != v for k, v in entry.items() if k not in ('log_file', 'log_line')):
+                entries[key] = None
+        self.pending.clear()
+
+
+def positive(value):
+    """Reject booleans and sentinel IDs."""
+    return value if type(value) is int and value > 0 else None
+
+
+def detail_fields(row):
+    """Read flat marker fields only when keys are unambiguous."""
+    fields = {}
+    for part in str(row.get('details', '')).split():
+        name, sep, value = part.partition('=')
+        if sep:
+            if name in fields:
+                return {}
+            fields[name] = value
+    return fields
+
+
+def decision_clocks(records, patrol):
+    """Use only the decision's own pre-action measurements, never a later result clock."""
+    clocks = {}
+    for row in records:
+        decision = positive(row.get('decision'))
+        if not decision:
+            continue
+        if row['event'] == 'decision' and ('history' in row or 'turn' in row):
+            clocks[decision] = patrol.native_index(row.get('turn')), patrol.native_index(row.get('history'))
+        elif row['event'] == 'phase' and row.get('phase') == 'decision':
+            clocks.setdefault(decision, (patrol.native_index(row.get('turn')), patrol.native_index(row.get('history'))))
+        elif row['event'] == 'marker' and row.get('kind') == 'patrol_ambush_state':
+            fields = detail_fields(row)
+            if all(re.fullmatch(r'[0-9]{1,10}', fields.get(k, '')) for k in ('turn', 'history')):
+                clocks.setdefault(decision, (int(fields['turn']), int(fields['history'])))
+    return clocks
+
+
+def order_records(records, clocks):
+    """Pass the original order clock to the reserve reader without mutating the raw session."""
+    for row in records:
+        if row['event'] == 'chosen' and positive(row.get('decision')) in clocks:
+            turn, history = clocks[row['decision']]
+            yield dict(turn=turn, history=history) | row
+        else:
+            yield row
+
+
+def disagrees(trace, receipt):
+    """Different actors, targets or actions make the controller evidence ambiguous."""
+    kind = 'move' if receipt.get('kind') in ('move', 'explore') else 'action'
+    if trace['unit'] != receipt.get('unit') or kind != trace['kind']:
+        return True
+    if kind == 'move':
+        return any(k in receipt and receipt[k] != v for k, v in zip('xyz', trace['destination']))
+    return (trace['ability'].casefold() != str(receipt.get('ability', '')).casefold()
+            or ('target' in receipt and receipt['target'] != trace['target']))
+
+
+def result_key(row, actor):
+    """Match only resolved friendly actions with a known native clock."""
+    ability = str(row.get('ability', '')).casefold()
+    return row.get('turn'), positive(row.get(actor)), ability
+
+
+def result_index(records, patrol):
+    """Group by native time. The decision printed on a result is its emission context."""
+    frames = defaultdict(list)
+    for row in records:
+        if (row['event'] == 'result' and row.get('source_scope') == 'friendly'
+                and str(row.get('interruption', '')).casefold() != 'einterruptionstatus_interrupt'
+                and patrol.native_index(row.get('history')) >= 0 and patrol.native_index(row.get('turn')) >= 0):
+            frames[result_key(row, 'source')].append((row['history'], row['seq'], row))
+    for group in frames.values():
+        group.sort(key=itemgetter(0, 1))
+    return frames
+
+
+def find_result(order, following, frames, patrol, evidence):
+    """Bound a result to this decision's native interval, before any gap or manual control."""
+    turn, unit, ability = result_key(order, 'unit')
+    start = order['history']
+    if not unit or turn < 0 or start < 0 or ability in ('', 'none', 'unknown'):
+        return None, 'missing_order_context'
+    control = bisect_right(evidence.controls, start, key=itemgetter(0))
+    if control and evidence.controls[control - 1][2] == 'manual':
+        return None, 'manual_control'
+    if following is not None and following <= start:
+        return None, 'uncertain_boundary'
+    end, boundary, unlocated = patrol.window_boundary(order, None, evidence)
+    if unlocated:
+        return None, 'undated_pause'
+    if following is not None and (end is None or following < end):
+        end, boundary = following, None
+    gap = bisect_right(evidence.gaps, start, key=itemgetter(1))
+    if gap < len(evidence.gaps) and (end is None or evidence.gaps[gap][0] <= end):
+        end, boundary = evidence.gaps[gap][0] - 1, 'missing_history'
+    group = frames.get((turn, unit, ability), ())
+    first = bisect_right(group, start, key=itemgetter(0))
+    last = len(group) if end is None else bisect_right(group, end, key=itemgetter(0))
+    if last <= first:
+        return None, boundary or 'result_not_observed'
+    if last != first + 1:
+        return None, 'ambiguous_results'
+    result = group[first][2]
+    for key in ('target', 'ability_id'):
+        if key in order and (key == 'target' or key in result):
+            if type(order[key]) is not int or type(result.get(key)) is not int or result[key] != order[key]:
+                return None, 'identity_mismatch'
+    if order.get('kind') == 'move' and any(k in result and result[k] != order.get(k) for k in 'xyz'):
+        return None, 'destination_mismatch'
+    return result, None
+
+
+def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
+    """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
+    starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
+    unresolved, end_turns = set(), set()
+    for row in records:
+        decision = positive(row.get('decision'))
+        if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
+            unresolved.add(lost)
+        if not decision:
+            continue
+        if row['event'] == 'decision':
+            starts[decision].append(row)
+        elif row['event'] == 'chosen':
+            receipts[decision].append(row)
+        elif row['event'] == 'marker' and row.get('kind') == 'end_turn_requested':
+            end_turns.add(decision)
+    for trace in traces:
+        calls[trace['decision']].append(trace)
+    frames = result_index(records, patrol)
+    evidence = patrol.collect_evidence(records)
+    arms = {r['seq']: r for r in overwatch['orders']}
+    results = {r['seq']: r for r in records if r['event'] == 'result'}
+    ids = sorted(starts.keys() | receipts.keys() | calls.keys() | unresolved)
+    missing = [b['seq'] for a, b in zip(records, records[1:]) if b['seq'] > a['seq'] + 1]
+    used = set()
+    for pos, decision in enumerate(ids):
+        turn, history = clocks.get(decision, (-1, -1))
+        choices = receipts[decision]
+        submitted = calls[decision]
+        item = dict(decision=decision, turn=turn, history=history)
+        if starts[decision]:
+            item['decision_seq'] = starts[decision][0]['seq']
+        if submitted:
+            item['trace'] = submitted[0]
+            item['unit'] = submitted[0]['unit']
+        if len(choices) > 1 or len(starts[decision]) > 1 or len(submitted) > 1 or (
+                choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
+            yield dict(item, status='ambiguous', reason='conflicting_evidence')
+            continue
+        if not choices:
+            if submitted or decision in unresolved:
+                status = 'response_unverified'
+            else:
+                status = 'end_turn_requested' if decision in end_turns else 'no_recorded_order'
+            yield dict(item, status=status)
+            continue
+        choice = choices[0]
+        move = choice.get('kind') in ('move', 'explore')
+        item.update(seq=choice['seq'], unit=positive(choice.get('unit')), kind='move' if move else 'action',
+                    ability='StandardMove' if move else choice.get('ability', ''),
+                    turn=patrol.native_index(choice.get('turn', turn)),
+                    history=patrol.native_index(choice.get('history_before', choice.get('history', history))))
+        for key in ('target', 'ability_id', 'x', 'y', 'z'):
+            if key in choice:
+                item[key] = choice[key]
+        if choice['seq'] in invalid:
+            yield dict(item, status='ambiguous', reason='conflicting_receipt')
+            continue
+        if choice.get('accepted') is not True:
+            yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
+            continue
+        following = None
+        if pos + 1 < len(ids):
+            following = clocks.get(ids[pos + 1], (-1, -1))[1]
+        arm = arms.get(choice['seq'])
+        if invalid:
+            result, reason = None, 'damaged_recording'
+        elif arm:
+            result, reason = results.get(arm['arm_seq']), arm['reason']
+        else:
+            result, reason = find_result(item, following, frames, patrol, evidence)
+        if result:
+            start_seq = item.get('decision_seq', item['seq'])
+            gap = bisect_right(missing, start_seq)
+            if gap < len(missing) and missing[gap] <= max(item['seq'], result['seq']):
+                result, reason = None, 'sequence_gap'
+        if not result or result['seq'] in used:
+            yield dict(item, status='accepted_no_result', reason=reason or 'ambiguous_results')
+            continue
+        used.add(result['seq'])
+        yield dict(item, status='matched_result', result_seq=result['seq'], result_history=result['history'])
+
+
+def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp):
+    """Keep anonymous death notices disjoint from identified casualties and health changes."""
+    traces, deaths = [], []
+    for entry in observations.values():
+        if entry and entry['after_seq'] not in invalid and entry['after_seq'] + 1 not in invalid:
+            (deaths if entry['kind'] == 'death_notice' else traces).append(entry)
+    decisions = list(decision_rows(records, clocks, traces, patrol, overwatch, invalid))
+    paired = {row['result_seq'] for row in decisions if 'result_seq' in row}
+    unpaired = [r['seq'] for r in records if r['event'] == 'result' and r.get('source_scope') == 'friendly'
+                and str(r.get('interruption', '')).casefold() != 'einterruptionstatus_interrupt'
+                and r['seq'] not in paired]
+    return dict(decisions=decisions, counts=dict(Counter(row['status'] for row in decisions)),
+                controller_traces=len(traces), unpaired_friendly_result_seqs=unpaired,
+                death_notices=deaths, unexplained_net_hp=net_hp)
+
+
+def summary_lines(report):
+    """Expose gaps for each mission while keeping positive observations in the detailed JSON."""
+    unpaired = len(report['unpaired_friendly_result_seqs'])
+    if not any((report['decisions'], report['death_notices'], report['unexplained_net_hp'], unpaired)):
+        return []
+    counts = ', '.join(f'{key}={value}' for key, value in sorted(report['counts'].items()))
+    lines = [f"  Decision evidence   controller traces={report['controller_traces']}, {counts}".rstrip(', ')]
+    if unpaired:
+        lines.append(f"  Friendly results without a matched order={unpaired} (may include reactions or manual actions)")
+    for row in report['decisions']:
+        if row['status'] not in ('matched_result', 'end_turn_requested'):
+            unit = row.get('unit') or '?'
+            turn = row['turn'] if row['turn'] >= 0 else '?'
+            lines.append(f"    D{row['decision']} {row['status']} turn={turn} unit={unit} "
+                         f"{row.get('reason', '')}".rstrip())
+    for drop in report['unexplained_net_hp']:
+        lines.append(f"    D{drop['decision']} unit={drop['unit']} net HP loss={drop['net_loss']:g} "
+                     f"({drop['hp_before']:g} to {drop['hp_after']:g}), source unknown, movement assessment only")
+    if report['death_notices']:
+        lines.append(f"  Anonymous XCOM death notices={len(report['death_notices'])} (may overlap observed deaths)")
+    return lines
+
+
+def contact_hp(row):
+    """Read the soldier's current HP from ReadContactSearchRisk, never from a risk score."""
+    fields = detail_fields(row)
+    if (re.fullmatch(r'[1-9]\d{0,9}', fields.get('unit', ''))
+            and re.fullmatch(r'\d{1,10}(?:\.\d{1,8})?', fields.get('hp', ''))):
+        return int(fields['unit']), float(fields['hp'])
+    return None, None
+
+
+def loss_times(records, losses, damage):
+    """Include delayed committed pairs, which health_samples expands into two ordinary endpoints."""
+    changes = defaultdict(list)
+    for row in records:
+        event = row['event']
+        if event == 'unit_loss' and losses.get((row.get('id'), row.get('history'))) is row:
+            changes[row['id']].append((row['seq'], row['history']))
+        elif (event in damage.RESULT_EVENTS or event == damage.NATIVE_DAMAGE_EVENT) and (
+                str(row.get('interruption', '')).casefold() != 'einterruptionstatus_interrupt'):
+            hp = damage.health_pair(row.get('target_hp_before'), row.get('target_hp_after'))
+            if ((hp and hp[0] > hp[1]) or damage.index(row.get('native_hp_damage'))
+                    or row.get('target_alive_after') is False):
+                changes[row.get('target')].append((row['seq'], damage.index(row.get('history'))))
+    return changes
+
+
+def additional_hp(records, losses, clocks, damage, invalid):
+    """Report extra net observations separately, without changing casualty or scoring totals.
+
+    Keep only intervals not already spanned by a conventional HP drop. An overlapping native
+    hit may be emitted later than the sample. In that case withhold the additional claim.
+    """
+    if invalid or not any(r['event'] == 'marker' and r.get('kind') == 'contact_search_candidate'
+                          for r in records):
+        return []
+    changes = loss_times(records, losses, damage)
+    samples = defaultdict(list)
+    known = {}
+    lower = -1
+    for row in damage.health_samples(records, losses):
+        event, seq = row['event'], row['seq']
+        time = damage.live_history(row)
+        if time is not None:
+            lower = max(lower, time)
+        if event == 'unit':
+            unit = positive(row.get('id'))
+            if not unit:
+                continue
+            hp = row.get('hp')
+            if row.get('scope') != 'friendly' or not damage.health_pair(hp, hp) or hp < 0:
+                known.pop(unit, None)
+                continue
+            known[unit] = row.get('max_hp')
+            samples[unit].append((seq, hp, time if time is not None else lower, None))
+            if row.get('alive') is False:
+                known.pop(unit, None)
+        elif event == 'marker' and row.get('kind') == 'contact_search_candidate':
+            unit, hp = contact_hp(row)
+            if unit not in known or hp <= 0:
+                continue
+            if damage.health_pair(known[unit], hp) and hp > known[unit]:
+                continue
+            _, history = clocks.get(positive(row.get('decision')), (-1, -1))
+            if history >= 0 and history < lower:
+                continue
+            samples[unit].append((seq, hp, history, row))
+    extra = []
+    for unit, series in samples.items():
+        events = changes[unit]
+        times = sorted(h for _, h in events if h is not None)
+        next_hp = baseline = None
+        covered = set()
+        for seq, hp, _, marker in reversed(series):
+            if marker is None:
+                if next_hp is not None and hp > next_hp:
+                    covered.add(seq)
+                next_hp = hp
+        for before, after in zip(series, series[1:]):
+            seq, hp, start, marker = before
+            if marker is None:
+                baseline = seq
+            end_seq, current, end, reading = after
+            if reading is None or current >= hp or baseline in covered:
+                continue
+            event = bisect_right(events, seq, key=itemgetter(0))
+            if event < len(events) and events[event][0] <= end_seq:
+                continue
+            index = bisect_right(times, start)
+            if index < len(times) and (end < 0 or times[index] <= end):
+                continue
+            extra.append(dict(unit=unit, seq_before=seq, seq=end_seq, decision=reading.get('decision'),
+                              hp_before=hp, hp_after=current, net_loss=hp - current, source=None))
+    return sorted(extra, key=itemgetter('seq'))

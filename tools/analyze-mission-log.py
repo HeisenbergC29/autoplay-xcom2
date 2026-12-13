@@ -7,7 +7,7 @@ hidden enemy actions, unobserved damage, or why a mission was lost.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import importlib.util
 import json
 from pathlib import Path, PurePosixPath
@@ -55,6 +55,10 @@ NATIVE_OUTCOME_SPEC = importlib.util.spec_from_file_location(
     'apx_native_legacy_outcome', Path(__file__).with_name('native_legacy_outcome.py'))
 NATIVE_OUTCOME = importlib.util.module_from_spec(NATIVE_OUTCOME_SPEC)
 NATIVE_OUTCOME_SPEC.loader.exec_module(NATIVE_OUTCOME)
+EVIDENCE_SPEC = importlib.util.spec_from_file_location(
+    'apx_mission_evidence', Path(__file__).with_name('mission_evidence.py'))
+EVIDENCE = importlib.util.module_from_spec(EVIDENCE_SPEC)
+EVIDENCE_SPEC.loader.exec_module(EVIDENCE)
 
 
 def decode_log(data: bytes) -> str:
@@ -379,7 +383,7 @@ def recording_context_line(context: dict) -> str:
 
 def summarize_session(session: str, records: list[dict], conflicting_records: bool = False,
                       invalid_damage_sequences: set | None = None,
-                      native_loss: dict | None = None) -> dict:
+                      native_loss: dict | None = None, console: dict | None = None) -> dict:
     """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
@@ -528,6 +532,12 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         patrol_issue = 'sequence_gaps'
     elif details_truncated:
         patrol_issue = 'record_limit'
+    clocks = EVIDENCE.decision_clocks(records, PATROL)
+    invalid = invalid_damage_sequences or set()
+    order_issue = 'malformed_record' if invalid and not conflicting_records else patrol_issue
+    timed = list(EVIDENCE.order_records(records, clocks))
+    overwatch = ORDERS.summarize_orders(timed, PATROL, order_issue)
+    net_hp = EVIDENCE.additional_hp(records, losses, clocks, DAMAGE, invalid)
     psi_coverage = [reason for present, reason in (
         (sequence_gaps, 'sequence_gap'), (details_truncated, 'record_limit'),
         (ends and ends[-1].get('history_pending', 0), 'pending_history'),
@@ -550,8 +560,8 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'abilities': dict(sorted(abilities.items())),
         'action_families': dict(sorted(families.items())),
         'overwatch_observations': summarize_overwatch(families['overwatch'], results),
-        'overwatch_orders': ORDERS.summarize_orders(
-            records, PATROL, 'malformed_record' if invalid_damage_sequences and not conflicting_records else patrol_issue),
+        'overwatch_orders': overwatch,
+        'decision_evidence': EVIDENCE.summarize(records, clocks, console or {}, PATROL, overwatch, invalid, net_hp),
         'hunker_down': HUNKER.summarize_orders(
             records, PATROL, ORDERS, 'malformed_record' if invalid_damage_sequences and not conflicting_records else patrol_issue),
         'patrol_overwatch': PATROL.summarize_windows(records, patrol_issue),
@@ -596,13 +606,16 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     duplicate_count = 0
     record_count = 0
     native_losses = {}
+    console = defaultdict(dict)
     for filename, content in logs:
         loss_reader = NATIVE_OUTCOME.LegacyLossReader(filename)
+        trace_reader = EVIDENCE.TraceReader(filename, NATIVE_OUTCOME, console)
         for number, line in enumerate(content.splitlines(), 1):
             try:
                 record = parse_record(line)
             except ValueError as error:
                 loss_reader.discard_attempt()
+                trace_reader.reset()
                 malformed.append({'file': filename, 'line': number, 'reason': str(error)})
                 session = damaged_record_session(line)
                 if session is not None:
@@ -610,8 +623,10 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 continue
             if record is None:
                 loss_reader.observe_native(line, number)
+                trace_reader.observe_native(line, number)
                 continue
             loss_reader.observe_record(record, number)
+            trace_reader.observe_record(record)
             record_count += 1
             if record_count > MAX_RECORDS:
                 raise ValueError('Recording exceeds the analysis record limit.')
@@ -628,6 +643,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             record['log_file'] = filename
             record['log_line'] = number
             sessions.setdefault(record['session'], []).append(record)
+        trace_reader.finish_interval()
         for session, evidence in loss_reader.losses.items():
             native_losses.setdefault(session, evidence)
     native_profiles = SCORING.native_rule_snapshots(logs)
@@ -639,7 +655,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             upgrade_fragments[name] = records
             continue
         summary = summarize_session(name, records, name in conflicting_sessions,
-                                    invalid_damage_sequences.get(name), native_losses.get(name))
+                                    invalid_damage_sequences.get(name), native_losses.get(name), console.get(name))
         summary['game_scoring'] = SCORING.score_session(
             records, SCORING.native_rules_for_session(records, native_profiles), comparison_profile)
         summary['attempt_verdict'] = SCORING.assess_attempt(
@@ -716,6 +732,7 @@ def human_summary(report: dict) -> str:
             lines.append(f"  Observed squad HP loss={session['observed_hp_loss'].get('friendly', 0)}, "
                          f"deaths={session['observed_deaths'].get('friendly', 0)}")
         lines.extend(DAMAGE.damage_summary_lines(session['unattributed_damage']))
+        lines.extend(EVIDENCE.summary_lines(session['decision_evidence']))
         lines.extend(PSI_BOMB.summary_lines(session.get('psi_bomb', [])))
         families = session['action_families']
         lines.append('  ' + ', '.join(f'{name}={families.get(name, 0)}'
