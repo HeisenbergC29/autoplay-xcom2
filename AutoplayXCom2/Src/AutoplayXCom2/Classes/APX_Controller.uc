@@ -3003,15 +3003,19 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
     local int Rebuilds;
 
     if (Soldier == none || Option.UnitID != Soldier.ObjectID || !IsCurrentAidDecision(HistoryIndex)
+        || TargetIndex < 0 || TargetIndex >= Action.AvailableTargets.Length
+        || Action.AvailableTargets[TargetIndex].PrimaryTarget.ObjectID != Option.TargetID
         || `XWORLD == none || !CanUseAction(Soldier, Action, TargetIndex))
         return false;
     Rebuilds = `XWORLD.NumRebuilds;
     bPreferMove = Option.PreferMove(Soldier, Action, TargetIndex, HistoryIndex, VisibleEnemies,
         bUrgent || DetonationDecisionHistory != INDEX_NONE || HasAmbushStationaryHazard(Soldier));
-    if (bPreferMove && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
-        || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)))
+    if ((bPreferMove || Option.bRestoreShot) && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
+        || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)
+        || !CanUseAction(Soldier, Action, TargetIndex)))
     {
         Option.Reason = "recheck_failed";
+        Option.bRestoreShot = false;
         bPreferMove = false;
     }
     if (MissionRecorder != none)
@@ -3117,6 +3121,7 @@ function MakeDecision(XComTacticalController PC)
     local APX_AidTiming AidTiming;
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
+    local float LastShotScore;
     local APX_BindReload BindReload, UnitBindReload;
     local int BindChoice;
     local XComGameState_Ability Ability;
@@ -3812,6 +3817,11 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
         }
         CandidatePath.Length = 0;
+        // BestAction remains intact if this ordinary movement wins. Preserve
+        // its original score only for this unit and this ranking step.
+        LastShotScore = 0.0;
+        if (bVisibleThreats && bHavePlan && !bMove && !bArea && BestUnit == UnitState)
+            LastShotScore = BestScore;
         iCandidateRoutine = 0;
         iCandidateFirstBlue = 0;
         iCandidateEmergencyRoute = 0;
@@ -4062,18 +4072,35 @@ function MakeDecision(XComTacticalController PC)
             }
         }
 
-        // Retain just the ordinary losing combat route. Do not rank it until
-        // all native actions and higher-priority mission proposals have competed.
-        if (LastSoldier == none && bVisibleThreats && bCandidateMove && !bMissionMoveAccepted
-            && MissionMovePlanner == "mission" && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0
-            && !bPenalizedMissionMove && Score > 2.0 && !bPatrolActive
-            && class'APX_LastSoldier'.static.IsAlone(UnitState) && CanUseMove(UnitState, CandidatePath))
+        // A missing path is also evidence. Keep one shot and at most
+        // one ordinary route, even when the path or AP gate rejects it.
+        if (LastSoldier == none && bVisibleThreats && LastShotScore > 2.0
+            && class'APX_LastSoldier'.static.IsShotCandidate(UnitState, BestAction, BestTargetIndex, DelayedThreatEnemies)
+            && class'APX_LastSoldier'.static.IsAlone(UnitState))
         {
             LastSoldier = new(self) class'APX_LastSoldier';
             LastSoldier.UnitID = UnitState.ObjectID;
-            LastSoldier.Path = CandidatePath;
-            LastSoldier.MoveScore = Score;
-            LastSoldier.RouteEvidence = CandidateContactEvidence;
+            LastSoldier.TargetID = BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID;
+            LastSoldier.ShotID = BestAction.AbilityObjectRef.ObjectID;
+            LastSoldier.ShotIndex = BestTargetIndex;
+            LastSoldier.ShotScoreBefore = LastShotScore;
+            LastSoldier.bMoveWon = bMissionMoveAccepted;
+            if (bRangedFocusGoal)
+                LastSoldier.FocusID = RangedTargetID;
+            LastSoldier.RouteStatus = LastSoldier.ClassifyRoute(bCandidateMove,
+                MissionMovePlanner == "mission" && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0
+                && !bPenalizedMissionMove && Score > 2.0 && !bPatrolActive, MissionMoveDiagnostic);
+            if (LastSoldier.RouteStatus == "proposed")
+            {
+                LastSoldier.MoveScore = Score;
+                LastSoldier.RouteStatus = "controller_rejected";
+                if (CandidatePath.Length > 1 && CandidatePath.Length <= 32 && CanUseMove(UnitState, CandidatePath))
+                {
+                    LastSoldier.RouteStatus = "qualified";
+                    LastSoldier.Path = CandidatePath;
+                    LastSoldier.RouteEvidence = CandidateContactEvidence;
+                }
+            }
         }
 
         // Retain a losing combat movement proposal for the same recipient.
@@ -4325,25 +4352,39 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
-    // Keep the original route score and dispatch gates. This is a pairwise
-    // comparison, never a global bonus to retreat or a new movement search.
-    if (LastSoldier != none && bHavePlan && !bMove && !bArea
-        && ChooseLastSoldierMove(LastSoldier, BestUnit, BestAction, BestTargetIndex, BestScore,
-            FocusHistoryIndex, DelayedThreatEnemies, bAnyReadyObjective || bSquadUrgentHealAvailable
-                || CivilianMargin >= 0 || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging()
-                || bFocusedGoal || bNativeStrikeOnly || bRangedFocusGoal))
+    // Compare the same unit's original pair only. A later winning
+    // order, another move planner or a stale history cannot be displaced.
+    if (LastSoldier != none && bHavePlan && !bArea && BestUnit != none
+        && BestUnit.ObjectID == LastSoldier.UnitID && bMove == LastSoldier.bMoveWon
+        && BestAction.AbilityObjectRef.ObjectID == LastSoldier.ShotID && BestTargetIndex == LastSoldier.ShotIndex
+        && (!bMove || BestMovePlanner == "mission"))
     {
-        BestPath = LastSoldier.Path;
-        BestMovePlanner = "mission";
-        BestScore = LastSoldier.MoveScore;
-        BestMissionContactEvidence = LastSoldier.RouteEvidence;
-        bMove = true;
-        bSelectedRoute = false;
-        bSelectedFirstBlue = false;
-        BestLocations.Length = 0;
+        if (ChooseLastSoldierMove(LastSoldier, BestUnit, BestAction, BestTargetIndex,
+            LastSoldier.ShotScoreBefore, FocusHistoryIndex, DelayedThreatEnemies,
+            bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0
+                || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging()
+                || bFocusedGoal || bNativeStrikeOnly))
+        {
+            BestPath = LastSoldier.Path;
+            BestMovePlanner = "mission";
+            BestScore = LastSoldier.MoveScore;
+            BestMissionContactEvidence = LastSoldier.RouteEvidence;
+            bMove = true;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+            BestLocations.Length = 0;
+        }
+        else if (LastSoldier.bRestoreShot)
+        {
+            BestPath.Length = 0;
+            BestMovePlanner = "";
+            BestScore = LastSoldier.ShotScoreBefore;
+            BestMissionContactEvidence = "";
+            bMove = false;
+        }
+        if (!IsCurrentAidDecision(FocusHistoryIndex))
+            return;
     }
-    if (LastSoldier != none && !IsCurrentAidDecision(FocusHistoryIndex))
-        return;
 
     // A blocked center can change the order of ordinary combat actions.
     // No target or automatic throw is carried into the next decision.

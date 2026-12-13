@@ -16,7 +16,7 @@ from test_mission_log import TOOL, record
 from test_ui_gating import CHECKS, function_body
 
 CLASSES = Path(__file__).resolve().parents[1] / 'AutoplayXCom2/Src/AutoplayXCom2/Classes'
-REVISION = 'mission-report-v97'
+REVISION = 'mission-report-v98'
 
 
 class RecordingRevisionTests(unittest.TestCase):
@@ -108,6 +108,7 @@ class RecordingRevisionTests(unittest.TestCase):
             'mission-report-v94': 'Logs/Launch-backup-94.log',
             'mission-report-v95': 'Logs/Launch-backup-95.log',
             'mission-report-v96': 'Logs/Launch-backup-96.log',
+            'mission-report-v97': 'Logs/Launch-backup-97.log',
             REVISION: 'Logs/Launch.log',
         }
         # Exercise each historical revision alongside the current marker

@@ -317,7 +317,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
                    ChooseCompetitiveReposition=Mock(return_value=proposed),
                    TraceCandidateMove=Mock(side_effect=AssertionError("Rejected candidate traced")),
                    CanUseMove=Mock(side_effect=AssertionError("Rejected candidate accepted")))
-        body = ("LastSoldier = none; BestScore = 2.0; bHavePlan = true; Score = -10000.0;"
+        body = ("LastSoldier = none; LastShotScore = 0.0; BestScore = 2.0; bHavePlan = true; Score = -10000.0;"
                 "CandidatePath = UCArray(); RemainingTempoCoverChecks = 1;"
                 "MoveStopDiagnostics = UCArray(); MoveStopOmitted = 0;"
                 'MissionMovePlanner = "mission"; MissionMoveOutcome = "not_proposed";'
@@ -381,7 +381,11 @@ class NoPlanMoveScanTests(unittest.TestCase):
         self.assertEqual(1, selection.count("ChooseContactSearchMove("))
         self.assertEqual(1, selection.count(".static.ChooseMove("))
         self.assertEqual(5, selection.count("CanUseMove("))
-        self.assertIn("IsAlone(UnitState) && CanUseMove(UnitState, CandidatePath)", selection)
+        retain = selection[selection.index("IsAlone(UnitState)"):selection.index("LastSoldier.Path = CandidatePath;")]
+        self.assertIn("LastSoldier.ClassifyRoute(", retain)
+        self.assertIn("CanUseMove(UnitState, CandidatePath)", retain)
+        self.assertLess(retain.index("CanUseMove(UnitState, CandidatePath)"),
+                        retain.index('LastSoldier.RouteStatus = "qualified"'))
         self.assertIn("!bPatrolActive && CanUseMove(UnitState, CandidatePath)", selection)
         self.assertEqual(1, selection.count("AidTiming.RememberMove("))
         self.assertIn("IsClearPreparationEvidence(", selection)
