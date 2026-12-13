@@ -19,7 +19,7 @@ from test_routine_contact_budget_v55 import compile_fragment
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc").read_text(
     encoding="utf-8-sig")
-STATE = ("bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
+STATE = ("PendingNotificationIndex,ConfirmedFrame,bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
          "RecordedHistory,LastObservedMissionHistory,bEndPending,LastEndHistory,HistoryCursor,"
          "CurrentContextIssue,FirstContextFields,ContextObservedHistory,SessionID,OwnerPlayerID,"
          "RecordingStartHistory,RecordedStartStateIndex,RecordedBattleID,RecordedMissionType,"
@@ -35,7 +35,9 @@ def uc_concat(expression):
 
 def compile_lifecycle(environment):
     """Run the actual recorder lifecycle and score paths against the supplied native doubles."""
-    namespace = dict(FirstContextFields="", CurrentContextIssue="", ContextObservedHistory=0,
+    namespace = dict(ConfirmedFrame=None, PendingNotificationIndex=-1, RecordedRules=None,
+                     RecordedStartFrame=None, eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
+                     FirstContextFields="", CurrentContextIssue="", ContextObservedHistory=0,
                      bWaitingForTerminalScore=False, TerminalScoreElapsed=0.0, UntilTerminalScoreProbe=0.0,
                      TerminalScoreWaitSeconds=30.0, TerminalScoreProbeSeconds=0.5, FMax=max, INDEX_NONE=-1)
     namespace.update(environment)
@@ -53,7 +55,10 @@ def compile_lifecycle(environment):
         ("HasRecordingHistory", ""),
         ("RecordingContextFields", ""),
         ("CloseLostRecording", ""),
-        ("IsRecordingMission", "bAllowTerminal=False"),
+        ("DeferRecordingClose", "Reason"),
+        ("MatchesRecordingFrame", "FrameIndex,Expected,CurrentHistory,Failure"),
+        ("StableRecordingHead", "CurrentHistory"),
+        ("IsRecordingMission", "bAllowTerminal=False,Notification=None"),
         ("AwaitingTerminalScore", ""),
         ("TerminalScoreProbeDue", "Reason,DeltaTime"),
         ("Finish", "Reason,DeltaTime=0.0"),
@@ -116,18 +121,32 @@ class History:
         self.ladder_reads = 0
         self.baseline_reads = []
         self.frame_reads = []
+        self.frames = {}
+        self.settlement_reads = []
 
     def GetGameStateFromHistory(self, index):
         """Return the original start reference and the mocked submitted end delta."""
         self.frame_reads.append(index)
         if index == self.start:
             return self.start_frame
-        if index != (self.native_end_index if self.native_end_index is not None else self.index):
+        if not self.start <= index <= self.index:
             return None
+        if index not in self.frames:
+            self.frames[index] = SimpleNamespace(HistoryIndex=index)
+        frame = self.frames[index]
         battle = self.end_battle if self.end_battle is not None else self.battle
-        context = SimpleNamespace(GameRuleType=self.end_rule, PlayerRef=battle.VictoriousPlayer)
-        return SimpleNamespace(HistoryIndex=index, GetContext=lambda: context,
-                               GetGameStateForObjectID=lambda identity: battle if identity == battle.ObjectID else None)
+        end = self.native_end_index if self.native_end_index is not None else self.index
+        context = SimpleNamespace(GameRuleType=self.end_rule if index == end else None,
+                                  PlayerRef=battle.VictoriousPlayer, InterruptionStatus="normal")
+
+        def read_delta(identity):
+            """Distinguish settlement object access from a frame identity check."""
+            self.settlement_reads.append(index)
+            return battle if index == end and identity == battle.ObjectID else None
+
+        frame.GetContext = lambda: context
+        frame.GetGameStateForObjectID = read_delta
+        return frame
 
     def FindStartStateIndex(self):
         """Return the fixture's current epoch boundary."""
@@ -164,7 +183,8 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.cleanup = 0
         self.safe_to_read = Mock(return_value=True)
         self.ordinary_probe = Mock(return_value=(True, 0))
-        self.rules = SimpleNamespace(GetStateName=Mock(return_value="EndTacticalGame"))
+        self.rules = SimpleNamespace(GetStateName=Mock(return_value="EndTacticalGame"),
+                                     BuildingLatentGameState=False, IsDoingLatentSubmission=lambda: False)
         self.settle = compile_fragment("CommittedLegacyEndIndex", "Rules,History,StartFrame,StartIndex,BattleData",
             function_body(SCORE_SOURCE.read_text(), "CommittedLegacyEndIndex"),
             dict(CurrentTacticalScoreRules=lambda: self.rules, XCOMHISTORY=self.history,
@@ -185,6 +205,7 @@ class TerminalLifecycleTests(unittest.TestCase):
             HistoryCursor=10, RecordingStartHistory=10, LastObservedMissionHistory=10,
             RecordedHistory=self.history, XCOMHISTORY=self.history,
             RecordedStartStateIndex=2, RecordedStartFrame=self.history.start_frame, RecordedRules=self.rules,
+            ConfirmedFrame=self.history.GetGameStateFromHistory(10),
             RecordedBattleID=8, RecordedMissionType="Test",
             Clamp=lambda value, lo, hi: max(lo, min(hi, value)), Max=max,
             Safe=lambda value: value, XComGameState_BattleData=lambda x: x,
@@ -538,6 +559,48 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.history.start_frame = object()
         self.assertEqual(-1, self.read_committed_end(*args))
 
+    def test_defer_only_an_unfinished_temporary_terminal_read(self):
+        """A missing world and a different battle can never extend the retry clock."""
+        defer = self.uc["DeferRecordingClose"]
+        for reason in ("", "history_changed", "battle_data_missing"):
+            self.uc["CurrentContextIssue"] = reason
+            self.assertFalse(defer("tactical_game_ended"))
+        for reason in ("latent_update", "tentative_interrupt", "frame_unavailable"):
+            self.uc["CurrentContextIssue"] = reason
+            self.assertFalse(defer("controller_destroyed"))
+            self.assertTrue(defer("tactical_game_ended"))
+            self.assertEqual(0.5, self.uc["UntilTerminalScoreProbe"])
+        self.uc["bRecordingEpochInvalid"] = True
+        self.assertFalse(defer("tactical_game_ended"))
+
+    def test_latent_terminal_view_times_out_or_recovers_without_early_settlement(self):
+        """Check native score, end record and cleanup across pending and recovered views."""
+        for recovers in (True, False):
+            with self.subTest(recovers=recovers):
+                self.setUp()
+                self.uc["RecordGameScore"]("start")
+                self.history.battle.VictoriousPlayer.ObjectID = 5
+                self.rules.BuildingLatentGameState = True
+                self.history.frame_reads.clear()
+                finish = self.uc["Finish"]
+                finish("tactical_game_ended")
+                self.assertTrue(self.uc["AwaitingTerminalScore"]())
+                self.assertEqual([], self.history.frame_reads)
+                self.read_settlement.assert_not_called()
+                self.rules.BuildingLatentGameState = not recovers
+                finish("tactical_game_ended", 0.5 if recovers else 30.0)
+                finish("controller_destroyed")
+                self.assertEqual(1, self.cleanup)
+                self.assertIn("context_first=latent_update", self.logs[-1])
+                if recovers:
+                    self.assertIn("event=end|", self.logs[-1])
+                    self.assertIn("context_status=recovered", self.logs[-1])
+                    self.read_settlement.assert_called_once()
+                else:
+                    self.assertIn("event=recording_context_lost", self.logs[-1])
+                    self.assertIn("context_status=unavailable", self.logs[-1])
+                    self.read_settlement.assert_not_called()
+
     def test_e2e_waits_for_safe_legacy_settlement_after_unsafe_end(self):
         """One late native value replaces the unsafe sample and survives incomplete details."""
         self.uc['Emit']('start', '|mission=Trainyard|history=10')
@@ -550,9 +613,11 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.safe_to_read.return_value = False
         finish = self.uc['Finish']
         reads = self.history.ladder_reads
+        self.history.frame_reads.clear()
         finish('tactical_game_ended')
         self.assertTrue(self.uc['AwaitingTerminalScore']())
-        self.assertEqual([], self.history.frame_reads)
+        self.assertEqual([], self.history.settlement_reads)
+        self.assertEqual([2, 10, self.history.index], self.history.frame_reads)
         finish('tactical_game_ended', 0.05)
         self.read_settlement.assert_called_once()
         self.safe_to_read.return_value = True

@@ -85,7 +85,8 @@ def install_observers(uc):
                             "for ScoreState in HistoryState.Scores")
         body = body.replace('HistoryState.HistoryIndex $ ":" $ ScoreState.ObjectID',
                             'Join(HistoryState.HistoryIndex,":",ScoreState.ObjectID)')
-        code = (f"def {name}({args}):\n    global LastCommittedObservation, NativeScoreProbe\n"
+        code = (f"def {name}({args}):\n    global LastCommittedObservation, NativeScoreProbe, ConfirmedFrame\n"
+                "    global LastObservedMissionHistory, PendingNotificationIndex\n"
                 + translate_body(native.adapt_uc(body)))
         exec(compile(code, f"APX_MissionRecorder.uc:{name}", "exec"), uc)
 
@@ -106,6 +107,7 @@ class CommittedRecorderTests(unittest.TestCase):
         self.history.UnRegisterOnNewGameStateDelegate = Mock()
         self.uc.update(RecordedBattleID=8, RecordedMissionType="Test", RecordedStartStateIndex=10,
                        RecordedStartFrame=self.history.frames[10], LastObservedMissionHistory=10,
+                       ConfirmedFrame=self.history.frames[10],
                        RecordedScoreKeys=UCArray(), LastCommittedObservation=0, eTeam_XCom="XCom",
                        bRecordingEpochInvalid=False, bHasLadderScore=False, NativeScoreProbe=None,
                        XComGameState_BattleData=lambda x: x, XEVENTMGR=None,
@@ -204,6 +206,122 @@ class CommittedRecorderTests(unittest.TestCase):
         self.assertEqual(3, len(self.logs))
         self.assertEqual(10, self.uc["HistoryCursor"])
         self.assertEqual(0, self.uc["LastCommittedObservation"])
+
+    def test_matches_recording_frame_never_probes_an_inaccessible_slot(self):
+        """A missing reference, sentinel or future index cannot prove continuity."""
+        check = self.uc["MatchesRecordingFrame"]
+        trusted = self.history.frames[10]
+        self.history.transition_reads.clear()
+        for index, frame in ((-1, trusted), (11, trusted), (10, None)):
+            self.assertFalse(check(index, frame, 10, "confirmed_frame_changed"))
+        self.assertEqual([], self.history.transition_reads)
+        self.assertFalse(self.uc["bRecordingEpochInvalid"])
+        self.assertTrue(check(10, trusted, 10, "confirmed_frame_changed"))
+        self.assertEqual([10], self.history.transition_reads)
+
+    def test_stable_recording_head_requires_both_references_and_current_frame(self):
+        """Keep the original anchor while each of the three slots is temporarily missing."""
+        self.commit(11)
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.commit(12)
+        head = self.uc["StableRecordingHead"]
+        for index in (10, 11, 12):
+            saved = self.history.frames.pop(index)
+            self.assertIsNone(head(12))
+            self.assertEqual("frame_unavailable", self.uc["CurrentContextIssue"])
+            self.history.frames[index] = saved
+            self.assertIs(self.history.frames[12], head(12))
+            self.assertIs(self.history.frames[11], self.uc["ConfirmedFrame"])
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.assertEqual("", self.uc["CurrentContextIssue"])
+
+    def test_latent_submission_skips_publication_before_first_real_rollback(self):
+        """Neither view may replace the first diagnostic or conceal a subsequent real rewind."""
+        self.commit(11, scores=[award(100)])
+        for building, submitting in ((True, False), (False, True)):
+            self.uc["RecordedRules"] = NS(BuildingLatentGameState=building,
+                                          IsDoingLatentSubmission=lambda: submitting)
+            self.history.transition_reads.clear()
+            self.history.current = 10
+            self.assertFalse(self.uc["IsRecordingMission"]())
+            self.commit(12, [squad_unit(2, 0, True)], [award(101)])
+            self.assertEqual([], self.history.transition_reads)
+            self.assertEqual(["11:100"], self.uc["RecordedScoreKeys"])
+            self.assertFalse(self.uc["bRecordingEpochInvalid"])
+        self.uc["RecordedRules"] = None
+        self.history.current = 10
+        self.uc["Finish"]("controller_destroyed")
+        run = self.report()
+        context = run["recording_context"]
+        self.assertEqual(("latent_update", "history_rewound", "invalid"),
+                         (context["first"], context["final"], context["status"]))
+        self.assertNotIn("unit_loss", run["events"])
+
+    def test_notification_identity_and_distance_do_not_override_the_trusted_prefix(self):
+        """A stale delegate has no authority even if its number happens to match."""
+        stale = self.commit(17)
+        self.history.put(17, native.NativeContext("other"), ())
+        stale.Scores = [award(103)]
+        self.callback(stale)
+        self.assertEqual([], self.uc["RecordedScoreKeys"])
+        self.history.current = 10
+        self.history.transition_reads.clear()
+        self.callback(stale)
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.assertEqual({10}, set(self.history.transition_reads))
+        self.assertEqual(10, self.uc["LastObservedMissionHistory"])
+        self.assertIn("notification_receded", self.uc["FirstContextFields"])
+
+    def test_empty_notification_can_lead_the_readable_view(self):
+        """Read only the stable prefix until a later main poll confirms the new head."""
+        self.commit(11)
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.commit(12)
+        self.history.current = 11
+        self.history.transition_reads.clear()
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.assertNotIn(12, self.history.transition_reads)
+        self.commit(13, scores=[award(102)])
+        self.uc["Finish"]("controller_destroyed")
+        run = self.report()
+        self.assertEqual(["13:102"], list(self.uc["RecordedScoreKeys"]))
+        self.assertEqual("recovered", run["recording_context"]["status"])
+        self.assertEqual("notification_receded", run["recording_context"]["first"])
+        self.assertEqual(13, run["recording_context"]["last_valid"])
+        self.assertEqual(12, run["recording_context"]["first_notification"])
+        self.assertIn("observed=11, notification=12", LOG.recording_context_line(run["recording_context"]))
+        closing = LOG.parse_record(self.logs[-1])
+        for bad in (11, 0, True, None, "12"):
+            self.assertIsNone(LOG.summarize_recording_context([dict(closing, context_first_notification=bad)]))
+
+    def test_tentative_interrupt_does_not_publish_or_poison_a_reused_index(self):
+        """A tentative head can disappear before its numeric slot is used for real."""
+        context = native.NativeContext("ability", source=88, primary=2)
+        context.InterruptionStatus = "eInterruptionStatus_Interrupt"
+        self.commit(11, [squad_unit(2, 0, True)], [award(101)], context)
+        self.assertEqual(3, len(self.logs))
+        self.assertFalse(self.uc["IsRecordingMission"]())
+        self.assertEqual((10, 10), (self.uc["LastObservedMissionHistory"], self.uc["HistoryCursor"]))
+        self.history.current = 10
+        del self.history.frames[11]
+        self.commit(11, scores=[award(102)])
+        self.uc["Finish"]("controller_destroyed")
+        run = self.report()
+        self.assertEqual(["11:102"], list(self.uc["RecordedScoreKeys"]))
+        self.assertNotIn("unit_loss", run["events"])
+        self.assertEqual("tentative_interrupt", run["recording_context"]["first"])
+        self.assertEqual("recovered", run["recording_context"]["status"])
+
+    def test_replaced_confirmed_frame_below_a_newer_head_is_permanent(self):
+        """A reused index must not hide a changed trusted prefix under the same battle ID."""
+        self.commit(11)
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.history.put(11, native.NativeContext("other"), ())
+        self.commit(12, scores=[award(103)])
+        self.assertFalse(self.uc["IsRecordingMission"]())
+        self.assertEqual([], list(self.uc["RecordedScoreKeys"]))
+        self.uc["Finish"]("controller_destroyed")
+        self.assertEqual("confirmed_frame_changed", self.report()["recording_context"]["first"])
 
     def test_rewind_before_cursor_filter_is_permanent(self):
         """Detect a dropped head even if the score-only frame did not move the cursor."""
@@ -367,3 +485,15 @@ class CommittedSDKTests(unittest.TestCase):
         killed = function_body(ladder, "OnUnitKilled")
         self.assertLess(killed.index("CMPT_DeadSoldier"), killed.index("SubmitGameState"))
         self.assertIn("function bool IsDead() const", (sdk / "XComGameState_Unit.uc").read_text(encoding="cp1252"))
+
+    def test_tentative_interrupt_and_async_barriers(self):
+        """Check the WOTC ordering that requires two independent recording guards."""
+        sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        rules = (sdk / "X2GameRuleset.uc").read_text(encoding="cp1252")
+        submit = function_body(rules, "SubmitGameStateContext_Internal")
+        tentative = submit.index("SubmitGameStateInternal(InterruptedGameState, true")
+        self.assertLess(submit.index("eInterruptionStatus_Interrupt"), tentative)
+        self.assertLess(tentative, submit.index("ObliterateGameStatesFromHistory(1)"))
+        tick = rules[rules.index("event Tick(float DeltaTime)"):]
+        self.assertLess(tick.index("! IsDoingLatentSubmission()"), tick.index("EndLatentUpdate()"))
+        self.assertLess(tick.index("EndLatentUpdate()"), tick.index("BuildingLatentGameState = false"))

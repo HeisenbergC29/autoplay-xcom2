@@ -342,8 +342,10 @@ def summarize_recording_context(records: list[dict], conflicting: bool = False) 
     if len(terminals) != 1:
         return None
     row = terminals[0]
-    missing = {'history_missing', 'recorded_history_missing', 'battle_data_missing'}
-    invalid = {'history_changed', 'start_index_changed', 'start_frame_changed', 'history_rewound', 'recorded_battle_missing',
+    missing = {'history_missing', 'recorded_history_missing', 'battle_data_missing', 'frame_unavailable',
+               'tentative_interrupt', 'latent_update', 'notification_receded'}
+    invalid = {'history_changed', 'start_index_changed', 'start_frame_changed', 'confirmed_frame_changed',
+               'history_rewound', 'recorded_battle_missing',
                'battle_id_changed', 'mission_type_changed'}
     status = row.get('context_status')
     final = row.get('context_final')
@@ -355,7 +357,12 @@ def summarize_recording_context(records: list[dict], conflicting: bool = False) 
         return None
     indices = ('context_first_valid', 'context_first_cursor', 'context_first_observed',
                'context_last_valid', 'history', 'context_observed')
+    if 'context_first_notification' in row:
+        indices += ('context_first_notification',)
     if any(type(row.get(key)) is not int or row[key] < -1 for key in indices):
+        return None
+    if first == 'notification_receded' and (row['context_first_observed'] < 0
+            or row.get('context_first_notification', -1) <= row['context_first_observed']):
         return None
     return {'status': status, 'first': row['context_first'], 'final': final,
             **{key.removeprefix('context_'): row[key] if row[key] >= 0 else None for key in indices}}
@@ -364,8 +371,9 @@ def summarize_recording_context(records: list[dict], conflicting: bool = False) 
 def recording_context_line(context: dict) -> str:
     """Render the initial and closing boundaries without subtracting unrelated indices."""
     values = {key: value if value is not None else 'unknown' for key, value in context.items()}
+    notice = '' if context.get('first_notification') is None else ', notification={first_notification}'
     return ('  Recording context {status}, first={first} (last valid={first_valid}, cursor={first_cursor}, '
-            'observed={first_observed}), final={final} (last valid={last_valid}, cursor={history}, '
+            'observed={first_observed}' + notice + '), final={final} (last valid={last_valid}, cursor={history}, '
             'observed={observed}).').format(**values)
 
 
