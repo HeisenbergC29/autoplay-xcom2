@@ -145,6 +145,62 @@ Nie zmienia kodu UnrealScript, AI, punktacji HUD ani
 kryteriów akceptacji. Automatyczne testy źródłowe nie są
 kompilacją SDK Windows ani próbą w grze.
 
+## Rozkazy, wyniki i dodatkowe obserwacje HP
+
+Po [#386](https://github.com/HeisenbergC29/autoplay-xcom2/issues/386)
+każda misja w JSON ma pole `decision_evidence`. W tabeli `decisions` jeden
+wiersz odpowiada jednemu numerowi decyzji. Pole `counts` zlicza jej statusy.
+Dotychczasowe liczniki przyjętych rozkazów, ruchów, obrażeń i punktów mają
+te same definicje. Analizator działa też na starszych raportach.
+
+| Status | Co wiadomo |
+| --- | --- |
+| `no_recorded_order` | Decyzja bez zapisu wywołania lub odpowiedzi. Sam kandydat nie dowodzi wysłania. |
+| `end_turn_requested` | Jest wpis żądania zakończenia tury. Potwierdzenia podaje `end_turn_diagnostics`. |
+| `response_unverified` | Widać wywołanie kontrolera, niepełną odpowiedź lub numer decyzji przy utracie kontekstu. Brakuje wiarygodnego wyniku wysłania. |
+| `rejected` | W `chosen` zapisano `accepted=False`. |
+| `accepted_no_result` | Gra przyjęła rozkaz. Nie znaleziono jednoznacznego wyniku w dostępnej historii. Pole `reason` podaje powód. |
+| `matched_result` | Znaleziono zgodny wynik w historii. Może to być również pudło. Wynik ruchu sam w sobie nie potwierdza dotarcia na wybrane pole. |
+| `ambiguous` | Konkurencyjne zapisy tej samej decyzji lub sprzeczne informacje o rozkazie. |
+
+Przykładowo w teście ZIP decyzja D1 zawiera rozkaz ruchu z historią 10,
+D2 zaczyna się przy 14, a dopiero później pojawiają się wynik z klatki 12
+i odpowiedź na D1. Wynik wchodzi do D1, choć przy jego publikacji trwała
+już D2. Sprawdzane są sesja, tura, jednostka, akcja, dostępne dane celu
+i zakres historii. Przerwania nie potwierdzają wykonania. W starszych
+logach zegar decyzji może pochodzić z `phase=decision` lub z pola
+`patrol_ambush_state` tej samej decyzji. Jawne `-1` pozostaje niewiadomą.
+
+Lista `unpaired_friendly_result_seqs` wskazuje pozostałe wyniki własnych
+jednostek. Mogą to być reakcje lub akcje ręczne. W przypadku Overwatch
+`matched_result` dotyczy aktywacji. Rozliczenie strzałów pozostaje w
+[overwatch_orders](overwatch-orders.pl.md). Dopiero pełne okno obserwacji
+po potwierdzonej aktywacji pozwala zgłosić `no_reaction`. Luka pozostawia
+wynik `unconfirmed`, jeśli brakuje dowodu strzału.
+
+### Źródła i ograniczenia
+
+- `controller_traces` zlicza rozpoznane wiersze `Move unit` i `Ability`
+  w obrębie zarejestrowanych decyzji. Powiązanie wymaga początku sesji
+  w tym samym pliku. Zmiana mapy, nieciągła numeracja albo uszkodzony
+  wpis przerywają powiązanie. Ostatnie wywołanie przed urwaniem pliku
+  może pozostać bez odpowiedzi. Kopie logu nie powiększają liczników.
+- `unexplained_net_hp` zawiera dodatkowe spadki HP wykryte dzięki
+  `contact_search_candidate`. Kontroler odczytuje `eStat_HP` podczas
+  oceny trasy. Pomiar dotyczy tej jednostki, nawet jeśli wybrano inną
+  akcję. Nie wyliczamy HP z oceny ryzyka. Przy nakładającej się zwykłej
+  obserwacji straty lub zdarzeniu obrażeń analizator pomija dodatkowe
+  zgłoszenie. Leczenie między próbkami może zmniejszyć różnicę netto.
+  Przykładowe 7 → 5 oznacza ubytek netto 2 HP z nieustalonego źródła.
+  Tej liczby nie należy dodawać do zdarzeń obrażeń.
+- `death_notices` wskazuje plik i wiersz komunikatu gry o śmierci osoby
+  kontrolowanej przez XCOM. Komunikat nie podaje jej tożsamości ani
+  przyczyny. Może opisywać zgon już widoczny w `observed_deaths`.
+
+Próby CLI w `tests/test_mission_evidence_v101.py` korzystają z syntetycznych
+logów v98–v101. Obejmują powtórzone kopie, leczenie, opóźnione zdarzenia,
+zmianę sesji i przerwaną turę. Zmiana analizatora nie wymaga przebudowy moda.
+
 ## Przerwa w odczycie historii od v89
 
 W [#360](https://github.com/HeisenbergC29/autoplay-xcom2/issues/360)
