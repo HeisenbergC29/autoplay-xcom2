@@ -8,7 +8,7 @@ class APX_TargetAlternative extends Object
 /** One native slot. Excluded slots carry a reason without a target reference. */
 struct AttackSlot
 {
-    var int AbilityID, Slot;
+    var int AbilityID, Slot, BindMissChance;
     var AvailableTarget Target;
     var float Value;
     var bool bMoved;
@@ -39,7 +39,8 @@ function Reject(int AbilityID, int Slot, string Reason)
 /** Copy one qualified native entry after all per-target corrections.
  * Bound storage independently from tactical budgets, never truncate a comparison silently.
  */
-function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float Value, bool bMoved, string FailedGate)
+function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float Value, bool bMoved, string FailedGate,
+    optional int BindMissChance)
 {
     local AttackSlot Row;
 
@@ -57,6 +58,7 @@ function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float 
     Row.Slot = Slot;
     Row.Target = Target;
     Row.Value = Value;
+    Row.BindMissChance = BindMissChance;
     Row.bMoved = bMoved;
     Rows.AddItem(Row);
 }
@@ -191,11 +193,17 @@ private function string CompareSlots(APX_Controller Driver, APX_MissionRecorder 
 private function string ResultFields(APX_MissionRecorder Recorder, AttackSlot Winner, AttackSlot Other,
     string OtherType, string Reason)
 {
-    local string Outcome, Kind;
+    local string Outcome, Kind, BindFields;
+
+    BindFields = "";
+    if (Winner.BindMissChance > 0)
+        BindFields = "|bind_miss_pct=" $ Winner.BindMissChance;
+    if (OtherType != "" && Other.BindMissChance > 0)
+        BindFields = BindFields $ "|alt_bind_miss_pct=" $ Other.BindMissChance;
 
     if (OtherType == "")
         return "|alt_status=none|alt_reason=" $ Reason $ "|target_score=" $ Winner.Value
-            $ "|target_requires_move=" $ Winner.bMoved;
+            $ "|target_requires_move=" $ Winner.bMoved $ BindFields;
     Kind = "unit";
     if (XComGameState_Destructible(`XCOMHISTORY.GetGameStateForObjectID(Other.Target.PrimaryTarget.ObjectID)) != none)
         Kind = "object";
@@ -207,7 +215,7 @@ private function string ResultFields(APX_MissionRecorder Recorder, AttackSlot Wi
     return "|alt_status=ranked|alt_reason=" $ Outcome $ "|target_score=" $ Winner.Value
         $ "|target_requires_move=" $ Winner.bMoved $ "|alt_target=" $ Other.Target.PrimaryTarget.ObjectID
         $ "|alt_index=" $ Other.Slot $ "|alt_kind=" $ Kind $ "|alt_type=" $ Recorder.Safe(OtherType)
-        $ "|alt_score=" $ Other.Value $ "|alt_requires_move=" $ Other.bMoved;
+        $ "|alt_score=" $ Other.Value $ "|alt_requires_move=" $ Other.bMoved $ BindFields;
 }
 
 /** Match the selected order and committed history on both sides of visible reads.

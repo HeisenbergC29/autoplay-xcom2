@@ -1,0 +1,243 @@
+/** Read the miss-only branch of a legal single-target shot at an active Bind source.
+ * The caller validates the link, ordinary hit effect and native target. No rolls,
+ * delegate execution, inventory edits or history mutations belong in this reader.
+ */
+class APX_BindMiss extends Object
+    dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures);
+
+/** The displayed hit chance includes grazes. Require a consistent native miss bucket.
+ * StandardAim can subtract more crit than success, so use their cumulative boundary.
+ */
+static function int MissShare(const out ShotBreakdown Breakdown, int HitChance)
+{
+    local int Full, Graze, Miss;
+
+    Full = Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit];
+    Graze = Breakdown.ResultTable[eHit_Graze];
+    Miss = Breakdown.ResultTable[eHit_Miss];
+    if (HitChance < 0 || HitChance >= 100 || Breakdown.FinalHitChance != HitChance
+        || Breakdown.ResultTable[eHit_Crit] < 0 || Full < 0 || Graze < 0
+        || Full + Graze != HitChance || Miss != 100 - HitChance)
+        return 0;
+    return Miss;
+}
+
+/** Find exactly one unconditional upgrade-only damage event on a miss.
+ * A matching nonempty damage tag joins the effect to the item data, even on a renamed template.
+ */
+static function X2Effect_ApplyWeaponDamage MissEffect(X2AbilityTemplate Template)
+{
+    local X2Effect Effect;
+    local X2Effect_ApplyWeaponDamage Miss;
+    local X2AbilityToHitCalc_StandardAim Aim;
+
+    if (Template == none || Template.AbilityTargetEffects.Length > 32
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
+        return none;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Aim == none || Aim.bMeleeAttack || Aim.bReactionFire || Aim.bIndirectFire || Aim.bMultiTargetOnly)
+        return none;
+    Miss = none;
+    foreach Template.AbilityTargetEffects(Effect)
+    {
+        if (Effect == none)
+            return none;
+        if (!Effect.bApplyOnMiss || !Effect.bAppliesDamage)
+            continue;
+        if (Miss != none || Effect.bApplyOnHit || Effect.Class != class'X2Effect_ApplyWeaponDamage'
+            || Effect.ApplyChanceFn != none || Effect.ApplyChance != 0
+            || Effect.MinStatContestResult != 0 || Effect.MaxStatContestResult != 0
+            || Effect.TargetConditions.Length > 0 || Effect.DamageTypes.Length > 16)
+            return none;
+        Miss = X2Effect_ApplyWeaponDamage(Effect);
+        if (!Miss.bIgnoreBaseDamage || !Miss.bAllowWeaponUpgrade || Miss.DamageTag == ''
+            || Miss.bAllowFreeKill || Miss.IsExplosiveDamage()
+            || Miss.EffectDamageValue.Damage != 0 || Miss.EffectDamageValue.Spread != 0
+            || Miss.EffectDamageValue.Pierce != 0 || Miss.EffectDamageValue.Rupture != 0
+            || Miss.EffectDamageValue.PlusOne != 0)
+            return none;
+    }
+    return Miss;
+}
+
+/** Ammo and weapon target lists run after the primary effect. An extra
+ * miss effect could overwrite LastEffectDamage before submitted listeners run.
+ */
+static function bool HitOnlyExtras(const out array<X2Effect> Effects)
+{
+    local X2Effect Effect;
+
+    if (Effects.Length > 32)
+        return false;
+    foreach Effects(Effect)
+    {
+        if (Effect == none || Effect.bApplyOnMiss)
+            return false;
+    }
+    return true;
+}
+
+/** Resolve the same carried item used by CalculateDamageAmount. SourceAmmo
+ * overrides the weapon, so its independent item path cannot inherit the weapon's stock.
+ */
+static function XComGameState_Item EquippedItem(XComGameStateHistory History,
+    XComGameState_Unit Attacker, XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss)
+{
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local X2AmmoTemplate Ammo;
+    local WeaponDamageValue Extra;
+
+    if (History == none || Attacker == none || Ability == none || Miss == none
+        || Ability.bRemoved || Ability.GetMyTemplate() == none
+        || Ability.SourceAmmo.ObjectID != 0 || Ability.SourceWeapon.ObjectID <= 0
+        || Ability.OwnerStateObject.ObjectID != Attacker.ObjectID
+        || History.GetGameStateForObjectID(Ability.ObjectID) != Ability
+        || Attacker.InventoryItems.Find('ObjectID', Ability.SourceWeapon.ObjectID) == INDEX_NONE)
+        return none;
+    Item = Ability.GetSourceWeapon();
+    if (Item == none || Item.bRemoved || Item.ObjectID != Ability.SourceWeapon.ObjectID
+        || Item.OwnerStateObject.ObjectID != Attacker.ObjectID || Item.InventorySlot == eInvSlot_Unknown
+        || !class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot)
+        || History.GetGameStateForObjectID(Item.ObjectID) != Item)
+        return none;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || Weapon.ExtraDamage.Length > 32
+        || (Ability.GetMyTemplate().bAllowBonusWeaponEffects && !HitOnlyExtras(Weapon.BonusWeaponEffects)))
+        return none;
+    if (Ability.GetMyTemplate().bAllowAmmoEffects && Item.HasLoadedAmmo())
+    {
+        Ammo = X2AmmoTemplate(Item.GetLoadedAmmoTemplate(Ability));
+        if (Ammo == none || !HitOnlyExtras(Ammo.TargetEffects))
+            return none;
+    }
+    foreach Weapon.ExtraDamage(Extra)
+    {
+        if (Extra.Tag == Miss.DamageTag)
+            return none;
+    }
+    return Item;
+}
+
+/** Resolve installed names without filling the live item's upgrade cache.
+ * Unknown entries or multiple matching contributors leave the bonus unproven.
+ */
+static function X2WeaponUpgradeTemplate InstalledDamage(XComGameState_Item Item, name DamageTag)
+{
+    local X2ItemTemplateManager Manager;
+    local X2WeaponUpgradeTemplate Upgrade, Match;
+    local array<name> Names;
+    local name UpgradeName;
+
+    if (Item == none || DamageTag == '')
+        return none;
+    Names = Item.GetMyWeaponUpgradeTemplateNames();
+    if (Names.Length == 0 || Names.Length > 32)
+        return none;
+    Manager = class'X2ItemTemplateManager'.static.GetItemTemplateManager();
+    if (Manager == none)
+        return none;
+    Match = none;
+    foreach Names(UpgradeName)
+    {
+        if (UpgradeName == '')
+            continue;
+        Upgrade = X2WeaponUpgradeTemplate(Manager.FindItemTemplate(UpgradeName));
+        if (Upgrade == none || Upgrade.DataName != UpgradeName)
+            return none;
+        if (Upgrade.BonusDamage.Tag != DamageTag)
+            continue;
+        if (Match != none || Upgrade.BonusDamage.Spread < 0
+            || Upgrade.BonusDamage.Damage <= Upgrade.BonusDamage.Spread
+            || Upgrade.BonusDamage.Pierce < 0 || Upgrade.BonusDamage.Rupture != 0)
+            return none;
+        Match = Upgrade;
+    }
+    return Match;
+}
+
+/** Exclude a redirected or resisted event. Never run redirect decisions speculatively. */
+static function bool CanAffectSource(XComGameState_Unit Enemy, X2Effect_ApplyWeaponDamage Miss,
+    X2WeaponUpgradeTemplate Upgrade)
+{
+    local name DamageType, Redirector;
+    local array<name> Redirectors;
+
+    if (Enemy == none || Miss == none || Upgrade == none)
+        return false;
+    Redirectors = class'X2AbilityTemplateManager'.default.AffectingEffectRedirectors;
+    if (Redirectors.Length > 32)
+        return false;
+    foreach Redirectors(Redirector)
+    {
+        if (Enemy.GetUnitAffectedByEffectState(Redirector) != none)
+            return false;
+    }
+    foreach Miss.DamageTypes(DamageType)
+    {
+        if (Enemy.IsImmuneToDamage(DamageType))
+            return false;
+    }
+    return !Enemy.IsImmuneToDamage(Upgrade.BonusDamage.DamageType);
+}
+
+/** Estimate LastEffectDamage for the minimum positive miss roll. The engine
+ * caps mitigation before absorbing shields. The one-point floor does not
+ * protect any HP damage from a shield. No extra damage from a previous hit.
+ */
+static function float PostShieldDamage(int Minimum, float Armor, float Pierce, float Shield)
+{
+    local float Mitigation;
+
+    if (Minimum <= 0 || Armor < 0.0 || Pierce < 0.0 || Shield < 0.0)
+        return 0.0;
+    Mitigation = FMin(float(Minimum - 1), FMax(0.0, Armor - Pierce));
+    return FMax(0.0, float(Minimum) - Shield - Mitigation);
+}
+
+/** Return only the miss percentage whose supported damage reaches the active threshold.
+ * Armor and piercing are independent of the hit effect. Verify the observation epoch again
+ * after reading the item and immunities, before adding any probability to the ranking.
+ */
+static function int QualifiedShare(XComGameState_Unit Attacker, XComGameState_Unit Enemy,
+    XComGameState_Ability Ability, const out ShotBreakdown Breakdown, int HitChance,
+    int Threshold, float Armor, float Shield)
+{
+    local XComGameStateHistory History;
+    local XComGameState Frame;
+    local X2Effect_ApplyWeaponDamage Miss;
+    local XComGameState_Item Item;
+    local X2WeaponUpgradeTemplate Upgrade;
+    local int Chance, HistoryIndex;
+    local float Pierce, Damage;
+
+    Chance = MissShare(Breakdown, HitChance);
+    History = `XCOMHISTORY;
+    if (Chance <= 0 || History == none || Threshold <= 0 || Attacker == none
+        || Enemy == none || Ability == none || Armor < 0.0 || Shield < 0.0)
+        return 0;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (HistoryIndex < 0)
+        return 0;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none || History.GetGameStateForObjectID(Attacker.ObjectID) != Attacker
+        || History.GetGameStateForObjectID(Enemy.ObjectID) != Enemy)
+        return 0;
+    Miss = MissEffect(Ability.GetMyTemplate());
+    Item = EquippedItem(History, Attacker, Ability, Miss);
+    if (Item == none)
+        return 0;
+    Upgrade = InstalledDamage(Item, Miss.DamageTag);
+    if (!CanAffectSource(Enemy, Miss, Upgrade))
+        return 0;
+    Pierce = float(Upgrade.BonusDamage.Pierce) + float(int(Attacker.GetCurrentStat(eStat_ArmorPiercing)));
+    if (Miss.bIgnoreArmor)
+        Armor = 0.0;
+    if (Miss.bBypassShields)
+        Shield = 0.0;
+    Damage = PostShieldDamage(Upgrade.BonusDamage.Damage - Upgrade.BonusDamage.Spread, Armor, Pierce, Shield);
+    if (Damage < float(Threshold) || History != `XCOMHISTORY
+        || History.GetCurrentHistoryIndex() != HistoryIndex || History.GetGameStateFromHistory(HistoryIndex) != Frame)
+        return 0;
+    return Chance;
+}

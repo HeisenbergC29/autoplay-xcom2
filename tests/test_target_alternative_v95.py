@@ -23,7 +23,7 @@ RECORDER = (CLASSES / "APX_MissionRecorder.uc").read_text(encoding="utf-8-sig")
 
 def slot():
     """UnrealScript zero-initializes an unassigned local struct."""
-    return NS(AbilityID=0, Gate="", Value=0.0, bMoved=False, Target=None)
+    return NS(AbilityID=0, Gate="", Value=0.0, bMoved=False, Target=None, BindMissChance=0)
 
 
 def bind_review(fixture, visible):
@@ -41,7 +41,11 @@ def bind_review(fixture, visible):
     env = vars(review)
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{", SOURCE):
         args = ",".join(param.split()[-1] for param in params.split(","))
+        if name == "NoteAttackScore":
+            args += "=0"
         body = function_body(SOURCE, name)
+        # Reuse the adapter's UC concatenation support for named diagnostic strings.
+        body = body.replace("BindFields", "Detail")
         body = re.sub(r"class'(\w+)'\.static\.", r"\1.", body)
         body = re.sub(r"X2TacticalVisibilityHelpers.GetAllVisibleEnemiesForPlayer\(\s*(.*?), VisibleEnemies\);",
                       r"VisibleEnemies=ReadVisible(\1);", body)
@@ -51,7 +55,7 @@ def bind_review(fixture, visible):
         # Protect the literal status from the adapter's case-insensitive UC null substitution.
         body = body.replace("|alt_status=none|", '|alt_status=no" $ "ne|')
         fn = compile_fragment(name, args, "global "+fields+";"+defaults.get(name, "")+body, env)
-        env[name] = FunctionType(fn.__code__, env)
+        env[name] = FunctionType(fn.__code__, env, argdefs=fn.__defaults__)
     return review
 
 
