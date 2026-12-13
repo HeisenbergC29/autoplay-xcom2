@@ -303,8 +303,8 @@ class TargetEvidence(unittest.TestCase):
         self.assertEqual(4, case.cache.BuildPathToTile.call_count)
         self.assertEqual(2, case.read_explosions.call_count)
 
-    def test_objective_is_a_distinct_visible_alternative(self):
-        """Run actual objective eligibility and relay scoring, then hide the objective."""
+    def install_objective(self):
+        """Install the real objective scorer and a native object in slot zero."""
         obj = NS(ObjectID=90, bRemoved=False, Health=8, IsTargetable=lambda _: True,
                  Class=NS(Name="XComGameState_Destructible"))
         f = self.fx
@@ -329,6 +329,10 @@ class TargetEvidence(unittest.TestCase):
         body = re.sub(r"return ([^;]+);", r"return (\1, AttackTile);", body)
         f.bind("ScoreObjectiveAttack", "SourceUnit,Ability,Target,VisibleEnemies,AttackTile", "MeleePenalty=0;"+body)
         self.view = bind_review(f, self.visible)
+
+    def test_objective_is_a_distinct_visible_alternative(self):
+        """Run actual objective eligibility and relay scoring, then hide the objective."""
+        self.install_objective()
         self.choose()
         row = self.event()
         self.assertEqual((11, 90, "object", "TransmitterRelay", 5, False),
