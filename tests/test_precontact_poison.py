@@ -515,6 +515,30 @@ class PreContactPoisonTests(unittest.TestCase):
                                      read(self.preparer, self.preparation[-1], self.refs, 16))
                     self.assertEqual(2, self.history.GetGameStateForObjectID.call_count)
 
+    def test_e2e_same_equipped_reaction_at_64_and_65(self):
+        """Swap only two references in a 65-entry list, preserving the real arming action and its cost."""
+        proposals = self.weapon_preparation_proposals()
+        opening, sniper, ally = proposals
+        weapon, arm, _, _ = self.install_primary(sniper.unit, 2, reaction=True)
+        self.install_primary(ally.unit, 1)
+        reaction, ready = sniper.unit.Abilities
+        weapon.Abilities = UCArray(["RenamedReaction"])
+        arm.AdditionalAbilities = UCArray()
+        self.history.objects[reaction.ObjectID].GetMyTemplateName = lambda: "RenamedReaction"
+        refs = UCArray([ready] + [NS(ObjectID=8800 + n) for n in range(63)])
+        refs.insert(63, reaction)
+        sniper.unit.Abilities = refs
+        for position in (64, 65):
+            with self.subTest(position=position):
+                self.assertIs(refs[position - 1], reaction)
+                chosen, _ = self.controller([opening, ally, sniper])
+                self.assertEqual(ally.unit.ObjectID, chosen[0].ObjectID)
+                self.assertEqual(ally.path, chosen[1])
+                self.assertIn("primary_action_preserved=true", chosen[4].casefold())
+                self.assertEqual(1, len(self.weapon_caches[sniper.unit.ObjectID]))
+                self.assertEqual(["standard", "standard"], sniper.unit.ActionPoints)
+            refs[63], refs[64] = refs[64], refs[63]
+
     def test_reaction_scan_at_the_reference_boundary(self):
         """Accept entry 64 and report uncertainty without opening entry 65."""
         self.install_primary(self.preparer, cost=2, reaction=True)
