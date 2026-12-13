@@ -205,6 +205,52 @@ class CommittedRecorderTests(unittest.TestCase):
         self.assertEqual(10, self.uc["HistoryCursor"])
         self.assertEqual(0, self.uc["LastCommittedObservation"])
 
+    def test_empty_notification_can_lead_the_readable_view(self):
+        """Read only the stable prefix until a later main poll confirms the new head."""
+        self.commit(11)
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.commit(12)
+        self.history.current = 11
+        self.history.transition_reads.clear()
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.assertNotIn(12, self.history.transition_reads)
+        self.commit(13, scores=[award(102)])
+        self.uc["Finish"]("controller_destroyed")
+        run = self.report()
+        self.assertEqual(["13:102"], list(self.uc["RecordedScoreKeys"]))
+        self.assertEqual("recovered", run["recording_context"]["status"])
+        self.assertEqual("notification_receded", run["recording_context"]["first"])
+        self.assertEqual(13, run["recording_context"]["last_valid"])
+
+    def test_tentative_interrupt_does_not_publish_or_poison_a_reused_index(self):
+        """A tentative head can disappear before its numeric slot is used for real."""
+        context = native.NativeContext("ability", source=88, primary=2)
+        context.InterruptionStatus = "eInterruptionStatus_Interrupt"
+        self.commit(11, [squad_unit(2, 0, True)], [award(101)], context)
+        self.assertEqual(3, len(self.logs))
+        self.assertFalse(self.uc["IsRecordingMission"]())
+        self.assertEqual((10, 10), (self.uc["LastObservedMissionHistory"], self.uc["HistoryCursor"]))
+        self.history.current = 10
+        del self.history.frames[11]
+        self.commit(11, scores=[award(102)])
+        self.uc["Finish"]("controller_destroyed")
+        run = self.report()
+        self.assertEqual(["11:102"], list(self.uc["RecordedScoreKeys"]))
+        self.assertNotIn("unit_loss", run["events"])
+        self.assertEqual("tentative_interrupt", run["recording_context"]["first"])
+        self.assertEqual("recovered", run["recording_context"]["status"])
+
+    def test_replaced_confirmed_frame_below_a_newer_head_is_permanent(self):
+        """A reused index must not hide a changed trusted prefix under the same battle ID."""
+        self.commit(11)
+        self.assertTrue(self.uc["IsRecordingMission"]())
+        self.history.put(11, native.NativeContext("other"), ())
+        self.commit(12, scores=[award(103)])
+        self.assertFalse(self.uc["IsRecordingMission"]())
+        self.assertEqual([], list(self.uc["RecordedScoreKeys"]))
+        self.uc["Finish"]("controller_destroyed")
+        self.assertEqual("confirmed_frame_changed", self.report()["recording_context"]["first"])
+
     def test_rewind_before_cursor_filter_is_permanent(self):
         """Detect a dropped head even if the score-only frame did not move the cursor."""
         self.commit(12, scores=[award(1)])
