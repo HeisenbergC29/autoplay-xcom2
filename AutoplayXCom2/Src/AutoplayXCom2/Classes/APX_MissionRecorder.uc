@@ -28,6 +28,9 @@ var private APX_HazardKnowledge PsiBombWitness;
 var private string SessionID;
 var private string LastPhase;
 var private string PreparedChoiceFields;
+// A prepared move can return only once. The deferred receipt contains no live unit or path.
+var private int PreparedMoveUnitID, PendingMoveDecision;
+var private string PendingMoveFields;
 // At most one decision's optional OW diagnostics, never terminal records.
 var private array<string> PendingRoutineKinds, PendingRoutineDetails;
 var private bool bStarted;
@@ -89,7 +92,7 @@ function string Safe(string Value)
 /** Write a bounded detail record or the closing event from Finish.
  * The closing allowance does not restore detail logging or advance the cursor.
  */
-function Emit(string EventName, string Fields, optional bool bTerminal)
+function Emit(string EventName, string Fields, optional bool bTerminal, optional int OriginalDecision)
 {
     if (!bStarted || bFinished)
         return;
@@ -106,15 +109,21 @@ function Emit(string EventName, string Fields, optional bool bTerminal)
         }
         return;
     }
-    WriteRecord(EventName, Fields);
+    // A stop marker may arrive while the move reply is waiting on a stable view.
+    if (PendingMoveFields != "" && (EventName == "marker" || EventName == "candidate")
+        && Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+        return;
+    WriteRecord(EventName, Fields, OriginalDecision);
 }
 
-/** Write one admitted event with a monotonic session sequence. */
-private function WriteRecord(string EventName, string Fields)
+/** Keep emission order monotonic and associate a deferred reply with its original decision. */
+private function WriteRecord(string EventName, string Fields, optional int OriginalDecision)
 {
+    if (OriginalDecision <= 0)
+        OriginalDecision = Decision;
     ++Sequence;
     `log("APXREC|v=1|session=" $ SessionID $ "|seq=" $ Sequence
-        $ "|event=" $ Safe(EventName) $ "|decision=" $ Decision $ Fields, true, 'AutoplayXCom2');
+        $ "|event=" $ Safe(EventName) $ "|decision=" $ OriginalDecision $ Fields, true, 'AutoplayXCom2');
 }
 
 /** Spend the separate one-record allowance for the closing native score. */
@@ -174,7 +183,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v100|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v101|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -668,6 +677,7 @@ function bool IsRecordingMission(optional bool bAllowTerminal, optional XComGame
         ConfirmedFrame = Head;
         LastObservedMissionHistory = CurrentHistory;
         PendingNotificationIndex = INDEX_NONE;
+        FlushMoveReceipt();
     }
     return bAllowTerminal || !bLimitReported;
 }
@@ -1091,11 +1101,19 @@ function FlushRoutineOverwatchMarkers()
     PendingRoutineDetails.Length = 0;
 }
 
+/** Stamp the decision itself even if no order is submitted. A later receipt
+ * remains tied to its initial decision while an unavailable turn stays unknown.
+ */
 function BeginDecision()
 {
     PreparedChoiceFields = "";
+    PreparedMoveUnitID = 0;
     ++Decision;
-    Emit("decision", "");
+    if (IsRecordingMission())
+        Emit("decision", "|turn=" $ TurnAtHistory(LastObservedMissionHistory)
+            $ "|history=" $ LastObservedMissionHistory);
+    else if (!bRecordingEpochInvalid && !bLimitReported)
+        Emit("decision", "|turn=-1|history=-1");
     Observe("decision");
 }
 
@@ -2857,6 +2875,7 @@ function CandidateAction(XComGameState_Unit UnitState, string Kind,
     Emit("candidate", ActionFields(UnitState, Kind, Action, TargetIndex, Score));
 }
 
+/** Describe a candidate or selected route while its AP and tactical context are still current. */
 function string MoveFields(XComGameState_Unit UnitState, const out array<TTile> Path, float Score)
 {
     local array<StateObjectReference> VisibleEnemies;
@@ -3045,10 +3064,21 @@ function int RecordAreaTargetPreviews(XComGameState_Unit UnitState,
     return Count;
 }
 
+/** Freeze the selected route, turn and AP against one verified pre-submission head.
+ * A new validated preparation also flushes any older pending reply first.
+ */
 function PrepareChosenMove(XComGameState_Unit UnitState, const out array<TTile> Path, float Score)
 {
-    PreparedChoiceFields = MoveFields(UnitState, Path, Score);
-    RecordMoveThreatPreviews(UnitState, Path);
+    PreparedMoveUnitID = 0;
+    if (UnitState == none || UnitState.ObjectID <= 0 || UnitState.GetAssociatedPlayerID() != OwnerPlayerID
+        || Path.Length < 2 || !IsRecordingMission())
+        return;
+    PreparedChoiceFields = MoveFields(UnitState, Path, Score)
+        $ "|turn=" $ TurnAtHistory(LastObservedMissionHistory)
+        $ "|history_before=" $ LastObservedMissionHistory;
+    PreparedMoveUnitID = UnitState.ObjectID;
+    if (Sequence + 1 < Clamp(MaxRecords, 100, 100000))
+        RecordMoveThreatPreviews(UnitState, Path);
 }
 
 /** Nominate one same-height side step relative to the main approach axis. */
@@ -3152,8 +3182,9 @@ private function string DescribeFlankProbe(XComGameState_Unit UnitState,
         $ TraversalEvidence;
 }
 
-// Selected moves only: candidate scans do not multiply the per-enemy traces.
-// These previews use the same currently visible enemy list as movement scoring.
+/** Optional traces for the selected route only. Keep the last ordinary slot
+ * available for the native response, even with multiple visible enemies.
+ */
 function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<TTile> Path)
 {
     local array<StateObjectReference> VisibleEnemies;
@@ -3180,7 +3211,7 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
     class'APX_MissionPlanner'.static.GetVisibleThreats(UnitState, VisibleEnemies);
     foreach VisibleEnemies(EnemyRef)
     {
-        if (Count >= 64)
+        if (Count >= 64 || Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
             break;
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, Enemy, VisibleEnemies))
@@ -3231,26 +3262,39 @@ function ChosenAction(XComGameState_Unit UnitState, AvailableAction Action,
     Emit("chosen", PreparedChoiceFields $ "|accepted=" $ bAccepted);
 }
 
-/** Record the planner and native result in one existing detail entry.
- * Optional contact evidence was frozen before dispatch. It must not consume
- * a separate record or be attached to a different recording epoch.
+/** Publish at most one stored response after all recording identity checks.
+ * Replaying this diagnostic never calls a game action or reconstructs its AP.
+ */
+private function FlushMoveReceipt()
+{
+    if (PendingMoveFields == "")
+        return;
+    Emit("chosen", PendingMoveFields, false, PendingMoveDecision);
+    PendingMoveFields = "";
+    PendingMoveDecision = 0;
+}
+
+/** Consume the frozen preview exactly once. The native boolean describes
+ * submission only. A transient view delays the receipt until a stable poll.
  */
 function ChosenMove(XComGameState_Unit UnitState, const out array<TTile> Path,
     float Score, bool bAccepted, string MovePlanner, optional string ContactEvidence)
 {
     local string ContactFields;
 
+    if (PreparedMoveUnitID <= 0 || UnitState == none || PreparedMoveUnitID != UnitState.ObjectID
+        || PreparedChoiceFields == "" || PendingMoveFields != "" || bFinished || bLimitReported)
+        return;
+    PreparedMoveUnitID = 0;
     if (ContactEvidence != "")
-    {
-        if (!IsRecordingMission())
-            return;
         ContactFields = "|route_contact_assessment=" $ Safe(ContactEvidence);
-    }
-    if (PreparedChoiceFields == "")
-        PreparedChoiceFields = "|kind=move|unit=" $ UnitState.ObjectID
-            $ "|score=" $ Score $ "|preview_missing=true";
-    Emit("chosen", PreparedChoiceFields $ "|move_planner=" $ MovePlanner $ "|accepted=" $ bAccepted
-        $ ContactFields);
+    PendingMoveDecision = Decision;
+    PendingMoveFields = PreparedChoiceFields $ "|move_planner=" $ MovePlanner $ "|accepted=" $ bAccepted
+        $ ContactFields $ "|move_response=native_return";
+    PreparedChoiceFields = "";
+    // A successful identity check flushes the reply immediately.
+    if (!IsRecordingMission() && !bRecordingEpochInvalid && PendingMoveFields != "")
+        PendingMoveFields $= "|response_deferred=true";
 }
 
 /** Keep the existing controller tick available while the native end settles. */
@@ -3281,11 +3325,16 @@ private function bool TerminalScoreProbeDue(string Reason, float DeltaTime)
  */
 private function CloseLostRecording()
 {
+    local string Unverified;
+
     if (!bStarted || bFinished)
         return;
+    if (PendingMoveFields != "")
+        Unverified = "|unverified_move_decision=" $ PendingMoveDecision;
+    PendingMoveFields = "";
     Emit("recording_context_lost", "|reason=history_or_mission_changed"
         $ "|history=" $ HistoryCursor $ "|details_truncated=" $ bLimitReported
-        $ RecordingContextFields(), true);
+        $ Unverified $ RecordingContextFields(), true);
     UnregisterScoreObservers();
     bFinished = true;
 }

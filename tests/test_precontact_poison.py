@@ -2528,28 +2528,15 @@ class PreContactPoisonTests(unittest.TestCase):
 
     def chosen_record(self,chosen,remaining):
         """Existing dispatch description and actual ChosenMove record, no new event."""
-        from test_no_plan_move_scan_v54 import RECORDER, NoPlanMoveScanTests
-        from test_recorder_terminal_limit_v52 import uc_concat
+        from test_no_plan_move_scan_v54 import NoPlanMoveScanTests
         body=function_body(previous.CONTROLLER.read_text(encoding="utf-8-sig"),"BuildDispatchedMissionContact")
         dispatch=previous.compile_fragment("BuildDispatchedMissionContact",
             "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",body,
             dict(XCOMHISTORY=NS(GetCurrentHistoryIndex=lambda:self.history.index),Log=lambda:None))
         detail=dispatch(chosen[0],chosen[1],chosen[4],remaining[1],remaining[0],remaining[2])
-        source=RECORDER.read_text(encoding="utf-8-sig")
-        record=function_body(source,"ChosenMove")
-        record=record.replace('local string ContactFields;','ContactFields = "";')
-        record=re.sub(r"((?:ContactFields|PreparedChoiceFields)\s*=(?!=)\s*)([^;]*\$[^;]*);",
-                      lambda m:m[1]+uc_concat(m[2])+";",record)
-        record=re.sub(r'Emit\("chosen",\s*(.*?)\);',
-                      lambda m:'Emit("chosen",'+uc_concat(m[1])+');',record,flags=re.S)
-        # PreparedChoiceFields is the already frozen native move preview.
-        _,logs,recorder=NoPlanMoveScanTests().recorder(5)
-        run=previous.compile_fragment("ChosenMove",
-            "UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence",
-            'PreparedChoiceFields = "|kind=move|fixture=true";'+record,
-            dict(IsRecordingMission=recorder["IsRecordingMission"],Safe=str,
-                 Join=lambda *args:"".join(map(str,args)),Emit=recorder["Emit"]))
-        run(chosen[0],chosen[1],chosen[2],True,"mission",detail)
+        _, logs, recorder = NoPlanMoveScanTests().recorder(5)
+        recorder.update(PreparedChoiceFields="|kind=move|fixture=true", PreparedMoveUnitID=chosen[0].ObjectID)
+        recorder["ChosenMove"](chosen[0], chosen[1], chosen[2], True, "mission", detail)
         return logs
 
     def test_e2e_same_soldier_checked_clear_displaced_without_tactical_change(self):

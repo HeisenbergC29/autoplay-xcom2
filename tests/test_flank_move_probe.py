@@ -121,6 +121,18 @@ class FlankMoveProbeTests(unittest.TestCase):
         self.assertEqual((False, origin), nominate(origin, NS(X=4, Y=0, Z=1)))
         self.assertEqual((False, NS(X=0, Y=0, Z=0)), nominate(origin, origin))
 
+    def test_optional_enemy_rows_leave_one_slot_for_the_move(self):
+        """Two visible threats share a single remaining diagnostic slot."""
+        scope = self.env["RecordMoveThreatPreviews"].__globals__
+        scope["Sequence"] = 98
+
+        def write_preview(*_):
+            scope["Sequence"] += 1
+
+        self.emit.side_effect = write_preview
+        self.assertEqual([2], [r["enemy"] for r in self.parsed_probe()])
+        self.assertEqual(99, scope["Sequence"])
+
     def test_selected_move_uses_one_contact_snapshot_and_the_same_endpoints(self):
         """The existing records carry one sample and remain parseable with the native result."""
         first, second = self.parsed_probe()

@@ -302,6 +302,52 @@ metody UC i fragmenty `Observe` z kontrolowaną historią oraz rzeczywistą
 analizę syntetycznego ZIP. Nie potwierdzają kolejności pracy wątków silnika,
 kompilacji WOTC ani wystąpienia danej sytuacji w grze.
 
+## Rozkaz ruchu i odpowiedź gry od v101
+
+W [#384](https://github.com/HeisenbergC29/autoplay-xcom2/issues/384)
+wpis `decision` zawiera numer tury gracza (`turn`) i indeks historii
+(`history`). Wartość `-1` oznacza brak potwierdzonego odczytu. Decyzja
+może zakończyć się przed wysłaniem rozkazu, np. przy braku wizualizatora
+ruchu. W takim przypadku nie ma odpowiedzi gry.
+
+Dla wybranego ruchu rejestrator zapamiętuje jednostkę, punkty akcji
+(`ap_before`), cel, długość trasy, ocenę, turę i `history_before` przed
+wywołaniem `GameStateMoveUnitSingle`. Ten sam zapis obowiązuje dla ruchu
+z oceną kontaktu i bez niej. W `chosen` pole `move_response=native_return`
+wskazuje, że `accepted` pochodzi z wartości zwróconej przez funkcję gry.
+W SDK funkcja grupowa zwraca `true` po wywołaniu `SubmitGameStateContext`.
+Potwierdzenie dotarcia na pole wymaga osobnego dowodu z historii.
+
+Jeżeli historia jest chwilowo niedostępna po powrocie funkcji, rejestrator
+przechowuje jedną odpowiedź i przy kolejnym potwierdzeniu tej samej bitwy
+zapisuje ją z `response_deferred=true`. Pole `seq` podaje kolejność zapisu.
+Odpowiedź zachowuje pierwotne `decision` i turę, nawet gdy w międzyczasie
+rozpoczęła się następna decyzja. Odczyt nie wysyła ponownie rozkazu.
+Opcjonalne podglądy zagrożeń zostawiają jedno miejsce na odpowiedź.
+Obowiązuje wspólny limit szczegółów.
+
+Gdy przed wysłaniem nie uda się potwierdzić stanu, rejestrator nie odtwarza
+go z późniejszych danych. Jeżeli po wysłaniu zabraknie potwierdzenia bitwy
+aż do utraty kontekstu, `recording_context_lost` zachowa numer oczekującej
+decyzji w `unverified_move_decision`. Żadna z tych luk nie dowodzi odrzucenia.
+
+### Próba w WOTC na Windows po integracji
+
+1. W Legacy Operations, Blast from the Past, Gas Station włącz autoplay
+   klawiszem F8. Zanotuj turę, jednostkę, AP i cel przed ruchem. Uwzględnij
+   ruch z oceną kontaktu i bez niej oraz ostatni ruch w turze.
+2. W analizie ZIP porównaj te wartości z `decision` i `chosen` w tej samej
+   sesji. Sprawdź pojedynczą odpowiedź, a wykonanie zweryfikuj oddzielnie
+   w historii. Sprawdź, czy po zmianie tury wciąż widać wcześniejsze AP.
+3. Po ponownym rozpoczęciu misji sprawdź rozdzielenie sesji. Odnotuj,
+   czy wystąpiło odroczenie odpowiedzi lub utrata kontekstu. Brak takiego
+   przypadku pozostawia tę ścieżkę do potwierdzenia w grze.
+
+Testy w `tests/test_move_receipt_v101.py` wykonują fragment kontrolera
+i metody rejestratora z kontrolowaną odpowiedzią oraz analizę syntetycznego
+ZIP. Symulowane `false` sprawdza obsługę odmowy. Częstotliwość występowania
+takiej odpowiedzi w grze pozostaje nieznana.
+
 ## Ostatnia akcja i skutki w historii od v90
 
 W [#362](https://github.com/HeisenbergC29/autoplay-xcom2/issues/362) rejestrator
