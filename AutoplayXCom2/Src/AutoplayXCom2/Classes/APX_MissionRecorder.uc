@@ -52,6 +52,10 @@ var private int RecordedStartStateIndex;
 var private int RecordingStartHistory;
 var private int LastObservedMissionHistory;
 var private int LastCommittedObservation;
+// Losses and score revisions can precede the more expensive native result scan.
+var private int ReconciledHistory;
+// An empty notification is a performance hint only. Discard it on a shorter or different view.
+var private XComGameState EmptyDeltaHead;
 // Empty notifications may run ahead of the readable history. Never drain to this index.
 var private int PendingNotificationIndex;
 var private XComGameState ConfirmedFrame;
@@ -170,7 +174,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v99|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v100|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -335,30 +339,129 @@ private function bool NeedsCommittedResults(XComGameState HistoryState)
     return false;
 }
 
+/**
+ * Return the first unexamined delta without trusting an empty callback as a
+ * permanent boundary. Never look up a slot beyond the current validated view.
+ */
+private function int NextMissionDelta(int HeadIndex)
+{
+    local int First;
+
+    First = Max(RecordingStartHistory, ReconciledHistory) + 1;
+    if (EmptyDeltaHead != none && EmptyDeltaHead.HistoryIndex >= First
+        && EmptyDeltaHead.HistoryIndex <= HeadIndex
+        && RecordedHistory.GetGameStateFromHistory(EmptyDeltaHead.HistoryIndex) == EmptyDeltaHead)
+        First = EmptyDeltaHead.HistoryIndex + 1;
+    EmptyDeltaHead = none;
+    return First;
+}
+
+/**
+ * Pin the frame that actually supplied evidence, which may precede the
+ * notification. Never move a previously confirmed boundary backwards.
+ */
+private function ConfirmObservedDelta(XComGameState Frame)
+{
+    LastCommittedObservation = Max(LastCommittedObservation, Frame.HistoryIndex);
+    if (Frame.HistoryIndex > LastObservedMissionHistory)
+    {
+        LastObservedMissionHistory = Frame.HistoryIndex;
+        ConfirmedFrame = Frame;
+    }
+    if (PendingNotificationIndex <= Frame.HistoryIndex)
+        PendingNotificationIndex = INDEX_NONE;
+}
+
+/** Record the skipped prefix and the first missing slot in the accepted
+ * window. Neither condition certifies a particular loss or its source.
+ */
+private function ReportDeltaGaps(int First, int ScanStart, int FirstMissing)
+{
+    if (ScanStart > First)
+        Emit("damage_history_gap", "|history=" $ First $ "|last=" $ (ScanStart - 1)
+            $ "|reason=loss_frame_budget");
+    if (FirstMissing != INDEX_NONE && FirstMissing <= ReconciledHistory)
+        Emit("damage_history_gap", "|history=" $ FirstMissing $ "|reason=loss_frame_missing");
+}
+
+/**
+ * Read adjacent squad HP and native score changes in order before publishing
+ * a newer snapshot. Prioritize a bounded tail after missed callbacks.
+ * The caller validates Head. Return the last frame requiring a detailed
+ * damage read, including for shield-only hits. A score alone does not drain.
+ */
+private function XComGameState ReconcileMissionDeltas(XComGameState Head, optional bool bNotification)
+{
+    local XComGameState Frame, Published, DrainHead;
+    local int First, ScanStart, Index, PriorSequence, FirstMissing;
+
+    if (Head == none || bLimitReported || Head.HistoryIndex <= Max(RecordingStartHistory, ReconciledHistory))
+        return none;
+    FirstMissing = INDEX_NONE;
+    First = NextMissionDelta(Head.HistoryIndex);
+    ScanStart = Max(First, Head.HistoryIndex - Clamp(MaxHistoryFramesPerObserve, 16, 2048) + 1);
+    for (Index = ScanStart; Index <= Head.HistoryIndex && !bLimitReported; ++Index)
+    {
+        if (Index == Head.HistoryIndex)
+            Frame = Head;
+        else
+            Frame = RecordedHistory.GetGameStateFromHistory(Index);
+        if (Frame == none || Frame.HistoryIndex != Index)
+        {
+            if (FirstMissing == INDEX_NONE)
+                FirstMissing = Index;
+            continue;
+        }
+        PriorSequence = Sequence;
+        if (RecordCommittedLosses(Frame))
+            DrainHead = Frame;
+        if (!bLimitReported)
+            RecordScoreDeltas(Frame);
+        if (Sequence != PriorSequence)
+            Published = Frame;
+    }
+    if (bNotification && Published == none)
+    {
+        // Unpublished slots remain revocable. Never cache a partial scan.
+        if (FirstMissing == INDEX_NONE && First == ScanStart)
+            EmptyDeltaHead = Head;
+        return DrainHead;
+    }
+    if (bNotification)
+    {
+        ConfirmObservedDelta(Published);
+        ReconciledHistory = Published.HistoryIndex;
+    }
+    else if (!bLimitReported)
+        ReconciledHistory = Head.HistoryIndex;
+    if (!bLimitReported)
+        ReportDeltaGaps(First, ScanStart, FirstMissing);
+    return DrainHead;
+}
+
 /** History notifies after insertion, before deferred score listeners may
  * submit another delta. Keep score revisions independently of the cursor.
  * Never invoke the controller, tactical previews or final score getter here.
  */
 private function OnCommittedMissionFrame(XComGameState HistoryState)
 {
+    local XComGameState DrainHead;
     local int PriorSequence, PriorCursor;
 
     if (!IsCommittedMissionFrame(HistoryState))
         return;
+    DrainHead = ReconcileMissionDeltas(HistoryState, true);
+    if (bLimitReported)
+        return;
+    if (NeedsCommittedResults(HistoryState))
+        DrainHead = HistoryState;
+    if (DrainHead == none)
+        return;
     PriorSequence = Sequence;
     PriorCursor = HistoryCursor;
-    if (RecordCommittedLosses(HistoryState) || (!bLimitReported && NeedsCommittedResults(HistoryState)))
-        RecordResults();
-    if (!bLimitReported && HistoryCursor < HistoryState.HistoryIndex)
-        RecordScoreDeltas(HistoryState);
-    // Published observations, including score-only rows, cannot be rolled back.
+    RecordResults(DrainHead);
     if (Sequence != PriorSequence || HistoryCursor != PriorCursor)
-    {
-        LastCommittedObservation = HistoryState.HistoryIndex;
-        LastObservedMissionHistory = HistoryState.HistoryIndex;
-        ConfirmedFrame = HistoryState;
-        PendingNotificationIndex = INDEX_NONE;
-    }
+        ConfirmObservedDelta(DrainHead);
 }
 
 function int TurnAtHistory(int HistoryIndex)
@@ -892,6 +995,7 @@ function RecordObjectiveScoreRule(SeqAct_DisplayMissionObjective DisplayAction, 
         $ "|decrease_per_turn=" $ Objective.DecreasePerTurn $ "|turn_offset=" $ Objective.TurnOffset);
 }
 
+/** Store each native score revision once, even when the detail cursor catches up later. */
 function RecordScoreDeltas(XComGameState HistoryState)
 {
     local XComGameState_ChallengeScore ScoreState;
@@ -908,12 +1012,13 @@ function RecordScoreDeltas(XComGameState HistoryState)
         ScoreKey = HistoryState.HistoryIndex $ ":" $ ScoreState.ObjectID;
         if (RecordedScoreKeys.Find(ScoreKey) != INDEX_NONE)
             continue;
-        RecordedScoreKeys.AddItem(ScoreKey);
         Emit("score_delta", "|source=game_runtime|score_id=" $ ScoreState.ObjectID
             $ "|scoring_type=" $ string(ScoreState.ScoringType)
             $ "|added_points=" $ ScoreState.AddedPoints $ "|ladder_bonus=" $ ScoreState.LadderBonus
             $ "|history=" $ HistoryState.HistoryIndex
             $ "|turn=" $ TurnAtHistory(HistoryState.HistoryIndex));
+        if (!bLimitReported)
+            RecordedScoreKeys.AddItem(ScoreKey);
     }
 }
 
@@ -1458,6 +1563,7 @@ private function RecordPsiBombFrame(XComGameState Frame, int BeforeIndex)
         Emit("psi_bomb_result", Clock $ Report);
 }
 
+/** Read stable past losses before current roster statistics, then collect detailed results. */
 function Observe(string Phase)
 {
     local XComGameState_Unit UnitState;
@@ -1471,6 +1577,8 @@ function Observe(string Phase)
 
     if (!IsRecordingMission())
         return;
+    // Historical pairs must precede the live HP snapshot to avoid counting the same drop twice.
+    ReconcileMissionDeltas(ConfirmedFrame);
     RecordGameScore(Phase);
     PlayerState = XComGameState_Player(`XCOMHISTORY.GetGameStateForObjectID(OwnerPlayerID));
     PhaseState = "|phase=" $ Safe(Phase);
@@ -2510,8 +2618,10 @@ private function string HunkerResultFields(XComGameStateContext_Ability Context,
     return Fields $ "|defense_test=" $ VisibleDefenseRule(Context, ResultIndex, bSecondary);
 }
 
-/** Drain bounded native frames, reporting unreadable history and resolved results with redacted targets. */
-function RecordResults()
+/** Drain at most the validated head of the poll or delegate. Older score
+ * observations outside the recent loss window still come through this cursor.
+ */
+private function RecordResults(optional XComGameState NotificationHead)
 {
     local XComGameState HistoryState;
     local XComGameStateContext_Ability Context;
@@ -2523,8 +2633,16 @@ function RecordResults()
 
     if (bLimitReported)
         return;
+    if (bRecordingEpochInvalid || !HasRecordingHistory())
+        return;
+    if (NotificationHead == none)
+        NotificationHead = ConfirmedFrame;
+    if (NotificationHead == none || NotificationHead.HistoryIndex > RecordedHistory.GetCurrentHistoryIndex())
+        return;
+    if (NotificationHead == ConfirmedFrame && NotificationHead.HistoryIndex > ReconciledHistory)
+        ReconcileMissionDeltas(ConfirmedFrame);
     GapStart = INDEX_NONE;
-    EndIndex = Min(`XCOMHISTORY.GetCurrentHistoryIndex(),
+    EndIndex = Min(Min(`XCOMHISTORY.GetCurrentHistoryIndex(), NotificationHead.HistoryIndex),
         HistoryCursor + Clamp(MaxHistoryFramesPerObserve, 16, 2048));
     while (HistoryCursor < EndIndex && !bLimitReported)
     {

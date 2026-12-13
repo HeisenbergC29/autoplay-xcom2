@@ -71,6 +71,10 @@ def award(identity, points=-1000):
 def install_observers(uc):
     """Execute the UC methods using only native iteration and delegate API doubles."""
     for name, args, setup in (
+        ("NextMissionDelta", "HeadIndex", ""),
+        ("ConfirmObservedDelta", "Frame", ""),
+        ("ReportDeltaGaps", "First,ScanStart,FirstMissing", ""),
+        ("ReconcileMissionDeltas", "Head,bNotification=False", "Published = none; DrainHead = none;"),
         ("IsCommittedMissionFrame", "HistoryState", ""),
         ("RecordCommittedLoss", "BeforeUnit,Target,HistoryIndex", ""),
         ("RecordCommittedLosses", "HistoryState", "Visited = 0; bDrain = false;"),
@@ -81,12 +85,14 @@ def install_observers(uc):
         ("UnregisterScoreObservers", "", ""),
     ):
         body = setup + function_body(lifecycle.SOURCE, name)
+        body = body.replace("for (Index = ScanStart; Index <= Head.HistoryIndex && !bLimitReported; ++Index)\n    {",
+                            "for Index in range(ScanStart, Head.HistoryIndex + 1) { if (bLimitReported) break;")
         body = body.replace("foreach HistoryState.IterateByClassType(class'XComGameState_ChallengeScore', ScoreState)",
                             "for ScoreState in HistoryState.Scores")
         body = body.replace('HistoryState.HistoryIndex $ ":" $ ScoreState.ObjectID',
                             'Join(HistoryState.HistoryIndex,":",ScoreState.ObjectID)')
         code = (f"def {name}({args}):\n    global LastCommittedObservation, NativeScoreProbe, ConfirmedFrame\n"
-                "    global LastObservedMissionHistory, PendingNotificationIndex\n"
+                "    global LastObservedMissionHistory, PendingNotificationIndex, ReconciledHistory, EmptyDeltaHead\n"
                 + translate_body(native.adapt_uc(body)))
         exec(compile(code, f"APX_MissionRecorder.uc:{name}", "exec"), uc)
 
@@ -108,6 +114,7 @@ class CommittedRecorderTests(unittest.TestCase):
         self.uc.update(RecordedBattleID=8, RecordedMissionType="Test", RecordedStartStateIndex=10,
                        RecordedStartFrame=self.history.frames[10], LastObservedMissionHistory=10,
                        ConfirmedFrame=self.history.frames[10],
+                       ReconciledHistory=0, EmptyDeltaHead=None,
                        RecordedScoreKeys=UCArray(), LastCommittedObservation=0, eTeam_XCom="XCom",
                        bRecordingEpochInvalid=False, bHasLadderScore=False, NativeScoreProbe=None,
                        XComGameState_BattleData=lambda x: x, XEVENTMGR=None,
@@ -365,7 +372,9 @@ class CommittedRecorderTests(unittest.TestCase):
         self.commit(13, [victim])
         self.assertEqual(3, len(self.logs))
         self.commit(14, [squad_unit(5, 1, owner=8)] * 257)
-        self.assertEqual("loss_unit_budget", LOG.parse_record(self.logs[-1])["reason"])
+        gaps = [LOG.parse_record(line) for line in self.logs[3:]]
+        self.assertEqual([(14, "loss_unit_budget"), (12, "loss_frame_missing")],
+                         [(row["history"], row["reason"]) for row in gaps])
 
     def test_no_death_from_zero_hp_and_no_source_from_ability_alone(self):
         """Neither an unconfirmed death nor an unmatched attack may gain certainty."""

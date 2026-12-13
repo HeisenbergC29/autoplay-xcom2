@@ -250,6 +250,58 @@ Sam starszy indeks w raporcie nie rozstrzyga przyczyny.
    Nie odwzorowują czasu pracy wątków silnika. Osobne zadanie sprawdzi odzyskanie
    wszystkich pominiętych strat i zmian punktów.
 
+## Uzgadnianie strat i zmian punktów od v100
+
+W [#382](https://github.com/HeisenbergC29/autoplay-xcom2/issues/382)
+rejestrator odczytuje pominięte zmiany w kolejności klatek, zanim zapisze
+bieżące HP oddziału. Robi to po potwierdzeniu tej samej bitwy przy następnym
+powiadomieniu, obserwacji okresowej albo ostatniej bezpiecznej obserwacji
+wywołanej przez `Finish`. Odczyt HP 4 → 3 → 2 daje dwie straty po 1 HP.
+Późniejszy odczyt stanu 2 HP nie powiększa tej sumy. Wcześniejsza strata
+odczytana dzięki pustemu powiadomieniu potwierdza tylko klatkę ze stratą.
+Puste powiadomienie może zostać wycofane zgodnie z ochroną z v99.
+
+- `ReconciledHistory` oddziela odczyt zmian HP i punktów od kosztowniejszej
+  analizy szczegółów trafień. Przy długiej przerwie rejestrator sprawdza
+  najwyżej `MaxHistoryFramesPerObserve` najnowszych klatek (domyślnie 128,
+  zakres 16–2048). Odczyt szczegółów nadal przesuwa `HistoryCursor` od
+  najstarszej zaległej klatki w osobnym oknie o tym samym limicie.
+  Ostatni pomiar HP może więc być nowszy niż kursor końcowy.
+- `damage_history_gap` z `reason=loss_frame_budget` wskazuje pominięty
+  zakres od `history` do `last` włącznie. `loss_frame_missing` wskazuje
+  pierwszą niedostępną klatkę w zaakceptowanym zakresie. Podsumowanie
+  pozostaje częściowe. Brak sąsiedniej klatki wyklucza potwierdzenie pary HP.
+- SDK WOTC udostępnia zmienione obiekty przez `GetGameStateFromHistory`.
+  Zmiany punktów mogą pojawić się po zgłoszeniu akcji przez reguły gry.
+  Wpis `score_delta` ma klucz złożony z indeksu i identyfikatora obiektu.
+  Wcześniejszy odczyt i późniejsze przejście kursora zachowują go raz.
+  Kolejna rewizja tego samego obiektu jest osobną obserwacją. Nie wolno
+  sumować rewizji ani zgadywać punktów lub sprawcy na podstawie HP.
+- Limit wpisów nadal rezerwuje zamknięcie. Utrata świata, wczytanie innej
+  bitwy lub brak bezpiecznego odczytu do końca oczekiwania mogą pozostawić
+  brakujące dane. Nie wolno wypełniać ich stanem kolejnej misji.
+
+### Próba łączenia zapisów w Windows WOTC
+
+1. Po integracji skompiluj wskazany przez LEAD commit. W Legacy Operations
+   uruchom Blast from the Past, Gas Station. Włącz F8 i zapisz wersję
+   `mission-report` z początku nowej sesji.
+2. Przy wystąpieniu obrażeń okresowych zanotuj HP przed i po działaniu
+   efektu oraz widoczną zmianę punktów. Powtórz porównanie dla dwóch osób
+   objętych jedną akcją i przy ostatniej stracie przed zakończeniem misji.
+   Odnotuj, których sytuacji nie udało się zaobserwować.
+3. Zaczekaj na podsumowanie, następnie rozpocznij nową próbę. W ZIP sprawdź
+   pojedynczy wpis `unit_loss` na jednostkę i klatkę, niezależne zmiany
+   `score_delta`, dane `damage_result` oraz pojedyncze zamknięcie sesji.
+   Porównaj HP i ostateczny wynik z ekranem gry. Zgłoś osobno nierozpoznane
+   źródła obrażeń i luki w odczycie. Sprawdź, czy kolejna próba ma własne
+   identyfikatory i czy jej wynik nie trafił do poprzedniego zapisu.
+
+Testy w `tests/test_mission_reconciliation_v100.py` wykonują zaadaptowane
+metody UC i fragmenty `Observe` z kontrolowaną historią oraz rzeczywistą
+analizę syntetycznego ZIP. Nie potwierdzają kolejności pracy wątków silnika,
+kompilacji WOTC ani wystąpienia danej sytuacji w grze.
+
 ## Ostatnia akcja i skutki w historii od v90
 
 W [#362](https://github.com/HeisenbergC29/autoplay-xcom2/issues/362) rejestrator
