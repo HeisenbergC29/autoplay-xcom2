@@ -19,7 +19,8 @@ from test_routine_contact_budget_v55 import compile_fragment
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc").read_text(
     encoding="utf-8-sig")
-STATE = ("PendingNotificationIndex,ConfirmedFrame,bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
+STATE = ("Decision,PreparedChoiceFields,PreparedMoveUnitID,PendingMoveDecision,PendingMoveFields,"
+         "PendingNotificationIndex,ConfirmedFrame,bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
          "RecordedHistory,LastObservedMissionHistory,bEndPending,LastEndHistory,HistoryCursor,"
          "CurrentContextIssue,FirstContextFields,ContextObservedHistory,SessionID,OwnerPlayerID,"
          "RecordingStartHistory,RecordedStartStateIndex,RecordedBattleID,RecordedMissionType,"
@@ -35,15 +36,20 @@ def uc_concat(expression):
 
 def compile_lifecycle(environment):
     """Run the actual recorder lifecycle and score paths against the supplied native doubles."""
-    namespace = dict(ConfirmedFrame=None, PendingNotificationIndex=-1, RecordedRules=None,
+    namespace = dict(PreparedMoveUnitID=0, PendingMoveDecision=0, PendingMoveFields="", PreparedChoiceFields="",
+                     ConfirmedFrame=None, PendingNotificationIndex=-1, RecordedRules=None,
                      RecordedStartFrame=None, eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
                      FirstContextFields="", CurrentContextIssue="", ContextObservedHistory=0,
                      bWaitingForTerminalScore=False, TerminalScoreElapsed=0.0, UntilTerminalScoreProbe=0.0,
                      TerminalScoreWaitSeconds=30.0, TerminalScoreProbeSeconds=0.5, FMax=max, INDEX_NONE=-1)
     namespace.update(environment)
     specs = (
-        ("Emit", "EventName,Fields,bTerminal=False"),
-        ("WriteRecord", "EventName,Fields"),
+        ("Emit", "EventName,Fields,bTerminal=False,OriginalDecision=0"),
+        ("WriteRecord", "EventName,Fields,OriginalDecision=0"),
+        ("FlushMoveReceipt", ""),
+        ("BeginDecision", ""),
+        ("PrepareChosenMove", "UnitState,Path,Score"),
+        ("ChosenMove", "UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence=''"),
         ("EmitTerminalScore", "Fields"),
         ("MatchesRecordedLadder", "Ladder"),
         ("RecordGameScore", "Phase"),
@@ -70,6 +76,9 @@ def compile_lifecycle(environment):
             body = re.sub(r"class'APX_\w+'\.default\.(\w+)", r"Defaults.\1", body)
             body = re.sub(r"SessionID = ([^;]+);", lambda m: "SessionID = " + uc_concat(m[1]) + ";", body)
         body = body.replace("++Sequence", "Sequence += 1")
+        body = body.replace("local string ContactFields;", 'ContactFields = "";')
+        body = body.replace("local string Unverified;", 'Unverified = "";')
+        body = body.replace('PendingMoveFields $= ', 'PendingMoveFields += ')
         body = body.replace("class'XComGameState_BattleData'", "'XComGameState_BattleData'")
         body = body.replace("class'XComGameState_LadderProgress'", "'XComGameState_LadderProgress'")
         body = body.replace("class'APX_MissionScore'.static.", "MissionScore.")
@@ -83,7 +92,7 @@ def compile_lifecycle(environment):
                             "bPointsKnown, MissionPoints = NativeScoreProbe.ReadNativeMissionPoints()")
         body = re.sub(r'(\bFields)\s*\$=\s*([^;]+);',
                       lambda m: m[1]+" = "+uc_concat(m[1]+" $ "+m[2])+";", body)
-        body = re.sub(r'(\b(?:Fields|Settlement|FirstContextFields)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
+        body = re.sub(r'(\b(?:Fields|Settlement|FirstContextFields|Unverified|PreparedChoiceFields|ContactFields|PendingMoveFields)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
                       lambda m: m[1]+uc_concat(m[2])+";", body)
         body = re.sub(r'return\s+([^;{}]*\$[^;{}]*);',
                       lambda m: 'return ' + uc_concat(m[1]) + ';', body)
@@ -93,7 +102,7 @@ def compile_lifecycle(environment):
                             '("win" if BattleData.bLocalPlayerWon else "loss")')
         body = re.sub(r"\x60log\((.*?),\s*true,\s*'AutoplayXCom2'\);",
                       lambda m: "Log(" + uc_concat(m[1]) + ");", body, flags=re.S)
-        body = re.sub(r'Emit\("([^"]+)",\s*(.*?)(,\s*true)?\);',
+        body = re.sub(r'Emit\("([^"]+)",\s*(.*?)(,\s*(?:true|false, PendingMoveDecision))?\);',
                       lambda m: 'Emit("' + m[1] + '",' + uc_concat(m[2])
                       + (m[3] or "") + ");", body, flags=re.S)
         code = f"def {name}({args}):\n    global {STATE}\n" + translate_body(body)
@@ -245,15 +254,7 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.assertEqual(1, sum("|event=limit|" in row for row in self.logs))
 
     def chosen_move(self):
-        """Bind the real chosen result method to the actual bounded Emit and epoch."""
-        body=function_body(SOURCE,"ChosenMove")
-        body=re.sub(r'(?m)^(\s*(?:ContactFields|PreparedChoiceFields))\s*=(?!=)\s*(.*?);',
-                    lambda m:m[1]+" = "+uc_concat(m[2])+";",body,flags=re.S)
-        body=re.sub(r'Emit\("chosen",\s*(.*?)\);',
-                    lambda m:'Emit("chosen",'+uc_concat(m[1])+");",body,flags=re.S)
-        code=("def ChosenMove(UnitState,Path,Score,bAccepted,MovePlanner,ContactEvidence=''):\n"
-              "    global PreparedChoiceFields\n    ContactFields = ''\n"+translate_body(body))
-        exec(compile(code,"APX_MissionRecorder.uc:ChosenMove","exec"),self.uc)
+        """Return the shared UC adapter for the post-submission entry point."""
         return self.uc["ChosenMove"]
 
     def test_last_detail_slot_preserves_chosen_native_result_and_frozen_evidence(self):
@@ -271,6 +272,7 @@ class TerminalLifecycleTests(unittest.TestCase):
             with self.subTest(accepted=accepted):
                 self.setUp()
                 self.uc["Sequence"]=99
+                self.uc["PreparedMoveUnitID"]=1
                 self.uc["PreparedChoiceFields"]="|kind=move|unit=1|score=40"
                 builder=compile_fragment("BuildDispatchedMissionContact",
                     "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",
@@ -297,6 +299,7 @@ class TerminalLifecycleTests(unittest.TestCase):
         for mutation in ("battle","rewind","history"):
             self.setUp()
             self.uc["Sequence"]=99
+            self.uc["PreparedMoveUnitID"]=1
             self.uc["PreparedChoiceFields"]="|kind=move|unit=1"
             if mutation=="battle":
                 self.history.battle.ObjectID=9

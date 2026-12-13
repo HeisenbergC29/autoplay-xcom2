@@ -3227,6 +3227,7 @@ function MakeDecision(XComTacticalController PC)
     local int RoutinePositionChoice;
     local string RoutinePositionEvidence;
     local int RoutineArmSource, RoutineArmAbility, RoutineArmHistory, RoutineArmTurn;
+    local int MoveAPBefore;
     local name RoutineArmName;
 
     // Shared by every unit and every movement/preparation/loot search below.
@@ -5009,11 +5010,13 @@ function MakeDecision(XComTacticalController PC)
                 RemainingContactTiles, RemainingRoutineContactChecks, RemainingContactLOS);
         else if (BestMovePlanner == "contact_search")
             DispatchedContactEvidence = BestMissionContactEvidence;
+        // The native call can consume AP before the console trace is written.
+        MoveAPBefore = BestUnit.NumActionPoints();
         bSuccess = PC.GameStateMoveUnitSingle(XGUnit(BestUnit.GetVisualizer()), BestPath);
         `log("Move unit" @ BestUnit.ObjectID @ "tiles" @ BestPath.Length
             @ "to" @ BestPath[BestPath.Length - 1].X @ BestPath[BestPath.Length - 1].Y
             @ BestPath[BestPath.Length - 1].Z @ "score" @ BestScore
-            @ "AP before" @ BestUnit.NumActionPoints(), , 'AutoplayXCom2');
+            @ "AP before" @ MoveAPBefore, , 'AutoplayXCom2');
     }
     else
     {
