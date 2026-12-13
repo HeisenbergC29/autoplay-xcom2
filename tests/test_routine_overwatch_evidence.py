@@ -815,9 +815,9 @@ class RecorderBudgetTests(unittest.TestCase):
             Safe=str,XComGameState_BattleData=lambda x:x,Join=lambda *xs:"".join(map(str,xs)),
             Log=logs.append,OwnerPlayerID=1,eReturnType_Reference="reference",
             XComGameState_Player=lambda x:x,PendingRoutineKinds=UCArray(),
-            PendingRoutineDetails=UCArray(),PreparedChoiceFields="|kind=action|unit=2|score=2"))
+            PendingEnvironmentTargets=UCArray(),PendingRoutineDetails=UCArray(),PreparedChoiceFields="|kind=action|unit=2|score=2"))
         specs=(("TurnAtHistory","HistoryIndex"),("Marker","Kind,Details"),
-               ("QueueRoutineOverwatchMarker","Kind,Details"),("FlushRoutineOverwatchMarkers",""),
+               ("QueueRoutineOverwatchMarker","Kind,Details"),("FlushRoutineOverwatchMarkers",""),("FlushEnvironmentTargets",""),
                ("ChosenAction","UnitState,Action,TargetIndex,Score,bAccepted"))
         for name,args in specs:
             body=function_body(source,name)

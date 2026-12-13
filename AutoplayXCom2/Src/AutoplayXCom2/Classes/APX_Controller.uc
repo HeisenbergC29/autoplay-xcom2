@@ -1374,9 +1374,12 @@ simulated event Tick(float DeltaTime)
     UntilDecision = FMax(0.25, DecisionInterval);
     MakeDecision(PC);
     // Existing decision records, including stop, chosen result and native
-    // end-turn request, always get their ordinary slots before optional OW.
+    // end-turn request, take precedence over optional diagnostics.
     if (MissionRecorder != none)
+    {
         MissionRecorder.FlushRoutineOverwatchMarkers();
+        MissionRecorder.FlushEnvironmentTargets();
+    }
 }
 
 function bool HandleOwnedHack(float DeltaTime)
@@ -3569,6 +3572,9 @@ function MakeDecision(XComTacticalController PC)
             && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState)
             && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
             && !bSquadReloadPriorityVeto;
+        // Observe native non-unit slots before the mission-objective gate filters them.
+        if (MissionRecorder != none)
+            MissionRecorder.ObserveEnvironmentTargets(UnitState, FocusHistoryIndex);
         CombatEntryBestScore = BestScore;
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,

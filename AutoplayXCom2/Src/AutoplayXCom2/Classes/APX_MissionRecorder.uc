@@ -33,6 +33,7 @@ var private int PreparedMoveUnitID, PendingMoveDecision;
 var private string PendingMoveFields;
 // At most one decision's optional OW diagnostics, never terminal records.
 var private array<string> PendingRoutineKinds, PendingRoutineDetails;
+var private array<string> PendingEnvironmentTargets;
 var private bool bStarted;
 var private bool bFinished;
 var private bool bLimitReported;
@@ -183,7 +184,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v101|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v102|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1099,6 +1100,37 @@ function FlushRoutineOverwatchMarkers()
     }
     PendingRoutineKinds.Length = 0;
     PendingRoutineDetails.Length = 0;
+}
+
+/** Share a small diagnostic budget across all soldiers in this decision.
+ * The native offer is read before the game can change its order or object HP.
+ */
+function ObserveEnvironmentTargets(XComGameState_Unit Soldier, int HistoryIndex)
+{
+    if (PendingEnvironmentTargets.Length >= 16 || Sequence + 1 >= Clamp(MaxRecords, 100, 100000)
+        || Soldier == none || Soldier.GetAssociatedPlayerID() != OwnerPlayerID
+        || !IsRecordingMission() || LastObservedMissionHistory != HistoryIndex)
+        return;
+    class'APX_EnvironmentTarget'.static.Scan(Soldier, HistoryIndex, PendingEnvironmentTargets);
+}
+
+/** Keep submission, stop and end-turn records ahead of optional forecasts.
+ * Drop the queue on rollback, transition, detail exhaustion or teardown.
+ */
+function FlushEnvironmentTargets()
+{
+    local string Fields;
+
+    if (PendingEnvironmentTargets.Length > 0 && IsRecordingMission())
+    {
+        foreach PendingEnvironmentTargets(Fields)
+        {
+            if (Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+                break;
+            Emit("environment_target", Fields);
+        }
+    }
+    PendingEnvironmentTargets.Length = 0;
 }
 
 /** Stamp the decision itself even if no order is submitted. A later receipt

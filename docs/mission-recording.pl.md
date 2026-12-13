@@ -404,6 +404,75 @@ i metody rejestratora z kontrolowaną odpowiedzią oraz analizę syntetycznego
 ZIP. Symulowane `false` sprawdza obsługę odmowy. Częstotliwość występowania
 takiej odpowiedzi w grze pozostaje nieznana.
 
+## Cele środowiskowe od v102
+
+Wpis `environment_target` opisuje obiekt widoczny na liście celów konkretnej
+akcji podczas podejmowania decyzji. O wykonaniu rozkazu nadal świadczy `chosen`
+i późniejszy wynik w historii. W tej rewizji rozpoznanie obiektu nie dodaje mu
+punktów ani nie zmienia celu. Zwykła ścieżka dla celów misji pozostaje osobna.
+
+* `history`, `unit`, `ability_id`, liczony od zera `target_index` i `object_id`
+  identyfikują pierwotną ofertę gry. Odczyt wymaga aktualnej listy akcji gracza.
+  Dane zostają utrwalone przed rozkazem, a wpis może pojawić się po nim.
+  Zmiana pozycji na liście nie uprawnia do podmiany celu. Gdy nie potwierdzono
+  publicznej tożsamości, `object_id=0`. Przy braku obiektu na liście skan nie
+  tworzy wpisu. Kontrola konkretnej pozycji rozróżnia `missing_slot`
+  i `changed_slot`.
+* `eligible` oznacza, że sprawdzono właściciela, dostępność akcji, widoczność,
+  możliwość wskazania oraz zgodność stanu obiektu z jego reprezentacją na mapie.
+  `reason` wyjaśnia odrzucenie lub podstawę prognozy. Cel misji otrzymuje
+  `mission_objective`. Zniszczonego obiektu nie można zaliczyć ponownie.
+* `hit_chance` pochodzi z bieżącej oferty gry. `damage_min` i `damage_max`
+  dotyczą zwykłego trafienia w sam obiekt. SDK w `NormalDamagePreview` może
+  podmienić te wartości na obrażenia po zniszczeniu obiektu. Dlatego odczyt
+  korzysta bezpośrednio z efektu trafienia. Wartość −1 oznacza brak pomiaru.
+* `hp` jest progiem zniszczenia. Dla nieuszkodzonego obiektu próg przejścia
+  do stanu uszkodzenia to `damage_threshold`. Wynika z pozostałych HP i 75%
+  `total_hp` zgodnie z `XComDestructibleActor`. Dla obiektu kruchego wystarczy
+  jeden punkt. Przykładowo przy 8 z 8 HP wynik 1 nie wystarczy, 2–7 uruchamia
+  przejście do uszkodzenia, a 8 lub więcej od razu prowadzi do zniszczenia.
+  `branch` wskazuje rozpatrywaną listę zdarzeń. Przy zniszczeniu nienaruszonego
+  obiektu pierwszeństwo ma istniejąca lista `AnnihilatedEvents`.
+* `timing=immediate` oznacza efekt obszarowy przy danym przejściu po trafieniu.
+  `delayed` wymaga nowego licznika `DamageOverTime` oraz skutku przy późniejszym
+  zniszczeniu. `delay_turns` pochodzi z `NumTurns`, które SDK przekazuje do
+  `X2Effect_DelayedDestruction` z aktualizacją na początku tury gracza.
+  `event_time` opisuje czas zdarzenia w sekundach, `event_turns` jego odrębne
+  pole tur. Niezerowe `event_turns` wymaga dodatkowego potwierdzenia.
+* `none` oznacza brak nowego rozpoznanego efektu obszarowego dla jednostek.
+  Trafienie już uszkodzonego obiektu bez zniszczenia nie otrzymuje zasługi
+  za trwające odliczanie. `uncertain` obejmuje m.in. zakres przecinający próg,
+  dodatkowe wyniki trafienia, warunkowe lub wielokrotne efekty i niepełne dane.
+  Przykładowo 7–9 przy 8 HP oznacza `partial_destruction`. Sama szansa
+  trafienia nie daje wtedy prawdopodobieństwa zniszczenia.
+* `x/y/z` określają pole obiektu. `radius_tiles`, `unit_damage`, `shred`
+  i granice `min_*` oraz `max_*` opisują znaleziony efekt. Granice pomagają
+  wyszukać potencjalne cele. Trafienie konkretnej jednostki, jej ochrona
+  i kolejne skutki wymagają osobnego sprawdzenia.
+
+Skan obejmuje do 256 pozycji celów na żołnierza (`slot_limit` przy przekroczeniu)
+i 16 wpisów na decyzję. Odczyt ma limit 32 efektów trafienia i 64 zdarzeń
+na listę. Priorytet zachowują rozkazy i zakończenie tury. Ostatnie zwykłe
+miejsce w rejestrze pozostaje wolne od tych wpisów. Zmiana historii w trakcie
+odczytu lub przerwanie rejestracji może spowodować odrzucenie obserwacji.
+Brak wpisu nie przesądza o braku możliwości w grze.
+
+### Próba w WOTC na Windows po integracji
+
+1. W Legacy Operations, Blast from the Past, np. na Gas Station, przy wyłączonym
+   automacie znaleźć akcję z obiektem otoczenia i trzema wrogami na liście celów.
+   Zanotować akcję, HP obiektu, kolejność i podgląd obszaru.
+2. Bez zmiany sytuacji włączyć automat. Porównać `environment_target` z ofertą
+   tej samej jednostki i akcją z `chosen`. Zweryfikować osobno przypadek celu
+   misji i taki, w którym obiektu brak na liście.
+3. Przy rzeczywistym trafieniu porównać zmianę HP, przejście stanu, pola objęte
+   skutkiem i ewentualny licznik z historią. Sprawdzić również obiekt już
+   uszkodzony. Gdy nie doszło do trafienia, pozostawić skutek niepotwierdzony.
+
+`tests/test_environment_target_v102.py` sprawdza metody odczytu, wybór na
+syntetycznej liście, zapis i analizę ZIP oraz założenia wynikające z lokalnego
+SDK. Weryfikacja natywnej oferty gry pozostaje częścią próby Windows.
+
 ## Ostatnia akcja i skutki w historii od v90
 
 W [#362](https://github.com/HeisenbergC29/autoplay-xcom2/issues/362) rejestrator
