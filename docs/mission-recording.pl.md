@@ -473,6 +473,79 @@ Brak wpisu nie przesądza o braku możliwości w grze.
 syntetycznej liście, zapis i analizę ZIP oraz założenia wynikające z lokalnego
 SDK. Weryfikacja natywnej oferty gry pozostaje częścią próby Windows.
 
+## Wybór obiektu otoczenia od v103
+
+Przy widocznych przeciwnikach jednostka poza ukryciem może wybrać obiekt
+dostępny w `AvailableTargets` obsługiwanej akcji bojowej. Planner porównuje
+tę samą listę z atakami na jednostki. Zachowuje pierwotne indeksy i odrębne
+reguły celów misji. Odczyt działa też po wyłączeniu rejestracji, przy pełnym
+logu i przy wyłączonym planerze granatów.
+
+### Skąd bierze się ocena
+
+1. Warunkiem jest prognoza `immediate` po zwykłym trafieniu. Odliczanie
+   uruchamiane przez uszkodzenie, trwający licznik, częściowe przekroczenie
+   progu lub niepewny wynik nie otrzymują punktów. Przyszłe pozycje jednostek
+   przy opóźnionym skutku pozostają nieznane.
+2. Obserwator wywołuje `GetUnitsInBlastRadius` dla wskazanego zdarzenia.
+   SDK deklaruje tę funkcję jako natywną. Jej implementacja jest poza źródłami
+   UnrealScript. Mod pomija `PreActivate`, które zapisuje odczyt do stanu gry.
+   Sama obecność w granicach `GetBlastExtents` nigdy nie podnosi oceny.
+3. Dla każdej unikalnej widocznej jednostki wroga liczą się odporność,
+   obrażenia po pancerzu, HP, tarcza, zagrożenie i wartość eliminacji.
+   Szansa trafienia dotyczy jednej akcji. Redukcja pancerza po trafieniu
+   nie zwiększa obrażeń tego samego trafienia. Model jest oszacowaniem
+   i pomija wariant z włączonym `ExplosiveFalloff`.
+4. Bazowe 5 punktów z `ScoreDamage` liczy się raz. Koszt ocenia się na kopii
+   punktów akcji. Heurystyka daje 12 punktów za akcję darmową, odejmuje 4
+   za każdy zużyty punkt akcji powyżej jednego i 8 za każdą dodatkową
+   jednostkę amunicji. To wagi planera niezależne od punktacji Legacy.
+   Nieznany koszt, m.in. dodatkowe ładunki, wyklucza wybór obiektu.
+
+### Ochrona i ponowne sprawdzenie
+
+Niezależna kontrola chroni jednostki własne, sojuszników, cywilów, cele
+misji i łupy na ziemi, w obiektach i przy jednostkach. Uwzględnia obrys
+w poziomie, również na innych piętrach, oraz bufor co najmniej jednego pola.
+Powiązane obiekty, dalszy efekt obszarowy, zdalne zdarzenie, trwały efekt
+pola lub niepewna geometria mogą wykluczyć akcję. Flaga
+`bDestroysSurroundingArea` jest domyślnie włączona w SDK. Sama nie dowodzi
+kolejnego wybuchu. Skan sprawdza zdarzenia sąsiadów i powiązania aktorów.
+
+Na decyzję przypada do 16 ofert niezależnie od limitu diagnostyki.
+Dla jednej oferty granice to 64 wpisy jednostek, 256 stanów efektów,
+256 stanów sprawdzanych pod kątem ochrony, 1024 pola i 2048 odczytów
+aktorów. Niepełna kontrola wyklucza wybór. Przed wysłaniem rozkazu
+kontroler ponownie odczytuje ofertę gry, tożsamość obiektu, jego stan,
+koszt, zasięg, jednostki i bezpieczeństwo. Po odrzuceniu wraca do
+planowania w kolejnym cyklu. W tym samym stanie historii nie ponawia
+próby wyboru obiektu.
+
+`environment_choice` podaje przyczynę przy sprawdzaniu końcowej akcji.
+`selected` oznacza zgodę na próbę wykonania. Wynik przyjęcia rozkazu
+znajduje się w `chosen.accepted`. `other_action` oznacza inną wybraną
+akcję, a np. `protected_or_loot`, `uncertain_chain` i `changed_slot`
+wyjaśniają powód rezygnacji. Przy wielu odrzuconych obiektach jest to
+ostatni odczytany powód. Dane chronionych jednostek nie trafiają do wpisu.
+Gdy dostępne jest porównanie `chosen`, pola `target_score`, `alt_score`,
+`alt_kind` i `alt_type` pozwalają zestawić dwie ocenione pozycje tej akcji.
+
+### Próba w WOTC na Windows po integracji
+
+W Blast from the Past, np. na Gas Station, porównać dla tego samego stanu
+ręczny podgląd obiektu i trzech wrogów z listą celów, wynikiem porównania
+i rzeczywistymi zmianami HP. Powtórzyć dla wyraźnie lepszego bezpośredniego
+ataku oraz osobno przy sojuszniku, cywilu, celu misji, łupie i drugim obiekcie
+w obszarze. Sprawdzić również uszkodzony obiekt z odliczaniem oraz zachowanie
+po zmianie oferty przed rozkazem. Nie zakładać, że za każdym razem wszystkie
+trzy jednostki są na liście natywnej. Porównać wybór przy włączonym
+i wyłączonym zapisie. Przypadki bez odpowiedniej sytuacji oznaczyć jako
+niezaobserwowane.
+
+`tests/test_environment_choice_v103.py` wykonuje metody planera, fragmenty
+kontrolera i rejestratora z syntetycznymi odpowiedziami gry. Sprawdza też
+lokalne deklaracje SDK. Natywne zachowanie wymaga próby na Windows.
+
 ## Ostatnia akcja i skutki w historii od v90
 
 W [#362](https://github.com/HeisenbergC29/autoplay-xcom2/issues/362) rejestrator

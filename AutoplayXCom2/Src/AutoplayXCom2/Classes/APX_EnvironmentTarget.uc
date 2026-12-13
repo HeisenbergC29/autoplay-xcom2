@@ -1,5 +1,6 @@
-/** Read-only evidence for a destructible in one native player action.
- * A forecast describes a regular hit. It never nominates, scores or submits a target.
+/** Forecast a native destructible and compare a verified immediate effect.
+ * The recorder only reads Scan. The controller owns a separate decision-local
+ * instance for tactical offers and must recheck the selected slot before use.
  */
 class APX_EnvironmentTarget extends Object
     dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComDestructibleActor);
@@ -15,7 +16,21 @@ struct EnvironmentForecast
     var string Timing, Branch;
     var float Radius, UnitDamage, Shred, EventTime;
     var TTile Origin, MinTile, MaxTile;
+    var XComDestructibleActor Prop;
+    var XComDestructibleActor_Action_RadialDamage Radial;
+    var XComGameState_Ability Ability;
+    var name DamageType;
+    var int Spent, AmmoSpent, TargetCount;
+    var float Value;
+    var array<int> Occupants;
 };
+
+var private XComGameStateHistory DecisionHistory;
+var private XComGameState DecisionFrame;
+var private int DecisionIndex, CheckedOffers;
+var private APX_AreaAttackPlanner Protection;
+var private array<EnvironmentForecast> Offers;
+var private string LastReason;
 
 /** Read the primary effect before NormalDamagePreview's UI-only replacement
  * with destroyed-object damage. An additional conditional hit, custom preview
@@ -110,6 +125,8 @@ private static function string ReadEvents(const out array<DestructibleActorEvent
             Found = "timer";
             continue;
         }
+        Info.Radial = Radial;
+        Info.DamageType = Radial.DamageTypeName;
         Info.Radius = Radial.DamageTileRadius;
         Info.UnitDamage = Radial.UnitDamage;
         Info.Shred = Radial.ArmorShred;
@@ -251,6 +268,9 @@ private static function string Inspect(XComGameState_Unit Soldier, const out Ava
         || (!Prop.bDamaged && !Prop.IsInState('_Pristine')))
         return "state_unsettled";
     Info.bEligible = true;
+    Info.Prop = Prop;
+    Info.Ability = Ability;
+    Info.TargetCount = Action.AvailableTargets.Length;
     Info.Origin = ObjectState.TileLocation;
     Info.Health = ObjectState.Health;
     Info.TotalHealth = Prop.TotalHealth;
@@ -335,4 +355,443 @@ static function Scan(XComGameState_Unit Soldier, int HistoryIndex, out array<str
             Pending.AddItem(Describe(Info, Reason, HistoryIndex));
         }
     }
+}
+
+/** Pin the decision frame independently of the recorder and grenade setting.
+ * Only the area's read-only protection methods are used. No path is spawned.
+ */
+function BeginDecision(int HistoryIndex)
+{
+    DecisionIndex = HistoryIndex;
+    DecisionHistory = `XCOMHISTORY;
+    if (DecisionHistory == none || HistoryIndex < 0 || DecisionHistory.GetCurrentHistoryIndex() != HistoryIndex)
+        return;
+    DecisionFrame = DecisionHistory.GetGameStateFromHistory(HistoryIndex);
+    Protection = new(self) class'APX_AreaAttackPlanner';
+}
+
+/** A reused index on a different history or a replaced frame is stale. */
+private function bool IsCurrent()
+{
+    return DecisionHistory != none && DecisionFrame != none && Protection != none
+        && DecisionHistory == `XCOMHISTORY && `XWORLD != none && `TACTICALRULES != none
+        && DecisionHistory.GetCurrentHistoryIndex() == DecisionIndex
+        && DecisionHistory.GetGameStateFromHistory(DecisionIndex) == DecisionFrame;
+}
+
+/** Only an enabled, understood event may change the tactical area.
+ * Reject unmodelled links, including delayed destruction on a neighbouring prop.
+ */
+private static function bool HasOtherEffect(const out array<DestructibleActorEvent> Events,
+    optional XComDestructibleActor_Action_RadialDamage Allowed)
+{
+    local XComDestructibleActor_Action Response;
+    local int Index;
+
+    if (Events.Length > 64)
+        return true;
+    for (Index = 0; Index < Events.Length; ++Index)
+    {
+        Response = Events[Index].Action;
+        if (Response == none || !Response.bEnabled || Response == Allowed)
+            continue;
+        if (XComDestructibleActor_Action_RadialDamage(Response) != none
+            || XComDestructibleActor_Action_DamageOverTime(Response) != none
+            || XComDestructibleActor_Action_RemoteEvent(Response) != none)
+            return true;
+    }
+    return false;
+}
+
+/** Bound the native tile walk and exclude linked objects. The source itself
+ * is expected on these tiles. Its selected event was already checked by Inspect.
+ */
+private static function bool ClearScenery(const out EnvironmentForecast Info)
+{
+    local TTile Tile;
+    local int X, Y, Z, Checked;
+    local array<Actor> Actors;
+    local Actor TileActor;
+    local XComDestructibleActor Other;
+
+    if (Info.Prop.AffectedChildren.Length > 0 || Info.Radial.TileEffect != none
+        || `XWORLD.IsTileOutOfRange(Info.MinTile) || `XWORLD.IsTileOutOfRange(Info.MaxTile)
+        || Info.Origin.X < Info.MinTile.X || Info.Origin.X > Info.MaxTile.X
+        || Info.Origin.Y < Info.MinTile.Y || Info.Origin.Y > Info.MaxTile.Y
+        || Info.Origin.Z < Info.MinTile.Z || Info.Origin.Z > Info.MaxTile.Z
+        || Info.MaxTile.X - Info.MinTile.X > 15 || Info.MaxTile.Y - Info.MinTile.Y > 15
+        || Info.MaxTile.Z - Info.MinTile.Z > 15
+        || (Info.MaxTile.X - Info.MinTile.X + 1) * (Info.MaxTile.Y - Info.MinTile.Y + 1)
+            * (Info.MaxTile.Z - Info.MinTile.Z + 1) > 1024)
+        return false;
+    if ((Info.Branch == "destroyed" && HasOtherEffect(Info.Prop.DestroyedEvents, Info.Radial))
+        || (Info.Branch == "annihilated" && HasOtherEffect(Info.Prop.AnnihilatedEvents, Info.Radial))
+        || (Info.Branch == "damaged" && HasOtherEffect(Info.Prop.DamagedEvents, Info.Radial)))
+        return false;
+    for (X = Info.MinTile.X; X <= Info.MaxTile.X; ++X)
+    {
+        for (Y = Info.MinTile.Y; Y <= Info.MaxTile.Y; ++Y)
+        {
+            for (Z = Info.MinTile.Z; Z <= Info.MaxTile.Z; ++Z)
+            {
+                Tile.X = X;
+                Tile.Y = Y;
+                Tile.Z = Z;
+                if (`XWORLD.IsTileOutOfRange(Tile))
+                    return false;
+                Actors = `XWORLD.GetActorsOnTile(Tile, true);
+                foreach Actors(TileActor)
+                {
+                    ++Checked;
+                    if (Checked > 2048 || TileActor == none)
+                        return false;
+                    Other = XComDestructibleActor(TileActor);
+                    if (Other == none || Other == Info.Prop)
+                        continue;
+                    if (Other.bDeleteMe || Other.bUsingDefaultEffects || Other.AffectedChildren.Length > 0
+                        || Other.HasRadialDamage() || HasOtherEffect(Other.DamagedEvents)
+                        || HasOtherEffect(Other.DestroyedEvents) || HasOtherEffect(Other.AnnihilatedEvents))
+                        return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/** Use the enclosing horizontal circle for vetoes only. It also covers floors
+ * directly above and below the box. Never infer a hit or disclose a hidden ID.
+ */
+private function string ProtectedReason(XComGameState_Unit Soldier, const out EnvironmentForecast Info)
+{
+    local XComGameState_Unit Other;
+    local XComGameState_InteractiveObject Interactive;
+    local XComGameState_ObjectiveInfo Objective;
+    local XComGameState_BaseObject ObjectiveOwner;
+    local XComGameState_LootDrop Drop;
+    local vector Center, Corner, Delta;
+    local float Radius;
+    local int Checked;
+
+    Center = (`XWORLD.GetPositionFromTileCoordinates(Info.MinTile)
+        + `XWORLD.GetPositionFromTileCoordinates(Info.MaxTile)) * 0.5;
+    Corner = `XWORLD.GetPositionFromTileCoordinates(Info.MaxTile) - Center;
+    Corner.Z = 0.0;
+    Delta = `XWORLD.GetPositionFromTileCoordinates(Info.Origin) - Center;
+    Delta.Z = 0.0;
+    Radius = FMax(VSize(Corner), VSize(Delta) + `TILESTOUNITS(Info.Radius))
+        + `TILESTOUNITS(FMax(1.0, Protection.SafetyBufferTiles));
+    foreach DecisionHistory.IterateByClassType(class'XComGameState_Unit', Other)
+    {
+        ++Checked;
+        if (Checked > 256)
+            return "safety_limit";
+        if (!Other.bRemoved && !Other.bRemovedFromPlay
+            && (Protection.IsProtectedUnit(Soldier, Other) || Other.HasLoot())
+            && Protection.FootprintNearImpact(X2GameRulesetVisibilityInterface(Other), Center, Radius, Other))
+            return "protected_or_loot";
+    }
+    foreach DecisionHistory.IterateByClassType(class'XComGameState_ObjectiveInfo', Objective)
+    {
+        ++Checked;
+        if (Checked > 256)
+            return "safety_limit";
+        if (Objective.bRemoved)
+            continue;
+        ObjectiveOwner = DecisionHistory.GetGameStateForObjectID(Objective.OwningObjectId);
+        if (ObjectiveOwner == none || (!ObjectiveOwner.bRemoved
+            && Protection.FootprintNearImpact(X2GameRulesetVisibilityInterface(ObjectiveOwner),
+                Center, Radius, ObjectiveOwner)))
+            return "objective";
+    }
+    foreach DecisionHistory.IterateByClassType(class'XComGameState_InteractiveObject', Interactive)
+    {
+        ++Checked;
+        if (Checked > 256)
+            return "safety_limit";
+        if (!Interactive.bRemoved && !Interactive.bRemovedFromPlay && !Interactive.bBroken
+            && (Interactive.HasLoot() || (Interactive.IsEnabled && Interactive.GetRequiresObjectiveGlint()))
+            && Protection.FootprintNearImpact(X2GameRulesetVisibilityInterface(Interactive),
+                Center, Radius, Interactive))
+            return "interactive";
+    }
+    foreach DecisionHistory.IterateByClassType(class'XComGameState_LootDrop', Drop)
+    {
+        ++Checked;
+        if (Checked > 256)
+            return "safety_limit";
+        if (Drop.bRemoved || !Drop.HasLoot())
+            continue;
+        if (`XWORLD.IsTileOutOfRange(Drop.TileLocation))
+            return "loot_unknown";
+        Delta = `XWORLD.GetPositionFromTileCoordinates(Drop.TileLocation) - Center;
+        Delta.Z = 0.0;
+        if (VSizeSq(Delta) <= Square(Radius))
+            return "loot";
+    }
+    return "";
+}
+
+/** A pending destruction already owns the forecast. Never claim its entire
+ * value again for accelerating the transition. A truncated scan is inconclusive.
+ */
+private function bool ExistingCountdown(const out EnvironmentForecast Info)
+{
+    local XComGameState_Effect EffectState;
+    local int Checked;
+
+    if (Info.Prop.IsReadyToExplode())
+        return true;
+    foreach DecisionHistory.IterateByClassType(class'XComGameState_Effect', EffectState)
+    {
+        ++Checked;
+        if (Checked > 256 || class'APX_ExplosiveCoverKnowledge'.static.ActiveDestructionFuseTarget(EffectState)
+            == Info.ObjectID)
+            return true;
+    }
+    return false;
+}
+
+/** Price one use, not one use per occupant. Only stock typed AP and ammo
+ * costs are understood. Reject charges or custom costs instead of treating them as free.
+ */
+private static function bool ReadCost(XComGameState_Unit Soldier, out EnvironmentForecast Info)
+{
+    local X2AbilityCost Cost;
+    local X2AbilityCost_Ammo AmmoCost;
+    local XComGameState_Item Weapon;
+    local array<name> Remaining;
+
+    if (!class'APX_ActionEconomy'.static.ProjectAfterAction(Info.Ability, Soldier, Remaining))
+        return false;
+    Info.Spent = Soldier.ActionPoints.Length - Remaining.Length;
+    foreach Info.Ability.GetMyTemplate().AbilityCosts(Cost)
+    {
+        if (Cost == none)
+            return false;
+        if (Cost.Class == class'X2AbilityCost_ActionPoints')
+            continue;
+        AmmoCost = X2AbilityCost_Ammo(Cost);
+        if (AmmoCost == none || Cost.Class != class'X2AbilityCost_Ammo' || AmmoCost.UseLoadedAmmo)
+            return false;
+        Weapon = Info.Ability.GetSourceWeapon();
+        if (Weapon == none || AmmoCost.CanAfford(Info.Ability, Soldier) != 'AA_Success')
+            return false;
+        if (!Weapon.HasInfiniteAmmo())
+            Info.AmmoSpent += AmmoCost.CalcAmmoCost(Info.Ability, Weapon,
+                `XCOMHISTORY.GetGameStateForObjectID(Info.ObjectID));
+    }
+    return Info.Spent >= 0 && Info.AmmoSpent >= 0;
+}
+
+/** Query the action directly, never PreActivate, which appends to CachedUnits.
+ * Score each distinct, currently visible enemy using the ordinary attack scale.
+ * Armor applies before shred. A shield counts toward the elimination threshold.
+ */
+private function string PriceOccupants(XComGameState_Unit Soldier,
+    const out array<StateObjectReference> VisibleEnemies, out EnvironmentForecast Info)
+{
+    local array<XComGameState_Unit> Units;
+    local XComGameState_Unit Enemy;
+    local float Damage, Health, Result;
+    local int Damaged;
+
+    Info.Radial.GetUnitsInBlastRadius(Units);
+    if (Units.Length == 0 || Units.Length > 64)
+        return "unverified_occupants";
+    foreach Units(Enemy)
+    {
+        if (Enemy == none || Enemy.ObjectID <= 0 || Enemy.bRemoved || Enemy.bRemovedFromPlay
+            || DecisionHistory.GetGameStateForObjectID(Enemy.ObjectID) != Enemy
+            || Protection.IsProtectedUnit(Soldier, Enemy) || Enemy.HasLoot()
+            || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, VisibleEnemies))
+            return "unsafe_occupant";
+        if (Info.Occupants.Find(Enemy.ObjectID) != INDEX_NONE)
+            continue;
+        Info.Occupants.AddItem(Enemy.ObjectID);
+        if (Enemy.IsImmuneToDamage(Info.DamageType))
+            continue;
+        Health = Enemy.GetCurrentStat(eStat_HP) + Enemy.GetCurrentStat(eStat_ShieldHP);
+        Damage = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(
+            int(Info.UnitDamage), Enemy.GetArmorMitigationForUnitFlag(), 0, 1);
+        if (Damage <= 0.0 || Health <= 0.0)
+            continue;
+        ++Damaged;
+        Result += class'APX_CombatPlanner'.static.ScoreDamage(Damage, Damage, Health, Info.HitChance,
+            class'APX_EnemyKnowledge'.static.TargetThreat(Enemy),
+            1.0 - Enemy.GetCurrentStat(eStat_HP) / FMax(1.0, Enemy.GetMaxStat(eStat_HP))) - 5.0;
+    }
+    if (Damaged == 0)
+        return "no_damage";
+    // One base action credit. Retain the direct planner's free-action preference.
+    Info.Value = 5.0 + Result - 4.0 * Max(0, Info.Spent - 1) - 8.0 * Max(0, Info.AmmoSpent - 1);
+    if (Info.Spent == 0)
+        Info.Value += 12.0;
+    return "";
+}
+
+/** The current occupant list cannot certify occupancy at a later turn.
+ * Ambush staging and uncertain previews stay on the ordinary planning path.
+ */
+private function string Assess(XComGameState_Unit Soldier, const out AvailableAction Action,
+    int Slot, int ExpectedID, const out array<StateObjectReference> VisibleEnemies,
+    out EnvironmentForecast Info)
+{
+    local string Reason;
+
+    if (!IsCurrent() || Soldier == none || Soldier.IsConcealed())
+        return "unready";
+    Reason = Inspect(Soldier, Action, Action.AbilityObjectRef.ObjectID, Slot, ExpectedID, Info);
+    if (!Info.bEligible || Info.Timing != "immediate")
+        return Reason;
+    if (!Info.bHasBounds || Info.Radial == none || Info.DamageType == ''
+        || Info.EventTime < 0.0 || Info.HitChance < class'APX_CombatPlanner'.default.MinimumHitChance
+        || `SecondWaveEnabled('ExplosiveFalloff'))
+        return "unverified_damage";
+    if (ExistingCountdown(Info))
+        return "pending_or_unknown_timer";
+    if (!ReadCost(Soldier, Info))
+        return "unsupported_cost";
+    if (!ClearScenery(Info))
+        return "uncertain_chain";
+    Reason = ProtectedReason(Soldier, Info);
+    if (Reason != "")
+        return Reason;
+    Reason = PriceOccupants(Soldier, VisibleEnemies, Info);
+    if (!IsCurrent())
+        return "changed_history";
+    return Reason;
+}
+
+/** Called only for a native non-unit slot declined by the objective scorer.
+ * A small decision-wide budget is independent of every recording limit.
+ */
+function float Evaluate(XComGameState_Unit Soldier, const out AvailableAction Action,
+    int Slot, const out array<StateObjectReference> VisibleEnemies)
+{
+    local EnvironmentForecast Info;
+    local int ExpectedID;
+    local APX_Controller Driver;
+
+    if (Slot < 0 || Slot >= Action.AvailableTargets.Length || !IsCurrent())
+        return -10000.0;
+    ExpectedID = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    if (ExpectedID <= 0 || XComGameState_Destructible(DecisionHistory.GetGameStateForObjectID(ExpectedID)) == none
+        || class'Helpers'.static.IsObjectiveTarget(ExpectedID))
+        return -10000.0;
+    if (CheckedOffers >= 16)
+    {
+        LastReason = "offer_limit";
+        return -10000.0;
+    }
+    ++CheckedOffers;
+    Driver = APX_Controller(Outer);
+    if (Driver == none || !Driver.CanUseAction(Soldier, Action, Slot))
+    {
+        LastReason = "submission_gate";
+        return -10000.0;
+    }
+    LastReason = Assess(Soldier, Action, Slot, ExpectedID, VisibleEnemies, Info);
+    if (LastReason != "")
+        return -10000.0;
+    Offers.AddItem(Info);
+    return Info.Value;
+}
+
+/** Preserve identity, transition, cost, footprint and actual occupants.
+ * No comparison is allowed to repair a stale offer by searching for another slot.
+ */
+private static function bool SameOffer(const out EnvironmentForecast Before,
+    const out EnvironmentForecast After)
+{
+    local int Occupant;
+
+    if (Before.Prop != After.Prop || Before.Ability != After.Ability || Before.Radial != After.Radial
+        || Before.ObjectID != After.ObjectID || Before.TargetCount != After.TargetCount
+        || Before.Health != After.Health || Before.TotalHealth != After.TotalHealth
+        || Before.bDamaged != After.bDamaged || Before.Branch != After.Branch
+        || Before.EventTime != After.EventTime || Before.DamageThreshold != After.DamageThreshold
+        || Before.DamageMin != After.DamageMin || Before.DamageMax != After.DamageMax
+        || Before.HitChance != After.HitChance || Before.Origin != After.Origin
+        || Before.MinTile != After.MinTile || Before.MaxTile != After.MaxTile
+        || Before.Radius != After.Radius || Before.Shred != After.Shred
+        || Before.DamageType != After.DamageType || Before.UnitDamage != After.UnitDamage
+        || Before.Spent != After.Spent || Before.AmmoSpent != After.AmmoSpent
+        || Before.Value != After.Value || Before.Occupants.Length != After.Occupants.Length)
+        return false;
+    foreach Before.Occupants(Occupant)
+    {
+        if (After.Occupants.Find(Occupant) == INDEX_NONE)
+            return false;
+    }
+    return true;
+}
+
+/** Re-read the same legal order and all safety checks immediately before use.
+ * Only a fully matching, fresh native entry may replace the cached order.
+ */
+private function string Refresh(XComGameState_Unit Soldier, const out EnvironmentForecast Before,
+    out AvailableAction Order)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate, Fresh;
+    local EnvironmentForecast After;
+    local array<StateObjectReference> VisibleEnemies;
+    local string Reason;
+    local int Matches;
+
+    if (!IsCurrent() || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Before.SourceID || Cache.LastUpdateHistoryIndex != DecisionIndex)
+        return "stale_cache";
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (Candidate.AbilityObjectRef.ObjectID == Before.AbilityID)
+        {
+            ++Matches;
+            Fresh = Candidate;
+        }
+    }
+    if (Matches != 1)
+        return "changed_action";
+    class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
+        Soldier.ControllingPlayer.ObjectID, VisibleEnemies);
+    Reason = Assess(Soldier, Fresh, Before.Slot, Before.ObjectID, VisibleEnemies, After);
+    if (Reason != "")
+        return Reason;
+    if (!SameOffer(Before, After))
+        return "changed_offer";
+    Order = Fresh;
+    return "";
+}
+
+/** Unrelated orders pass through unchanged. A rejected winner must be replanned. */
+function bool Approve(XComGameState_Unit Soldier, out AvailableAction Order, int Slot)
+{
+    local EnvironmentForecast Before;
+
+    foreach Offers(Before)
+    {
+        if (Before.SourceID != Soldier.ObjectID || Before.AbilityID != Order.AbilityObjectRef.ObjectID
+            || Before.Slot != Slot)
+            continue;
+        if (Slot >= Order.AvailableTargets.Length || Order.AvailableTargets[Slot].PrimaryTarget.ObjectID != Before.ObjectID)
+        {
+            LastReason = "changed_order";
+            return false;
+        }
+        LastReason = Refresh(Soldier, Before, Order);
+        if (LastReason != "")
+            return false;
+        LastReason = "selected";
+        return true;
+    }
+    if (Offers.Length > 0)
+        LastReason = "other_action";
+    return true;
+}
+
+/** A reason is public only at decision level. Hidden blockers have no identity. */
+function string ChoiceReason()
+{
+    return LastReason;
 }

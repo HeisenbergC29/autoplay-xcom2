@@ -34,6 +34,7 @@ var private string PendingMoveFields;
 // At most one decision's optional OW diagnostics, never terminal records.
 var private array<string> PendingRoutineKinds, PendingRoutineDetails;
 var private array<string> PendingEnvironmentTargets;
+var private string PendingEnvironmentChoice;
 var private bool bStarted;
 var private bool bFinished;
 var private bool bLimitReported;
@@ -184,7 +185,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v102|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v103|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1114,6 +1115,12 @@ function ObserveEnvironmentTargets(XComGameState_Unit Soldier, int HistoryIndex)
     class'APX_EnvironmentTarget'.static.Scan(Soldier, HistoryIndex, PendingEnvironmentTargets);
 }
 
+/** Freeze one decision-level result without disclosing any hidden blocker. */
+function NoteEnvironmentChoice(int HistoryIndex, string Reason)
+{
+    PendingEnvironmentChoice = "|history=" $ HistoryIndex $ "|reason=" $ Reason;
+}
+
 /** Keep submission, stop and end-turn records ahead of optional forecasts.
  * Drop the queue on rollback, transition, detail exhaustion or teardown.
  */
@@ -1121,8 +1128,10 @@ function FlushEnvironmentTargets()
 {
     local string Fields;
 
-    if (PendingEnvironmentTargets.Length > 0 && IsRecordingMission())
+    if ((PendingEnvironmentTargets.Length > 0 || PendingEnvironmentChoice != "") && IsRecordingMission())
     {
+        if (PendingEnvironmentChoice != "" && Sequence + 1 < Clamp(MaxRecords, 100, 100000))
+            Emit("environment_choice", PendingEnvironmentChoice);
         foreach PendingEnvironmentTargets(Fields)
         {
             if (Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
@@ -1131,6 +1140,7 @@ function FlushEnvironmentTargets()
         }
     }
     PendingEnvironmentTargets.Length = 0;
+    PendingEnvironmentChoice = "";
 }
 
 /** Stamp the decision itself even if no order is submitted. A later receipt

@@ -5,6 +5,8 @@ class APX_ExplosiveCoverKnowledge extends Object
     dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase);
 
 // Owned by one synchronous controller decision; empty results also spend the scan.
+// Only the controller initializes tactical offers. Recorder-only calls cannot enable them.
+var APX_EnvironmentTarget Environment;
 var private XComGameStateHistory SnapshotHistory;
 var private int SnapshotIndex, SnapshotPlayerID;
 var private array<TTile> SnapshotBounds;

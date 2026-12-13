@@ -815,7 +815,7 @@ class RecorderBudgetTests(unittest.TestCase):
             Safe=str,XComGameState_BattleData=lambda x:x,Join=lambda *xs:"".join(map(str,xs)),
             Log=logs.append,OwnerPlayerID=1,eReturnType_Reference="reference",
             XComGameState_Player=lambda x:x,PendingRoutineKinds=UCArray(),
-            PendingEnvironmentTargets=UCArray(),PendingRoutineDetails=UCArray(),PreparedChoiceFields="|kind=action|unit=2|score=2"))
+            PendingEnvironmentChoice="", PendingEnvironmentTargets=UCArray(),PendingRoutineDetails=UCArray(),PreparedChoiceFields="|kind=action|unit=2|score=2"))
         specs=(("TurnAtHistory","HistoryIndex"),("Marker","Kind,Details"),
                ("QueueRoutineOverwatchMarker","Kind,Details"),("FlushRoutineOverwatchMarkers",""),("FlushEnvironmentTargets",""),
                ("ChosenAction","UnitState,Action,TargetIndex,Score,bAccepted"))
@@ -830,7 +830,7 @@ class RecorderBudgetTests(unittest.TestCase):
                         lambda m:m[1]+uc_concat(m[2])+";",body,flags=re.S)
             body=re.sub(r'Emit\("([^"]+)",\s*(.*?)\);',
                         lambda m:'Emit("'+m[1]+'",'+uc_concat(m[2])+');',body,flags=re.S)
-            code=("def "+name+"("+args+"):\n    global PreparedChoiceFields\n"+
+            code=("def "+name+"("+args+"):\n    global PreparedChoiceFields, PendingEnvironmentChoice\n"+
                   translate_body(body))
             exec(compile(code,name,"exec"),uc)
         self.recorder=NS(**{name:uc[name] for name,_ in specs})

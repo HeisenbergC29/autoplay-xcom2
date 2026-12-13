@@ -108,7 +108,7 @@ def bind(env):
         body = re.sub(r'Pending.AddItem\(("\|history="[^;]+)\);',
                       lambda m: 'Pending.AddItem(' + uc_concat(m[1]) + ');', body)
         translated = translate_body(body).replace('"None"', '"none"')
-        exec(compile(f'def {name}({args}):\n' + translated, name, 'exec'), env)
+        exec(compile(f'def {name}({args}):\n    global PendingEnvironmentChoice\n' + translated, name, 'exec'), env)
     return env
 
 
@@ -132,7 +132,7 @@ class EnvironmentalTargetTests(unittest.TestCase):
         self.f = f
         self.obj = f.objects[90]
         self.obj.TileLocation = tile()
-        self.radial = NS(bEnabled=True, bActivated=False, DamageTileRadius=3.5, UnitDamage=5.0,
+        self.radial = NS(bEnabled=True, bActivated=False, DamageTypeName="Explosion", DamageTileRadius=3.5, UnitDamage=5.0,
                          ArmorShred=1.0, AffectFragileOnly=False,
                          GetBlastExtents=Mock(return_value=(tile(1, 2, 0), tile(7, 8, 2))))
         self.delay = NS(bEnabled=True, bActivated=False, NumTurns=2)
@@ -168,7 +168,7 @@ class EnvironmentalTargetTests(unittest.TestCase):
                              X2TacticalVisibilityHelpers=self.case.visible, Helpers=self.gate,
                              Reset=reset, Forecast=NS, NewCache=lambda: self.cache, Max=max,
                              Clamp=lambda n, lo, hi: min(hi, max(lo, n)), Join=lambda *a: ''.join(map(str, a)),
-                             OwnerPlayerID=1, PendingEnvironmentTargets=self.pending, MaxRecords=100, Sequence=7,
+                             OwnerPlayerID=1, PendingEnvironmentChoice="", PendingEnvironmentTargets=self.pending, MaxRecords=100, Sequence=7,
                              LastObservedMissionHistory=f.index, IsRecordingMission=Mock(return_value=True), Emit=self.emit))
 
     def shot(self, target):
