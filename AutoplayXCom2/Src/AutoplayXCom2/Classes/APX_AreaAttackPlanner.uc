@@ -1349,13 +1349,23 @@ function bool TrajectoryIsSafe(XComPrecomputedPath PathActor)
     return true;
 }
 
+/** Expose the immediate veto, never an identity or the previous scan summary.
+ * A missing match or a truncated review leaves the conflict unresolved.
+ */
+function string ImpactVeto()
+{
+    if (LastBlastReason == "none" || LastBlastReason == "")
+        return "other_or_unknown_conflict";
+    return LastBlastReason;
+}
+
 /** Veto unsafe impacts for planning and dispatch. A separate bounded review
  * may continue past one specified ally to find other conflicts. It always
  * returns false, even when the ally is the only blocker.
  */
 function bool BlastIsSafe(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, X2AbilityMultiTarget_Radius Radius, vector Impact,
-    optional APX_AreaExit Review)
+    X2GrenadeTemplate Payload, optional APX_AreaExit Review)
 {
     local array<XComGameState_BaseObject> RawTargets;
     local XComGameState_BaseObject TargetObject, ObjectiveOwner;
@@ -1368,7 +1378,10 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
     local Actor TileActor;
     local float SafeRadius;
     local int Checked;
-    local bool bMatched;
+    local bool bMatched, bProtectLoot;
+    local XComGameState_LootDrop Drop;
+    local int DropCount;
+    local vector Delta;
 
     if (Review != none)
     {
@@ -1376,6 +1389,8 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
         Review.BlastTiles.Length = 0;
     }
 
+    // Only the verified non-damaging utility contract can skip loot protection.
+    bProtectLoot = Payload == none || ReadFlashbangEffect(Ability.GetMyTemplate(), Payload) == none;
     LastBlastReason = "none";
     SafeRadius = Radius.GetTargetRadius(Ability) + `TILESTOUNITS(FMax(0.0, SafetyBufferTiles));
     LastBlastSafeRadius = SafeRadius;
@@ -1398,6 +1413,10 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
         Interactive = XComGameState_InteractiveObject(TargetObject);
         if (Interactive != none && Interactive.GetRequiresObjectiveGlint())
             return RejectBlast("interactive_objective_in_blast", UnitState, TargetObject, none, "interactive_objective", "native_targets");
+        if (bProtectLoot && ((OtherUnit != none && !OtherUnit.bRemoved && !OtherUnit.bRemovedFromPlay
+            && OtherUnit.HasLoot()) || (Interactive != none && !Interactive.bRemoved
+            && !Interactive.bRemovedFromPlay && !Interactive.bBroken && Interactive.HasLoot())))
+            return RejectBlast("loot_at_risk", UnitState, none, none, "loot", "native_targets");
         if (HasDangerousScenery(TargetObject.GetVisualizer()))
             return RejectBlast("dangerous_scenery_in_blast", UnitState, TargetObject, none, "scenery", "native_targets");
     }
@@ -1418,6 +1437,9 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
                 return RejectBlast("protected_unit_near_blast", UnitState, OtherUnit, none, "protected_unit", LastFootprintGeometry);
             bMatched = true;
         }
+        if (bProtectLoot && !OtherUnit.bRemoved && !OtherUnit.bRemovedFromPlay && OtherUnit.HasLoot()
+            && FootprintNearImpact(X2GameRulesetVisibilityInterface(OtherUnit), Impact, SafeRadius, OtherUnit))
+            return RejectBlast("loot_at_risk", UnitState, none, none, "loot", "nearby");
     }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_ObjectiveInfo', Objective)
     {
@@ -1445,6 +1467,10 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
             && Interactive.GetRequiresObjectiveGlint()
             && FootprintNearImpact(X2GameRulesetVisibilityInterface(Interactive), Impact, SafeRadius, Interactive))
             return RejectBlast("interactive_objective_near_blast", UnitState, Interactive, none, "interactive_objective", LastFootprintGeometry);
+        if (bProtectLoot && !Interactive.bRemoved && !Interactive.bRemovedFromPlay && !Interactive.bBroken
+            && Interactive.HasLoot()
+            && FootprintNearImpact(X2GameRulesetVisibilityInterface(Interactive), Impact, SafeRadius, Interactive))
+            return RejectBlast("loot_at_risk", UnitState, none, none, "loot", "nearby");
     }
 
     Radius.GetValidTilesForLocation(Ability, Impact, BlastTiles);
@@ -1452,6 +1478,23 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
         return RejectBlast("no_blast_tiles", UnitState, none, none, "unknown", "empty_blast_tiles");
     if (Review != none && BlastTiles.Length > 256)
         return false;
+    if (bProtectLoot)
+    {
+        foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_LootDrop', Drop)
+        {
+            ++DropCount;
+            if (DropCount > 32)
+                return RejectBlast("loot_unknown", UnitState, none, none, "loot", "limit");
+            if (Drop.bRemoved || !Drop.HasLoot())
+                continue;
+            if (`XWORLD.IsTileOutOfRange(Drop.TileLocation))
+                return RejectBlast("loot_unknown", UnitState, none, none, "loot", "geometry");
+            Delta = `XWORLD.GetPositionFromTileCoordinates(Drop.TileLocation) - Impact;
+            Delta.Z = 0.0;
+            if (VSizeSq(Delta) <= Square(SafeRadius) || class'APX_AreaExit'.static.ContainsTile(BlastTiles, Drop.TileLocation))
+                return RejectBlast("loot_at_risk", UnitState, none, none, "loot", "drop");
+        }
+    }
     foreach BlastTiles(Tile)
     {
         TileActors = `XWORLD.GetActorsOnTile(Tile, true);
@@ -1755,7 +1798,7 @@ function bool EvaluateImpact(XComGameState_Unit UnitState,
     Target = EmptyTarget;
     Locations.Length = 0;
     Score = -10000.0;
-    if (!BlastIsSafe(UnitState, Ability, Radius, Impact))
+    if (!BlastIsSafe(UnitState, Ability, Radius, Impact, Grenade))
     {
         RejectScan('blast', LastBlastReason);
         if (ExitReview != none)

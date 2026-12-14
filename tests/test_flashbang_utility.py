@@ -102,6 +102,7 @@ class FlashbangTests(unittest.TestCase):
         self.fx.victim.AffectedByEffects.clear()
         self.fx.preview={10:(2,2,0,50,0),11:(2,2,0,50,0)}
         for unit,tile in zip(self.roster,(0,-500,300,320)):
+            unit.HasLoot=lambda:False
             unit.TileLocation=tile
             unit.GetVisualizer=lambda:NS(GetGameStateLocation=lambda:0,GetPawn=lambda:object())
             for name in ("IsRobotic","IsDisoriented","IsImpaired","IsStunned","IsPanicked",
@@ -139,7 +140,8 @@ class FlashbangTests(unittest.TestCase):
         self.fx.objects[126]=self.ability
         self.fx.actions.append(self.action)
         self.bind_radius()
-        self.env=dict(self.fx.env, XWORLD=NS(GetTileCoordinatesFromPosition=lambda x:x,
+        self.env=dict(self.fx.env, Drops=UCArray(),Square=lambda x:x*x,
+            XWORLD=NS(GetTileCoordinatesFromPosition=lambda x:x,IsTileOutOfRange=lambda x:x<0,
             GetPositionFromTileCoordinates=lambda x:x,GetActorsOnTile=lambda *_:UCArray()),
             X2StatusEffects=NS(),StockAddedDelegate=self.added,StockBuilderDelegate=self.stock_builder,DisorientName="Disoriented",
             DisorientType="Disorient",DisorientTurns=2,DisorientMobility=-6,DisorientAim=-20,
@@ -189,7 +191,8 @@ class FlashbangTests(unittest.TestCase):
             ("IsSupportedFlashbang","UnitState,Ability,Grenade,Radius,SourceWeapon,Ammo"),
             ("IsFreshDisorientationTarget","SourceUnit,Ability,Status,Enemy"),
             ("FlashbangThreatValue","Risk"),("ScoreFlashbangOutcome","Count,RequiredTargets,Utility"),
-            ("IsProtectedUnit","SourceUnit,OtherUnit"),("BlastIsSafe","UnitState,Ability,Radius,Impact,Review=None"),
+            ("IsProtectedUnit","SourceUnit,OtherUnit"),("ImpactVeto",""),
+            ("BlastIsSafe","UnitState,Ability,Radius,Impact,Payload,Review=None"),
             ("IsLegalLocation","UnitState,Ability,Location"),("TrajectoryIsSafe","PathActor"),
             ("ScoreFlashbang","UnitState,Ability,Grenade,Target,VisibleEnemies"),
             ("ScoreGrenadeOutcome","Count,LethalCount,RequiredTargets,DamageValue,bSingleOpportunity=False"),
@@ -277,6 +280,7 @@ class FlashbangTests(unittest.TestCase):
         body=body.replace("class'XComGameState_Unit', OtherUnit)","class'XComGameState_Unit', OtherUnit)")
         for cls,var,arr in (("XComGameState_Unit","OtherUnit","Roster"),
                             ("XComGameState_ObjectiveInfo","Objective","Objectives"),
+                            ("XComGameState_LootDrop","Drop","Drops"),
                             ("XComGameState_InteractiveObject","Interactive","Interactives")):
             body=body.replace("foreach `XCOMHISTORY.IterateByClassType(class'"+cls+"', "+var+")",
                               "for "+var+" in "+arr)
@@ -338,8 +342,12 @@ class FlashbangTests(unittest.TestCase):
         """Execute the actual UC method, with explicit zero-initialized scalar locals."""
         if body is None:
             body=function_body(self.source,name)
+        if name in ("BlastIsSafe", "ImpactVeto"):
+            body=body.replace("LastBlastReason", "Failure.Reason")
         if name=="BlastIsSafe":
-            body="Checked=0; bMatched=false;"+body
+            body="DropCount=0; Checked=0; bMatched=false;"+body.replace("Delta.Z = 0.0;", "")
+            body=body.replace("class'APX_AreaExit'.static.ContainsTile(BlastTiles, Drop.TileLocation)",
+                              "(Drop.TileLocation in BlastTiles)")
         if name=="ScoreFlashbang":
             body="Count = 0; Utility = 0;"+body
         if name=="ScoreBlast":

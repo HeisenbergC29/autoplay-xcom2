@@ -13,6 +13,25 @@ struct BlockedImpact
     var string Reason;
 };
 
+/** One local path or its first rejection, independent of the order in
+ * which the mover and area user contributed to this squad decision.
+ */
+struct ExitRoute
+{
+    var int UnitID;
+    var array<TTile> Tiles;
+    var float Value;
+    var string Reason;
+};
+
+var private array<ExitRoute> ExitRoutes;
+var private XComWorldData CapturedWorld;
+var private int CapturedRebuilds;
+var private string FirstVeto;
+var private bool bObserved;
+var string Gate;
+var float Incumbent;
+var bool bCompared, bLastPointRoute;
 var private array<BlockedImpact> Entries;
 var private BlockedImpact Current;
 var XComGameState_Unit Source, Mover;
@@ -20,6 +39,111 @@ var array<TTile> Path, BlastTiles;
 var bool bSoleConflict;
 var float SafeRadius, MoveScore, AreaScore, OriginRisk, EndRisk;
 var string Outcome;
+
+/** Pair observations with one world revision. The controller checks the
+ * committed history frame separately, including same-index replacement.
+ */
+function Begin()
+{
+    CapturedWorld = `XWORLD;
+    if (CapturedWorld != none)
+        CapturedRebuilds = CapturedWorld.NumRebuilds;
+}
+
+/** Never mix a retained route with a landing from rebuilt geometry. */
+function bool CurrentWorld()
+{
+    return CapturedWorld != none && CapturedWorld == `XWORLD
+        && CapturedWorld.NumRebuilds == CapturedRebuilds;
+}
+
+/** Preserve the first rejection even when there will be no center to load.
+ * Do not disclose a hidden blocker or its position.
+ */
+private function Decline(string Reason)
+{
+    if (FirstVeto == "")
+        FirstVeto = Reason;
+}
+
+/** Report the first pre-comparison veto separately from per-center results. */
+function string GateEvidence()
+{
+    local string Detail;
+
+    if (!bObserved || (Gate == "" && FirstVeto == ""))
+        return "";
+    Detail = "centers=" $ Entries.Length;
+    if (FirstVeto != "")
+        Detail = Detail @ "first_rejection=" $ FirstVeto;
+    if (Gate != "")
+        Detail = Detail @ "gate=" $ Gate;
+    return Detail;
+}
+
+/** Only an ordinary current last point can justify revisiting a move that
+ * lost on its own. Do not spend or manufacture an action point.
+ */
+private static function bool LastPoint(XComGameState_Unit Soldier)
+{
+    return Soldier != none && Soldier.ActionPoints.Length == 1
+        && Soldier.NumActionPoints() == 1 && Soldier.NumActionPointsForMoving() == 1;
+}
+
+/** Keep at most one observation per squad member. Only a native combat
+ * path admitted by the same controller gates as Aid may enter this copy.
+ * The signed value already includes the opportunity cost of moving.
+ */
+function NoteRoute(XComGameState_Unit Soldier, const out array<TTile> CandidatePath,
+    float Score, string Reason)
+{
+    local ExitRoute Route;
+
+    if (Soldier == none || Gate != "" || ExitRoutes.Length >= 16
+        || ExitRoutes.Find('UnitID', Soldier.ObjectID) != INDEX_NONE)
+        return;
+    Route.UnitID = Soldier.ObjectID;
+    Route.Reason = Reason;
+    if (Reason == "")
+    {
+        if (Score > 2.0)
+            return;
+        if (CandidatePath.Length < 2 || CandidatePath.Length > 32
+            || CandidatePath[0] != Soldier.TileLocation || CandidatePath[CandidatePath.Length - 1] == CandidatePath[0])
+            Route.Reason = "invalid_path";
+        else if (!LastPoint(Soldier))
+            Route.Reason = "not_last_point";
+        else
+        {
+            Route.Tiles = CandidatePath;
+            Route.Value = Score;
+        }
+    }
+    ExitRoutes.AddItem(Route);
+}
+
+/** Read the area-only offer when ordinary retention declined it. Recheck
+ * AP and origin. Load still validates the native blue move before use.
+ */
+private function bool LoadLastPoint()
+{
+    local int Slot;
+
+    Slot = ExitRoutes.Find('UnitID', Mover.ObjectID);
+    if (Slot == INDEX_NONE)
+        return false;
+    Outcome = ExitRoutes[Slot].Reason;
+    if (Outcome != "")
+        return false;
+    Outcome = "stale_last_point";
+    if (!LastPoint(Mover) || ExitRoutes[Slot].Tiles.Length < 2
+        || ExitRoutes[Slot].Tiles[0] != Mover.TileLocation)
+        return false;
+    Path = ExitRoutes[Slot].Tiles;
+    MoveScore = ExitRoutes[Slot].Value;
+    bLastPointRoute = true;
+    return true;
+}
 
 /** Record at most six distinct rejected centers across all actors. Only
  * current local squad members may be considered for movement.
@@ -31,17 +155,41 @@ function Remember(XComGameState_Unit Soldier, XComGameState_Ability Ability,
     local BlockedImpact Entry;
     local int PlayerID;
 
-    if (Entries.Length >= 6 || `TACTICALRULES == none || `XCOMHISTORY == none
-        || Soldier == none || Ability == none || BlockerID <= 0
-        || BlockerID == Soldier.ObjectID || Soldier.IsConcealed()
-        || (Reason != "protected_unit_in_blast" && Reason != "protected_unit_near_blast"))
+    if (Reason != "protected_unit_in_blast" && Reason != "protected_unit_near_blast")
         return;
+    bObserved = true;
+    if (Gate != "")
+        return;
+    if (Entries.Length >= 6)
+    {
+        Decline("center_limit");
+        return;
+    }
+    if (`TACTICALRULES == none || `XCOMHISTORY == none || Soldier == none || Ability == none
+        || BlockerID <= 0 || BlockerID == Soldier.ObjectID || Soldier.IsConcealed())
+    {
+        Decline("not_reviewable");
+        return;
+    }
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     Ally = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(BlockerID));
-    if (!class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, PlayerID)
-        || !Ally.IsAbleToAct() || Ally.IsConcealed() || !Soldier.IsFriendlyUnit(Ally)
+    if (Ally == none || Ally.GetAssociatedPlayerID() != PlayerID || !Soldier.IsFriendlyUnit(Ally)
         || class'Helpers'.static.IsObjectiveTarget(BlockerID))
+    {
+        Decline("protected");
         return;
+    }
+    if (Ally.IsDead())
+    {
+        Decline("protected_body");
+        return;
+    }
+    if (!class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, PlayerID)
+        || !Ally.IsAbleToAct() || Ally.IsConcealed() || Ally.NumActionPointsForMoving() <= 0)
+    {
+        Decline("unavailable_mover");
+        return;
+    }
     foreach Entries(Entry)
     {
         if (Entry.SourceID == Soldier.ObjectID && Entry.AbilityID == Ability.ObjectID
@@ -74,6 +222,8 @@ function bool Load(int Index, APX_AidTiming Routes, out AvailableAction Action)
     Path.Length = 0;
     BlastTiles.Length = 0;
     bSoleConflict = false;
+    bCompared = false;
+    bLastPointRoute = false;
     MoveScore = 0.0;
     AreaScore = 0.0;
     OriginRisk = 0.0;
@@ -85,11 +235,17 @@ function bool Load(int Index, APX_AidTiming Routes, out AvailableAction Action)
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     Source = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Current.SourceID));
     Mover = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Current.MoverID));
+    Outcome = "unavailable_participant";
     if (Source == Mover || !class'APX_SquadPlanner'.static.IsLocalSoldier(Source, PlayerID)
         || !class'APX_SquadPlanner'.static.IsLocalSoldier(Mover, PlayerID)
         || !Source.IsFriendlyUnit(Mover) || Source.IsConcealed() || Mover.IsConcealed()
-        || !Routes.ReadRetainedMove(Current.MoverID, Path, MoveScore)
-        || !class'APX_AidTiming'.static.IsBlue(Mover, Path))
+        || !Mover.IsAbleToAct() || class'Helpers'.static.IsObjectiveTarget(Current.MoverID))
+        return false;
+    Outcome = "no_route";
+    if (!Routes.ReadRetainedMove(Current.MoverID, Path, MoveScore) && !LoadLastPoint())
+        return false;
+    Outcome = "not_blue";
+    if (!class'APX_AidTiming'.static.IsBlue(Mover, Path))
         return false;
     Outcome = "source_unavailable";
     if (!Source.IsAbleToAct() || Source.NumActionPoints() <= 0
@@ -166,9 +322,11 @@ function bool ReadValue(APX_AreaAttackPlanner Planner, AvailableAction Action,
     if (!Planner.GetSupportedGrenade(Source, Action, Ability, Grenade, Radius)
         || Ability.ObjectID != Current.AbilityID || Ability.CanActivateAbility(Source) != 'AA_Success')
         return false;
-    Outcome = "other_or_unknown_conflict";
-    if (Planner.BlastIsSafe(Source, Ability, Radius, Current.Impact, self) || !bSoleConflict)
+    if (Planner.BlastIsSafe(Source, Ability, Radius, Current.Impact, Grenade, self) || !bSoleConflict)
+    {
+        Outcome = Planner.ImpactVeto();
         return false;
+    }
     Outcome = "destination_in_area";
     if (!ClearsFootprint(Path[Path.Length - 1]))
         return false;
@@ -222,11 +380,13 @@ static function float ComparisonValue(float MoveValue, float FutureValue)
     return MoveValue + FMin(30.0, 0.5 * FutureValue);
 }
 
-/** Require a strict improvement over the concrete order in both comparisons. */
+/** The checked sequence, including the signed move cost, must be
+ * constructive and strictly beat the incumbent. Keep the follow-up cap.
+ */
 static function bool PreferExit(float MoveValue, float FutureValue, float WinningScore)
 {
-    return MoveValue > 2.0 && FutureValue > WinningScore
-        && ComparisonValue(MoveValue, FutureValue) > WinningScore;
+    return FutureValue > WinningScore
+        && ComparisonValue(MoveValue, FutureValue) > FMax(2.0, WinningScore);
 }
 
 /** Report only the local participants and already observed landing tile.
@@ -236,12 +396,16 @@ static function bool PreferExit(float MoveValue, float FutureValue, float Winnin
 function string Describe()
 {
     local TTile Tile;
+    local string Detail;
 
+    Detail = "last_point_route=" $ string(bLastPointRoute) @ "winner_before=" $ Incumbent;
+    if (bCompared)
+        Detail = Detail @ "sequence_value=" $ ComparisonValue(MoveScore, AreaScore);
     Tile = `XWORLD.GetTileCoordinatesFromPosition(Current.Impact);
     return "source=" $ Current.SourceID @ "blocker=" $ Current.MoverID
         @ "ability_id=" $ Current.AbilityID @ "rejected=" $ Current.Reason
         @ "impact=" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z
         @ "sole=" $ string(bSoleConflict) @ "comparison=" $ Outcome
         @ "origin_risk=" $ OriginRisk @ "end_risk=" $ EndRisk
-        @ "move_value=" $ MoveScore @ "area_estimate=" $ AreaScore;
+        @ "move_value=" $ MoveScore @ "area_estimate=" $ AreaScore @ Detail;
 }

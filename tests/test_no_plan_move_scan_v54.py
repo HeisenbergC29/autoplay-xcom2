@@ -313,7 +313,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         end = self.decision.index("bCompareTimedObjective =",start)
         move = self.decision[start:end]
         env = dict(self.env, MissionRecorder=recorder, ExplosionSnapshot=None, UnitOverwatchPosition=NS(UnitID=0), AidTiming=None,
-                   bVisibleThreats=True, UnitBindReload=None,
+                   bVisibleThreats=True, UnitBindReload=None, AreaExits=None,
                    NewLastSoldier=Mock(side_effect=AssertionError("Rejected path retained")),
                    ChooseCompetitiveReposition=Mock(return_value=proposed),
                    TraceCandidateMove=Mock(side_effect=AssertionError("Rejected candidate traced")),

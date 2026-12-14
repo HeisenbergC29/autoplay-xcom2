@@ -515,7 +515,7 @@ class AidChoice(unittest.TestCase):
         init = DECISION[start:DECISION.index(";", start)+1]
         init = init.replace("new(self) class'APX_AidTiming'", "Timing")
         start = DECISION.index("if (AidTiming != none && bCandidateMove")
-        remember = DECISION[start:DECISION.index(";", start)+1]
+        remember = DECISION[start:DECISION.index("if (UnitOverwatchPosition.UnitID > 0", start)]
         start = DECISION.index("if (AidTiming != none && bHavePlan")
         finish = DECISION[start:DECISION.index("if (CoordinateConcealedAmbush", start)]
         # Expose out arguments only if the real short-circuit guards reached the call.
@@ -529,7 +529,7 @@ class AidChoice(unittest.TestCase):
                         "bAnyReadyObjective", "bPatrolActive", "iCandidateEmergencyRoute"):
             with self.subTest(blocked=blocked):
                 self.setUp()
-                args = dict(vars(self.t), Timing=self.t, Source=self.source, UnitState=self.mover,
+                args = dict(vars(self.t), Timing=self.t, AreaExits=None, Source=self.source, UnitState=self.mover,
                             FocusHistoryIndex=2, DelayedThreatEnemies=self.visible, bVisibleThreats=True,
                             bSquadUrgentHealAvailable=False, CivilianMargin=-1,
                             bCandidateMove=True, MissionMovePlanner="mission", iCandidateRoutine=0,

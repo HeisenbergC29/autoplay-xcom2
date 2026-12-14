@@ -3032,26 +3032,33 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
 /** Limit reordering to ordinary competition between attacks and defensive
  * waits. Keep rescue, support, evacuation and objective actions in place.
  */
-private function bool CanDeferForArea(XComGameState_Unit Soldier, AvailableAction Action,
+private function string AreaDeferralGate(XComGameState_Unit Soldier, AvailableAction Action,
     int TargetIndex, int HistoryIndex)
 {
     local XComGameState_Ability Ability;
     local name AbilityName;
 
-    if (!IsCurrentAidDecision(HistoryIndex) || DetonationDecisionHistory != INDEX_NONE
-        || !CanUseAction(Soldier, Action, TargetIndex) || Soldier.IsConcealed()
-        || HasAmbushStationaryHazard(Soldier)
-        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+    if (!IsCurrentAidDecision(HistoryIndex))
+        return "stale_frame";
+    if (DetonationDecisionHistory != INDEX_NONE)
+        return "delayed";
+    if (!CanUseAction(Soldier, Action, TargetIndex) || Soldier.IsConcealed())
+        return "action_unavailable";
+    if (HasAmbushStationaryHazard(Soldier))
+        return "stationary_hazard";
+    if (class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
         || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
         || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier))
-        return false;
+        return "mission_priority";
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
     if (Ability == none)
-        return false;
+        return "action_unavailable";
     AbilityName = Ability.GetMyTemplateName();
-    return class'APX_CombatPlanner'.default.AttackAbilities.Find(AbilityName) != INDEX_NONE
+    if (class'APX_CombatPlanner'.default.AttackAbilities.Find(AbilityName) != INDEX_NONE
         || class'APX_CombatPlanner'.default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE
-        || class'APX_CombatPlanner'.default.HunkerAbilities.Find(AbilityName) != INDEX_NONE;
+        || class'APX_CombatPlanner'.default.HunkerAbilities.Find(AbilityName) != INDEX_NONE)
+        return "";
+    return "unsupported_winner";
 }
 
 /** Compare one rejected impact with the current winner. Repeat the normal
@@ -3061,12 +3068,19 @@ private function bool QualifyAreaExit(APX_AreaExit Review, AvailableAction Actio
     XComGameState_Unit Winner, float WinningScore, const out array<StateObjectReference> VisibleEnemies,
     APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingConcealment, out int RemainingCover)
 {
-    if ((Winner != Review.Source && Winner != Review.Mover)
-        || HasAmbushStationaryHazard(Review.Source) || HasAmbushStationaryHazard(Review.Mover)
+    Review.Outcome = "other_winner";
+    if (Winner != Review.Source && Winner != Review.Mover)
+        return false;
+    Review.Outcome = "controller_gate";
+    if (HasAmbushStationaryHazard(Review.Source) || HasAmbushStationaryHazard(Review.Mover)
         || !CanUseAreaPlan(Review.Source, Action) || !CanUseAction(Review.Source, Action, INDEX_NONE)
-        || !CanUseMove(Review.Mover, Review.Path)
-        || !Review.ReadValue(AreaPlanner, Action, VisibleEnemies)
-        || !class'APX_AreaExit'.static.PreferExit(Review.MoveScore, Review.AreaScore, WinningScore)
+        || !CanUseMove(Review.Mover, Review.Path))
+        return false;
+    if (!Review.ReadValue(AreaPlanner, Action, VisibleEnemies))
+        return false;
+    Review.bCompared = true;
+    Review.Outcome = "insufficient_gain";
+    if (!class'APX_AreaExit'.static.PreferExit(Review.MoveScore, Review.AreaScore, WinningScore)
         || !Review.SaferRoute(ExplosionSnapshot, RemainingConcealment, RemainingCover))
         return false;
     Review.Outcome = "qualified";
@@ -3083,15 +3097,20 @@ private function bool ApplyAreaExit(APX_AreaExit Review, APX_AidTiming Routes,
     out XComGameState_Unit BestUnit, out float BestScore, out array<TTile> BestPath)
 {
     local AvailableAction Action;
-    local int Index, Rebuilds;
+    local int Index;
     local float BestValue, SelectedScore;
     local XComGameState_Unit SelectedUnit;
     local array<TTile> SelectedPath;
 
-    if (`XWORLD == none || Review.Count() == 0 || VisibleEnemies.Length == 0 || VisibleEnemies.Length > 16
-        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(BestUnit, VisibleEnemies))
+    Review.Incumbent = BestScore;
+    if (!Review.CurrentWorld())
+        Review.Gate = "world_changed";
+    else if (VisibleEnemies.Length == 0 || VisibleEnemies.Length > 16)
+        Review.Gate = "contact_limit";
+    else if (class'APX_ActionEconomy'.static.HasVisibleRulerReaction(BestUnit, VisibleEnemies))
+        Review.Gate = "ruler";
+    if (Review.Gate != "")
         return false;
-    Rebuilds = `XWORLD.NumRebuilds;
     for (Index = 0; Index < Review.Count(); ++Index)
     {
         if (Review.Load(Index, Routes, Action)
@@ -3104,13 +3123,21 @@ private function bool ApplyAreaExit(APX_AreaExit Review, APX_AidTiming Routes,
             SelectedScore = Review.MoveScore;
             BestValue = class'APX_AreaExit'.static.ComparisonValue(Review.MoveScore, Review.AreaScore);
         }
-        if (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none || `XWORLD.NumRebuilds != Rebuilds)
+        if (!IsCurrentAidDecision(HistoryIndex) || !Review.CurrentWorld())
+        {
+            Review.Gate = "state_changed";
             return false;
+        }
         if (MissionRecorder != none)
             MissionRecorder.QueueRoutineOverwatchMarker("area_exit_review", Review.Describe());
     }
-    if (SelectedUnit == none || !CanUseMove(SelectedUnit, SelectedPath))
+    if (SelectedUnit == none)
         return false;
+    if (!CanUseMove(SelectedUnit, SelectedPath))
+    {
+        Review.Gate = "move_recheck";
+        return false;
+    }
     BestUnit = SelectedUnit;
     BestPath = SelectedPath;
     BestScore = SelectedScore;
@@ -3520,8 +3547,19 @@ function MakeDecision(XComTacticalController PC)
     if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && !bSquadUrgentHealAvailable
         && CivilianMargin < 0 && IsCurrentAidDecision(FocusHistoryIndex))
         AidTiming = new(self) class'APX_AidTiming';
-    if (AidTiming != none && UseExplosiveGrenades && AreaPlanner != none)
+    if (bVisibleThreats && UseExplosiveGrenades && AreaPlanner != none)
+    {
         AreaExits = new(self) class'APX_AreaExit';
+        AreaExits.Begin();
+        if (DelayedThreatEnemies.Length == 0)
+            AreaExits.Gate = "no_contacts";
+        else if (bSquadUrgentHealAvailable)
+            AreaExits.Gate = "urgent_heal";
+        else if (CivilianMargin >= 0)
+            AreaExits.Gate = "civilian_priority";
+        else if (AidTiming == none)
+            AreaExits.Gate = "stale_frame";
+    }
     BestScore = -10000.0;
     // Start the squad decision with empty immediate and deferred preparation candidates.
     PreContactUnit = none;
@@ -4164,7 +4202,22 @@ function MakeDecision(XComTacticalController PC)
         if (AidTiming != none && bCandidateMove && MissionMovePlanner == "mission"
             && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0 && !bPenalizedMissionMove
             && !bPatrolActive && CanUseMove(UnitState, CandidatePath))
+        {
             AidTiming.RememberMove(UnitState, CandidatePath, Score, CandidateContactEvidence);
+            if (AreaExits != none && Score <= 2.0)
+                AreaExits.NoteRoute(UnitState, CandidatePath, Score, "");
+        }
+        else if (AreaExits != none)
+        {
+            if (!bCandidateMove)
+                AreaExits.NoteRoute(UnitState, CandidatePath, Score, "no_candidate");
+            else if (MissionMovePlanner != "mission" || iCandidateRoutine != 0 || iCandidateEmergencyRoute != 0)
+                AreaExits.NoteRoute(UnitState, CandidatePath, Score, "not_ordinary");
+            else if (bPenalizedMissionMove || bPatrolActive)
+                AreaExits.NoteRoute(UnitState, CandidatePath, Score, "hazard_or_patrol");
+            else
+                AreaExits.NoteRoute(UnitState, CandidatePath, Score, "controller_rejected");
+        }
 
         // Capture the route only for this native arm order. The final choice
         // uses the pair only when one of the two still wins the squad ranking.
@@ -4445,20 +4498,29 @@ function MakeDecision(XComTacticalController PC)
 
     // A blocked center can change the order of ordinary combat actions.
     // No target or automatic throw is carried into the next decision.
-    if (AreaExits != none && AreaExits.Count() > 0 && bHavePlan && !bArea && !bMove && BestUnit != none
-        && !bAnyReadyObjective && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging()
-        && !bSquadUrgentHealAvailable && CivilianMargin < 0 && !bNativeStrikeOnly
-        && CanDeferForArea(BestUnit, BestAction, BestTargetIndex, FocusHistoryIndex)
-        && ApplyAreaExit(AreaExits, AidTiming, FocusHistoryIndex, DelayedThreatEnemies,
-            ExplosionSnapshot, RemainingConcealmentChecks, RemainingTempoCoverChecks,
-            BestUnit, BestScore, BestPath))
+    if (AreaExits != none && AreaExits.Count() > 0)
     {
-        bMove = true;
-        BestMovePlanner = "area_exit";
-        bSelectedRoute = false;
-        bSelectedFirstBlue = false;
-        BestLocations.Length = 0;
+        if (!bHavePlan || bArea || bMove || BestUnit == none)
+            AreaExits.Gate = "no_eligible_order";
+        else if (bAnyReadyObjective || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging()
+            || bSquadUrgentHealAvailable || CivilianMargin >= 0 || bNativeStrikeOnly)
+            AreaExits.Gate = "squad_priority";
+        else
+            AreaExits.Gate = AreaDeferralGate(BestUnit, BestAction, BestTargetIndex, FocusHistoryIndex);
+        if (AreaExits.Gate == ""
+            && ApplyAreaExit(AreaExits, AidTiming, FocusHistoryIndex, DelayedThreatEnemies,
+                ExplosionSnapshot, RemainingConcealmentChecks, RemainingTempoCoverChecks,
+                BestUnit, BestScore, BestPath))
+        {
+            bMove = true;
+            BestMovePlanner = "area_exit";
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+            BestLocations.Length = 0;
+        }
     }
+    if (MissionRecorder != none && AreaExits != none && AreaExits.GateEvidence() != "")
+        MissionRecorder.QueueRoutineOverwatchMarker("area_exit_gate", AreaExits.GateEvidence());
 
     // Compare after all actors have contributed, before the final emergency check.
     if (AidTiming != none && bHavePlan && !bArea && !bMove && BestUnit != none
