@@ -170,8 +170,17 @@ class SearchAfterWatch(unittest.TestCase):
         """Acceptance alone does not establish a silent turn."""
         for mode in ("unarmed", "gap", "rejected", "fired"):
             with self.subTest(mode=mode):
-                self.assertEqual(221, self.select(mode)[0])
-                self.reason("previous_reaction" if mode == "fired" else "prior_unconfirmed")
+                h, f = prior_window(mode)
+                self.assertEqual(221, self.select(prior=(h,f))[0])
+                status = f["PriorArmResult"](1,2,2,h.GetCurrentHistoryIndex())
+                if mode == "rejected":
+                    # No accepted command exists to explain in a later comparison.
+                    self.assertEqual(-2, status)
+                    self.assertEqual(0, f["PriorArmID"](2))
+                    self.assertEqual([], self.records)
+                else:
+                    self.assertEqual(2 if mode == "fired" else -1, status)
+                    self.reason("previous_reaction" if mode == "fired" else "prior_unconfirmed")
         self.probe.assert_not_called()
 
     def test_one_window_per_turn_and_invalidation(self):
