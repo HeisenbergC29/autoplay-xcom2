@@ -1013,7 +1013,7 @@ private static function bool FirstPreparationInput(const out AvailableAction Can
  */
 private static function string ReadPreparationInputs(XComGameState_Unit Soldier, X2WeaponTemplate Weapon,
     int RemainingLOS, out array<name> PointsAfterBlue, out GameRulesCache_Unit Cache,
-    out PreparationScan Scan)
+    out PreparationScan Scan, optional bool bStationary)
 {
     local AvailableAction Candidate;
 
@@ -1025,7 +1025,9 @@ private static function string ReadPreparationInputs(XComGameState_Unit Soldier,
         return "rules_missing";
     if (RemainingLOS <= 0)
         return "los_budget";
-    if (!class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterBlue))
+    if (bStationary)
+        PointsAfterBlue = Soldier.ActionPoints;
+    else if (!class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, PointsAfterBlue))
         return "blue_cost_unconfirmed";
     if (PointsAfterBlue.Length == 0)
         return "no_ap_after_blue";
@@ -1114,7 +1116,8 @@ private static function bool CurrentPreparationRead(XComGameStateHistory History
  */
 private static function int ReadPreparationWeaponOptions(XComGameState_Unit Soldier, TTile Destination,
     const out array<StateObjectReference> Enemies, out int RemainingLOS,
-    optional out string Observation, optional out int LaneCandidates)
+    optional out string Observation, optional out int LaneCandidates,
+    optional bool bStationary)
 {
     local XComGameState_Item Primary;
     local X2WeaponTemplate Weapon;
@@ -1147,7 +1150,7 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
     Weapon = none;
     if (Primary != none)
         Weapon = X2WeaponTemplate(Primary.GetMyTemplate());
-    Observation = ReadPreparationInputs(Soldier, Weapon, RemainingLOS, PointsAfterBlue, Cache, Scan);
+    Observation = ReadPreparationInputs(Soldier, Weapon, RemainingLOS, PointsAfterBlue, Cache, Scan, bStationary);
     if (Observation != "")
         return -1;
     if (!CurrentPreparationRead(History, HistoryIndex, Frame, Soldier, Primary))
@@ -1216,6 +1219,34 @@ private static function int ReadPreparationWeaponOptions(XComGameState_Unit Sold
     if (((Unconfirmed | Scan.ReactionLanes) & LosesWeaponAction) != 0 && (Options & LosesWeaponAction) == 0)
         Options = Options | UnverifiedStationaryAction;
     return Options;
+}
+
+/** Assess one current hostile using the same AP, primary and lane checks as
+ * preparation. A partner stays at the actual tile and spends no movement AP.
+ * Return 1 for a projected response, 0 for no supported lane, -1 if unknown.
+ * This is neither a native target nor a promise of a reaction.
+ */
+static function int ContactResponse(XComGameState_Unit Soldier, TTile Position,
+    int ContactID, bool bStationary, out int RemainingLOS)
+{
+    local StateObjectReference Focus;
+    local array<StateObjectReference> Contacts;
+    local int Options;
+
+    if (Soldier == none || !Soldier.IsAbleToAct() || ContactID <= 0 || RemainingLOS <= 0
+        || !class'APX_FullIntel'.default.EnableFullIntel
+        || (bStationary && Position != Soldier.TileLocation))
+        return -1;
+    Focus.ObjectID = ContactID;
+    Contacts.AddItem(Focus);
+    Options = ReadPreparationWeaponOptions(Soldier, Position, Contacts, RemainingLOS,,, bStationary);
+    if (Options < 0)
+        return -1;
+    if ((Options & RetainsWeaponAction) != 0)
+        return 1;
+    if ((Options & UnverifiedStationaryAction) != 0)
+        return -1;
+    return 0;
 }
 
 /** Prefer preserving a useful stationary option when the moving ally retains its own.
