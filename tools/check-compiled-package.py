@@ -70,6 +70,7 @@ OPTIONAL_CLASSES = {
     "APX_PinionsKnowledge": "Object",
     "APX_PlantInteractionKnowledge": "Object",
     "APX_PreContactPoison": "Object",
+    "APX_RegenerationChoice": "Object",
     "APX_RepositionPlanner": "Object",
     "APX_RevealedFocus": "Object",
     "APX_RouteTempo": "Object",

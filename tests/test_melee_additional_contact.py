@@ -544,8 +544,8 @@ class MeleeContactSelectionTests(unittest.TestCase):
             "RemainingContactDetectors", "RemainingContactTiles", "RemainingContactLOS",
             "AdditionalMeleeGroupID",
         ], parameters[start:start + 10])
-        self.assertEqual(["RescueCivilianTiles", "MeleeContactEvidence", "AmbushPatrolRef.ObjectID", "StasisEvidence", "TargetReview"],
-                         arguments[-5:])
+        self.assertEqual(["RescueCivilianTiles", "MeleeContactEvidence", "AmbushPatrolRef.ObjectID", "StasisEvidence",
+                          "TargetReview", "RegenReview"], arguments[-6:])
         self.assertLess(make_decision.index("BuildSnapshot("), make_decision.index("MeleeContactChecks = 1;"))
         self.assertLess(make_decision.index("MeleeContactChecks = 1;"), make_decision.index(".ChooseAction("))
         self.assertIn('MissionRecorder.Marker("melee_route_contact"', make_decision)

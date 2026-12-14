@@ -1,0 +1,277 @@
+/** One nominal turn-begin heal for a visible target of an ordinary last-AP
+ * shot. Never consult enemy AP, ammo or cooldowns, run a tick or submit state.
+ * Recording is optional and cannot change the comparison.
+ */
+class APX_RegenerationChoice extends Object
+    dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures);
+
+/** Highest pre-adjustment shot with relevant evidence for one acting unit. */
+struct ShotObservation
+{
+    var int SoldierID, AbilityID, TargetID;
+    var float Before;
+    var string Detail;
+};
+
+var private array<ShotObservation> Rows;
+var private XComGameStateHistory ObservedHistory;
+var private XComGameState ObservedFrame;
+
+/** HP restored because of this hit, relative to healing the existing wound
+ * without the shot. Shield loss is durable here. A lethal hit gets no tick.
+ */
+static function float ExtraHealing(float Health, float Maximum, float Shield, float Damage, float Heal)
+{
+    local float AfterHit;
+
+    if (Health <= 0.0 || Health > Maximum || Shield < 0.0 || Heal <= 0.0 || Damage <= Shield)
+        return 0.0;
+    AfterHit = Health - (Damage - Shield);
+    if (AfterHit <= 0.0)
+        return 0.0;
+    return FMax(0.0, FMin(Heal, Maximum - AfterHit) - FMin(Heal, Maximum - Health));
+}
+
+/** Match ScoreDamage's two equally weighted damage endpoints. Only the
+ * ordinary success share has this preview. Preserve crit, graze, miss and
+ * elimination utility when their separate damage cannot be established.
+ */
+static function float ExpectedRecovery(float Health, float Maximum, float Shield,
+    float Low, float High, float Heal, int Success)
+{
+    if (Success <= 0 || Success > 100 || Low < 0.0 || Low > High)
+        return 0.0;
+    return (ExtraHealing(Health, Maximum, Shield, Low, Heal)
+        + ExtraHealing(Health, Maximum, Shield, High, Heal)) * 0.5 * float(Success) / 100.0;
+}
+
+/** Confirm one normal point and its full consumption by this equipped shot.
+ * The native candidate must already be legal. No changes to the live AP list.
+ */
+private static function bool EndsOrdinaryTurn(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local X2Effect_ApplyWeaponDamage Hit;
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ActionPoints PointCost;
+    local XComGameState_Item Item;
+    local bool bSpends;
+
+    if (Soldier == none || Soldier.bRemoved || Soldier.bRemovedFromPlay || !Soldier.IsAlive()
+        || Soldier.GetTeam() != eTeam_XCom || Soldier.ActionPoints.Length != 1
+        || Soldier.NumActionPoints('standard') != 1 || Soldier.IsConcealed()
+        || Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return false;
+    Template = Ability.GetMyTemplate();
+    Hit = class'APX_CombatPlanner'.static.BindSingleHitEffect(Template);
+    if (Hit == none || Hit.bIgnoreBaseDamage || Hit.DamageTag != '' || Template.Hostility != eHostility_Offensive
+        || Template.AbilityCosts.Length > 8 || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
+        return false;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    Item = Ability.GetSourceWeapon();
+    if (Aim == none || Aim.bMeleeAttack || Aim.bReactionFire || Aim.bIndirectFire || Aim.bMultiTargetOnly
+        || Item == none || Item.bRemoved || Item.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || Item.ObjectID <= 0 || Item.ObjectID != Ability.SourceWeapon.ObjectID)
+        return false;
+    bSpends = false;
+    foreach Template.AbilityCosts(Cost)
+    {
+        if (Cost == none)
+            return false;
+        if (Cost.Class == class'X2AbilityCost_Ammo' || Cost.Class == class'X2AbilityCost_Charges')
+            continue;
+        if (Cost.Class != class'X2AbilityCost_ActionPoints' || bSpends)
+            return false;
+        PointCost = X2AbilityCost_ActionPoints(Cost);
+        if (PointCost.bFreeCost || PointCost.bMoveCost || PointCost.GetPointCost(Ability, Soldier) != 1
+            || PointCost.AllowedTypes.Find('standard') == INDEX_NONE)
+            return false;
+        bSpends = true;
+    }
+    return bSpends;
+}
+
+/** Restrict estimates to a self-owned active stock tick at its player's
+ * next turn begin. A named cumulative cap depends on private expenditure.
+ * Do not assume it is unused or read arbitrary unit values from a mod.
+ */
+private static function string TickGate(XComGameState_Unit Enemy, XComGameState_Effect State,
+    X2Effect_Regeneration Regen)
+{
+    local delegate<X2Effect_Persistent.EffectTicked> ExpectedTick;
+
+    if (Regen == none || Regen.Class != class'X2Effect_Regeneration')
+        return "custom_effect";
+    if (State.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID
+        || State.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Enemy.ObjectID
+        || Enemy.GetAssociatedPlayerID() <= 0
+        || State.ApplyEffectParameters.PlayerStateObjectRef.ObjectID != Enemy.GetAssociatedPlayerID()
+        || Enemy.GetTeam() != eTeam_Alien || Enemy.IsMindControlled())
+        return "owner_unknown";
+    if (Regen.WatchRule != eGameRule_PlayerTurnBegin || Regen.bIgnorePlayerCheckOnTick
+        || Regen.bCanTickEveryAction || Regen.bTickWhenApplied || Regen.bRemoveWhenSourceDamaged
+        || (!Regen.bInfiniteDuration && State.iTurnsRemaining <= 0))
+        return "timing_unknown";
+    ExpectedTick = Regen.RegenerationTicked;
+    if (Regen.EffectTickedFn != ExpectedTick || Regen.ApplyOnTick.Length != 0
+        || Regen.TickTriggers.Length != 0 || Regen.EventToTriggerOnHeal != '' || Regen.HealAmount <= 0)
+        return "custom_tick";
+    if (Regen.HealthRegeneratedName != '' && Regen.MaxHealAmount > 0)
+        return "tracked_limit";
+    return "turn_begin";
+}
+
+/** Resolve live target references once. Empty means no observed regeneration.
+ * A missing reference or overlapping regeneration leaves the old score intact.
+ */
+private static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy, out int Heal)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Effect State;
+    local X2Effect_Persistent Effect;
+    local X2Effect_Regeneration Regen;
+    local string Gate;
+    local array<int> Seen;
+
+    Heal = 0;
+    if (Enemy.AffectedByEffects.Length > 64)
+        return "effect_limit";
+    foreach Enemy.AffectedByEffects(Ref)
+    {
+        if (Ref.ObjectID <= 0 || Seen.Find(Ref.ObjectID) != INDEX_NONE)
+            return "invalid_link";
+        Seen.AddItem(Ref.ObjectID);
+        State = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
+        if (State == none || State.bRemoved || State.ObjectID != Ref.ObjectID)
+            return "invalid_link";
+        Effect = State.GetX2Effect();
+        if (Effect == none)
+            return "invalid_link";
+        Regen = X2Effect_Regeneration(Effect);
+        if (Regen == none)
+            continue;
+        if (Heal > 0)
+            return "multiple_effects";
+        Gate = TickGate(Enemy, State, Regen);
+        if (Gate != "turn_begin")
+            return Gate;
+        Heal = Regen.HealAmount;
+    }
+    if (Heal > 0)
+        return "turn_begin";
+    return "";
+}
+
+/** Remember one pre-focus comparison per unit in this controller decision.
+ * The row describes a candidate, even when another option eventually wins.
+ */
+private function Remember(XComGameStateHistory History, XComGameState Frame, int SoldierID, int AbilityID,
+    int TargetID, string Gate, int Heal, float Recovery, float Before, float After)
+{
+    local ShotObservation Row;
+    local int Index;
+
+    if (Rows.Length == 0)
+    {
+        ObservedHistory = History;
+        ObservedFrame = Frame;
+    }
+    if (ObservedHistory != History || ObservedFrame != Frame)
+        return;
+    Index = Rows.Find('SoldierID', SoldierID);
+    if ((Index == INDEX_NONE && Rows.Length >= 12) || (Index != INDEX_NONE && Rows[Index].Before >= Before))
+        return;
+    Row.SoldierID = SoldierID;
+    Row.AbilityID = AbilityID;
+    Row.TargetID = TargetID;
+    Row.Before = Before;
+    Row.Detail = "unit=" $ SoldierID @ "shot=" $ AbilityID @ "target=" $ TargetID @ "gate=" $ Gate
+        @ "base=" $ Before @ "adjusted=" $ After;
+    if (Gate == "turn_begin")
+        Row.Detail = Row.Detail @ "heal=" $ Heal @ "expected_recovered_hp=" $ Recovery;
+    if (Index == INDEX_NONE)
+        Rows.AddItem(Row);
+    else
+        Rows[Index] = Row;
+}
+
+/** Change only ScoreDamage's HP component, once, before action-specific
+ * bonuses. Share this valuation with the existing cost of giving up a shot
+ * to move. A stale snapshot, unsupported interaction or priority keeps Base.
+ */
+static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Unit Enemy, float Base, float Low, float High, float EffectiveHP,
+    int HitChance, int Success, optional APX_RegenerationChoice Review)
+{
+    local XComGameStateHistory History;
+    local XComGameState Frame;
+    local int HistoryIndex, Heal;
+    local float Health, Maximum, Recovery, Adjusted;
+    local string Gate;
+
+    History = `XCOMHISTORY;
+    if (History == none || Soldier == none || Soldier.ActionPoints.Length != 1
+        || Enemy == none || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive()
+        || Enemy.AffectedByEffects.Length == 0 || Base <= 0.0 || HitChance <= 0)
+        return Base;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none || !EndsOrdinaryTurn(Soldier, Ability) || !Soldier.IsEnemyUnit(Enemy)
+        || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier
+        || History.GetGameStateForObjectID(Enemy.ObjectID) != Enemy
+        || History.GetGameStateForObjectID(Ability.ObjectID) != Ability)
+        return Base;
+    Gate = ReadTick(History, Enemy, Heal);
+    if (Gate == "")
+        return Base;
+    Health = Enemy.GetCurrentStat(eStat_HP);
+    Maximum = Enemy.GetMaxStat(eStat_HP);
+    if (Gate == "turn_begin" && (Health <= 0.0 || Health > Maximum || EffectiveHP < Health
+        || Success < 0 || Success > HitChance || HitChance > 100 || Low < 0.0 || High < Low))
+        Gate = "preview_unknown";
+    if (Gate == "turn_begin" && class'APX_LastSoldier'.static.PriorityReason(Soldier, false) != "clear")
+        Gate = "priority";
+    Recovery = 0.0;
+    if (Gate == "turn_begin")
+        Recovery = ExpectedRecovery(Health, Maximum, EffectiveHP - Health, Low, High, Heal, Success);
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
+        || History.GetGameStateFromHistory(HistoryIndex) != Frame)
+        return Base;
+    Adjusted = Base - Recovery * 8.0;
+    if (Review != none)
+        Review.Remember(History, Frame, Soldier.ObjectID, Ability.ObjectID, Enemy.ObjectID,
+            Gate, Heal, Recovery, Base, Adjusted);
+    return Adjusted;
+}
+
+/** Explain the winner for this same actor before dispatch, including moves.
+ * A different epoch, missing candidate or unrelated actor yields no marker.
+ */
+function string Describe(int HistoryIndex, XComGameState_Unit Soldier, const out AvailableAction Action,
+    int TargetIndex, bool bMove, bool bArea, float Score)
+{
+    local int Index, TargetID;
+    local string Detail, Choice;
+
+    if (Soldier == none || ObservedHistory == none || ObservedHistory != `XCOMHISTORY
+        || ObservedHistory.GetCurrentHistoryIndex() != HistoryIndex
+        || ObservedHistory.GetGameStateFromHistory(HistoryIndex) != ObservedFrame)
+        return "";
+    Index = Rows.Find('SoldierID', Soldier.ObjectID);
+    if (Index == INDEX_NONE)
+        return "";
+    Detail = Rows[Index].Detail @ "history=" $ HistoryIndex @ "winner_score=" $ Score;
+    if (bMove)
+        return Detail @ "selected=move";
+    if (bArea)
+        return Detail @ "selected=area";
+    TargetID = 0;
+    if (TargetIndex >= 0 && TargetIndex < Action.AvailableTargets.Length)
+        TargetID = Action.AvailableTargets[TargetIndex].PrimaryTarget.ObjectID;
+    Choice = "other_action";
+    if (Rows[Index].AbilityID == Action.AbilityObjectRef.ObjectID && Rows[Index].TargetID == TargetID)
+        Choice = "shot";
+    return Detail @ "selected=" $ Choice @ "winner_ability=" $ Action.AbilityObjectRef.ObjectID
+        @ "winner_target=" $ TargetID;
+}
