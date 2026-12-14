@@ -15,8 +15,9 @@ from test_ui_gating import CLASSES, function_body
 EXIT = (CLASSES / "APX_AreaExit.uc").read_text(encoding="utf-8-sig")
 SQUAD = (CLASSES / "APX_SquadPlanner.uc").read_text(encoding="utf-8-sig")
 FIELDS = ("Entries,Current,Source,Mover,Path,BlastTiles,bSoleConflict,SafeRadius,"
-          "MoveScore,AreaScore,OriginRisk,EndRisk,Outcome")
-CONTROLS = ("CanDeferForArea", "QualifyAreaExit", "ApplyAreaExit")
+          "MoveScore,AreaScore,OriginRisk,EndRisk,Outcome,ExitRoutes,CapturedWorld,CapturedRebuilds,"
+          "FirstVeto,bObserved,Gate,Incumbent,bCompared,bLastPointRoute")
+CONTROLS = ("AreaDeferralGate", "QualifyAreaExit", "ApplyAreaExit")
 
 
 def adapt(name, body):
@@ -24,10 +25,14 @@ def adapt(name, body):
     body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
     if name == "Remember":
         body = body.replace("Entry.SourceID = Soldier.ObjectID;", "Entry=NS(); Entry.SourceID = Soldier.ObjectID;")
+    if name == "NoteRoute":
+        body = "Route=NS(Tiles=UCArray(),Value=0);" + body.replace("Route.Tiles = CandidatePath;", "Route.Tiles=UCArray(CandidatePath);")
+    if name == "LoadLastPoint":
+        body = body.replace("Path = ExitRoutes[Slot].Tiles;", "Path=UCArray(ExitRoutes[Slot].Tiles);")
     if name == "Load":
-        body = "Cache=NS();" + body.replace("if (Source == Mover",
-            "Found, Path, MoveScore=Routes.ReadRetainedMove(Current.MoverID, Path, MoveScore); if (Source == Mover")
-        body = body.replace("|| !Routes.ReadRetainedMove(Current.MoverID, Path, MoveScore)", "|| !Found")
+        body = "Cache=NS();" + body.replace(
+            "if (!Routes.ReadRetainedMove(Current.MoverID, Path, MoveScore) && !LoadLastPoint())",
+            "Found, Path, MoveScore=Routes.ReadRetainedMove(Current.MoverID, Path, MoveScore); if (!Found && !LoadLastPoint())")
         body = body.replace("Action = Candidate;", "Action.__dict__.update(vars(Candidate));")
     if name == "ClearsFootprint":
         body = body.replace("Delta.Z = 0.0;", "")
@@ -40,6 +45,7 @@ def adapt(name, body):
     if name == "ApplyAreaExit":
         body = "Action=NS(); SelectedUnit=none; BestValue=0;" + body
         body = body.replace("for (Index = 0; Index < Review.Count(); ++Index)", "for Index in range(Review.Count())")
+        body = body.replace("SelectedPath = Review.Path;", "SelectedPath=UCArray(Review.Path);")
         body = aid.expose(body, "BestUnit,BestScore,BestPath")
     return "global " + FIELDS + ";" + body
 
@@ -63,7 +69,8 @@ def squad_choice(review, winner, score, **overrides):
     body = aid.DECISION[start:aid.DECISION.index("if (AidTiming != none && bHavePlan", start)]
     body = body.replace("&& ApplyAreaExit(", ") { Replace, BestUnit, BestScore, BestPath = ApplyAreaExit(")
     body = body.replace("BestUnit, BestScore, BestPath))", "BestUnit, BestScore, BestPath); if (Replace)")
-    body += "} return (bMove,BestMovePlanner,BestUnit,BestScore,BestPath);"
+    body = body.replace("BestLocations.Length = 0;", "BestLocations.Length = 0; }")
+    body += "return (bMove,BestMovePlanner,BestUnit,BestScore,BestPath);"
     env = dict(vars(review), AreaExits=review, AidTiming=review.APX_AidTiming, bHavePlan=True, bArea=False,
                bAnyReadyObjective=False, bPatrolActive=False, PatrolAmbushPlanner=NS(HasActiveStaging=lambda:False),
                bSquadUrgentHealAvailable=False, CivilianMargin=-1, bNativeStrikeOnly=False, FocusHistoryIndex=2,
@@ -86,11 +93,11 @@ class AreaExitTests(unittest.TestCase):
         self.fx.raw.insert(0, self.ally)
         self.review = NS(Mover=self.ally, bSoleConflict=False, BlastTiles=UCArray())
         self.fx.env["LastFootprintGeometry"] = "near_footprint"
-        self.check = self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Review=None")
+        self.check = self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Payload,Review=None")
 
     def inspect(self):
         """Run the same area veto for the current candidate and the optional review."""
-        args = (self.fx.fx.attacker, self.fx.ability, self.fx.template.AbilityMultiTargetStyle, 300)
+        args = (self.fx.fx.attacker, self.fx.ability, self.fx.template.AbilityMultiTargetStyle, 300, self.fx.item)
         self.assertFalse(self.check(*args))
         self.assertFalse(self.check(*args, self.review))
         return self.review.bSoleConflict
@@ -108,7 +115,7 @@ class AreaExitTests(unittest.TestCase):
         self.fx.fx.attacker.TileLocation = 0
         self.fx.env["XWORLD"].GetActorsOnTile = lambda *_: UCArray(["car"])
         self.fx.env["HasDangerousScenery"] = lambda actor: actor == "car"
-        self.check = self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Review=None")
+        self.check = self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Payload,Review=None")
         self.assertFalse(self.inspect())
 
     def test_unknown_object_and_stale_identity(self):
@@ -119,7 +126,7 @@ class AreaExitTests(unittest.TestCase):
         self.fx.raw.remove(None)
         self.fx.raw.remove(self.ally)
         self.ally.TileLocation = 100
-        args = (self.fx.fx.attacker, self.fx.ability, self.fx.template.AbilityMultiTargetStyle, 300)
+        args = (self.fx.fx.attacker, self.fx.ability, self.fx.template.AbilityMultiTargetStyle, 300, self.fx.item)
         self.assertTrue(self.check(*args))
         self.assertFalse(self.check(*args, self.review))
         self.assertFalse(self.review.bSoleConflict)
@@ -129,7 +136,7 @@ class AreaExitTests(unittest.TestCase):
         self.fx.raw.remove(self.ally)
         self.assertTrue(self.inspect())
         self.fx.env["LastFootprintGeometry"] = "empty_unit_footprint"
-        self.check = self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Review=None")
+        self.check = self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Payload,Review=None")
         self.assertFalse(self.inspect())
         self.fx.raw.extend([self.fx.fx.enemy] * 63)
         self.assertFalse(self.inspect())
@@ -147,11 +154,12 @@ class ExitChoice(unittest.TestCase):
         self.ally.TileLocation = 300
         self.fx.raw.insert(0, self.ally)
         self.fx.env["LastFootprintGeometry"] = "near_footprint"
-        self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Review=None")
+        self.fx.bind("BlastIsSafe", "UnitState,Ability,Radius,Impact,Payload,Review=None")
         self.source.NumActionPoints = Mock(return_value=1)
         self.fx.ability.CanActivateAbility = Mock(return_value="AA_Success")
         self.motion = aid.soldier(2, 300, 1)
         self.motion.tiles = [100]
+        self.ally.IsDead = lambda:False
         self.ally.IsAbleToAct = self.motion.IsAbleToAct
         self.ally.NumActionPointsForMoving = self.motion.NumActionPointsForMoving
         self.ally.GetVisualizer = self.motion.GetVisualizer
@@ -179,6 +187,8 @@ class ExitChoice(unittest.TestCase):
         local = compile_fragment("IsLocalSoldier", "UnitState,PlayerID", function_body(SQUAD, "IsLocalSoldier"),
                                  {"eTeam_XCom":"XCom"})
         review = NS(Entries=UCArray(), Path=UCArray(), BlastTiles=UCArray(), NS=NS, UCArray=UCArray,
+                    ExitRoutes=UCArray(), Gate="", FirstVeto="", bObserved=False, Incumbent=0,
+                    bCompared=False, bLastPointRoute=False, FMax=max,
                     INDEX_NONE=-1, FMin=min, Square=lambda v:v*v, VSizeSq=lambda v:v*v, string=str,
                     XComGameState_Unit=self.fx.env["XComGameState_Unit"], XComGameState_Ability=lambda x:x,
                     XCOMHISTORY=NS(GetGameStateForObjectID=self.fx.fx.objects.get),
@@ -198,7 +208,9 @@ class ExitChoice(unittest.TestCase):
                     AreaPlanner=NS(**self.fx.env), DelayedThreatEnemies=self.visible)
         review.self = review.APX_AreaExit = review
         self.fx.env["ExitReview"] = review
-        return bind_review(review)
+        bind_review(review)
+        review.Begin()
+        return review
 
     def rejected(self):
         """A blocked native plan never returns a throw, even when review is possible."""
@@ -307,7 +319,8 @@ class ExitChoice(unittest.TestCase):
         self.assertEqual(list(range(300, 306)), [entry.Impact for entry in r.Entries])
         self.assertFalse(r.Load(6, self.routes, NS()))
         self.assertTrue(squad_choice(r, self.source, 25)[0])
-        self.assertEqual(6, len(self.route_fixture.records))
+        self.assertEqual(["area_exit_review"] * 6 + ["area_exit_gate"], [key for key, _ in self.route_fixture.records])
+        self.assertIn("first_rejection=not_reviewable", self.route_fixture.records[-1][1])
 
     def test_all_projected_tiles_and_strict_margin(self):
         """Check the destination, other occupied tiles and the full horizontal safety margin."""
