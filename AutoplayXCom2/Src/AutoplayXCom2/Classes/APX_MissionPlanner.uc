@@ -1860,13 +1860,14 @@ static function bool CanAttackWithActionPoints(XComGameState_Ability Ability,
 }
 
 /** Compare current legal ranged attacks before and after the projected blue AP spend.
- * The optional pair identifies the best affordable current target for a separate
- * endpoint visibility check. Neither the AP list nor the live unit is changed.
+ * Optional pairs hold the two most valuable distinct affordable offers for
+ * later endpoint checks. Do not query another cache or modify live AP.
  */
 static function GetMoveAttackOptions(XComGameState_Unit UnitState,
     const out array<StateObjectReference> VisibleEnemies,
     out float BestNow, out float BestAfterMove, optional out XComGameState_Ability RetainedAbility,
-    optional out XComGameState_Unit RetainedTarget)
+    optional out XComGameState_Unit RetainedTarget, optional out float BackupAfterMove,
+    optional out XComGameState_Ability BackupAbility, optional out XComGameState_Unit BackupTarget)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate;
@@ -1882,6 +1883,9 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
     BestAfterMove = 0.0;
     RetainedAbility = none;
     RetainedTarget = none;
+    BackupAfterMove = 0.0;
+    BackupAbility = none;
+    BackupTarget = none;
     if (UnitState == none || `TACTICALRULES == none || VisibleEnemies.Length == 0
         || !ActionPointsAfterBlueMove(UnitState, RemainingPoints)
         || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache))
@@ -1916,9 +1920,22 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
             BestNow = FMax(BestNow, Value);
             if (bAffordableAfterMove && Value > BestAfterMove)
             {
+                if (Ability != RetainedAbility || TargetUnit != RetainedTarget)
+                {
+                    BackupAfterMove = BestAfterMove;
+                    BackupAbility = RetainedAbility;
+                    BackupTarget = RetainedTarget;
+                }
                 BestAfterMove = Value;
                 RetainedAbility = Ability;
                 RetainedTarget = TargetUnit;
+            }
+            else if (bAffordableAfterMove && Value > BackupAfterMove
+                && (Ability != RetainedAbility || TargetUnit != RetainedTarget))
+            {
+                BackupAfterMove = Value;
+                BackupAbility = Ability;
+                BackupTarget = TargetUnit;
             }
         }
     }
@@ -3441,20 +3458,29 @@ static function bool ChooseRoutePrefix(XComGameState_Unit UnitState,
  * A negative value denotes unknown duration or damage. Leaving a cloud does
  * not remove an existing effect, nor guarantee that another tick will fire.
  */
-private static function int PoisonExitTick(XComGameState_Unit Soldier, int HistoryIndex)
+private static function int PoisonExitTick(XComGameState_Unit Soldier, int HistoryIndex,
+    out string ClockEvidence)
 {
     local int EffectID, Remaining, TickDamage;
     local name ClockUnit;
 
+    ClockEvidence = "poison_clock=unknown";
     if (!class'APX_UnitStats'.static.ReadActivePoisonEffect(`XCOMHISTORY, HistoryIndex,
         Soldier.ObjectID, EffectID))
         return -1;
     if (EffectID == 0)
+    {
+        ClockEvidence = "poison_clock=absent";
         return 0;
+    }
     if (!class'APX_UnitStats'.static.ReadActivePoisonClock(`XCOMHISTORY, HistoryIndex,
             Soldier.ObjectID, EffectID, Remaining, ClockUnit)
-        || ClockUnit == 'unknown' || (ClockUnit != 'infinite' && Remaining <= 0)
-        || !class'APX_UnitStats'.static.ReadActivePoisonTickDamage(`XCOMHISTORY, HistoryIndex,
+        || ClockUnit == 'unknown' || (ClockUnit != 'infinite' && Remaining <= 0))
+        return -1;
+    ClockEvidence = "poison_clock=" $ ClockUnit;
+    if (ClockUnit != 'infinite')
+        ClockEvidence = ClockEvidence @ "poison_remaining=" $ Remaining;
+    if (!class'APX_UnitStats'.static.ReadActivePoisonTickDamage(`XCOMHISTORY, HistoryIndex,
             Soldier.ObjectID, EffectID, TickDamage))
         return -1;
     return TickDamage;
@@ -3677,8 +3703,8 @@ private static function EvaluatePoisonApproaches(XComGameState_Unit Soldier, TTi
     }
 }
 
-/** Score the escape against other orders. The later endpoint comparison
- * cannot lift the exposure veto or suppress a sole legal route.
+/** Base utility before checking the endpoint. The exposure veto is final.
+ * A lost current action is charged once, based on the projected blue AP spend.
  */
 static function float ScorePoisonEscape(float CurrentRisk, float CandidateRisk,
     float HealthFraction, float LostAttackValue, float PathCost)
@@ -3692,16 +3718,24 @@ static function float ScorePoisonEscape(float CurrentRisk, float CandidateRisk,
         - FMax(0.0, LostAttackValue) * 0.5 - FMax(0.0, PathCost) * 0.5;
 }
 
-/** Rank only admitted exits. A failed remote lane can cost up to six
- * points. Unknown geometry gives half the usual discount for uncertainty.
+/** Deduct melee pressure and the lost part of the AP-qualified offer.
+ * A blocked lane loses its remaining half-weight in ScorePoisonEscape.
+ * Unknown primary geometry keeps the existing bounded uncertainty cost.
+ * Only a confirmed alternative can restore part of a lost lane.
  */
-private static function float PoisonExitRank(float Value, float Penalty, float AfterAP, int Lane)
+private static function float PoisonExitRank(float Value, float Penalty, float AfterAP, int Lane,
+    optional float BackupAP, optional int BackupLane)
 {
-    if (Lane == 0)
-        return Value - Penalty - FMin(6.0, FMax(0.0, AfterAP) * 0.25);
+    local float LostLane;
+
+    if (Lane > 0 || AfterAP <= 0.0)
+        return Value - Penalty;
+    LostLane = AfterAP * 0.5;
     if (Lane < 0)
-        return Value - Penalty - FMin(3.0, FMax(0.0, AfterAP) * 0.125);
-    return Value - Penalty;
+        LostLane = FMin(3.0, AfterAP * 0.125);
+    if (BackupLane > 0 && BackupAP > 0.0)
+        LostLane = FMin(LostLane, FMax(0.0, AfterAP - BackupAP) * 0.5);
+    return Value - Penalty - LostLane;
 }
 
 /** Describe the proposed blue exit, before competition with other orders.
@@ -3709,14 +3743,17 @@ private static function float PoisonExitRank(float Value, float Penalty, float A
  */
 private static function string DescribePoisonExit(int UnitID, TTile Destination,
     const out PoisonExitRisk Risk, int TickDamage, float Now, float AfterAP, int Lane,
-    float Score, float Rank)
+    float BaseScore, float Rank, float Score, string ClockEvidence, float BackupAP, int BackupLane)
 {
     return "unit=" $ UnitID @ "end_x=" $ Destination.X @ "end_y=" $ Destination.Y
         @ "end_z=" $ Destination.Z @ "approach=" $ Risk.Basis @ "cost=" $ Risk.MoveCost
         @ "move_budget=" $ Risk.Budget @ "distance=" $ Risk.Distance @ "reach=" $ Risk.Reach
         @ "nominal_hit=" $ Risk.Hit @ "possible_tick=" $ TickDamage @ "melee_penalty=" $ Risk.Penalty
         @ "attack_now=" $ Now @ "attack_after_ap=" $ AfterAP @ "remote_lane=" $ Lane
-        @ "score=" $ Score @ "exit_rank=" $ Rank;
+        @ "score=" $ Score @ "exit_rank=" $ Rank @ "base_score=" $ BaseScore
+        @ "lost_attack_ap_value=" $ FMax(0.0, Now - AfterAP)
+        @ "lane_penalty=" $ FMax(0.0, BaseScore - Risk.Penalty - Rank)
+        @ "backup_after_ap=" $ BackupAP @ "backup_lane=" $ BackupLane @ ClockEvidence;
 }
 
 /** Verify the exact native path. Only an unbroken prefix of the starting
@@ -3751,8 +3788,9 @@ private static function bool IsCleanPoisonExit(XComGameState_Unit UnitState,
 }
 
 /** Compare legal blue paths out of a harmful cloud in one tactical snapshot.
- * A changed history or world invalidates the proposal. Score competes with
- * other orders, while Rank orders the exits of this soldier only.
+ * Order destinations by their unrounded rank. Carry both risk deductions
+ * into squad scoring, preserving the existing constructive action threshold.
+ * No penalty can admit a rejected route or suppress the only useful exit.
  */
 static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     out array<TTile> Path, out float Score, optional APX_MissionRecorder Recorder)
@@ -3760,8 +3798,10 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     local XGUnit Visualizer;
     local XComGameStateHistory History;
     local XComWorldData World;
-    local XComGameState_Ability RetainedAbility;
-    local XComGameState_Unit RetainedTarget;
+    local XComGameState Frame;
+    local string ClockEvidence;
+    local XComGameState_Ability RetainedAbility, BackupAbility;
+    local XComGameState_Unit RetainedTarget, BackupTarget;
     local array<PoisonMeleeProfile> Profiles;
     local PoisonExitRisk ExitRisk, BestExitRisk;
     local array<TTile> Tiles, CandidatePath;
@@ -3769,8 +3809,8 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     local array<float> Reaches, Weights;
     local TTile Tile;
     local int Sample, Index, Count;
-    local int HistoryIndex, Rebuilds, TickDamage, Lane, BestLane;
-    local float Rank, BestRank, EffectiveHP;
+    local int HistoryIndex, Rebuilds, TickDamage, Lane, BestLane, BackupLane, BestBackupLane;
+    local float Rank, BestRank, BestBase, EffectiveHP, BackupAfter;
     local float CurrentRisk, Risk, Cost, Value, Support, Health, BestNow, BestAfter;
     local bool bRequireSupport;
 
@@ -3782,6 +3822,9 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
         || !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
         return false;
     HistoryIndex = History.GetCurrentHistoryIndex();
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none || History.GetGameStateForObjectID(UnitState.ObjectID) != UnitState)
+        return false;
     Rebuilds = World.NumRebuilds;
     Visualizer = XGUnit(UnitState.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
@@ -3797,8 +3840,9 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     bRequireSupport = !ShouldEvacuate(UnitState);
     Health = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     EffectiveHP = UnitState.GetCurrentStat(eStat_HP) + UnitState.GetCurrentStat(eStat_ShieldHP);
-    TickDamage = PoisonExitTick(UnitState, HistoryIndex);
-    GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget);
+    TickDamage = PoisonExitTick(UnitState, HistoryIndex, ClockEvidence);
+    GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget,
+        BackupAfter, BackupAbility, BackupTarget);
     BestRank = -10000.0;
     for (Sample = 0; Sample < Count; ++Sample)
     {
@@ -3817,7 +3861,10 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
             continue;
         EvaluatePoisonApproaches(UnitState, Tile, Profiles, EffectiveHP, TickDamage, ExitRisk);
         Lane = class'APX_RepositionPlanner'.static.PoisonExitShotLane(UnitState, Tile, RetainedAbility, RetainedTarget);
-        Rank = PoisonExitRank(Value, ExitRisk.Penalty, BestAfter, Lane);
+        BackupLane = -1;
+        if (Lane <= 0 && BackupAfter > 0.0)
+            BackupLane = class'APX_RepositionPlanner'.static.PoisonExitShotLane(UnitState, Tile, BackupAbility, BackupTarget);
+        Rank = PoisonExitRank(Value, ExitRisk.Penalty, BestAfter, Lane, BackupAfter, BackupLane);
         if (Rank <= BestRank)
             continue;
         CandidatePath.Length = 0;
@@ -3825,22 +3872,29 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
             && IsCleanPoisonExit(UnitState, CandidatePath, Tile, bRequireSupport, Support))
         {
             Path = CandidatePath;
-            Score = Value;
+            BestBase = Value;
             BestRank = Rank;
             BestLane = Lane;
+            BestBackupLane = BackupLane;
             BestExitRisk = ExitRisk;
         }
     }
     if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
+        || History.GetGameStateFromHistory(HistoryIndex) != Frame
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
     {
-        Score = -10000.0;
         Path.Length = 0;
         return false;
     }
+    // Value is an upper bound for pruning only. A second exit must not
+    // change the score of the same selected route. Apply the floor once,
+    // after ranking, so it cannot hide differences between poor endpoints.
+    if (Path.Length > 1)
+        Score = ApplyConstructiveSoftPenalty(BestBase, BestBase - BestRank);
     if (Recorder != none && Path.Length > 1)
         Recorder.Marker("poison_exit_candidate", DescribePoisonExit(UnitState.ObjectID, Path[Path.Length - 1],
-            BestExitRisk, TickDamage, BestNow, BestAfter, BestLane, Score, BestRank));
+            BestExitRisk, TickDamage, BestNow, BestAfter, BestLane, BestBase, BestRank, Score, ClockEvidence,
+            BackupAfter, BestBackupLane));
     return Path.Length > 1;
 }
 

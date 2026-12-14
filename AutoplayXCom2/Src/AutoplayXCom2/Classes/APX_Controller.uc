@@ -3117,6 +3117,32 @@ private function bool ApplyAreaExit(APX_AreaExit Review, APX_AidTiming Routes,
     return true;
 }
 
+/** Summarize the highest ranked cloud proposal and actual pre-dispatch
+ * winner from this decision. A later override is not evidence that the
+ * selected order had a better score. No action acceptance is inferred.
+ */
+private static function string DescribePoisonChoice(int Offers, int ExitUnitID, float ExitScore,
+    int WinnerID, float WinnerScore, bool bMove, bool bArea, string MovePlanner)
+{
+    local string Choice, Reason;
+
+    Choice = "action";
+    if (bMove)
+        Choice = MovePlanner;
+    else if (bArea)
+        Choice = "area";
+    Reason = "other_higher";
+    if (bMove && MovePlanner == "poison_escape" && WinnerID == ExitUnitID)
+        Reason = "exit_selected";
+    else if (WinnerScore == ExitScore)
+        Reason = "equal_score";
+    else if (WinnerScore < ExitScore)
+        Reason = "lower_score_selected";
+    return "offers=" $ Offers @ "exit_unit=" $ ExitUnitID @ "exit_score=" $ ExitScore
+        @ "winner_unit=" $ WinnerID @ "winner_score=" $ WinnerScore
+        @ "selected=" $ Choice @ "comparison=" $ Reason;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -3177,6 +3203,8 @@ function MakeDecision(XComTacticalController PC)
     local APX_TargetAlternative TargetReview;
     local APX_RegenerationChoice RegenReview;
     local string RegenEvidence;
+    local int PoisonExitOffers, PoisonExitUnitID;
+    local float PoisonExitScore;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
@@ -3735,18 +3763,29 @@ function MakeDecision(XComTacticalController PC)
         }
         CandidatePath.Length = 0;
         if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score, MissionRecorder)
-            && TraceCandidateMove(UnitState, CandidatePath, Score)
-            && Score > BestScore && CanUseMove(UnitState, CandidatePath, true))
+            && TraceCandidateMove(UnitState, CandidatePath, Score))
         {
-            BestPath = CandidatePath;
-            BestMovePlanner = "poison_escape";
-            BestScore = Score;
-            BestUnit = UnitState;
-            bMove = true;
-            bArea = false;
-            BestLocations.Length = 0;
-            bHavePlan = true;
-            bSelectedRoute = false;
+            if (MissionRecorder != none)
+            {
+                if (PoisonExitOffers == 0 || Score > PoisonExitScore)
+                {
+                    PoisonExitUnitID = UnitState.ObjectID;
+                    PoisonExitScore = Score;
+                }
+                ++PoisonExitOffers;
+            }
+            if (Score > BestScore && CanUseMove(UnitState, CandidatePath, true))
+            {
+                BestPath = CandidatePath;
+                BestMovePlanner = "poison_escape";
+                BestScore = Score;
+                BestUnit = UnitState;
+                bMove = true;
+                bArea = false;
+                BestLocations.Length = 0;
+                bHavePlan = true;
+                bSelectedRoute = false;
+            }
         }
         if (ControlledGrenades == none && DelayedThreatEnemies.Length > 0)
         {
@@ -4988,6 +5027,10 @@ function MakeDecision(XComTacticalController PC)
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
     {
+        if (PoisonExitOffers > 0 && IsCurrentAidDecision(FocusHistoryIndex))
+            MissionRecorder.QueueRoutineOverwatchMarker("poison_exit_choice",
+                DescribePoisonChoice(PoisonExitOffers, PoisonExitUnitID, PoisonExitScore,
+                    BestUnit.ObjectID, BestScore, bMove, bArea, BestMovePlanner));
         if (RegenReview != none)
         {
             RegenEvidence = RegenReview.Describe(FocusHistoryIndex, BestUnit, BestAction,
