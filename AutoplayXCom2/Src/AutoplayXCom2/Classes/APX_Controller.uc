@@ -3432,23 +3432,31 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
     AvailableAction Action, int TargetIndex, float ShotScore, int HistoryIndex,
     const out array<StateObjectReference> VisibleEnemies, bool bUrgent)
 {
-    local bool bPreferMove;
+    local bool bPreferMove, bCheckReload;
     local int Rebuilds;
+    local XComWorldData World;
 
     if (Soldier == none || Option.UnitID != Soldier.ObjectID || !IsCurrentAidDecision(HistoryIndex)
         || TargetIndex < 0 || TargetIndex >= Action.AvailableTargets.Length
         || Action.AvailableTargets[TargetIndex].PrimaryTarget.ObjectID != Option.TargetID
         || `XWORLD == none || !CanUseAction(Soldier, Action, TargetIndex))
         return false;
-    Rebuilds = `XWORLD.NumRebuilds;
+    World = `XWORLD;
+    Rebuilds = World.NumRebuilds;
     bPreferMove = Option.PreferMove(Soldier, Action, TargetIndex, HistoryIndex, VisibleEnemies,
         bUrgent || DetonationDecisionHistory != INDEX_NONE || HasAmbushStationaryHazard(Soldier));
-    if ((bPreferMove || Option.bRestoreShot) && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
+    Option.bStaleMelee = Option.bMelee && (World != `XWORLD || World.NumRebuilds != Rebuilds
+        || !IsCurrentAidDecision(HistoryIndex));
+    bCheckReload = Option.bReloadFirst || (Option.bMelee && bPreferMove && !Option.bMoveWon);
+    if (Option.bStaleMelee || ((bPreferMove || Option.bRestoreShot || Option.bReloadFirst)
+        && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
         || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)
-        || !CanUseAction(Soldier, Action, TargetIndex)))
+        || !CanUseAction(Soldier, Action, TargetIndex)
+        || (bCheckReload && !CanUseAction(Soldier, Option.ReloadAction, Option.ReloadIndex)))))
     {
         Option.Reason = "recheck_failed";
         Option.bRestoreShot = false;
+        Option.bReloadFirst = false;
         bPreferMove = false;
     }
     if (MissionRecorder != none)
@@ -4616,6 +4624,7 @@ function MakeDecision(XComTacticalController PC)
             && class'APX_LastSoldier'.static.IsAlone(UnitState))
         {
             LastSoldier = new(self) class'APX_LastSoldier';
+            LastSoldier.ExplosionSnapshot = ExplosionSnapshot;
             LastSoldier.UnitID = UnitState.ObjectID;
             LastSoldier.TargetID = BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID;
             LastSoldier.ShotID = BestAction.AbilityObjectRef.ObjectID;
@@ -4926,6 +4935,19 @@ function MakeDecision(XComTacticalController PC)
             bSelectedFirstBlue = false;
             BestLocations.Length = 0;
         }
+        else if (LastSoldier.bReloadFirst)
+        {
+            // Only the current self action. Any movement requires a new decision.
+            BestAction = LastSoldier.ReloadAction;
+            BestTargetIndex = LastSoldier.ReloadIndex;
+            BestScore = class'APX_CombatPlanner'.static.ScoreEmptyReload(true, false);
+            BestPath.Length = 0;
+            BestMovePlanner = "";
+            BestMissionContactEvidence = "";
+            bMove = false;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+        }
         else if (LastSoldier.bRestoreShot)
         {
             BestPath.Length = 0;
@@ -4934,7 +4956,7 @@ function MakeDecision(XComTacticalController PC)
             BestMissionContactEvidence = "";
             bMove = false;
         }
-        if (!IsCurrentAidDecision(FocusHistoryIndex))
+        if (LastSoldier.bStaleMelee || !IsCurrentAidDecision(FocusHistoryIndex))
             return;
     }
 
