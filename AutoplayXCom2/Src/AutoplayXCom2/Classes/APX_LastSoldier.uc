@@ -1,5 +1,5 @@
 /** Compare one already qualified mission route with the last combatant's
- * winning shot. The controller owns this observation for one decision only.
+ * leading attack. The controller owns this observation for one decision only.
  * No orders, point expenditure or inferred enemy readiness are stored here.
  */
 class APX_LastSoldier extends Object
@@ -14,6 +14,16 @@ var int StartingAP, StandardAP, RemainingAP, Lane, FocusID, KnownCount, ShotID, 
 var float ShotScoreBefore, FinishChance;
 var bool bAffordable, bMoveWon, bRestoreShot;
 var array<float> InitialExposure;
+
+// Per-decision evidence for moving melee. Never retain a follow-up order.
+var APX_ExplosiveCoverKnowledge ExplosionSnapshot;
+var array<TTile> StrikePath;
+var TTile StrikeTile;
+var AvailableAction ReloadAction;
+var int ReloadIndex, ReloadAP, RawAim, ReleasedAllies, LinkedEnemies, MoveReplies;
+var float StrikeReplies, StrikePeak, StrikeRisk, ExpectedRisk;
+var string RefillReason;
+var bool bMelee, bMoveThenReload, bReloadThenMove, bReloadFirst, bStaleMelee;
 
 /** A teammate who has spent all AP is still a combatant. Never infer the
  * roster from the available-action list or count an incapacitated observer.
@@ -159,10 +169,6 @@ function bool ReadShot(XComGameState_Unit Soldier, AvailableAction Action, int T
     local X2AbilityToHitCalc_StandardAim Aim;
     local array<name> Points;
     local AvailableTarget Target;
-    local ShotBreakdown Breakdown;
-    local WeaponDamageValue Minimum, Maximum;
-    local int AllowsShield;
-    local float Armor;
 
     if (Action.AvailableCode != 'AA_Success' || !Action.bInputTriggered || Action.bFreeAim
         || TargetIndex < 0 || TargetIndex >= Action.AvailableTargets.Length)
@@ -199,9 +205,25 @@ function bool ReadShot(XComGameState_Unit Soldier, AvailableAction Action, int T
     if (Aim == none || Aim.bMeleeAttack || Aim.bReactionFire || Aim.bIndirectFire || Aim.bMultiTargetOnly
         || Item == none || Item.OwnerStateObject.ObjectID != Soldier.ObjectID || !ReadBonuses(Item, Ability, Hit))
         return false;
-    HitChance = Ability.GetShotBreakdown(Target, Breakdown);
-    if (HitChance <= 0 || HitChance > 100)
+    return ReadImpact(Ability, Target, Enemy, Hit, false);
+}
+
+/** Read one native hit table. Moving melee can have a raw aim above 100.
+ * Full hit and crit use the capped disjoint result entries, excluding grazes.
+ * Preserve the ranged branch's existing unsupported-aim boundary.
+ */
+function bool ReadImpact(XComGameState_Ability Ability, AvailableTarget Target,
+    XComGameState_Unit Enemy, X2Effect_ApplyWeaponDamage Hit, bool bMovingAttack)
+{
+    local ShotBreakdown Breakdown;
+    local WeaponDamageValue Minimum, Maximum;
+    local int AllowsShield;
+    local float Armor;
+
+    RawAim = Ability.GetShotBreakdown(Target, Breakdown);
+    if (RawAim <= 0 || (!bMovingAttack && RawAim > 100))
         return false;
+    HitChance = Min(100, RawAim);
     CritChance = Clamp(Breakdown.ResultTable[eHit_Crit], 0, HitChance);
     FullHit = Clamp(Breakdown.ResultTable[eHit_Success] + CritChance, 0, HitChance);
     Ability.GetDamagePreview(Target.PrimaryTarget, Minimum, Maximum, AllowsShield);
@@ -213,7 +235,9 @@ function bool ReadShot(XComGameState_Unit Soldier, AvailableAction Action, int T
         TargetHealth += Enemy.GetCurrentStat(eStat_ShieldHP);
     Low = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Minimum.Damage, Armor, Minimum.Pierce, 1);
     High = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Maximum.Damage, Armor, Maximum.Pierce, 1);
-    MissFloor = class'APX_RepositionPlanner'.static.ReadNominalMissDamage(Template, Item, Enemy);
+    if (!bMovingAttack)
+        MissFloor = class'APX_RepositionPlanner'.static.ReadNominalMissDamage(
+            Ability.GetMyTemplate(), Ability.GetSourceWeapon(), Enemy);
     return Low > 0.0 && High >= Low && TargetHealth > 0.0;
 }
 
@@ -572,6 +596,363 @@ function bool PreserveShot()
     return false;
 }
 
+/** Identify the installed movement-targeting family before the ranged-only
+ * reader. A neighboring target can use this family with a zero-step path.
+ */
+static function bool IsMovingMeleeAction(AvailableAction Action)
+{
+    local XComGameState_Ability Ability;
+
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    return Ability != none && Ability.GetMyTemplate() != none && Ability.GetMyTemplate().AbilityTargetStyle != none
+        && Ability.GetMyTemplate().AbilityTargetStyle.Class == class'X2AbilityTarget_MovingMelee';
+}
+
+/** Recheck the exact attack slot. Retain at most one successful self reload
+ * of the empty equipped primary. It is an alternative, never a queued order.
+ */
+function bool ReadMeleeOffers(XComGameState_Unit Soldier, int HistoryIndex)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local XComGameState_Ability Ability;
+    local XComGameState_Item Primary;
+    local int Found, Refills;
+
+    ReloadIndex = INDEX_NONE;
+    ReloadAP = -1;
+    RefillReason = "no_offer";
+    if (`TACTICALRULES == none || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != UnitID || Cache.LastUpdateHistoryIndex != HistoryIndex
+        || Cache.AvailableActions.Length > 128 || ShotIndex < 0)
+        return false;
+    Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (!Candidate.bInputTriggered || Candidate.bFreeAim || Candidate.AvailableCode != 'AA_Success')
+            continue;
+        if (Candidate.AbilityObjectRef.ObjectID == ShotID)
+        {
+            if (ShotIndex >= Candidate.AvailableTargets.Length
+                || Candidate.AvailableTargets[ShotIndex].PrimaryTarget.ObjectID != TargetID
+                || Candidate.AvailableTargets[ShotIndex].AdditionalTargets.Length != 0)
+                return false;
+            ++Found;
+            continue;
+        }
+        if (Primary == none || Primary.bRemoved || Primary.Ammo != 0 || Primary.GetClipSize() <= 0
+            || Primary.OwnerStateObject.ObjectID != UnitID || Candidate.AvailableTargets.Length > 1)
+            continue;
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Ability == none || Ability.bRemoved || Ability.GetMyTemplate() == none
+            || Ability.OwnerStateObject.ObjectID != UnitID || Ability.GetMyTemplateName() != 'Reload'
+            || class'APX_CombatPlanner'.default.ReloadAbilities.Find(Ability.GetMyTemplateName()) == INDEX_NONE
+            || Ability.GetSourceWeapon() != Primary || Ability.GetMyTemplate().AbilityMultiTargetStyle != none)
+            continue;
+        if (Candidate.AvailableTargets.Length == 1
+            && (Candidate.AvailableTargets[0].PrimaryTarget.ObjectID != UnitID
+                || Candidate.AvailableTargets[0].AdditionalTargets.Length != 0))
+            continue;
+        ++Refills;
+        ReloadAction = Candidate;
+        ReloadIndex = class'APX_CombatPlanner'.static.FindSelfTarget(Candidate, UnitID);
+    }
+    if (Refills == 1)
+        RefillReason = "available";
+    else if (Refills > 1)
+        RefillReason = "ambiguous";
+    return Found == 1;
+}
+
+/** Project both orders on separate copies. The route has already passed
+ * IsBlue and SupportedCosts checked its single, typed movement cost.
+ * Unknown reload overrides must not be queried for a free-action roll.
+ */
+function bool ReadMeleeOrders(XComGameState_Unit Soldier)
+{
+    local XComGameState_Ability Refill, Movement;
+    local array<name> AfterBlue, AfterRefill;
+    local int Retained, Standard;
+
+    if (!class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, AfterBlue)
+        || AfterBlue.Length != StartingAP - 1)
+        return false;
+    RemainingAP = AfterBlue.Length;
+    if (RefillReason != "available")
+        return true;
+    RefillReason = "unverified_cost";
+    Refill = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(ReloadAction.AbilityObjectRef.ObjectID));
+    Movement = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('StandardMove').ObjectID));
+    if (Refill == none || Movement == none)
+        return true;
+    ReloadAP = class'APX_CombatPlanner'.static.ReadReloadPointCost(Soldier, Refill,
+        Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon), Retained, Standard);
+    if (ReloadAP < 0 || !class'APX_ActionEconomy'.static.ProjectAfterAction(Refill, Soldier, AfterRefill)
+        || AfterRefill.Length != Retained || Retained != StartingAP - ReloadAP)
+        return true;
+    bReloadThenMove = class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Movement, Soldier, AfterRefill);
+    bMoveThenReload = RemainingAP > 0
+        && class'APX_ActionEconomy'.static.ProjectAfterAction(Refill, Soldier, AfterBlue, true);
+    RefillReason = "projected";
+    return true;
+}
+
+/** Read the stock single-impact moving melee shape and typed AP cost.
+ * Measure only the primary hit. Do not promise status procs or future AP.
+ */
+function bool ReadMeleeAttack(XComGameState_Unit Soldier, AvailableAction Action,
+    XComGameState_Unit Enemy, const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+    local X2Effect_ApplyWeaponDamage Hit;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local array<name> Points;
+    local float AlreadyPriced;
+
+    Reason = "melee_shape";
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(ShotID));
+    if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != UnitID
+        || Enemy == none || Enemy.bRemoved || Enemy.bRemovedFromPlay || Enemy.GetMyTemplate() == none
+        || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, VisibleEnemies)
+        || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Soldier, Enemy))
+        return false;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_StandardMelee'
+        || Template.TargetingMethod == none || !Template.TargetingMethod.default.ProvidesPath
+        || Template.AbilityMultiTargetStyle != none || Template.AbilityTargetEffects.Length != 1
+        || Template.AbilityMultiTargetEffects.Length != 0 || Template.DamagePreviewFn != none)
+        return false;
+    Hit = X2Effect_ApplyWeaponDamage(Template.AbilityTargetEffects[0]);
+    Item = Ability.GetSourceWeapon();
+    if (Hit == none || Hit.Class != class'X2Effect_ApplyWeaponDamage' || Hit.bIgnoreBaseDamage
+        || !Hit.bAppliesDamage || !Hit.bApplyOnHit || Hit.DamageTag != '' || Hit.IsExplosiveDamage()
+        || Hit.ApplyChanceFn != none || Hit.ApplyChance != 0 || Hit.MinStatContestResult != 0
+        || Hit.MaxStatContestResult != 0 || Item == none || Item.bRemoved || Item.OwnerStateObject.ObjectID != UnitID
+        || Item.ObjectID != Ability.SourceWeapon.ObjectID)
+        return false;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none)
+        return false;
+    Reason = "melee_cost";
+    if (!SupportedCosts(Soldier, Ability)
+        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, Soldier, Points) || Points.Length != 0)
+        return false;
+    Reason = "melee_preview";
+    CritBonus = float(Max(0, Weapon.BaseDamage.Crit + Hit.EffectDamageValue.Crit));
+    if (!ReadImpact(Ability, Action.AvailableTargets[ShotIndex], Enemy, Hit, true))
+        return false;
+    FinishChance = EstimateFinish();
+    class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Soldier, Enemy, ReleasedAllies, LinkedEnemies);
+    Reason = "melee_path";
+    if (!class'APX_CombatPlanner'.static.HasRequiredMeleePath(Soldier, Enemy, Template, VisibleEnemies,
+        AlreadyPriced, StrikeTile, StrikePath))
+        return false;
+    if (StrikePath.Length == 0)
+        return StrikeTile == Soldier.TileLocation;
+    return StrikePath.Length >= 2 && StrikePath.Length <= 32 && StrikePath[0] == Soldier.TileLocation
+        && StrikePath[StrikePath.Length - 1] == StrikeTile;
+}
+
+/** Maximum exposure over the entire supplied path. A stationary attack
+ * has no transit steps. The caller checks both landing tiles separately.
+ */
+static function float RoutePeak(XComGameState_Unit Soldier, const out array<TTile> Tiles,
+    const out array<StateObjectReference> Known, const out array<float> Reaches, const out array<float> Weights)
+{
+    local int Step;
+    local float Peak;
+
+    Peak = 0.0;
+    for (Step = 1; Step < Tiles.Length; ++Step)
+    {
+        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Tiles[Step]))
+            return -1.0;
+        Peak = FMax(Peak, class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Tiles[Step], Known, Reaches, Weights));
+    }
+    return Peak;
+}
+
+/** Use the same contacts on both routes. Weight only the target's removal
+ * at the landing by the estimated finish chance. Keep all other enemies
+ * in that estimate even if a linked effect could end. No repeated score cost.
+ */
+function bool ReadMeleeRoutes(XComGameState_Unit Soldier)
+{
+    local array<StateObjectReference> Known, Others;
+    local array<float> Reaches, Weights;
+    local array<TTile> Ready;
+    local StateObjectReference Ref;
+    local TTile Destination;
+    local float WithoutTarget;
+
+    Reason = "retreat_unverified";
+    if (Path.Length < 2 || Path.Length > 32 || Path[0] != Soldier.TileLocation
+        || !class'APX_AidTiming'.static.IsBlue(Soldier, Path) || !ReadMeleeOrders(Soldier))
+        return false;
+    Destination = Path[Path.Length - 1];
+    class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(Soldier, Ready, ExplosionSnapshot);
+    Reason = "pending_blast";
+    if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(StrikeTile, Ready)
+        || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Destination, Ready))
+        return false;
+    Reason = "contacts_unverified";
+    class'APX_MissionPlanner'.static.GetVisibleThreats(Soldier, Known);
+    KnownCount = Known.Length;
+    if (Known.Length == 0 || Known.Length > 24 || Known.Find('ObjectID', TargetID) == INDEX_NONE)
+        return false;
+    foreach Known(Ref)
+    {
+        if (Ref.ObjectID != TargetID)
+            Others.AddItem(Ref);
+    }
+    class'APX_MissionPlanner'.static.GetMeleeThreatReaches(Soldier, Known, Reaches);
+    class'APX_MissionPlanner'.static.GetThreatWeights(Soldier, Known, Weights);
+    OriginRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Soldier.TileLocation, Known, Reaches, Weights);
+    PeakRisk = RoutePeak(Soldier, Path, Known, Reaches, Weights);
+    StrikePeak = RoutePeak(Soldier, StrikePath, Known, Reaches, Weights);
+    Reason = "route_hazard";
+    if (PeakRisk < 0.0 || StrikePeak < 0.0)
+        return false;
+    EndRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Destination, Known, Reaches, Weights);
+    StrikeRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, StrikeTile, Known, Reaches, Weights);
+    WithoutTarget = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, StrikeTile, Others);
+    ExpectedRisk = StrikeRisk + FinishChance * (WithoutTarget - StrikeRisk);
+    return true;
+}
+
+/** Compare current lethal reply envelopes, including all visible peers.
+ * A remaining target is counted separately because only its own reply
+ * can be discounted on a successful elimination. Unknown keeps the winner.
+ */
+function bool ReadMeleeReplies(XComGameState_Unit Soldier, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local array<int> Ranged;
+    local int AtMove, AtStrike, AtMoveCount;
+    local float AtStrikeCount;
+
+    AtMoveCount = 0;
+    AtStrikeCount = 0.0;
+    Reason = "unknown_reply";
+    foreach VisibleEnemies(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || Enemy.GetMyTemplate() == none)
+            return false;
+        if (Enemy.bRemovedFromPlay || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, VisibleEnemies))
+            continue;
+        if (!Enemy.IsMeleeOnly())
+            Ranged.AddItem(Ref.ObjectID);
+        AtMove = ReplyChange(Soldier, Enemy, Path[Path.Length - 1], HistoryIndex, VisibleEnemies);
+        AtStrike = ReplyChange(Soldier, Enemy, StrikeTile, HistoryIndex, VisibleEnemies);
+        if (AtMove == -1 || AtStrike == -1)
+            return false;
+        if (AtMove == 1)
+            ++Escaped;
+        if (AtMove == -2)
+            ++AtMoveCount;
+        if (AtStrike == -2)
+        {
+            if (Ref.ObjectID == TargetID)
+                AtStrikeCount += 1.0 - FinishChance;
+            else
+                AtStrikeCount += 1.0;
+        }
+    }
+    MoveReplies = AtMoveCount;
+    StrikeReplies = AtStrikeCount;
+    Reason = "observed_reaction";
+    return Ranged.Length == 0 || !class'APX_AidTiming'.static.SawArm(Soldier.GetAssociatedPlayerID(), HistoryIndex, Ranged);
+}
+
+/** Resolve a close contest without adding another kill, source or group
+ * bonus to either original score. Preserve the existing choice if both
+ * destinations are exposed and elimination does not improve the outlook.
+ */
+function bool RankMelee()
+{
+    local bool bControl, bEscape;
+
+    bControl = FinishChance >= 0.5 && (ReleasedAllies > 0 || LinkedEnemies > 0);
+    bEscape = Escaped > 0 && MoveReplies == 0 && PeakRisk <= OriginRisk
+        && EndRisk + 8.0 <= OriginRisk && EndRisk < ExpectedRisk;
+    Reason = "keep_ranking";
+    if (bMoveWon && MoveReplies > 0 && FinishChance >= 0.5
+        && StrikePeak <= FMax(OriginRisk, PeakRisk) && ExpectedRisk <= EndRisk
+        && (StrikeReplies < float(MoveReplies) || (bControl && StrikeReplies <= float(MoveReplies)))
+        && MoveScore - ShotScoreBefore <= 12.0 * FinishChance)
+    {
+        Reason = "remove_reply";
+        if (bControl)
+            Reason = "remove_controller";
+        bRestoreShot = true;
+        return false;
+    }
+    if (!bEscape || bControl || StrikeReplies <= 0.0)
+        return false;
+    if (!bMoveWon && (ShotScoreBefore - MoveScore > 12.0 || FinishChance >= 0.5
+        || (!bMoveThenReload && !bReloadThenMove)))
+        return false;
+    Reason = "escape_before_reload";
+    if (!bMoveThenReload && !bReloadThenMove)
+        Reason = "escape_only";
+    if (bReloadThenMove && (!bMoveThenReload || ReloadAP == 0))
+    {
+        Reason = "reload_before_escape";
+        bReloadFirst = true;
+        return false;
+    }
+    return true;
+}
+
+/** Reconsider only the retained melee and its own ordinary blue.
+ * Every outcome returns at most one recommendation for the controller.
+ */
+function bool CompareMelee(XComGameState_Unit Soldier, AvailableAction Action, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameState_Unit Enemy;
+
+    bMelee = true;
+    MoveReplies = -1;
+    StrikeReplies = -1.0;
+    StrikePeak = -1.0;
+    StrikeRisk = -1.0;
+    ExpectedRisk = -1.0;
+    ReloadAP = -1;
+    RefillReason = "not_checked";
+    Reason = "preserve_focus";
+    if (FocusID > 0 && FocusID != TargetID)
+        return false;
+    Reason = "stale_offer";
+    if (!ReadMeleeOffers(Soldier, HistoryIndex))
+        return false;
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
+    if (!ReadMeleeAttack(Soldier, Action, Enemy, VisibleEnemies)
+        || !ReadMeleeRoutes(Soldier) || !ReadMeleeReplies(Soldier, HistoryIndex, VisibleEnemies))
+        return false;
+    return RankMelee();
+}
+
+/** Extra evidence for the moving-melee branch of the last_soldier marker. */
+function string DescribeMelee()
+{
+    if (!bMelee)
+        return "";
+    return "attack_kind=melee" @ "raw_aim=" $ RawAim @ "strike_tiles=" $ StrikePath.Length
+        @ "strike_peak=" $ StrikePeak @ "strike_end=" $ StrikeRisk @ "strike_expected=" $ ExpectedRisk
+        @ "move_replies=" $ MoveReplies @ "strike_replies_estimate=" $ StrikeReplies
+        @ "released_if_kill=" $ ReleasedAllies @ "linked_if_kill=" $ LinkedEnemies
+        @ "refill=" $ RefillReason @ "reload_ap=" $ ReloadAP @ "move_then_reload=" $ string(bMoveThenReload)
+        @ "reload_then_move=" $ string(bReloadThenMove) @ "reload_first=" $ string(bReloadFirst);
+}
+
+
 /** Classify the route and budget independently. A true result recommends
  * movement. A false result leaves the winner unchanged unless bRestoreShot
  * explicitly identifies a proven lost finisher. The caller rechecks the epoch.
@@ -603,8 +984,11 @@ function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int
     Reason = "unsupported";
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
     if (Health <= 0.0 || VisibleEnemies.Length == 0 || VisibleEnemies.Length > 8
-        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(Soldier, VisibleEnemies)
-        || !ReadShot(Soldier, Action, TargetIndex, VisibleEnemies))
+        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(Soldier, VisibleEnemies))
+        return false;
+    if (IsMovingMeleeAction(Action))
+        return CompareMelee(Soldier, Action, HistoryIndex, VisibleEnemies);
+    if (!ReadShot(Soldier, Action, TargetIndex, VisibleEnemies))
         return false;
     FinishChance = EstimateFinish();
     if (StartingAP == 1 && PreserveShot())
@@ -638,5 +1022,5 @@ function string Describe(float ShotScore, bool bPreferMove)
         @ "crit_chance=" $ CritChance @ "crit_bonus=" $ CritBonus
         @ "upgrade_kill_pct=" $ FreeKill @ "upgrade_free_pct=" $ FreeFire
         @ "risk_before=" $ OriginRisk @ "risk_peak=" $ PeakRisk @ "risk_after=" $ EndRisk
-        @ "required_reduction=" $ RequiredReduction @ "escaped=" $ Escaped @ "enemy_readiness=unknown" @ ScanEvidence;
+        @ "required_reduction=" $ RequiredReduction @ "escaped=" $ Escaped @ "enemy_readiness=unknown" @ DescribeMelee() @ ScanEvidence;
 }

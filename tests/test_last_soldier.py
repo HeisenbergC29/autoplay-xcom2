@@ -48,6 +48,22 @@ def adapt(body):
     body = body.replace("local TTile FiringTile;", "FiringTile=NS();")
     body = body.replace("local float Cost;", "Cost=0;")
     body = body.replace("local int Geometry, Route, Flags, CoverLevel;", "Flags=0; CoverLevel=0;")
+    body = body.replace("local GameRulesCache_Unit Cache;", "Cache=NS();")
+    body = body.replace("local int Found, Refills;", "Found=0; Refills=0;")
+    body = body.replace("local array<name> AfterBlue, AfterRefill;", "AfterBlue=UCArray(); AfterRefill=UCArray();")
+    body = body.replace("local int Retained, Standard;", "Retained=-1; Standard=-1;")
+    body = body.replace("if (!APX_MissionPlanner.ActionPointsAfterBlueMove(Soldier, AfterBlue)",
+                        "Moved,AfterBlue=APX_MissionPlanner.ActionPointsAfterBlueMove(Soldier, AfterBlue); if (!Moved")
+    body = body.replace("ReloadAP = APX_CombatPlanner.ReadReloadPointCost(",
+                        "ReloadAP,Retained,Standard=APX_CombatPlanner.ReadReloadPointCost(")
+    body = body.replace("local float AlreadyPriced;", "AlreadyPriced=0;")
+    body = re.sub(r"if \(!APX_CombatPlanner.HasRequiredMeleePath\((.*?)\)\)",
+                  r"Valid,AlreadyPriced,StrikeTile,StrikePath=APX_CombatPlanner.HasRequiredMeleePath(\1); if (!Valid)",
+                  body, flags=re.S)
+    body = body.replace("APX_CombatPlanner.GetKnownSourceBenefits(",
+                        "ReleasedAllies,LinkedEnemies=APX_CombatPlanner.GetKnownSourceBenefits(")
+    body = body.replace("local array<StateObjectReference> Known, Others;", "Known=UCArray(); Others=UCArray();")
+    body = body.replace("for (Step = 1; Step < Tiles.Length; ++Step)", "for Step in range(1,Tiles.Length)")
     return body
 
 
@@ -85,11 +101,11 @@ def controller_decision(instance, **changes):
     start = DECISION.index('if (LastSoldier != none && bHavePlan')
     choose = DECISION[start:DECISION.index('if (AidTiming != none && bHavePlan', start)]
     capture = capture.replace("new(self) class'APX_LastSoldier'", 'Option')
-    body = ('global iCandidateRoutine,iCandidateEmergencyRoute,CandidatePath,CandidateContactEvidence,Score;'
+    body = ('global iCandidateRoutine,iCandidateEmergencyRoute,CandidatePath,CandidateContactEvidence,Score,BestAction,BestTargetIndex;'
             'BestUnit=UnitState; bHavePlan=true; bArea=false; LastSoldier=none; BestPath=UCArray(); BestMovePlanner=""; BestScore=ShotScore;'
             'BestMissionContactEvidence=""; bMove=false; bSelectedRoute=false; bSelectedFirstBlue=false;'
             + before + rank + capture + 'if (LaterWinner != none) BestUnit=LaterWinner;' + choose + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence);')
-    values = dict(vars(instance), APX_LastSoldier=instance, Option=instance, bVisibleThreats=True,
+    values = dict(vars(instance), APX_LastSoldier=instance, Option=instance, bVisibleThreats=True, ExplosionSnapshot=None,
                   bCandidateMove=True, MissionMovePlanner='mission', MissionMoveDiagnostic='reason=no_legal_move',
                   TraceCandidateMove=lambda *_: True, DeferredBudgetPrefix=UCArray(), LaterWinner=None,
                   CandidateRouteGoal=0, bContactSearch=False, iCandidateFirstBlue=0, RangedTargetID=50,
