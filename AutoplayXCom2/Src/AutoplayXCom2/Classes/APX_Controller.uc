@@ -115,6 +115,18 @@ struct RoutineOverwatchPosition
     var float MoveScore;
 };
 
+/** Scratch data for one final comparison during contact loss. Negative
+ * measurements are unknown. No predicted shot or second order is stored.
+ */
+struct SearchRefill
+{
+    var int Prior, ArmID, Ammo, Capacity, Cost, StandardLeft, Lane;
+    var float Exposure, Value;
+    var string Reason;
+    var AvailableAction ReloadAction;
+    var int ReloadIndex;
+};
+
 var private bool bEnabled;
 var private bool bToggleWasDown;
 var private float UntilDecision;
@@ -2583,6 +2595,210 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
     return false;
 }
 
+/** Find a native self reload and the same legal arm on the active primary.
+ * An unverified cost, non-self payload or ambiguous duplicate is not an offer.
+ */
+private function bool ReadSearchOffers(XComGameState_Unit Soldier, XComGameState_Item Weapon,
+    out SearchRefill Review, out XComGameState_Ability Arm)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local XComGameState_Ability Ability, Refill;
+    local int TargetIndex, Remaining;
+
+    Review.Reason = "cache_unavailable";
+    if (`TACTICALRULES == none || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.AvailableActions.Length > 128)
+        return false;
+    Review.Reason = "missing_pair";
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (!Candidate.bInputTriggered || Candidate.bFreeAim || Candidate.AvailableCode != 'AA_Success'
+            || Candidate.AvailableTargets.Length > 1)
+            continue;
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Ability == none || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
+            || Ability.SourceWeapon.ObjectID != Weapon.ObjectID || Ability.GetMyTemplate() == none
+            || Ability.GetMyTemplate().AbilityMultiTargetStyle != none)
+            continue;
+        TargetIndex = class'APX_CombatPlanner'.static.FindSelfTarget(Candidate, Soldier.ObjectID);
+        if ((Candidate.AvailableTargets.Length > 0 && (TargetIndex == INDEX_NONE
+            || Candidate.AvailableTargets[TargetIndex].AdditionalTargets.Length > 0))
+            || !CanUseAction(Soldier, Candidate, TargetIndex))
+            continue;
+        if (Ability.ObjectID == Review.ArmID
+            && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Ability.GetMyTemplateName()) != INDEX_NONE
+            && class'APX_RoutineOverwatchEvidence'.static.ArmFamily(Ability.GetMyTemplateName()) == 1)
+            Arm = Ability;
+        if (Ability.GetMyTemplateName() == 'Reload'
+            && class'APX_CombatPlanner'.default.ReloadAbilities.Find(Ability.GetMyTemplateName()) != INDEX_NONE)
+        {
+            if (Refill != none)
+            {
+                Review.Reason = "ambiguous_reload";
+                return false;
+            }
+            Refill = Ability;
+            Review.ReloadAction = Candidate;
+            Review.ReloadIndex = TargetIndex;
+        }
+    }
+    if (Arm == none || Refill == none)
+        return false;
+    Review.Reason = "unknown_cost";
+    Review.Cost = class'APX_CombatPlanner'.static.ReadReloadPointCost(Soldier, Refill, Weapon,
+        Remaining, Review.StandardLeft);
+    return Review.StandardLeft >= 0 && Remaining >= Review.StandardLeft
+        && ((Review.Cost == 0 && Review.StandardLeft > 0) || Review.Cost == 1);
+}
+
+/** Price only a last round in a multi-round primary. The ordinary partial
+ * reload scale is weighted by missing capacity. Pay the no-lane reserve
+ * value when spending the last response, and the search exposure rate.
+ * A verified free refill preserves the response. A paid one never displaces
+ * an already winning search route or a plausible covered reaction lane.
+ */
+private static function float SearchRefillValue(int Ammo, int Capacity, int Cost, int StandardLeft,
+    int Lane, float Exposure, bool bMoving)
+{
+    local float Value;
+
+    if (Ammo != 1 || Capacity <= Ammo || Cost < 0 || Cost > 1 || StandardLeft < 0)
+        return -1.0;
+    if (Cost == 0 && StandardLeft > 0)
+        return 21.0;
+    if (Cost != 1 || bMoving || Lane != 0 || Exposure < 0.0)
+        return -1.0;
+    Value = class'APX_CombatPlanner'.static.ScorePartialReload(false, false)
+        * float(Capacity - Ammo) / float(Capacity);
+    if (StandardLeft == 0)
+        Value -= 2.0;
+    return FMax(0.0, Value - 0.12 * Exposure);
+}
+
+/** Estimate current geometry and the cost of waiting using the shared
+ * decision budgets. An occluded sample is not a forecast of the AI's move.
+ */
+private function bool ReadSearchPosition(XComGameState_Unit Soldier, XComGameState_Ability Arm,
+    int HistoryIndex, const out array<StateObjectReference> Contacts,
+    out int RemainingPairs, out int RemainingLOS, out SearchRefill Review)
+{
+    local XComGameState_Ability Shot;
+    local array<StateObjectReference> Enemies;
+
+    Review.Reason = "unknown_lane";
+    Shot = class'APX_CombatPlanner'.static.ResolveStockReactionShot(Soldier, Arm);
+    if (Shot == none || Shot.SourceWeapon.ObjectID != Arm.SourceWeapon.ObjectID
+        || Shot.GetMyTemplate() == none || Shot.GetMyTemplate().AbilityTargetStyle == none
+        || Shot.GetMyTemplate().AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || Contacts.Length == 0 || Contacts.Length > 64)
+        return false;
+    Enemies = Contacts;
+    class'APX_MissionPlanner'.static.FilterLiveThreats(Soldier, Enemies);
+    if (Enemies.Length == 0 || RemainingPairs < Enemies.Length || RemainingLOS < 2 * Enemies.Length)
+        return false;
+    Review.Lane = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Soldier.TileLocation,
+        HistoryIndex, Enemies, RemainingPairs, RemainingLOS);
+    if (Review.Lane < 0)
+        return false;
+    if (Review.Lane > 0)
+    {
+        Review.Lane = 1;
+        Review.Reason = "covered_lane";
+        return false;
+    }
+    Review.Reason = "unknown_exposure";
+    if (RemainingLOS < Enemies.Length)
+        return false;
+    RemainingLOS -= Enemies.Length;
+    Review.Exposure = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Soldier.TileLocation, Enemies);
+    return Review.Exposure >= 0.0;
+}
+
+/** Reconsider only the final low-valued arm or a winning search route.
+ * The reported evidence belongs to this actor, not the calm squad streak.
+ * No AP or item state is spent here. A new decision follows any submission.
+ */
+private function bool CompareSearchRefill(XComGameState_Unit Soldier, AvailableAction Winner,
+    bool bMoving, float WinningScore, int Turn, int HistoryIndex,
+    const out array<StateObjectReference> Contacts, out int RemainingPairs,
+    out int RemainingLOS, out SearchRefill Review)
+{
+    local XComGameState_Item Weapon;
+    local XComGameState_Ability Arm;
+    local int PlayerID;
+
+    Review.Cost = -1;
+    Review.StandardLeft = -1;
+    Review.Lane = -1;
+    Review.Exposure = -1.0;
+    Review.Value = -1.0;
+    Review.Ammo = -1;
+    Review.Capacity = -1;
+    PlayerID = Soldier.GetAssociatedPlayerID();
+    Review.Prior = RoutineOverwatch.PriorArmResult(PlayerID, Turn, Soldier.ObjectID, HistoryIndex);
+    Review.ArmID = RoutineOverwatch.PriorArmID(Soldier.ObjectID);
+    Review.Reason = "prior_unconfirmed";
+    if (Review.Prior == 2)
+        Review.Reason = "previous_reaction";
+    if (Review.Prior != 1)
+        return false;
+    Review.Reason = "other_order";
+    if (!bMoving && Winner.AbilityObjectRef.ObjectID != Review.ArmID)
+        return false;
+    Review.Reason = "priority_or_contact";
+    if (!IsCurrentAidDecision(HistoryIndex) || !Soldier.IsAbleToAct() || Soldier.IsConcealed()
+        || HasAmbushStationaryHazard(Soldier) || DetonationDecisionHistory != INDEX_NONE
+        || class'APX_MissionPlanner'.static.HasCombatThreats(Soldier)
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier))
+        return false;
+    Review.Reason = "not_last_round";
+    Weapon = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
+    if (Weapon == none || Weapon.bRemoved || Weapon.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || X2WeaponTemplate(Weapon.GetMyTemplate()) == none)
+        return false;
+    Review.Ammo = Weapon.Ammo;
+    Review.Capacity = Weapon.GetClipSize();
+    if (Review.Ammo != 1 || Review.Capacity <= 1 || !ReadSearchOffers(Soldier, Weapon, Review, Arm))
+        return false;
+    if (Review.Cost > 0)
+    {
+        Review.Reason = "search_progress";
+        if (bMoving || !ReadSearchPosition(Soldier, Arm, HistoryIndex, Contacts,
+            RemainingPairs, RemainingLOS, Review))
+            return false;
+    }
+    Review.Value = SearchRefillValue(Review.Ammo, Review.Capacity, Review.Cost, Review.StandardLeft,
+        Review.Lane, Review.Exposure, bMoving);
+    Review.Reason = "incumbent";
+    if (!(Review.Value > WinningScore))
+        return false;
+    Review.Reason = "recheck";
+    if (!IsCurrentAidDecision(HistoryIndex) || !CanUseAction(Soldier, Review.ReloadAction, Review.ReloadIndex)
+        || RoutineOverwatch.PriorArmResult(PlayerID, Turn, Soldier.ObjectID, HistoryIndex) != 1)
+        return false;
+    Review.Reason = "paid_refill";
+    if (Review.Cost == 0)
+        Review.Reason = "free_refill";
+    return true;
+}
+
+/** Diagnostic values describe a comparison only. The ordinary chosen and
+ * submission records establish the actual order and native return.
+ */
+private function string DescribeSearchRefill(XComGameState_Unit Soldier, int Turn,
+    bool bMoving, float WinningScore, const out SearchRefill Review)
+{
+    return "unit=" $ Soldier.ObjectID @ "turn=" $ Turn @ "prior=" $ Review.Prior
+        @ "arm=" $ Review.ArmID @ "ammo=" $ Review.Ammo @ "clip=" $ Review.Capacity
+        @ "cost=" $ Review.Cost @ "standard_left=" $ Review.StandardLeft
+        @ "lane=" $ Review.Lane @ "exposure=" $ Review.Exposure
+        @ "search_move=" $ string(bMoving) @ "incumbent=" $ WinningScore
+        @ "refill=" $ Review.Value @ "reason=" $ Review.Reason;
+}
+
 /** Compare only the final, low-value arm of a soldier who did not react last
  * turn. Keep native legality and current hazard observations across the probe.
  * Queue the optional comparison separately from the ultimately submitted order.
@@ -3188,6 +3404,10 @@ function MakeDecision(XComTacticalController PC)
     local StateObjectReference PlayerRef, AmbushPatrolRef;
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition;
+    local SearchRefill SearchReview;
+    local XComWorldData SearchWorld;
+    local int SearchRebuilds;
+    local bool bPreferRefill;
     local array<TTile> CandidatePath, BestPath, AmbushPath, PatrolApproachPath;
     local array<TTile> DeferredBudgetPrefix, RoutineBlockedEndpoints, PreContactPath, AlternatePreContactPath;
     local array<StateObjectReference> DelayedThreatEnemies;
@@ -4698,6 +4918,42 @@ function MakeDecision(XComTacticalController PC)
     // Report the first observed local skip once, even when no retry is attempted.
     if (MissionRecorder != none && BudgetPreparationObservation != "")
         MissionRecorder.Marker("aoe_retry_capture", BudgetPreparationObservation);
+
+    // A real search route has already competed with every ordinary order.
+    // Revisit a legal last-round refill only after a verified unused arm.
+    if (bContactSearch && bHavePlan && !bArea && BestUnit != none && RoutineOverwatch != none
+        && ((!bMove && BestScore <= 5.0) || (bMove && BestMovePlanner == "contact_search"))
+        && bContactSnapshotComplete && bSquadOverwatchSafe && !bAnyReadyObjective
+        && !bSquadUrgentHealAvailable && CivilianMargin < 0 && !bSearchPressure
+        && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging() && !PatrolAmbushPlanner.CanWaitForContact()
+        && !bRoutineOverwatchHold && !bSelectedPatrolReaction && AmbushPreparationActions == 0
+        && `XWORLD != none)
+    {
+        SearchWorld = `XWORLD;
+        SearchRebuilds = SearchWorld.NumRebuilds;
+        bPreferRefill = CompareSearchRefill(BestUnit, BestAction, bMove, BestScore,
+            PlayerState.PlayerTurnCount, FocusHistoryIndex, ContactSnapshotUnits,
+            RemainingRoutineContactChecks, RemainingContactLOS, SearchReview);
+        if (!IsCurrentAidDecision(FocusHistoryIndex) || SearchWorld != `XWORLD
+            || SearchWorld.NumRebuilds != SearchRebuilds)
+            return;
+        if (MissionRecorder != none && SearchReview.Prior != -2)
+            MissionRecorder.QueueRoutineOverwatchMarker("search_overwatch",
+                DescribeSearchRefill(BestUnit, PlayerState.PlayerTurnCount, bMove, BestScore, SearchReview));
+        if (bPreferRefill)
+        {
+            BestAction = SearchReview.ReloadAction;
+            BestTargetIndex = SearchReview.ReloadIndex;
+            BestScore = SearchReview.Value;
+            BestPath.Length = 0;
+            BestLocations.Length = 0;
+            BestMissionContactEvidence = "";
+            BestMovePlanner = "";
+            bMove = false;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+        }
+    }
 
     // A failed mission advance does not exhaust nearby lines of sight. Preserve
     // real staging and let the existing pre-contact and hazard gates run next.

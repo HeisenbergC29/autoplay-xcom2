@@ -10,6 +10,12 @@ var private int QuietStreak, CompletedEvidence, CompletedTurn, CompletedOrders;
 var private bool bWindowInvalid, bOutsideRoutine;
 /** Individually confirmed unspent orders from just the preceding player turn. */
 var private array<int> SilentSources;
+/** Keep individual outcomes for one completed turn even when combat
+ * correctly suppresses the aggregate idle streak. Never retain a target.
+ */
+var private array<int> PriorActors, PriorArms, PriorStates;
+var private int PriorIndex;
+var private XComGameState PriorBoundary;
 var private array<int> PendingSources, PendingAbilities, PendingHistories;
 var private array<name> PendingNames;
 
@@ -36,6 +42,11 @@ function ResetTracking()
     CompletedEvidence = -2;
     CompletedTurn = INDEX_NONE;
     CompletedOrders = 0;
+    PriorActors.Length = 0;
+    PriorArms.Length = 0;
+    PriorStates.Length = 0;
+    PriorIndex = INDEX_NONE;
+    PriorBoundary = none;
     SilentSources.Length = 0;
     bOutsideRoutine = false;
     bWindowInvalid = false;
@@ -102,6 +113,11 @@ function bool AdvanceWindow(XComGameStateHistory History, int PlayerID, int Turn
     {
         CompletedTurn = WindowTurn;
         CompletedOrders = PendingSources.Length;
+        PriorActors = PendingSources;
+        PriorArms = PendingAbilities;
+        PriorStates.Length = 0;
+        PriorIndex = CurrentHistory;
+        PriorBoundary = History.GetGameStateFromHistory(CurrentHistory);
         CompletedEvidence = -2;
         SilentSources.Length = 0;
         if (bWindowInvalid || Turn != WindowTurn + 1)
@@ -109,7 +125,7 @@ function bool AdvanceWindow(XComGameStateHistory History, int PlayerID, int Turn
         else if (CompletedOrders > 0)
             CompletedEvidence = ReadCompletedWindow(History, WindowStart, WindowBattle,
                 WindowPlayer, WindowTurn, PendingSources, PendingAbilities, PendingNames, PendingHistories,
-                SilentSources);
+                SilentSources, PriorStates);
         if (bOutsideRoutine)
         {
             CompletedEvidence = -1;
@@ -190,7 +206,51 @@ function bool HadSilentOrder(int PlayerID, int Turn, int SourceID, int HistoryIn
     return !bWindowInvalid && SourceID > 0 && PlayerID == WindowPlayer && Turn == WindowTurn
         && CompletedTurn == Turn - 1 && SilentSources.Find(SourceID) != INDEX_NONE
         && HistoryIndex == LastHistory && EpochMatches(WindowHistory, WindowStart, WindowBattle, PlayerID)
-        && WindowHistory.GetCurrentHistoryIndex() == HistoryIndex;
+        && WindowHistory.GetCurrentHistoryIndex() == HistoryIndex
+        && PriorBoundary != none && PriorIndex >= WindowStart && PriorIndex <= HistoryIndex
+        && WindowHistory.GetGameStateFromHistory(PriorIndex) == PriorBoundary
+        && PendingSources.Find(SourceID) == INDEX_NONE;
+}
+
+/** Identify the accepted arm of this exact soldier on the previous turn.
+ * Never infer an order from another soldier or a repeated decision.
+ */
+function int PriorArmID(int SourceID)
+{
+    local int Slot;
+
+    Slot = PriorActors.Find(SourceID);
+    if (Slot == INDEX_NONE || Slot >= PriorArms.Length)
+        return 0;
+    return PriorArms[Slot];
+}
+
+/** Return 1 for verified unused reserve, 2 for a reaction, -1 for
+ * incomplete evidence or -2 for no accepted order. A changed history
+ * invalidates evidence even at an unchanged turn and frame index.
+ */
+function int PriorArmResult(int PlayerID, int Turn, int SourceID, int HistoryIndex)
+{
+    local int Slot;
+
+    if (bWindowInvalid || CompletedTurn != Turn - 1 || Turn != WindowTurn
+        || PlayerID != WindowPlayer || HistoryIndex != LastHistory
+        || !EpochMatches(WindowHistory, WindowStart, WindowBattle, PlayerID)
+        || WindowHistory.GetCurrentHistoryIndex() != HistoryIndex
+        || PriorBoundary == none || PriorIndex < WindowStart || PriorIndex > HistoryIndex
+        || WindowHistory.GetGameStateFromHistory(PriorIndex) != PriorBoundary
+        || PendingSources.Find(SourceID) != INDEX_NONE)
+        return -1;
+    Slot = PriorActors.Find(SourceID);
+    if (Slot == INDEX_NONE)
+        return -2;
+    if (Slot >= PriorStates.Length || PriorArmID(SourceID) <= 0)
+        return -1;
+    if (PriorStates[Slot] == 2)
+        return 2;
+    if (PriorStates[Slot] == 1 && HadSilentOrder(PlayerID, Turn, SourceID, HistoryIndex))
+        return 1;
+    return -1;
 }
 
 /** Supported stock arming families: 1 = rifle/long watch, 2 = pistol, 0 = unknown. */
@@ -338,7 +398,7 @@ static function int ReadCompletedWindow(XComGameStateHistory History,
     int EpochStart, int BattleID, int PlayerID, int ArmTurn,
     const out array<int> Sources, const out array<int> Abilities,
     const out array<name> ArmNames, const out array<int> OrderHistories,
-    out array<int> UnusedSources)
+    out array<int> UnusedSources, out array<int> ResolvedStates)
 {
     local XComGameState Frame;
     local XComGameStateContext_TacticalGameRule Rule;
@@ -348,6 +408,7 @@ static function int ReadCompletedWindow(XComGameStateHistory History,
     local bool bOwnTurnEnded, bOwnNextTurn, bReaction, bUnknown;
 
     UnusedSources.Length = 0;
+    ResolvedStates.Length = 0;
     if (!EpochMatches(History, EpochStart, BattleID, PlayerID) || ArmTurn < 1
         || Sources.Length <= 0 || Sources.Length > 32
         || Sources.Length != Abilities.Length || Sources.Length != ArmNames.Length
@@ -408,6 +469,7 @@ static function int ReadCompletedWindow(XComGameStateHistory History,
     }
     if (!bOwnNextTurn)
         return -1;
+    ResolvedStates = States;
     for (Index = 0; Index < States.Length; ++Index)
     {
         if (States[Index] <= 0)
