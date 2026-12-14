@@ -62,7 +62,7 @@ def adapt_attack_contact_outputs(scan):
         "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
         "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
     scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance = ScoreAttackWithEvidence(")
-    scan=scan.replace("RescueCivilianTiles), KillChance, BindMissChance);","RescueCivilianTiles));")
+    scan=scan.replace("RescueCivilianTiles), KillChance, BindMissChance, RegenReview);","RescueCivilianTiles), RegenReview);")
     return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
 
@@ -198,6 +198,8 @@ class BindReleaseTests(unittest.TestCase):
                 ("ScoreMedical","SourceUnit,TargetUnit,bStabilize")):
             self.bind(name,args)
         body=function_body(self.source,"ScoreAttack")
+        body=body.replace("class'APX_RegenerationChoice'.static.","Regeneration.")
+        self.env["Regeneration"]=NS(AdjustShot=Mock(side_effect=AssertionError("unexpected regeneration read")))
         body=body.replace("HitChance = Clamp(Ability.GetShotBreakdown(Target, Breakdown), 0, 100);",
                           "HitChance, Breakdown = Ability.GetShotBreakdown(Target); HitChance = Clamp(HitChance,0,100);")
         body=body.replace("Ability.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);",
@@ -208,7 +210,7 @@ class BindReleaseTests(unittest.TestCase):
         body=body.replace("MinDamage, RawArmor, BindMissChance);","MinDamage, RawArmor); Result += ReleaseBonus; }")
         body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance);",body)
         score=self.bind("ScoreAttackWithEvidence","Ability,Target,TargetUnit,bNativeBindRelease=False,"
-                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False",body)
+                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None",body)
         self.env["ScoreAttackWithKill"]=lambda *args,**kwargs:score(*args,**kwargs)[:2]
         self.env["ScoreAttack"]=lambda *args,**kwargs:score(*args,**kwargs)[0]
         # Native stationary single-target route gate, stopping before any moving-melee search.
@@ -267,11 +269,11 @@ class BindReleaseTests(unittest.TestCase):
         return self.env["ScoreBindReleaseAttack"](self.attacker,self.enemy,self.ability,
                 self.targets[0],table,hit,low,self.enemy.GetArmorMitigationForUnitFlag())[0]
 
-    def choose(self, **contact):
+    def choose(self, include_defense=False, **contact):
         """Actual ChooseAction native scan, attack and medical branches.
 
-        Only the fixture's attack/medical entries are installed. The self,
-        Faceoff and support cases are not run; other native reads are explicit.
+        The optional #396 fixture supplies native self and support branches.
+        Faceoff is outside this scan. Other native reads are explicit.
         """
         body=function_body(self.source,"ChooseAction")
         prefix=body[:body.index("if (AbilityName == 'Faceoff')")]
@@ -285,6 +287,17 @@ class BindReleaseTests(unittest.TestCase):
         start=body.index("if (AbilityTemplate.AbilityMultiTargetStyle != none")
         end=body.index("else if (default.SupportAbilities.Find",start)
         scan=body[start:end]
+        if include_defense:
+            support = body[end:body.index("else if (IsSupportedRevival", end)]
+            own = body[body.rindex("else", 0, body.index("SelfIndex = FindSelfTarget")):
+                       body.rindex("}", 0, body.index("return bFound;"))]
+            scan += support + own
+            scan = scan.replace("class'APX_AidTiming'.static.ReadContacts(", "ReadContacts(")
+            scan = scan.replace("class'APX_AidExposure'.static.Capture(", "Capture(")
+            scan = scan.replace("Index = BestSupportTarget(", "Index, CandidateScore = BestSupportTarget(")
+            scan = scan.replace("CandidateScore = ScoreSelfAction(",
+                                "CandidateScore, iConditionalCandidate = ScoreSelfAction(")
+            prefix = "iConditionalCandidate = 0; CandidateScore = 0;" + prefix
         scan=adapt_attack_contact_outputs(scan)
         scan=scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                           "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
@@ -295,7 +308,7 @@ class BindReleaseTests(unittest.TestCase):
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
             "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0,"
-            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0,TargetReview=None",
+            "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0,TargetReview=None,RegenReview=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score,MeleeContactEvidence);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,MeleeContactEvidence);"))

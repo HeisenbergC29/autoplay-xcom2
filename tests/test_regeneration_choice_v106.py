@@ -1,0 +1,434 @@
+"""#396. Compare legal last-point choices on the same WOTC preview, with and without a heal."""
+from types import SimpleNamespace as NS
+import os
+from pathlib import Path
+import re
+import unittest
+from unittest.mock import Mock, patch
+
+import test_bind_release_attack as attacks
+from test_live_unit_stats import UCArray
+from test_routine_contact_budget_v55 import compile_fragment
+from test_ui_gating import function_body
+from uc_math import load_uc_function
+
+
+def install_reader(f):
+    """Compile the real UC methods with fixtures for classes, history and the priority gate."""
+    source = (attacks.CLASSES/"APX_RegenerationChoice.uc").read_text()
+    review = NS(ObservedHistory=None, ObservedFrame=None, Rows=UCArray())
+    priority = NS(PriorityReason=Mock(return_value="clear"))
+    env = dict(f.env, Capture=review, Priority=priority, MakeRow=NS, eTeam_Alien="Alien",
+               eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="begin",
+               X2AbilityCost_ActionPoints=lambda c: c,
+               X2Effect_Regeneration=lambda e: e if getattr(e, "is_regen", False) else None)
+    for name, args in re.findall(r"\bfunction\s+(?:float |bool |string )?(\w+)\(([^)]*)\)\s*\{", source):
+        params = ",".join(arg.split()[-1] for arg in args.split(","))
+        body = function_body(source, name)
+        body = re.sub(r"class'([\w]+)'(?!\.static)", r'"\1"', body)
+        body = body.replace("class'APX_CombatPlanner'.static.", "")
+        body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
+        body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
+        if name == "ReadTick":
+            body = re.sub(r"return ([^;]+);", r"return (\1, Heal);", body)
+        if name == "AdjustShot":
+            body = "Heal = 0;" + body.replace("Gate = ReadTick(", "Gate, Heal = ReadTick(")
+        if name == "Remember":
+            body = "Row = MakeRow();" + body
+        env[name] = compile_fragment(name, params, body, env)
+    review.Remember = env["Remember"]
+    review.Describe = env["Describe"]
+    f.env["Regeneration"].AdjustShot = env["AdjustShot"]
+    return review, NS(**env)
+
+
+def install_defense(f, name, risk=12):
+    """Compile real Aid and Hunker scores with an explicit contact risk and native availability."""
+    f.defaults.SupportAbilities = UCArray(["AidProtocol"])
+    f.defaults.HunkerAbilities = UCArray(["HunkerDown"])
+    f.defaults.ReloadAbilities = UCArray()
+    f.attacker.IsBurning = lambda: False
+    f.attacker.IsUnitAffectedByEffectName = lambda *_: False
+    f.attacker.stats["eStat_HP"] = 10
+    f.enemy.IsMeleeOnly = lambda: True
+    f.other.IsMeleeOnly = lambda: False
+    mission = attacks.COMBAT.with_name("APX_MissionPlanner.uc")
+    f.env["Mission"] = NS(TileDistance=lambda *_: 10, ThreatRiskAtTile=lambda *_: risk,
+                         CombinedExposure=load_uc_function(mission, "CombinedExposure"))
+    f.env["Capture"] = lambda *_: None
+    f.env["ReadContacts"] = lambda unit, visible, contacts, reactions: contacts.append(attacks.ref(11))
+    for fn in ("ScoreAidDefense", "ScoreHunkerDefense"):
+        f.env[fn] = load_uc_function(attacks.COMBAT, fn)
+    body = function_body(f.source, "DefensiveRisk").replace("return class'APX_MissionPlanner'.static.CombinedExposure("
+        "TotalRisk, WorstRisk, 1.0);",
+        "return (Mission.CombinedExposure(TotalRisk, WorstRisk, 1.0), RangedThreats, NearbyMelee);")
+    f.bind("DefensiveRisk", "UnitState,VisibleEnemies,RangedThreats,NearbyMelee",
+           "TotalRisk = 0; WorstRisk = 0;" + body)
+    for fn, args in (("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None"),
+                     ("BestSupportTarget", "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue"),
+                     ("FindSelfTarget", "Action,UnitID"),
+                     ("ScoreSelfAction", "UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,"
+                                         "bRecentContact,bRoutineReloadPolicy,iConditionalPaidReload")):
+        body = function_body(f.source, fn)
+        if fn in ("ScoreSelfAction", "ScoreSupport"):
+            body = "RangedThreats = 0; NearbyMelee = 0;" + body.replace(
+                "Risk = DefensiveRisk(", "Risk, RangedThreats, NearbyMelee = DefensiveRisk(")
+        if fn == "ScoreSelfAction":
+            body = re.sub(r"return ([^;]+);", r"return (\1, iConditionalPaidReload);", body)
+        if fn == "BestSupportTarget":
+            body = body.replace("return BestIndex;", "return (BestIndex, BestValue);")
+        if fn == "FindSelfTarget":
+            body = body.replace("for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)",
+                                "for Index in range(Action.AvailableTargets.Length)")
+        f.bind(fn, args, body)
+    f.objects[130] = NS(ObjectID=130, OwnerStateObject=attacks.ref(1), GetMyTemplateName=lambda: name,
+                        GetMyTemplate=lambda: NS(AbilityMultiTargetStyle=None))
+    f.actions.append(NS(AbilityObjectRef=attacks.ref(130), AvailableCode="AA_Success",
+                        bInputTriggered=True, bFreeAim=False, AvailableTargets=UCArray([
+                            NS(PrimaryTarget=attacks.ref(1), AdditionalTargets=UCArray())])))
+
+
+def decide(f, review, move_score=0, move_allowed=False):
+    """Run actual MakeDecision combat, move acceptance and pre-dispatch marker fragments."""
+    import test_target_alternative_v95 as evidence
+    # MakeDecision constructs a new observation list on every pass.
+    review.Rows.clear()
+    driver = evidence.controller(f, UCArray())
+    found, action, index, score = f.choose(include_defense=True, RegenReview=review)
+    assert found
+    make = function_body(evidence.CONTROLLER, "MakeDecision")
+    start = make.index('if (TraceCandidateAction(UnitState, "combat"')
+    combat = make[start:make.index("if (MeleeContactEvidence", start)].rstrip().removesuffix("}")
+    start = make.index("if (bCandidateMove\n            && TraceCandidateMove(UnitState, CandidatePath, Score)")
+    move = make[start:make.index("if (MissionMoveOutcome", start)]
+    start = make.index("if (RegenReview != none)")
+    record = make[start:make.index("if (bMove)", start)]
+    marker = Mock()
+    env = dict(f.env, CanUseAction=driver.CanUseAction, CanUseMove=lambda *_: move_allowed,
+               MissionRecorder=NS(Marker=marker), RegenReview=review, FocusHistoryIndex=f.index,
+               TargetReview=None, TraceCandidateAction=lambda *_: True, TraceCandidateMove=lambda *_: True)
+    body = ('BestScore = 2; BestLocations = UCArray(); BestUnit = none; bMove = false; bArea = false;'
+            'CandidatePath = UCArray([1, 2]); iCandidateEmergencyRoute = 0; CandidateRouteGoal = 2;'
+            'iCandidateRoutine = 0; iCandidateFirstBlue = 0; bContactSearch = false;'
+            'MissionMovePlanner = "mission"; CandidateContactEvidence = ""; DeferredBudgetPrefix = UCArray();'
+            'bCandidateMove = MoveScore > 0;' + combat + 'Score = MoveScore;' + move + record +
+            'return (BestAction.AbilityObjectRef.ObjectID, bMove, BestScore);')
+    run = compile_fragment("Rank", "UnitState,Candidate,TargetIndex,Score,MoveScore", body, env)
+    result = run(f.attacker, action, index, score, move_score)
+    return result, marker
+
+
+def movement_score(f, current, endpoint, gain=24):
+    """Run real movement gates, attack opportunity reader and final healthy reposition comparison."""
+    mission = attacks.COMBAT.with_name("APX_MissionPlanner.uc")
+    source = mission.read_text()
+    useful = load_uc_function(mission, "IsUsefulReposition")
+    if not useful(gain, current, endpoint, 1, 5):
+        return 0
+    f.tpl.AbilityToHitCalc.IsA = lambda _: False
+    f.rules.GetGameRulesCache_Unit = lambda ref, out: setattr(out, "AvailableActions", f.actions) is None
+    env = dict(f.env, New=NS, ActionPointsAfterBlueMove=lambda *_: True,
+               X2AbilityCost_ActionPoints=lambda cost: cost, default=f.defaults)
+    ap = function_body(source, "CanAttackWithActionPoints").replace(
+        "foreach Ability.GetMyTemplate().AbilityCosts(Cost)", "for Cost in Ability.GetMyTemplate().AbilityCosts")
+    for index, key in (("PointIndex", "Points"), ("TypeIndex", "APCost.AllowedTypes")):
+        ap = ap.replace(f"for ({index} = 0; {index} < {key}.Length; ++{index})", f"for {index} in range({key}.Length)")
+    env["CanAttackWithActionPoints"] = compile_fragment("AP", "Ability,UnitState,Points", ap, env)
+    body = function_body(source, "GetMoveAttackOptions").replace("local GameRulesCache_Unit Cache;", "Cache = New();")
+    body = body.replace("class'APX_CombatPlanner'.static.", "").replace("class'APX_CombatPlanner'.default.", "default.")
+    body = body.replace("return;", "return (BestNow, BestAfterMove);") + "return (BestNow, BestAfterMove);"
+    now, after = compile_fragment("MoveOpportunity", "UnitState,VisibleEnemies", body, env)(f.attacker, f.visible)
+    reposition = load_uc_function(mission, "ScoreCombatReposition")
+    penalty = load_uc_function(mission, "MoveOpportunityPenalty")
+    return reposition(gain, current, endpoint, 1, 1) - penalty(now, after, 1, current-endpoint)
+
+
+class RegenerationTests(unittest.TestCase):
+    """Use the production scan and two candidate targets with current active effect references."""
+
+    def setUp(self):
+        """One standard point, an 85% shot for three HP and a competing two-HP shot."""
+        f = self.f = attacks.BindReleaseTests()
+        f.setUp()
+        f.enemy.AppliedEffects.clear()
+        f.attacker.ActionPoints = UCArray(["standard"])
+        f.attacker.NumActionPoints = lambda *args: len(f.attacker.ActionPoints)
+        f.attacker.IsConcealed = lambda: False
+        f.tpl.Hostility = "offensive"
+        f.hit.bIgnoreBaseDamage = False
+        f.hit.DamageTag = ""
+        f.ability.bRemoved = False
+        f.ability.SourceWeapon = attacks.ref(180)
+        self.item = NS(ObjectID=180, OwnerStateObject=attacks.ref(1), bRemoved=False)
+        f.ability.GetSourceWeapon = lambda: self.item
+        self.cost = NS(Class="X2AbilityCost_ActionPoints", bFreeCost=False, bMoveCost=False,
+                       GetPointCost=lambda *args: 1, AllowedTypes=UCArray(["standard"]))
+        f.tpl.AbilityCosts = UCArray([self.cost])
+        f.enemy.GetArmorMitigationForUnitFlag.return_value = 0
+        f.other.GetArmorMitigationForUnitFlag.return_value = 0
+        f.preview.update({10: (3, 3, 0, 85, 0), 11: (2, 2, 0, 85, 0)})
+        tick = Mock(side_effect=AssertionError("no effect execution"))
+        self.effect = attacks.effect_template("X2Effect_Regeneration", "RenamedHeal", HealAmount=2,
+            MaxHealAmount=0, HealthRegeneratedName="", EventToTriggerOnHeal="", EffectTickedFn=tick,
+            RegenerationTicked=tick, WatchRule="begin", bInfiniteDuration=True,
+            bTickWhenApplied=False, bIgnorePlayerCheckOnTick=False, bCanTickEveryAction=False,
+            ApplyOnTick=UCArray(), TickTriggers=UCArray(), is_regen=True, bRemoveWhenSourceDamaged=False)
+        self.state = f.objects[222] = attacks.effect_state(222, self.effect, source=10, target=10)
+        self.state.ApplyEffectParameters.PlayerStateObjectRef = attacks.ref(9)
+        self.state.iTurnsRemaining = 1
+        self.review, self.reader = install_reader(f)
+
+    def test_native_ranking_changes_only_with_the_active_effect(self):
+        """Switch targets on a current heal, then restore the original order when the link vanishes."""
+        f = self.f
+        before = f.choose()
+        self.assertEqual(0, before[2])
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        healed = f.choose()
+        self.assertEqual(1, healed[2])
+        self.assertAlmostEqual(5 + (2*8+4)*0.85, healed[3])
+        f.enemy.AffectedByEffects.clear()
+        self.assertEqual(before, f.choose())
+        self.effect.EffectTickedFn.assert_not_called()
+
+    def test_controller_uses_existing_defense_when_it_wins(self):
+        """Aid and Hunker can win, but neither gets a fixed bonus for facing regeneration."""
+        f = self.f
+        f.targets.pop()
+        for name, risk in (("AidProtocol", 12), ("HunkerDown", 23)):
+            with self.subTest(name=name):
+                f.actions[:] = [a for a in f.actions if a.AbilityObjectRef.ObjectID == 120]
+                f.enemy.AffectedByEffects.clear()
+                install_defense(f, name, risk)
+                before, log = decide(f, self.review)
+                self.assertEqual((120, False), before[:2])
+                log.assert_not_called()
+                f.enemy.AffectedByEffects.append(attacks.ref(222))
+                for _ in range(2):
+                    choice, marker = decide(f, self.review)
+                    self.assertEqual((130, False), choice[:2])
+                    self.assertTrue(15.2 < choice[2] < 28.8)
+                    marker.assert_called_once()
+                    kind, detail = marker.call_args.args
+                    self.assertEqual("regeneration_choice", kind)
+                    self.assertIn("gate=turn_begin", detail)
+                    self.assertIn("expected_recovered_hp=1.7", detail)
+                    self.assertIn("selected=other_action winner_ability=130 winner_target=1", detail)
+                    f.actions.reverse()
+
+    def test_controller_retreat_needs_real_relief_and_valid_endpoint(self):
+        """The adjusted preview feeds both the shot and the existing move-opportunity cost."""
+        f = self.f
+        f.targets.pop()
+        f.preview[10] = (2, 2, 0, 85, 0)
+        install_defense(f, "HunkerDown", 0)
+        self.assertEqual(120, decide(f, self.review, movement_score(f, 45, 28), True)[0][0])
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        for endpoint, allowed, expected in ((28, True, True), (28, False, False), (40, True, False)):
+            with self.subTest(endpoint=endpoint, allowed=allowed):
+                score = movement_score(f, 45, endpoint)
+                if endpoint == 28:
+                    self.assertAlmostEqual(26 - 8.4, score)
+                choice, log = decide(f, self.review, score, allowed)
+                self.assertEqual(expected, choice[1])
+                self.assertIn("selected=move" if expected else "selected=shot", log.call_args.args[1])
+        self.assertEqual(["standard"], f.attacker.ActionPoints)
+
+    def test_unavailable_defense_and_lethal_hits_never_displace_a_better_shot(self):
+        """Keep a legal last action even when all of its HP damage would be healed."""
+        f = self.f
+        f.targets.pop()
+        install_defense(f, "AidProtocol")
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        f.actions[1].AvailableCode = "AA_Cooldown"
+        f.preview[10] = (2, 2, 0, 85, 0)
+        choice, marker = decide(f, self.review)
+        self.assertEqual((120, False), choice[:2])
+        self.assertAlmostEqual(8.4, choice[2])
+        self.assertIn("selected=shot", marker.call_args.args[1])
+        f.actions[1].AvailableCode = "AA_Success"
+        f.preview[10] = (10, 10, 0, 85, 0)
+        choice, marker = decide(f, self.review)
+        self.assertEqual((120, False), choice[:2])
+        self.assertIn("expected_recovered_hp=0.0", marker.call_args.args[1])
+        self.assertGreater(choice[2], 100)
+
+    def test_marginal_heal_only_and_no_lethal_discount(self):
+        """Check health ceilings, prior wounds, shields and mixed lethal endpoints independently."""
+        extra = self.reader.ExtraHealing
+        for hp, shield, damage, heal, expected in (
+                (10, 0, 3, 2, 2), (9, 0, 3, 2, 1), (8, 0, 3, 2, 0),
+                (10, 3, 3, 2, 0), (10, 2, 3, 2, 1), (10, 0, 10, 2, 0),
+                (10, 0, 3, 20, 3), (3, 1, 5, 9, 0), (11, 0, 3, 2, 0)):
+            self.assertEqual(expected, extra(hp, 10, shield, damage, heal))
+        self.assertAlmostEqual(0.7, self.reader.ExpectedRecovery(10, 10, 0, 8, 11, 2, 70))
+        for chance in (-1, 0, 101):
+            self.assertEqual(0, self.reader.ExpectedRecovery(10, 10, 0, 3, 3, 2, chance))
+
+    def test_unverified_or_custom_tick_does_not_change_the_winner(self):
+        """Unknown mechanics, timing, tracking or ownership cannot be priced as a stock heal."""
+        f = self.f
+        reference = f.choose()
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        params = self.state.ApplyEffectParameters
+        for obj, key, wrong, gate in (
+                (params.PlayerStateObjectRef, "ObjectID", 1, "owner_unknown"),
+                (params.SourceStateObjectRef, "ObjectID", 11, "owner_unknown"),
+                (params.TargetStateObjectRef, "ObjectID", 11, "owner_unknown"),
+                (self.effect, "Class", "RenamedSubclass", "custom_effect"),
+                (self.effect, "WatchRule", "end", "timing_unknown"),
+                (self.effect, "bRemoveWhenSourceDamaged", True, "timing_unknown"),
+                (self.effect, "EffectTickedFn", Mock(), "custom_tick"),
+                (self.effect, "ApplyOnTick", UCArray([1]), "custom_tick"),
+                (self.effect, "EventToTriggerOnHeal", "Chain", "custom_tick"),
+                (self.effect, "HealAmount", 0, "custom_tick")):
+            with self.subTest(field=key), patch.object(obj, key, wrong):
+                self.assertEqual(gate, self.reader.TickGate(f.enemy, self.state, self.effect))
+                self.assertEqual(reference, f.choose())
+        self.effect.HealthRegeneratedName = "Counter"
+        self.effect.MaxHealAmount = 6
+        f.targets.pop()
+        install_defense(f, "AidProtocol")
+        choice, marker = decide(f, self.review)
+        self.assertEqual(120, choice[0])
+        self.assertIn("gate=tracked_limit", marker.call_args.args[1])
+        self.assertNotIn("expected_recovered_hp", marker.call_args.args[1])
+
+    def test_effect_identity_bounded_scan_and_multiple_sources(self):
+        """No duplicate healing, including when a valid entry precedes an unresolved entry."""
+        f = self.f
+        read = self.reader.ReadTick
+        self.assertEqual(("", 0), read(f.history, f.enemy, 0))
+        f.objects[223] = attacks.effect_state(223, self.effect, source=10, target=10)
+        for ids, expected in (([222], "turn_begin"), ([222, 222], "invalid_link"),
+                              ([222, 404], "invalid_link"), ([222, 223], "multiple_effects"),
+                              ([222]*65, "effect_limit")):
+            f.enemy.AffectedByEffects[:] = [attacks.ref(i) for i in ids]
+            self.assertEqual(expected, read(f.history, f.enemy, 0)[0])
+        f.enemy.AffectedByEffects[:] = [attacks.ref(222)]
+        with patch.object(self.state, "bRemoved", True):
+            self.assertEqual(("invalid_link", 0), read(f.history, f.enemy, 0))
+        self.effect.bInfiniteDuration = False
+        self.state.iTurnsRemaining = 0
+        self.assertEqual(("timing_unknown", 0), read(f.history, f.enemy, 0))
+
+    def test_action_and_priority_gates_do_not_change_unrelated_decisions(self):
+        """No adjustment to free, multiple-AP, unsupported, urgent or unrelated previews."""
+        f = self.f
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        qualifies = self.reader.EndsOrdinaryTurn
+        self.assertTrue(qualifies(f.attacker, f.ability))
+        for obj, key, wrong in ((f.attacker, "ActionPoints", UCArray(["standard"]*2)),
+                                (self.cost, "bFreeCost", True), (self.cost, "bMoveCost", True),
+                                (self.cost, "AllowedTypes", UCArray(["other"])),
+                                (self.item.OwnerStateObject, "ObjectID", 2),
+                                (self.item, "bRemoved", True), (f.tpl.AbilityToHitCalc, "bReactionFire", True)):
+            with self.subTest(field=key), patch.object(obj, key, wrong):
+                self.assertFalse(qualifies(f.attacker, f.ability))
+                self.assertEqual(0, f.choose()[2])
+        self.reader.Priority.PriorityReason.return_value = "deadline"
+        self.assertEqual(0, f.choose()[2])
+        self.reader.Priority.PriorityReason.return_value = "clear"
+        self.assertEqual(0, f.choose(CivilianMargin=0)[2])
+        self.assertEqual(1, f.choose()[2])
+
+    def test_snapshot_replacement_and_stale_record(self):
+        """A same-index rewind cannot confirm a heal or leak a previous decision's evidence."""
+        f = self.f
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        before = f.frame
+
+        def replaced():
+            """Swap history frames while the current effect is being read."""
+            f.frame = object()
+            return self.effect
+
+        with patch.object(self.state, "GetX2Effect", replaced):
+            self.assertEqual(0, f.choose(RegenReview=self.review)[2])
+        self.assertEqual([], self.review.Rows)
+        f.frame = before
+        _, action, index, score = f.choose(RegenReview=self.review)
+        self.assertEqual("", self.review.Describe(42, f.victim, action, index, False, False, score))
+        f.frame = object()
+        self.assertEqual("", self.review.Describe(42, f.attacker, action, index, False, False, score))
+
+    def test_miss_graze_and_kill_chance_are_preserved(self):
+        """Discount only the ordinary success component, including with a possible kill."""
+        f = self.f
+        for low, high, chance, graze, expected in ((3, 3, 70, 10, 9.6), (8, 10, 80, 0, 6.4),
+                                                   (10, 11, 90, 0, 0), (3, 3, 0, 0, 0)):
+            f.preview[10] = (low, high, 0, chance, graze)
+            f.enemy.AffectedByEffects.clear()
+            score = f.env["ScoreAttackWithEvidence"]
+            original, kill, miss = score(f.ability, f.targets[0], f.enemy)
+            f.enemy.AffectedByEffects.append(attacks.ref(222))
+            adjusted, after, new_miss = score(f.ability, f.targets[0], f.enemy)
+            self.assertAlmostEqual(expected, original - adjusted)
+            self.assertEqual((kill, miss), (after, new_miss))
+
+    def test_existing_wounds_and_optional_recording(self):
+        """A prior wound consumes the tick even without a hit. Logging never changes the ranking."""
+        f = self.f
+        f.targets.pop()
+        install_defense(f, "AidProtocol")
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        for hp, recovered, winner in ((10, 1.7, 130), (9, 0.85, 130), (8, 0.0, 120)):
+            with self.subTest(hp=hp):
+                f.enemy.stats["eStat_HP"] = hp
+                _, action, _, score = f.choose(include_defense=True)
+                actual, marker = decide(f, self.review)
+                self.assertEqual((winner, False), actual[:2])
+                self.assertEqual((action.AbilityObjectRef.ObjectID, False, score), actual)
+                details = dict(pair.split("=") for pair in marker.call_args.args[1].split())
+                self.assertAlmostEqual(recovered, float(details["expected_recovered_hp"]))
+                self.assertAlmostEqual(float(details["base"]) - 8*recovered, float(details["adjusted"]))
+                if hp == 9:
+                    self.assertAlmostEqual(0.04, actual[2] - float(details["adjusted"]))
+
+
+@unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
+class NativeContracts(unittest.TestCase):
+    """Check stock self-application, player turn dispatch and tracked heal ceilings."""
+
+    def sdk(self, name):
+        """Read a local SDK class without distributing its source."""
+        root = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+        return (root / (name + ".uc")).read_text(encoding="cp1252")
+
+    def test_self_owned_player_turn_begin(self):
+        """Follow one stock template through event registration and owner gating."""
+        create = function_body(self.sdk("X2Ability_Faceless"), "CreateFacelessInitAbility")
+        self.assertIn("Template.AbilityTargetStyle = default.SelfTarget", create)
+        self.assertIn("new class'X2Effect_Regeneration'", create)
+        self.assertIn("RegenerationEffect.BuildPersistentEffect(1, true, true, false, eGameRule_PlayerTurnBegin)",
+                      " ".join(create.split()))
+        self.assertIn("RegenerationEffect.HealAmount = default.REGENERATION_HEAL_VALUE", create)
+        self.assertIn("Template.AddTargetEffect(RegenerationEffect)", create)
+        init = function_body(self.sdk("XComGameState_Effect"), "PostCreateInit")
+        self.assertRegex(init, r"WatchRule == eGameRule_PlayerTurnBegin\s*\)\s*\{\s*"
+                               r"EventMgr.RegisterForEvent\(\s*ThisObj,\s*'PlayerTurnBegun', OnPlayerTurnTicked")
+        persistent = self.sdk("X2Effect_Persistent")
+        self.assertIn("TurnPlayer.ObjectID == kEffect.ApplyEffectParameters.PlayerStateObjectRef.ObjectID",
+                      function_body(persistent, "FullTurnComplete"))
+        tick = function_body(persistent, "OnEffectTicked")
+        self.assertIn("FullTurnComplete(kNewEffectState, Player)", tick)
+        self.assertIn("EffectTickedFn(self,", tick)
+        self.assertRegex(self.sdk("XComGameState_Unit"),
+                         r"event int GetAssociatedPlayerID\(\)\s*\{\s*return ControllingPlayer.ObjectID;")
+
+    def test_tick_and_cumulative_limit(self):
+        """Stock heal amount is bounded by the remaining counter only in the tracked variant."""
+        src = self.sdk("X2Effect_Regeneration")
+        self.assertIn("EffectTickedFn=RegenerationTicked", src)
+        tick = function_body(src, "RegenerationTicked")
+        self.assertIn("HealthRegeneratedName != '' && MaxHealAmount > 0", tick)
+        self.assertIn("min(HealAmount, (MaxHealAmount - HealthRegenerated.fValue))", tick)
+        self.assertIn("AmountToHeal = HealAmount;", tick)
+        self.assertIn("NewTargetState.ModifyCurrentStat(estat_HP, AmountToHeal)", tick)
+
+    @unittest.skipUnless(os.environ.get("APX_GAME_CONFIG_ROOT"), "requires private game config")
+    def test_example_config(self):
+        """Confirm the two HP used in the example, never used as a planner constant."""
+        ini = Path(os.environ["APX_GAME_CONFIG_ROOT"]) / "DefaultGameData_SoldierSkills.ini"
+        self.assertRegex(ini.read_text(encoding="cp1252"),
+                         r"(?m)^\[XComGame.X2Ability_Faceless\]\s*REGENERATION_HEAL_VALUE=2\s*$")

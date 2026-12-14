@@ -141,7 +141,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out int AdditionalMeleeGroupID, optional int CivilianMargin = -1,
     optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles,
     optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
-    optional out string StasisEvidence, optional APX_TargetAlternative TargetReview)
+    optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
+    optional APX_RegenerationChoice RegenReview)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -280,7 +281,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
                         CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
-                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance);
+                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -1551,7 +1552,8 @@ static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
 static function float ScoreAttack(XComGameState_Ability Ability,
     AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease,
     optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian,
-    optional out float KillChance, optional out int BindMissChance)
+    optional out float KillChance, optional out int BindMissChance,
+    optional APX_RegenerationChoice RegenReview)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
@@ -1592,6 +1594,12 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     Threat = class'APX_EnemyKnowledge'.static.TargetThreat(TargetUnit);
     Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
         1.0 - TargetUnit.GetCurrentStat(eStat_HP) / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)));
+    // The movement opportunity reader uses this same score without a recorder.
+    // Preserve urgent civilian priorities, kill odds and non-damage benefits.
+    if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0
+        && Target.PrimaryTarget.ObjectID == TargetUnit.ObjectID && CivilianMargin < 0)
+        Result = class'APX_RegenerationChoice'.static.AdjustShot(SourceUnit, Ability, TargetUnit,
+            Result, MinHPDamage, MaxHPDamage, Health, HitChance, Breakdown.ResultTable[eHit_Success], RegenReview);
     KillChance = EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, HitChance);
     if (Shots > 1)
     {

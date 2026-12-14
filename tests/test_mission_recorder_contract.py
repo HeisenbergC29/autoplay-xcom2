@@ -80,7 +80,7 @@ class MissionRecorderContracts(unittest.TestCase):
         self.assertIn('GetActionReason(UnitState, Ability.GetMyTemplateName(), Ability)', action_fields)
         controller = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
         decision = function_body(controller, 'MakeDecision')
-        self.assertIn('AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview)', decision)
+        self.assertIn('AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview)', decision)
         self.assertIn('MissionRecorder.Marker("stasis_evaluation",', decision)
         self.assertIn('MissionRecorder.ChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, bSuccess)', decision)
 

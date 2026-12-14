@@ -3175,6 +3175,8 @@ function MakeDecision(XComTacticalController PC)
     local int MeleeContactChecks, AdditionalMeleeGroupID;
     local string MeleeContactEvidence, StasisEvidence, TargetFields;
     local APX_TargetAlternative TargetReview;
+    local APX_RegenerationChoice RegenReview;
+    local string RegenEvidence;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
@@ -3302,6 +3304,7 @@ function MakeDecision(XComTacticalController PC)
     {
         MissionRecorder.BeginDecision();
         TargetReview = new(self) class'APX_TargetAlternative';
+        RegenReview = new(self) class'APX_RegenerationChoice';
     }
 
     // One bounded read-only group selection. The retained group survives
@@ -3595,7 +3598,7 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
-            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview)
+            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview)
             && iConditionalPaidReload == 0)
         {
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
@@ -4985,6 +4988,13 @@ function MakeDecision(XComTacticalController PC)
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
     {
+        if (RegenReview != none)
+        {
+            RegenEvidence = RegenReview.Describe(FocusHistoryIndex, BestUnit, BestAction,
+                BestTargetIndex, bMove, bArea, BestScore);
+            if (RegenEvidence != "")
+                MissionRecorder.Marker("regeneration_choice", RegenEvidence);
+        }
         if (bMove)
             MissionRecorder.PrepareChosenMove(BestUnit, BestPath, BestScore);
         else if (bArea)
