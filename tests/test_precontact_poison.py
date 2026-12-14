@@ -154,6 +154,8 @@ def compile_actual(name,args,body,env):
         body = body.replace("while (Scan.Prefix < Soldier.Abilities.Length && Scan.Prefix < PreparationReactionLimit)",
                             "for _ in range(Scan.Prefix, Min(Soldier.Abilities.Length, PreparationReactionLimit))")
     if name == "ReadPreparationInputs":
+        # UC writes through the out parameter. Mutate the caller's fixture array as well.
+        body = body.replace("PointsAfterBlue = Soldier.ActionPoints;", "PointsAfterBlue[:] = Soldier.ActionPoints;")
         body = "if (Scan == none) Scan = MakeScan();" + body
     if name == "HasPreparationWeaponLane":
         body = "Visibility = MakeStruct();" + body
@@ -336,10 +338,10 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("IsPreparationInput", "Candidate")
         self.bind("CurrentPreparationRead", "History,HistoryIndex,Frame,Soldier,Primary")
         self.bind("FirstPreparationInput", "Candidate,Scan")
-        self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache,Scan=None")
+        self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache,Scan=None,bStationary=False")
         self.bind("DescribePreparationOptions", "Options,LaneCandidates")
         self.bind("PreparationActionCost", "Soldier,Ability,PrimaryID,PointsAfterBlue")
-        self.bind("ReadPreparationWeaponOptions", "Soldier,Destination,Enemies,RemainingLOS,Observation='',LaneCandidates=0")
+        self.bind("ReadPreparationWeaponOptions", "Soldier,Destination,Enemies,RemainingLOS,Observation='',LaneCandidates=0,bStationary=False")
         self.bind("AppendPreparationPair", "Prior,StationaryID,MovingID,StationaryRead,MovingRead")
         self.bind("ShortPreparationOutcome", "RetryStage,OrdinaryScore,bCompared,bChosen,AlternateChoice,ComparisonReason")
         self.bind("DescribeShortPreparation", "Gate,EndpointsChecked")
@@ -519,7 +521,7 @@ class PreContactPoisonTests(unittest.TestCase):
             self.assertEqual("range_unsupported", reason())
         weapon.iRange = -1
         self.env["TACTICALRULES"] = None
-        without_rules = self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache,Scan=None")
+        without_rules = self.bind("ReadPreparationInputs", "Soldier,Weapon,RemainingLOS,PointsAfterBlue,Cache,Scan=None,bStationary=False")
         self.assertEqual("rules_missing", without_rules(unit, weapon, 8, UCArray(), NS()))
         unit.Abilities.Length = 65
         self.assertEqual("los_budget", reason(budget=0))

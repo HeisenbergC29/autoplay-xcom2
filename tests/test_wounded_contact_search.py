@@ -73,7 +73,8 @@ class ContactSearchTests(unittest.TestCase):
             X2WeaponTemplate=lambda x:x, eStat_HP="HP", eInvSlot_PrimaryWeapon="Primary",
             MissionRecorder=self.recorder, RecentContacts=self.contacts, ContactSearchDistance=4,
             VisitedPositions=self.visits, IsPostRevealShotReturn=load_uc_function(CONTROLLER,"IsPostRevealShotReturn"),
-            NewInfo=lambda:NS(Risk=UCArray()))
+            NewInfo=lambda:NS(Risk=UCArray(),ReadyBounds=UCArray(),Scenery=UCArray(),DetectorID=0,RememberedID=0))
+        self.bind_contact()
         self.bind_route()
         self.bind_ranking()
 
@@ -114,41 +115,76 @@ class ContactSearchTests(unittest.TestCase):
             body = re.sub(r"return ([^;]+);",r"return (\1,"+outputs+");",body)
         self.env[method] = compile_fragment(method,params,prefix+body,self.env)
 
+    def bind_contact(self):
+        """Bridge the native scenery and response observations and execute the actor comparison."""
+        self.ready, self.future, self.unsafe = set(), {}, set()
+        self.lanes = {}
+        self.roster = [self.soldier, self.partner]
+        for actor in self.roster:
+            actor.bRemoved = False
+        self.env.update(Min=min, Roster=self.roster,
+            HasAmbushStationaryHazard=lambda u:u.ObjectID in self.unsafe,
+            Squad=NS(IsLocalSoldier=lambda u,p:u.GetAssociatedPlayerID()==p and u.IsAlive()),
+            Cover=NS(ReadDecisionExplosionBounds=lambda u,b,s:b.extend(self.ready),
+                     IsInReadyExplosionBounds=lambda t,b:t in b,
+                     RiskAtTile=Mock(side_effect=lambda u,t,*_:self.future.get(t,0))),
+            Poison=NS(ContactResponse=Mock(side_effect=self.response)))
+        self.mission.SquadSupportDistance = 8
+        self.bind("ReadSearchScenery","Soldier,Path,ExplosionSnapshot,RemainingCover,Info",
+            (("Info.Scenery.AddItem(Risk);\n    }","Info.Scenery.AddItem(Risk); } return RemainingCover;"),))
+        self.bind("ReadContactSupport","Soldier,Destination,ContactID,ReadyBounds,RemainingLOS",(
+            ("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Partner)","foreach Roster(Partner)"),
+            ("class'APX_SquadPlanner'.static.","Squad."),
+            ("class'APX_MissionPlanner'.default.","Mission."),
+            ("Lane = class'APX_PreContactPoison'","Lane,RemainingLOS = class'APX_PreContactPoison'")),
+            "RemainingLOS","Checked=0; Scanned=0;")
+        self.bind("ContactReadinessCost","Health,Maximum,Response,SupportID,bOpening,bPressure")
+        self.bind("ReviewContactMover","Soldier,Destination,ContactID,bOpening,bPressure,ReadyBounds,RemainingLOS,Detail",(
+            ("Response = class'APX_PreContactPoison'","Response,Budget = class'APX_PreContactPoison'"),
+            ("SupportID = ReadContactSupport(","SupportID,Budget = ReadContactSupport(")),
+            "RemainingLOS,Detail")
+
+    def response(self, soldier, position, focus, stationary, budget):
+        """Provide a forecast lane to one contact and debit one fixture ray."""
+        return self.lanes.get((soldier.ObjectID,stationary,focus),0), budget-1
+
     def bind_route(self):
         """Run actual contact selection, group filtering and budget accounting."""
         self.bind("CanUseMove","UnitState,Path,bEmergencyRevisit=False,bVerifiedReposition=False,ScanReason=''")
         self.bind("BuildContactSearchPath","UnitState,Visualizer,Path,GoalTile=None",outputs="GoalTile")
         self.bind("CanEndSearchPrefix","Soldier,Visualizer,Path,Step,Support")
-        self.bind("NewSearchGroupStep","Soldier,Path,Enemies,HistoryIndex,RemainingChecks,RemainingLOS",(
+        self.bind("NewSearchGroupStep","Soldier,Path,Enemies,HistoryIndex,RemainingChecks,RemainingLOS,DetectorID",(
             ("class'APX_ContactEnvelope'.static.CollectNewMeleeDetectors(",
              "RemainingChecks, RemainingLOS, Unused = Contact.CollectNewMeleeDetectors("),
             ("if (class'APX_ContactEnvelope'.static.HasMeleeContactGeometry(\n                Soldier, Detector, Path[Step], RemainingLOS))",
              "Seen, RemainingLOS = Contact.HasMeleeContactGeometry(Soldier, Detector, Path[Step], RemainingLOS); if (Seen)")),
-            "RemainingChecks,RemainingLOS")
+            "RemainingChecks,RemainingLOS,DetectorID")
         budget = "RemainingChecks,RemainingTiles,RemainingLOS"
-        self.bind("ReadContactSearchRisk","Soldier,Path,KnownUnits,bComplete,HistoryIndex,"+budget+",Info",(
+        self.bind("ReadContactSearchRisk","Soldier,GoalTile,Path,KnownUnits,bComplete,HistoryIndex,"+budget+",Info",(
             ("Enemies = KnownUnits;","Enemies = UCArray(KnownUnits);"),
             ("local array<float> Reaches, Weights;","local array<float> Reaches; local array<float> Weights;"),
             ("return;","return ("+budget+");"),
-            ("Info.NewGroupStep = NewSearchGroupStep(","Info.NewGroupStep,RemainingChecks,RemainingLOS = NewSearchGroupStep("),
-            ("HistoryIndex, RemainingChecks, RemainingLOS);","HistoryIndex, RemainingChecks, RemainingLOS); return ("+budget+");")))
+            ("Info.NewGroupStep = NewSearchGroupStep(","Info.NewGroupStep,RemainingChecks,RemainingLOS,Info.DetectorID = NewSearchGroupStep("),
+            ("RemainingLOS, Info.DetectorID);","RemainingLOS, Info.DetectorID); return ("+budget+");")))
 
     def bind_ranking(self):
         """Execute all stops, native revalidation and the real search marker."""
         self.bind("SearchExposurePenalty","Origin,Peak,Destination,GroupStep,Step,bFragile,bPressure")
         self.bind("SearchOrderValue","Penalty,Ammo,bFragile,bPressure")
-        self.bind("RankContactSearch","Soldier,Visualizer,GoalTile,Info,Path,Score,Evidence",(
+        self.bind("RankContactSearch","Soldier,Visualizer,GoalTile,Info,Path,Score,Evidence,RemainingLOS",(
+            ("ReadinessCost = ReviewContactMover(","ReadinessCost,RemainingLOS,Readiness = ReviewContactMover("),
             ("Evidence = \"search_steps=\"", "Detail = \"search_steps=\""),
             ("if (BestStep < Path.Length - 1)", "Evidence = Detail; if (BestStep < Path.Length - 1)")),
-            "Score,Evidence","BestStep = 0; Options = 0;")
+            "Score,Evidence,RemainingLOS","BestStep = 0; Options = 0; ReadyStops=0; bSceneryLimited=false; Readiness='';")
         budget = "RemainingChecks,RemainingTiles,RemainingLOS"
-        self.bind("ChooseContactSearchMove","UnitState,Path,KnownUnits,bComplete,bPressure,HistoryIndex,"+budget,(
+        self.bind("ChooseContactSearchMove","UnitState,Path,KnownUnits,bComplete,bPressure,HistoryIndex,"+budget+",ExplosionSnapshot=None,RemainingCover=48",(
+            ("ReadSearchScenery(UnitState,", "RemainingCover = ReadSearchScenery(UnitState,"),
             ("local ContactSearchInfo Info;","Info = NewInfo();"),
             ("if (!BuildContactSearchPath(UnitState, Visualizer, Path, GoalTile))",
              "Built, GoalTile = BuildContactSearchPath(UnitState, Visualizer, Path); if (!Built)"),
             ("ReadContactSearchRisk(UnitState,",budget+" = ReadContactSearchRisk(UnitState,"),
-            ("if (!RankContactSearch(UnitState, Visualizer, GoalTile, Info, Path, Score, Evidence)",
-             "Ranked, Score, Evidence = RankContactSearch(UnitState, Visualizer, GoalTile, Info, Path, Score, Evidence); if (!Ranked"),
+            ("if (!RankContactSearch(UnitState, Visualizer, GoalTile, Info, Path, Score, Evidence, RemainingLOS)",
+             "Ranked, Score, Evidence, RemainingLOS = RankContactSearch(UnitState, Visualizer, GoalTile, Info, Path, Score, Evidence, RemainingLOS); if (!Ranked"),
             ('MissionRecorder.Marker("contact_search_candidate", "unit=" $ UnitState.ObjectID @ Evidence);',
              'MissionRecorder.Marker("contact_search_candidate", "unit=" + str(UnitState.ObjectID) + " " + Evidence);')),
             "Score,Evidence,"+budget)
