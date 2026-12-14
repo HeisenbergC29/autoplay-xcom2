@@ -36,8 +36,9 @@ def compile_reader(history):
         env[cls] = lambda obj, kind=kind: obj if getattr(obj, "kind", None) == kind else None
     fields = ("WindowHistory WindowStart WindowBattle WindowPlayer WindowTurn LastHistory "
               "QuietStreak CompletedEvidence CompletedTurn CompletedOrders bWindowInvalid "
-              "bOutsideRoutine SilentSources PendingSources PendingAbilities PendingHistories PendingNames").split()
-    env.update({field: UCArray() if field.startswith(("Pending", "Silent")) else 0 for field in fields})
+              "bOutsideRoutine SilentSources PendingSources PendingAbilities PendingHistories PendingNames "
+              "PriorActors PriorArms PriorStates PriorIndex PriorBoundary").split()
+    env.update({field: UCArray() if field.startswith(("Pending", "Silent", "PriorA", "PriorS")) else 0 for field in fields})
     env["WindowHistory"] = None
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{",
                                    source, flags=re.S):
@@ -51,6 +52,9 @@ def compile_reader(history):
             ("for (Earlier = 0; Earlier < Index; ++Earlier)", "for Earlier in range(Index)"),
             ("for (Cursor = FirstHistory + 1; Cursor <= EndHistory; ++Cursor)", "for Cursor in range(FirstHistory + 1, EndHistory + 1)"),
             ("for (Index = 0; Index < States.Length; ++Index)", "for Index in range(States.Length)"),
+            ("PriorActors = PendingSources;", "PriorActors = UCArray(PendingSources);"),
+            ("PriorArms = PendingAbilities;", "PriorArms = UCArray(PendingAbilities);"),
+            ("ResolvedStates = States;", "ResolvedStates.extend(States);"),
             ("local bool bCompleted;", "bCompleted = false;"),
             ("local bool bOwnTurnEnded, bOwnNextTurn, bReaction, bUnknown;",
              "bOwnTurnEnded = false; bOwnNextTurn = false; bReaction = false; bUnknown = false;"),
@@ -153,7 +157,7 @@ class EvidenceTests(unittest.TestCase):
     def read(self):
         """Invoke the actual source's normal read-only window API."""
         return self.f["ReadCompletedWindow"](self.h, 0, 42, 1, self.turn,
-                                             self.sources, self.abilities, self.names, self.orders, UCArray())
+                                             self.sources, self.abilities, self.names, self.orders, UCArray(), UCArray())
 
     def test_stock_families_and_actual_spent_point(self):
         """Names select only supported families; reserve delta proves the reaction."""
