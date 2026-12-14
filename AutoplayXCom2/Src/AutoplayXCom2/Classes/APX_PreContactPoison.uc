@@ -11,6 +11,7 @@ const PreparationReactionLimit = 64;
 const PreparationActionLimit = 64;
 const PreparationListLimit = 512;
 const PreparationGrantLimit = 16;
+const PreparationCenterLimit = 512;
 
 /** Local to one unit, equipped item and position. Share probes between arm
  * actions without retaining any game state across decisions or endpoints.
@@ -40,6 +41,19 @@ struct OwnPosition
 {
     var int UnitID;
     var TTile Tile;
+};
+
+/** One distinct soldier projected onto a ground level for a single endpoint. */
+struct PoisonPoint
+{
+    var int UnitID, Level;
+    var vector Meters;
+};
+
+/** Upper and witnessed counts for a single field, never sums over sources. */
+struct PoisonCoverage
+{
+    var int Confirmed, Possible;
 };
 
 /** One current-position read shared by both roles within a single search. */
@@ -362,11 +376,12 @@ private static function float ReadPoisonApproachMeters(XComGameState_Unit Enemy,
 
 /** Read-only, bounded use of the already acquired contact snapshot.
  * Limit 16 enemies, 32 confirmed envelopes, and each reader's existing
- * 128 installed rows. Any overflow aborts preparation, not ordinary travel.
+ * 128 installed rows. Count missing reads and unresolved effect rows so a
+ * tie cannot be broken on partial coverage. Keep the existing pair scope.
  */
 private static function bool CollectPoisonEnvelopes(XComGameState_Unit Observer,
     int HistoryIndex, const out array<StateObjectReference> Enemies,
-    out array<PoisonEnvelope> Envelopes, optional bool bReadApproach)
+    out array<PoisonEnvelope> Envelopes, optional bool bReadApproach, optional out int IncompleteSources)
 {
     local StateObjectReference Ref;
     local XComGameState_Unit Enemy;
@@ -376,6 +391,7 @@ private static function bool CollectPoisonEnvelopes(XComGameState_Unit Observer,
     local PoisonEnvelope Envelope;
 
     Envelopes.Length = 0;
+    IncompleteSources = 0;
     if (Observer == none || `XCOMHISTORY == none || `XWORLD == none
         || Enemies.Length < 1 || Enemies.Length > 16)
         return false;
@@ -384,23 +400,39 @@ private static function bool CollectPoisonEnvelopes(XComGameState_Unit Observer,
         if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
             return false;
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
-        if (Enemy == none || !Enemy.IsAlive() || Enemy.IsIncapacitated()
-            || Enemy.bRemovedFromPlay || Enemy.UnitSize != 1
-            || !Observer.IsEnemyUnit(Enemy)
-            || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Observer, Enemy)
-            || `XWORLD.IsTileOutOfRange(Enemy.TileLocation))
+        if (Enemy == none || Enemy.ObjectID != Ref.ObjectID)
+        {
+            ++IncompleteSources;
             continue;
+        }
+        if (!Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.bRemovedFromPlay
+            || !Observer.IsEnemyUnit(Enemy)
+            || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Observer, Enemy))
+            continue;
+        if (Enemy.UnitSize != 1 || `XWORLD.IsTileOutOfRange(Enemy.TileLocation))
+        {
+            ++IncompleteSources;
+            continue;
+        }
         if (!class'APX_UnitStats'.static.ReadUnitPoisonFields(`XCOMHISTORY,
             HistoryIndex, Observer.ObjectID, Enemy.ObjectID, AbilityIDs, SourceIDs, Values, Status)
             || SourceIDs.Length != AbilityIDs.Length
             || Values.Length != AbilityIDs.Length * class'APX_UnitStats'.const.PoisonFactCount
             || Values.Length != Status.Length)
+        {
+            ++IncompleteSources;
             continue;
+        }
         for (Index = 0; Index < AbilityIDs.Length; ++Index)
         {
             Start = Index * class'APX_UnitStats'.const.PoisonFactCount;
             if (!HasPersistentPoisonRow(Values, Status, Start, SourceIDs[Index]))
+            {
+                if (Status[Start + class'APX_UnitStats'.const.PoisonWorldEffect]
+                    != class'APX_UnitStats'.const.EquipmentAbsent)
+                    ++IncompleteSources;
                 continue;
+            }
             if (Envelopes.Length >= 32)
                 return false;
             Envelope.CasterMeters = `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation)
@@ -496,6 +528,134 @@ private static function int CountPotentialPairs(const out array<OwnPosition> Pos
         }
     }
     return Count;
+}
+
+/** Count a single ground center relative to Anchor in meters. Only exact
+ * squared distances contribute to Confirmed. The millimeter guard can only
+ * raise Possible and request a retry, never grant reach or an extra victim.
+ */
+private static function bool MeasurePoisonCenter(vector Center, PoisonPoint Anchor,
+    const out array<PoisonPoint> Points, PoisonEnvelope Envelope, out PoisonCoverage Best)
+{
+    local PoisonPoint Point;
+    local float DistanceSquared, ThrowSquared;
+    local int Confirmed, Possible;
+
+    ThrowSquared = VSizeSq(Center - (Envelope.CasterMeters - Anchor.Meters));
+    if (ThrowSquared > Square(Envelope.ThrowMeters + 0.001))
+        return false;
+    Confirmed = 0;
+    Possible = 0;
+    foreach Points(Point)
+    {
+        if (Point.Level != Anchor.Level || Point.Meters.Z != Anchor.Meters.Z)
+            continue;
+        DistanceSquared = VSizeSq(Center - (Point.Meters - Anchor.Meters));
+        if (DistanceSquared <= Square(Envelope.RadiusMeters + 0.001))
+            ++Possible;
+        if (DistanceSquared <= Square(Envelope.RadiusMeters))
+            ++Confirmed;
+    }
+    if (ThrowSquared <= Square(Envelope.ThrowMeters))
+        Best.Confirmed = Max(Best.Confirmed, Confirmed);
+    Best.Possible = Max(Best.Possible, Possible);
+    return Possible > Best.Confirmed;
+}
+
+/** A rounded circle intersection can fall just outside a disk. Try a point
+ * slightly toward the chord midpoint (disk center for a single projection).
+ * All original bounds are checked again, including reach and other victims.
+ */
+private static function ProbePoisonCenter(vector Center, vector Interior, PoisonPoint Anchor,
+    const out array<PoisonPoint> Points, PoisonEnvelope Envelope, out PoisonCoverage Best)
+{
+    if (MeasurePoisonCenter(Center, Anchor, Points, Envelope, Best))
+        MeasurePoisonCenter(Center + (Interior - Center) * 0.0001, Anchor, Points, Envelope, Best);
+}
+
+/** For any covered subset, its intersection of disks has a point nearest
+ * the projected caster. That point is the caster projection, the nearest
+ * point of one disk or an intersection of two disk boundaries. Test all of
+ * these on each level, keeping one caster and one effect per candidate.
+ * Up to N squared candidates, plus at most one roundoff retry per candidate.
+ */
+private static function MeasurePoisonEnvelope(const out array<PoisonPoint> Points,
+    PoisonEnvelope Envelope, out PoisonCoverage Best)
+{
+    local int FirstIndex, SecondIndex;
+    local PoisonPoint Anchor, Other;
+    local vector LocalCaster, PlaneCaster, Separation, Midpoint, ChordOffset, Origin;
+    local float DistanceSquared, HalfChord;
+
+    Origin = vect(0,0,0);
+    for (FirstIndex = 0; FirstIndex < Points.Length; ++FirstIndex)
+    {
+        Anchor = Points[FirstIndex];
+        LocalCaster = Envelope.CasterMeters - Anchor.Meters;
+        PlaneCaster = LocalCaster + vect(0,0,1) * (0.0 - LocalCaster.Z);
+        ProbePoisonCenter(ClosestPoisonDiskPoint(Origin, PlaneCaster, Envelope.RadiusMeters),
+            Origin, Anchor, Points, Envelope, Best);
+        for (SecondIndex = FirstIndex + 1; SecondIndex < Points.Length; ++SecondIndex)
+        {
+            Other = Points[SecondIndex];
+            if (Anchor.Level != Other.Level || Anchor.Meters.Z != Other.Meters.Z)
+                continue;
+            Separation = Other.Meters - Anchor.Meters;
+            DistanceSquared = VSizeSq(Separation);
+            if (DistanceSquared <= 0.0 || DistanceSquared > Square(2.0 * Envelope.RadiusMeters))
+                continue;
+            Midpoint = Separation * 0.5;
+            HalfChord = Sqrt(FMax(0.0, Square(Envelope.RadiusMeters) - 0.25 * DistanceSquared));
+            ChordOffset = (Separation cross vect(0,0,1)) * (HalfChord / Sqrt(DistanceSquared));
+            ProbePoisonCenter(Midpoint + ChordOffset, Midpoint, Anchor, Points, Envelope, Best);
+            ProbePoisonCenter(Midpoint - ChordOffset, Midpoint, Anchor, Points, Envelope, Best);
+        }
+    }
+}
+
+/** Maximum simultaneous exposure for one already vetted endpoint. Copy the
+ * metric positions once, never change the roster. Reject an incomplete scan
+ * before probing any centers and keep unresolved boundary cases unknown.
+ */
+private static function int PeakPoisonExposure(const out array<OwnPosition> Positions,
+    const out array<PoisonEnvelope> Envelopes, int MovingID, TTile Destination)
+{
+    local array<PoisonPoint> Points;
+    local OwnPosition Entry;
+    local PoisonPoint Point;
+    local PoisonEnvelope Envelope;
+    local PoisonCoverage Best;
+    local TTile Tile;
+
+    if (Positions.Length < 3 || Positions.Length > 12 || Envelopes.Length < 1 || Envelopes.Length > 32
+        || Positions.Length * Positions.Length * Envelopes.Length > PreparationCenterLimit
+        || MovingID <= 0 || Positions.Find('UnitID', MovingID) == INDEX_NONE
+        || `XWORLD == none || `XWORLD.IsTileOutOfRange(Destination))
+        return INDEX_NONE;
+    foreach Positions(Entry)
+    {
+        if (Entry.UnitID <= 0 || Points.Find('UnitID', Entry.UnitID) != INDEX_NONE)
+            return INDEX_NONE;
+        Tile = Entry.Tile;
+        if (Entry.UnitID == MovingID)
+            Tile = Destination;
+        Point.UnitID = Entry.UnitID;
+        Point.Level = Tile.Z;
+        Point.Meters = `XWORLD.GetPositionFromTileCoordinates(Tile)
+            * class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER;
+        Points.AddItem(Point);
+    }
+    Best.Confirmed = 0;
+    Best.Possible = 0;
+    foreach Envelopes(Envelope)
+    {
+        if (Envelope.RadiusMeters <= 0.0 || Envelope.ThrowMeters <= 0.0)
+            return INDEX_NONE;
+        MeasurePoisonEnvelope(Points, Envelope, Best);
+    }
+    if (Best.Possible > Best.Confirmed)
+        return INDEX_NONE;
+    return Best.Confirmed;
 }
 
 /** Confirm native ordinary-move eligibility and the standard points needed for a blue. */
@@ -1531,6 +1691,63 @@ static function string DescribeShortPreparation(string Gate, int EndpointsChecke
     return Evidence;
 }
 
+/** Break a tie in qualified pair counts. A triple requires at least three
+ * pairs. Only a smaller verified peak can override the ordinary route on
+ * geometric grounds. At an equal peak, retain the existing action check.
+ * Incomplete coverage cannot promote an alternate. Spend no LOS on geometry.
+ */
+private static function bool PreferAlternatePreparation(const out array<OwnPosition> Positions,
+    const out array<PoisonEnvelope> Envelopes, int PreparedPairs, int IncompleteSources,
+    XComGameState_Unit Preparer, TTile Destination, XComGameState_Unit Alternate, TTile AlternateDestination,
+    const out array<StateObjectReference> Enemies, out int RemainingLOS, out string Reason)
+{
+    local int FirstPeak, AlternatePeak;
+    local bool bPreserves;
+    local string WeaponEvidence;
+
+    if (PreparedPairs >= 3)
+    {
+        Reason = Reason @ "field_first_unit=" $ Preparer.ObjectID @ "field_alternate_unit=" $ Alternate.ObjectID;
+        if (IncompleteSources > 0)
+        {
+            Reason = Reason @ "field_choice=unknown_sources";
+            return false;
+        }
+        if (Positions.Length * Positions.Length * Envelopes.Length > PreparationCenterLimit)
+        {
+            Reason = Reason @ "field_choice=center_limit";
+            return false;
+        }
+        FirstPeak = PeakPoisonExposure(Positions, Envelopes, Preparer.ObjectID, Destination);
+        AlternatePeak = PeakPoisonExposure(Positions, Envelopes, Alternate.ObjectID, AlternateDestination);
+        if (FirstPeak < 2 || AlternatePeak < 2)
+        {
+            Reason = Reason @ "field_choice=unknown_geometry";
+            return false;
+        }
+        Reason = Reason @ "field_peak_first=" $ FirstPeak @ "field_peak_alternate=" $ AlternatePeak;
+        if (AlternatePeak < FirstPeak)
+        {
+            Reason = Reason @ "field_choice=alternate";
+            return true;
+        }
+        if (AlternatePeak > FirstPeak)
+        {
+            Reason = Reason @ "field_choice=first";
+            return false;
+        }
+        Reason = Reason @ "field_choice=equal";
+    }
+    if (RemainingLOS <= 0)
+        return false;
+    bPreserves = PreservesPreparationAction(Preparer, Destination, Alternate, AlternateDestination, Enemies,
+        RemainingLOS, WeaponEvidence);
+    if (bPreserves)
+        Reason = Reason @ "primary_action_preserved=true" @ "ordinary_losing_unit=" $ Preparer.ObjectID;
+    Reason = Reason @ "primary_weapon_pair=" $ WeaponEvidence;
+    return bPreserves;
+}
+
 /** Compare verified routes using the same threat scope as the short search. */
 static function bool ComparePreparation(XComGameState_Unit Opener,
     const out array<TTile> OpeningPath, float OpeningScore,
@@ -1546,7 +1763,9 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
     local int CurrentPairs, OpeningPairs, PreparedPairs, PreparedOpeningPairs, OpenerIndex;
     local TTile Destination, OpeningDestination, AlternateDestination;
     local float AlternateScore;
-    local string WeaponEvidence;
+    local int IncompleteSources;
+    local XComGameStateHistory History;
+    local XComGameState Frame;
 
     Score = -10000.0;
     iUseAlternate = 0;
@@ -1556,11 +1775,13 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
         || OpeningPath[0] != Opener.TileLocation || PreparationPath[0] != Preparer.TileLocation
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
+    History = `XCOMHISTORY;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
     Reason = "native_blue_unavailable";
     if (!IsPreparationBlue(Opener, Preparer, PreparationPath))
         return false;
     Reason = "no_confirmed_persistent_poison";
-    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes, bApproachPairs))
+    if (!CollectPoisonEnvelopes(Opener, HistoryIndex, Enemies, Envelopes, bApproachPairs, IncompleteSources))
         return false;
     Reason = "own_formation_unverified";
     if (!CollectOwnPositions(Opener, Positions))
@@ -1597,31 +1818,30 @@ static function bool ComparePreparation(XComGameState_Unit Opener,
         Reason = "no_competitive_reduction " $ Reason;
         return false;
     }
-    if (ShooterID <= 0 && Alternate != none && Alternate.ObjectID != Preparer.ObjectID && RemainingLOS > 0
-        && IsPreparationBlue(Opener, Alternate, AlternatePath))
+    if (ShooterID <= 0 && Alternate != none && Alternate.ObjectID != Preparer.ObjectID
+        && (RemainingLOS > 0 || PreparedPairs >= 3) && IsPreparationBlue(Opener, Alternate, AlternatePath))
     {
         AlternateDestination = AlternatePath[AlternatePath.Length - 1];
         AlternateScore = ScorePreparation(CurrentPairs, OpeningPairs, PreparedPairs, AlternateOrdinaryScore, OpeningScore);
         if (AlternateScore > OpeningScore
             && CountPotentialPairs(Positions, Envelopes, Alternate.ObjectID, AlternateDestination) == PreparedPairs)
         {
-            if (PreservesPreparationAction(Preparer, Destination, Alternate, AlternateDestination, Enemies,
-                RemainingLOS, WeaponEvidence))
+            if (PreferAlternatePreparation(Positions, Envelopes, PreparedPairs, IncompleteSources,
+                Preparer, Destination, Alternate, AlternateDestination, Enemies, RemainingLOS, Reason))
             {
                 iUseAlternate = 1;
                 Score = AlternateScore;
-                Reason = Reason @ "primary_action_preserved=true"
-                    @ "ordinary_losing_unit=" $ Preparer.ObjectID @ "alternate_ordinary_score=" $ AlternateOrdinaryScore;
+                Reason = Reason @ "alternate_ordinary_score=" $ AlternateOrdinaryScore;
             }
-            Reason = Reason @ "primary_weapon_pair=" $ WeaponEvidence;
         }
-        if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
-        {
-            iUseAlternate = 0;
-            Score = -10000.0;
-            Reason = "history_changed";
-            return false;
-        }
+    }
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
+        || Frame == none || History.GetGameStateFromHistory(HistoryIndex) != Frame)
+    {
+        iUseAlternate = 0;
+        Score = -10000.0;
+        Reason = "history_changed";
+        return false;
     }
     Reason = "prepared " $ Reason @ "preparation_score=" $ Score;
     return true;

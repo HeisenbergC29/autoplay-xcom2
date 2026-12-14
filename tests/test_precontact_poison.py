@@ -107,13 +107,14 @@ def compile_actual(name,args,body,env):
     body=re.sub(r"class'APX_UnitStats'\.const\.(\w+)",r"Facts['\1']",body)
     body=body.replace("class'XComWorldData'.const.WORLD_UNITS_TO_METERS_MULTIPLIER","WorldUnitsToMeters")
     body=body.replace("Separation cross vect(0,0,1)", "Separation.cross(Vector(0,0,1))")
-    body=body.replace("vect(0,0,1)", "Vector(0,0,1)")
+    body=body.replace("vect(0,0,1)", "Vector(0,0,1)").replace("vect(0,0,0)", "Vector(0,0,0)")
     for cls,alias in (("APX_UnitStats","Stats"),("APX_CombatPlanner","Combat"),
                       ("APX_MissionPlanner","Mission"),("APX_PreContactPoison","Poison"),
                       ("APX_FlankForecast","Flank"),("APX_FullIntel","Intel")):
         body=body.replace("class'"+cls+"'.static.",alias+".")
     for variable,array,start in (("Index","AbilityIDs","0"),("FirstIndex","Positions","0"),
-                                  ("SecondIndex","Positions","FirstIndex + 1")):
+                                  ("SecondIndex","Positions","FirstIndex + 1"), ("FirstIndex","Points","0"),
+                                  ("SecondIndex","Points","FirstIndex + 1")):
         body=body.replace(f"for ({variable} = {start}; {variable} < {array}.Length; ++{variable})",
                           f"for {variable} in range({start},{array}.Length)")
     body = body.replace("for (Sample = 0; Sample < Count; ++Sample)", "for Sample in range(Count)")
@@ -131,7 +132,7 @@ def compile_actual(name,args,body,env):
     body=body.replace("local PoisonEnvelope Envelope;", "")
     body=body.replace("local OwnPosition Entry;", "")
     body=body.replace("Envelope.CasterMeters =","Envelope = MakeStruct(); Envelope.CasterMeters =")
-    body=body.replace("Entry.UnitID =","Entry = MakeStruct(); Entry.UnitID =")
+    body=body.replace("Entry.UnitID = ","Entry = MakeStruct(); Entry.UnitID = ")
     # Python needs the explicit default of the UC local int.
     body=body.replace("local int FirstIndex, SecondIndex, Count;","Count = 0;")
 
@@ -169,10 +170,23 @@ def compile_actual(name,args,body,env):
                             "AlternateOptions, RemainingLOS, OtherRead, _ = ReadPreparationWeaponOptions(")
         body = 'FirstRead = ""; OtherRead = "";' + body
         body = re.sub(r"return ([^;]+);", r"return (\1, RemainingLOS, WeaponEvidence);", body)
-    if name == "ComparePreparation":
+    if name == "CollectPoisonEnvelopes":
+        body = "ReturnCount = IncompleteSources != none;" + body
+        env = dict(env, Collected=lambda ok, count, requested: (ok, count) if requested else ok)
+        body = re.sub(r"return ([^;]+);", r"return Collected(\1, IncompleteSources, ReturnCount);", body)
+    if name == "PeakPoisonExposure":
+        body = "Best = MakeStruct();" + body.replace("Point.UnitID =", "Point = MakeStruct(); Point.UnitID =")
+    if name == "PreferAlternatePreparation":
         body = 'WeaponEvidence = "";' + body
-        body = re.sub(r"if \(PreservesPreparationAction\((.*?)\)\)",
-                      r"bPreserves, RemainingLOS, WeaponEvidence = PreservesPreparationAction(\1); if (bPreserves)", body, flags=re.S)
+        body = body.replace("bPreserves = PreservesPreparationAction(",
+                            "bPreserves, RemainingLOS, WeaponEvidence = PreservesPreparationAction(")
+        body = re.sub(r"return ([^;]+);", r"return (\1, RemainingLOS, Reason);", body)
+    if name == "ComparePreparation":
+        body = "IncompleteSources = 0;" + body
+        body = re.sub(r"if \(!CollectPoisonEnvelopes\((.*?)\)\)",
+                      r"bCollected, IncompleteSources = CollectPoisonEnvelopes(\1); if (!bCollected)", body, flags=re.S)
+        body = re.sub(r"if \(PreferAlternatePreparation\((.*?)\)\)",
+                      r"bUse, RemainingLOS, Reason = PreferAlternatePreparation(\1); if (bUse)", body, flags=re.S)
     if name == "ReadShortWeaponOnce":
         body = body.replace("local ShortWeaponRead Row;", 'Row = MakeStruct(Detail="", Lanes=0);')
         body = body.replace("Row.Options = ReadPreparationWeaponOptions(",
@@ -300,10 +314,14 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("ScorePreparation","CurrentPairs,OpeningPairs,PreparedPairs,OrdinaryScore,OpeningScore,PreparedOpeningPairs=-1")
         self.bind("HasPreparationPointCost", "Template")
         self.bind("ReadPoisonApproachMeters", "Enemy,AbilityID,HistoryIndex")
-        self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes,bReadApproach=False")
+        self.bind("CollectPoisonEnvelopes","Observer,HistoryIndex,Enemies,Envelopes,bReadApproach=False,IncompleteSources=None")
         self.bind("CollectOwnPositions","Observer,Positions")
         self.bind("SharesPoisonField","FirstTile,SecondTile,Envelopes,bApproachPairs=False")
         self.bind("CountPotentialPairs","Positions,Envelopes,MovingID,Destination,bApproachPairs=False")
+        self.bind("MeasurePoisonCenter", "Center,Anchor,Points,Envelope,Best")
+        self.bind("ProbePoisonCenter", "Center,Interior,Anchor,Points,Envelope,Best")
+        self.bind("MeasurePoisonEnvelope", "Points,Envelope,Best")
+        self.bind("PeakPoisonExposure", "Positions,Envelopes,MovingID,Destination")
         self.bind("CanPrepareWithBlue", "Opener,Preparer")
         self.bind("IsPreparationBlue", "Opener,Preparer,Path")
         self.bind("IsPreparationShot", "Template,Weapon,bReaction")
@@ -326,6 +344,8 @@ class PreContactPoisonTests(unittest.TestCase):
         self.bind("ShortPreparationOutcome", "RetryStage,OrdinaryScore,bCompared,bChosen,AlternateChoice,ComparisonReason")
         self.bind("DescribeShortPreparation", "Gate,EndpointsChecked")
         self.bind("PreservesPreparationAction", "Preparer,Destination,Alternate,AlternateDestination,Enemies,RemainingLOS,WeaponEvidence=''")
+        self.bind("PreferAlternatePreparation", "Positions,Envelopes,PreparedPairs,IncompleteSources,"
+                  "Preparer,Destination,Alternate,AlternateDestination,Enemies,RemainingLOS,Reason")
         self.bind("ComparePreparation","Opener,OpeningPath,OpeningScore,Preparer,PreparationPath,OrdinaryScore,"
                   "Enemies,HistoryIndex,Score,Reason,Alternate=None,AlternatePath=UCArray(),AlternateOrdinaryScore=0,"
                   "RemainingLOS=0,iUseAlternate=0,ShooterID=0,bApproachPairs=False",

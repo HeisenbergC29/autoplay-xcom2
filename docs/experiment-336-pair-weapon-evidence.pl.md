@@ -6,6 +6,68 @@ W zapisie `chosen` dla ruchu misyjnego pole `short_partner_gate` podaje wspólny
 wynik poszukiwania. Może on dotyczyć kilku par. Szczegóły sprawdzenia broni
 trafiają do tego samego `route_contact_assessment`.
 
+## Rozproszenie grupy przy remisie od v105
+
+W [#394](https://github.com/HeisenbergC29/autoplay-xcom2/issues/394) porównujemy
+dwie już sprawdzone drogi przed pierwszym kontaktem. Obie muszą ograniczać
+zagrożenie i wygrywać ze zwykłym otwarciem. Jeżeli po każdym ruchu pozostaje
+tyle samo zagrożonych par i są co najmniej trzy, sprawdzamy, ile osób może
+jednocześnie objąć jeden obszar. Wybieramy mniejszą z tych wartości.
+Do samego porównania wystarcza geometria, nawet gdy strzelec nie ma
+potwierdzonej linii wsparcia. Przy równym wyniku nadal sprawdzamy możliwość
+zachowania akcji stacjonarnej zgodnie z [#392](https://github.com/HeisenbergC29/autoplay-xcom2/issues/392).
+
+Przykład z testu kontrolera dla promienia 4 m. Po pierwszym ruchu żołnierze
+staliby na jednej linii w odległościach 0, 4,5, 7,5 i 16,5 m od początku.
+Pierwsze trzy osoby mieściłyby się w jednym obszarze. Po drugim ruchu
+odległości wyniosłyby 0, 4,5, 9 i 13,5 m. Nadal istnieją trzy zagrożone
+pary, lecz wspólny obszar obejmie najwyżej dwie osoby. Fragment `chosen`
+
+```text
+pairs_current=4 pairs_opening=4 pairs_prepared=3
+field_first_unit=12 field_alternate_unit=13
+field_peak_first=3 field_peak_alternate=2 field_choice=alternate
+```
+
+`field_first_unit` i `field_alternate_unit` identyfikują kandydatów do
+ruchu. `field_peak_first` i `field_peak_alternate` opisują cały oddział
+po każdym z dwóch możliwych ruchów. `first` lub `alternate` wskazuje
+korzystniejszą geometrię. Przy `equal` trzeba sprawdzić dalszą ocenę akcji
+i wykonawcę w `chosen`. `unknown_sources`, `center_limit` i `unknown_geometry`
+oznaczają odpowiednio niepełne dane o źródłach, przekroczenie limitu
+lub niepewny wynik. Wtedy pozostaje pierwszy zakwalifikowany ruch.
+Brak tych pól oznacza, że porównanie maksymalnej liczby osób nie zaszło.
+
+Dla każdego rozpoznanego efektu osobno szukamy wspólnego środka na tym
+samym poziomie. Najbliższy przeciwnikowi punkt części wspólnej kół może
+być jego rzutem na płaszczyznę, najbliższym punktem jednego koła albo
+przecięciem dwóch okręgów. Zasięg sprawdzamy w trzech wymiarach. Jedno
+ustawienie dopuszcza do 512 kandydatów na środek, licząc kwadrat liczby
+żołnierzy razy liczbę efektów. Przy zaokrągleniu można jeszcze raz sprawdzić
+punkt przesunięty do wnętrza. Margines 1 mm służy wyłącznie do wykrywania
+niepewności. Nie zwiększa potwierdzonego zasięgu ani promienia.
+
+Podstawą są właściwości zainstalowanego efektu i pozycje w bieżącym stanie
+gry. To oszacowanie geometryczne. SDK WOTC w `X2TargetingMethod_Grenade`
+i `X2Effect_ApplyPoisonToWorld.AddEffectToTiles` uwzględnia też dopasowanie
+do pól i widoczność. Prognoza nie przesądza o użyciu zdolności ani trafieniu.
+Pozostają aktualne ograniczenia czasu misji, bezpieczeństwa trasy i AP.
+Osobna próba wyznaczenia krótkiej trasy oraz wyjście z aktywnej chmury
+zachowują dotychczasowe zasady.
+
+### Próba w Windows WOTC dla #394
+
+W Legacy Operations, Blast from the Past, na Gas Station przed pierwszym
+kontaktem i bez presji czasu przygotuj cztery jednostki oraz dwa bezpieczne
+niebieskie ruchy rozdzielające taką samą liczbę par w zasięgu trucizny.
+Jeden ruch ma pozostawiać wspólną trójkę, drugi tylko osobne pary.
+Przy przesłoniętej linii snajpera sprawdź w `chosen` wybór ruchu z mniejszym
+`field_peak` i jego rzeczywistego wykonawcę. Powtórz z równą ochroną
+i dostępną reakcją traconą po ruchu. Sprawdź `primary_weapon_pair`,
+`primary_action_preserved` oraz AP snajpera. Przy braku bezpiecznej drogi
+porównanie nie powinno wymusić ruchu. Dokładne układy kontrolne odtwarza
+`tests/test_preparation_triple_v105.py`.
+
 ## Reakcje powiązane z wyposażeniem od v104
 
 W [#392](https://github.com/HeisenbergC29/autoplay-xcom2/issues/392) zmienił się
