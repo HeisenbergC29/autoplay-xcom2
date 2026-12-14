@@ -48,6 +48,8 @@ class PoisonExitTests(unittest.TestCase):
         self.own = self.poison.fx.own
         self.enemy = self.poison.fx.enemy
         self.history = self.poison.fx.history
+        self.frame = object()
+        self.history.GetGameStateFromHistory = lambda idx:self.frame if idx == self.history.index else None
         self.history.GetGameStateForObjectID.side_effect = lambda oid, mode="reference", index=None: (
             self.history.lookup(oid, mode, self.history.index if index is None else index))
         self.own.TileLocation = tile(8)
@@ -179,7 +181,7 @@ class PoisonExitTests(unittest.TestCase):
                      "X2AbilityToHitCalc_StandardAim"):
             env[kind] = cast(kind)
         for name in ("MeleeReachRisk", "MeleeMovementActions", "MeleeReachFromBudget", "PoisonApproachPenalty",
-                     "ScorePoisonEscape", "PoisonExitRank"):
+                     "ScorePoisonEscape", "PoisonExitRank", "ApplyConstructiveSoftPenalty"):
             env[name] = load_uc_function(MISSION, name)
         return env
 
@@ -209,8 +211,11 @@ class PoisonExitTests(unittest.TestCase):
                 ("for (Sample = 0; Sample < Count; ++Sample)", "for Sample in range(Count)"),
                 ("for (Step = 1; Step < CandidatePath.Length; ++Step)", "for Step in range(1, CandidatePath.Length)")):
             body = body.replace(old, new)
+        if method == "PoisonExitTick":
+            body = body.replace("ClockEvidence", "Detail")
+            body = re.sub(r"return ([^;]+);", r"return (\1, Detail);", body)
         if method == "GetMoveAttackOptions":
-            body += "return (BestNow, BestAfterMove, RetainedAbility, RetainedTarget);"
+            body += "return (BestNow, BestAfterMove, RetainedAbility, RetainedTarget, BackupAfterMove, BackupAbility, BackupTarget);"
         body = re.sub(r"class'(X2\w+)'", r'"\1"', body)
         self.env[method] = compile_fragment(method, params, body, self.env)
 
@@ -226,15 +231,15 @@ class PoisonExitTests(unittest.TestCase):
              "for PointIndex in range(Points.Length)")))
         self.bind("GetMoveAttackOptions", "UnitState,VisibleEnemies", (
             ("local GameRulesCache_Unit Cache;", "Cache = New();"),
-            ("return;", "return (BestNow, BestAfterMove, RetainedAbility, RetainedTarget);"),))
+            ("return;", "return (BestNow, BestAfterMove, RetainedAbility, RetainedTarget, BackupAfterMove, BackupAbility, BackupTarget);"),))
         self.bind("PoisonExitTick", "Soldier,HistoryIndex", (
             ("if (!class'APX_UnitStats'.static.ReadActivePoisonEffect(",
              "Valid, EffectID = ReadEffect("),
             ("Soldier.ObjectID, EffectID))", "Soldier.ObjectID, 0); if (!Valid)"),
             ("if (!class'APX_UnitStats'.static.ReadActivePoisonClock(", "Valid, Remaining, ClockUnit = ReadClock("),
             ("EffectID, Remaining, ClockUnit)", 'EffectID, 0, ""); if (!Valid'),
-            ("|| !class'APX_UnitStats'.static.ReadActivePoisonTickDamage(",
-             ") return -1; Valid, TickDamage = ReadTick("),
+            ("if (!class'APX_UnitStats'.static.ReadActivePoisonTickDamage(",
+             "Valid, TickDamage = ReadTick("),
             ("EffectID, TickDamage))", "EffectID, 0); if (!Valid)")))
         self.bind("PoisonMeleeHit", "Ability,Armor")
         self.bind("PoisonApproachCache", "Enemy", (
@@ -252,15 +257,19 @@ class PoisonExitTests(unittest.TestCase):
             ("FromTile = Profile.Origin;", "FromTile = Copy(Profile.Origin);"),))
         self.bind("EvaluatePoisonApproaches", "Soldier,Destination,Profiles,Health,TickDamage,Result")
         self.bind("PoisonExitShotLane", "Soldier,Tile,Ability,Target", source=REPOSITION)
-        self.bind("DescribePoisonExit", "UnitID,Destination,Risk,TickDamage,Now,AfterAP,Lane,Score,Rank")
+        self.bind("DescribePoisonExit", "UnitID,Destination,Risk,TickDamage,Now,AfterAP,Lane,BaseScore,Rank,Score,ClockEvidence,BackupAP,BackupLane")
         self.bind("IsCleanPoisonExit", "UnitState,CandidatePath,Tile,bRequireSupport,Support")
         self.bind("ChoosePoisonEscape", "UnitState,Path,Recorder", (
             ("local array<TTile> Tiles, CandidatePath;", "Tiles = UCArray(); CandidatePath = UCArray();"),
             ("local array<float> Reaches, Weights;", "Reaches = UCArray(); Weights = UCArray();"),
             ("local PoisonExitRisk ExitRisk, BestExitRisk;", "ExitRisk = New();"),
             ("BestExitRisk = ExitRisk;", "BestExitRisk = Copy(ExitRisk);"),
-            ("GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget);",
-             "BestNow, BestAfter, RetainedAbility, RetainedTarget = GetMoveAttackOptions(UnitState, Enemies);"),
+            ("TickDamage = PoisonExitTick(UnitState, HistoryIndex, ClockEvidence);",
+             "TickDamage, ClockEvidence = PoisonExitTick(UnitState, HistoryIndex);"),
+            ("GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget,\n"
+             "        BackupAfter, BackupAbility, BackupTarget);",
+             "BestNow, BestAfter, RetainedAbility, RetainedTarget, BackupAfter, BackupAbility, BackupTarget = "
+             "GetMoveAttackOptions(UnitState, Enemies);"),
             ("/ Max(1, Count - 1)", "// Max(1, Count - 1)"),
             ("return false;", "return (false, Path, Score);"),
             ("return Path.Length > 1;", "return (Path.Length > 1, Path, Score);")))
@@ -350,24 +359,24 @@ class PoisonExitTests(unittest.TestCase):
     def test_tick_reads_one_possible_hit_and_preserves_unknown(self):
         """Remaining time, absence, stale history and an unsupported tick are distinct."""
         read = self.env["PoisonExitTick"]
-        self.assertEqual(1, read(self.own, 42))
-        self.assertEqual(-1, read(self.own, 41))
+        self.assertEqual((1, "poison_clock=turns poison_remaining=3"), read(self.own, 42))
+        self.assertEqual((-1, "poison_clock=unknown"), read(self.own, 41))
         self.effect.GetX2Effect().ApplyOnTick[0].EffectDamageValue.Spread = 1
-        self.assertEqual(-1, read(self.own, 42))
+        self.assertEqual((-1, "poison_clock=turns poison_remaining=3"), read(self.own, 42))
         self.effect.bRemoved = True
-        self.assertEqual(0, read(self.own, 42))
+        self.assertEqual((0, "poison_clock=absent"), read(self.own, 42))
 
     def test_projection_keeps_only_the_affordable_target(self):
         """A valid rifle offer loses its AP while the pistol still needs a remote line."""
         read = self.env["GetMoveAttackOptions"]
         refs = UCArray([NS(ObjectID=21)])
-        self.assertEqual((45, 21, self.pistol, self.enemy), read(self.own, refs))
+        self.assertEqual((45, 21, self.pistol, self.enemy, 0, None, None), read(self.own, refs))
         self.own.ActionPoints.pop()
         self.offers[0].AvailableCode = "AA_CannotAfford_ActionPoints"
-        self.assertEqual((21, 0, None, None), read(self.own, refs))
+        self.assertEqual((21, 0, None, None, 0, None, None), read(self.own, refs))
         self.rules.GetGameRulesCache_Unit.return_value = False
         self.rules.GetGameRulesCache_Unit.side_effect = None
-        self.assertEqual((0, 0, None, None), read(self.own, refs))
+        self.assertEqual((0, 0, None, None, 0, None, None), read(self.own, refs))
 
     def test_remote_lane_and_rank_are_bounded(self):
         """Distinguish a blocked line, no observation and a positive remote target."""
@@ -382,7 +391,7 @@ class PoisonExitTests(unittest.TestCase):
         self.pistol.GetMyTemplate().AbilityToHitCalc.bReactionFire = True
         self.assertEqual(-1, lane(*args))
         rank = self.env["PoisonExitRank"]
-        self.assertEqual([64, 67, 70], [rank(80, 10, 100, status) for status in (0, -1, 1)])
+        self.assertEqual([20, 67, 70], [rank(80, 10, 100, status) for status in (0, -1, 1)])
         self.assertEqual(70, rank(80, 10, 0, -1))
 
     def test_approach_cache_requires_full_intel_and_current_origin(self):
@@ -455,12 +464,15 @@ class PoisonExitTests(unittest.TestCase):
         self.assertFalse(check(self.own, UCArray(map(tile, [8,7,6,5])), tile(5), True, 3))
 
     def test_single_exit_no_exit_and_stale_world_never_override_guards(self):
-        """Keep the original score for a sole admissible route and clear all failed proposals."""
+        """Keep the sole admissible exit constructive and distinguish its base from squad utility."""
         self.other_hazards.add(10)
         found, path, score = self.choose()
         self.assertTrue(found)
         self.assertEqual(tile(5), path[-1])
-        self.assertAlmostEqual(73.35, score)
+        detail = dict(pair.split("=") for pair in self.recorder.Marker.call_args.args[1].split())
+        self.assertAlmostEqual(73.35, float(detail["base_score"]))
+        self.assertAlmostEqual(73.35 - 24*(1-0.3*3/14), score)
+        self.assertGreater(score, 2)
         self.other_hazards.add(6)
         self.assertEqual((False, [], -10000), self.choose())
         self.recorder.Marker.assert_not_called()
