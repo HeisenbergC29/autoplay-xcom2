@@ -18,14 +18,19 @@ def without_comments(source: str) -> str:
     return token.sub(lambda match: "" if match[0].startswith(("//", "/*")) else match[0], source)
 
 
+def mask_non_code(source: str) -> str:
+    """Blank comments and literals while preserving line numbers and offsets."""
+    tokens = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
+    return tokens.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), source)
+
+
 def escaped_macro_prefixes(source: str) -> list[int]:
     """Find backslashes accidentally copied before UC macro backticks.
 
     Markdown escaping is not UnrealScript syntax. Ignore examples in comments
     and literals while retaining source positions for useful line diagnostics.
     """
-    tokens = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
-    masked = tokens.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), source)
+    masked = mask_non_code(source)
     return [masked.count("\n", 0, match.start()) + 1
             for match in re.finditer(r'\\`', masked)]
 
@@ -36,8 +41,7 @@ def forbidden_out_booleans(source: str) -> list[int]:
     Mask comments and literals without changing positions. Boolean fields in an
     out struct are legal, as are ordinary boolean inputs and function results.
     """
-    tokens = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
-    masked = tokens.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), source)
+    masked = mask_non_code(source)
     return [masked.count("\n", 0, match.start()) + 1
             for match in re.finditer(r'\bout\s+(?:const\s+)?bool\b', masked, re.I)]
 
@@ -48,8 +52,7 @@ def forbidden_bare_stop_calls(source: str) -> list[int]:
     A proper Stop; state statement and qualified SDK calls such as Audio.Stop()
     remain valid. Our controller uses StopAutoplay to avoid the ambiguity.
     """
-    tokens = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
-    masked = tokens.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), source)
+    masked = mask_non_code(source)
     failures = []
     for match in re.finditer(r'\bstop\s*\(', masked, re.I):
         prefix = masked[:match.start()].rstrip()
@@ -64,14 +67,28 @@ def forbidden_bare_stop_calls(source: str) -> list[int]:
     return failures
 
 
+def forbidden_state_assignments(source: str) -> list[int]:
+    """Report bare State assignments at statement boundaries in WOTC code.
+
+    In #408 the compiler interpreted State at the start of an assignment
+    as the state keyword. Reads, qualified fields and state blocks are distinct.
+    """
+    masked = mask_non_code(source)
+    failures = []
+    for match in re.finditer(r'\bstate\s*=(?!=)', masked, re.I):
+        prefix = masked[:match.start()].rstrip()
+        if not prefix or prefix[-1] in '{;:})' or re.search(r'\belse$', prefix, re.I):
+            failures.append(masked.count('\n', 0, match.start()) + 1)
+    return failures
+
+
 def invalid_cover_query_arguments(source: str) -> list[tuple[int, int]]:
     """Cover queries require vector variables for both const out inputs.
 
     WOTC rejects a vector-returning call in either position even though its
     return type matches. Check this known native API, not arbitrary functions.
     """
-    tokens = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
-    masked = tokens.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), source)
+    masked = mask_non_code(source)
     failures = []
     variable = re.compile(r'\w+(?:\s*\.\s*\w+|\s*\[[^\[\]]+\])*\s*$', re.S)
     for call in re.finditer(r'\bGetCoverTypeForTarget\s*\(', masked, re.I):
@@ -105,8 +122,7 @@ def multiline_empty_log_conditions(source: str) -> list[int]:
     A newline between the two commas instead reaches the hardcoded macro as a
     nonempty argument. Use an explicit true condition when wrapping log calls.
     """
-    tokens = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
-    masked = tokens.sub(lambda match: re.sub(r'[^\n]', ' ', match[0]), source)
+    masked = mask_non_code(source)
     failures = []
     for call in re.finditer(r'`log\s*\(', masked, re.I):
         depth = 0
@@ -192,6 +208,8 @@ def audit(sdk_root: Path, repo_root: Path) -> list[str]:
             failures.append(f"{file.name}:{line}: UnrealScript forbids direct out bool parameters; use a result struct.")
         for line in forbidden_bare_stop_calls(raw_source):
             failures.append(f"{file.name}:{line}: bare Stop(...) conflicts with the state statement; use StopAutoplay.")
+        for line in forbidden_state_assignments(raw_source):
+            failures.append(f"{file.name}:{line}: bare State assignment conflicts with the state keyword. Rename the variable.")
         for line, argument in invalid_cover_query_arguments(raw_source):
             failures.append(f"{file.name}:{line}: GetCoverTypeForTarget argument {argument} must be a vector variable for const out; assign expressions to locals first.")
         for line in multiline_empty_log_conditions(raw_source):
@@ -238,7 +256,7 @@ def audit(sdk_root: Path, repo_root: Path) -> list[str]:
         if name.casefold() not in classes:
             failures.append(f"WOTC source marker missing: {name}")
     if not failures:
-        print(f"PASS: {len(mod_files)} mod classes, SDK class references, {ability_count} configured ability names, WOTC markers and known macro/parameter/Stop/config restrictions.")
+        print(f"PASS: {len(mod_files)} mod classes, SDK class references, {ability_count} configured ability names, WOTC markers and known macro/parameter/Stop/State/config restrictions.")
         print("Not checked by this tool: member signatures, compilation, native behavior or in-game mission completion.")
     return failures
 

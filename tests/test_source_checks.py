@@ -128,6 +128,52 @@ class BareStopRestrictionTests(unittest.TestCase):
                 self.assertEqual(CHECKS.forbidden_bare_stop_calls(file.read_text()), [])
 
 
+class StateAssignmentTests(unittest.TestCase):
+    """Catch the v111 compiler error even on public runners without a WOTC SDK."""
+
+    def test_assignment_in_effect_loop(self):
+        """Report the assignment line, not the declaration, as in ReadTick."""
+        original = (
+            'local XComGameState_Effect State;\n'
+            'foreach Enemy.AffectedByEffects(Ref)\n'
+            '{\n'
+            '    Seen.AddItem(Ref.ObjectID);\n'
+            '    State = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));\n'
+            '    if (State == none) return;\n'
+            '}\n'
+        )
+        self.assertEqual(CHECKS.forbidden_state_assignments(original), [5])
+        fixed = original.replace(' State', ' EffectState').replace('(State', '(EffectState')
+        self.assertEqual(CHECKS.forbidden_state_assignments(fixed), [])
+
+    def test_case_and_statement_boundaries(self):
+        """Find mixed case even across comments without moving the reported line."""
+        source = (
+            'STATE=First;\n'
+            'if (Ready) sTaTe /* split\n'
+            '*/ = Next; else State = Last;\n'
+            '{ State = Start; } State = End;\n'
+        )
+        self.assertEqual(CHECKS.forbidden_state_assignments(source), [1, 2, 3, 4, 4])
+
+    def test_valid_state_uses_and_examples(self):
+        """Preserve native state syntax, the Overwatch reader and qualified writes."""
+        source = (
+            'state Waiting { Begin: Stop; }\n'
+            'function int Read(int State) { if (State == 2) return State; return 0; }\n'
+            'Record. /* member */ State = 1; EffectState = Result;\n'
+            '/* State = none; */ // State = 0;\n'
+            'Message = "ok; State = 1"; Key = \'State=x\';\n'
+        )
+        self.assertEqual(CHECKS.forbidden_state_assignments(source), [])
+
+    def test_mod_avoids_bare_state_assignments(self):
+        """Inspect the mod sources in the public suite without private dependencies."""
+        for file in (ROOT / 'AutoplayXCom2/Src').rglob('*.uc'):
+            with self.subTest(file=file.name):
+                self.assertEqual(CHECKS.forbidden_state_assignments(file.read_text(encoding="utf-8-sig")), [])
+
+
 class CoverQueryOutArgumentTests(unittest.TestCase):
     def test_rejects_nested_vector_return_reported_by_compiler(self):
         source = (

@@ -96,22 +96,22 @@ private static function bool EndsOrdinaryTurn(XComGameState_Unit Soldier, XComGa
  * next turn begin. A named cumulative cap depends on private expenditure.
  * Do not assume it is unused or read arbitrary unit values from a mod.
  */
-private static function string TickGate(XComGameState_Unit Enemy, XComGameState_Effect State,
+private static function string TickGate(XComGameState_Unit Enemy, XComGameState_Effect EffectState,
     X2Effect_Regeneration Regen)
 {
     local delegate<X2Effect_Persistent.EffectTicked> ExpectedTick;
 
     if (Regen == none || Regen.Class != class'X2Effect_Regeneration')
         return "custom_effect";
-    if (State.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID
-        || State.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Enemy.ObjectID
+    if (EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID
+        || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Enemy.ObjectID
         || Enemy.GetAssociatedPlayerID() <= 0
-        || State.ApplyEffectParameters.PlayerStateObjectRef.ObjectID != Enemy.GetAssociatedPlayerID()
+        || EffectState.ApplyEffectParameters.PlayerStateObjectRef.ObjectID != Enemy.GetAssociatedPlayerID()
         || Enemy.GetTeam() != eTeam_Alien || Enemy.IsMindControlled())
         return "owner_unknown";
     if (Regen.WatchRule != eGameRule_PlayerTurnBegin || Regen.bIgnorePlayerCheckOnTick
         || Regen.bCanTickEveryAction || Regen.bTickWhenApplied || Regen.bRemoveWhenSourceDamaged
-        || (!Regen.bInfiniteDuration && State.iTurnsRemaining <= 0))
+        || (!Regen.bInfiniteDuration && EffectState.iTurnsRemaining <= 0))
         return "timing_unknown";
     ExpectedTick = Regen.RegenerationTicked;
     if (Regen.EffectTickedFn != ExpectedTick || Regen.ApplyOnTick.Length != 0
@@ -128,7 +128,7 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
 private static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy, out int Heal)
 {
     local StateObjectReference Ref;
-    local XComGameState_Effect State;
+    local XComGameState_Effect EffectState;
     local X2Effect_Persistent Effect;
     local X2Effect_Regeneration Regen;
     local string Gate;
@@ -142,10 +142,10 @@ private static function string ReadTick(XComGameStateHistory History, XComGameSt
         if (Ref.ObjectID <= 0 || Seen.Find(Ref.ObjectID) != INDEX_NONE)
             return "invalid_link";
         Seen.AddItem(Ref.ObjectID);
-        State = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
-        if (State == none || State.bRemoved || State.ObjectID != Ref.ObjectID)
+        EffectState = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
+        if (EffectState == none || EffectState.bRemoved || EffectState.ObjectID != Ref.ObjectID)
             return "invalid_link";
-        Effect = State.GetX2Effect();
+        Effect = EffectState.GetX2Effect();
         if (Effect == none)
             return "invalid_link";
         Regen = X2Effect_Regeneration(Effect);
@@ -153,7 +153,7 @@ private static function string ReadTick(XComGameStateHistory History, XComGameSt
             continue;
         if (Heal > 0)
             return "multiple_effects";
-        Gate = TickGate(Enemy, State, Regen);
+        Gate = TickGate(Enemy, EffectState, Regen);
         if (Gate != "turn_begin")
             return Gate;
         Heal = Regen.HealAmount;
