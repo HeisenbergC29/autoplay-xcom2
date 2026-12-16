@@ -3148,9 +3148,10 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
             return false;
         }
         if (class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-            Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks, ExplosionSnapshot) > 0.0)
+            Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks, ExplosionSnapshot, RejectReason) > 0.0)
         {
-            RejectReason = "explosive_cover";
+            if (RejectReason == "")
+                RejectReason = "explosive_cover";
             RejectStep = Step;
             return false;
         }

@@ -29,7 +29,7 @@ def bind_risks(fixture, enemy, route):
                FullIntel=env["Intel"], Full=NS(EnableFullIntel=True), Route=route,
                Forecast=NS(**enemy.env), FMin=min, FMax=max, Abs=abs, Square=lambda n:n*n,
                CopyTile=lambda t:NS(X=t.X, Y=t.Y, Z=t.Z), Sqrt=math.sqrt,
-               NewSnapshot=new_snapshot, eStat_HP="hp",
+               NewSnapshot=new_snapshot, NewIssue=NS, eStat_HP="hp",
                ExplosiveCoverPenalty=load_uc_function(native.COVER, "ExplosiveCoverPenalty"),
                RemainingInspectionBudget=load_uc_function(native.COVER, "RemainingInspectionBudget"),
                BlastExtentsContain=load_uc_function(native.COVER, "BlastExtentsContain"))
@@ -44,6 +44,11 @@ def bind_risks(fixture, enemy, route):
         args = ",".join(part.split()[-1] for part in signature.split(","))
         args = args.replace(",bStanding", ",bStanding=False")
         body = function_body(source, name)
+        if "CoverIssue" in args:
+            # Share a caller-owned output across InspectRiskAtTile, RiskAtTile and FutureRisk.
+            args = args.replace(",CoverIssue", ",CoverIssue=None")
+            body = "if (CoverIssue == none) CoverIssue = NewIssue();" + body.replace(
+                "CoverIssue =", "CoverIssue.value =")
         body = body.replace("class'APX_FlankRoute'.static.", "Route.")
         body = body.replace("class'APX_FlankForecast'.static.", "Forecast.")
         body = body.replace("class'APX_FlankForecast'.const.Supported", "Supported")
@@ -241,6 +246,33 @@ class BlastChoiceTests(unittest.TestCase):
         self.actor.history.index += 1
         self.assertEqual(0, self.risk(Tile(5), True))
         self.assertEqual(42, self.risk(Tile(5)))
+
+    def test_cover_output_tracks_fallback_source_and_resets_on_reuse(self):
+        """One output distinguishes work limits, stale snapshots and supported opportunities."""
+        self.install(Tile(5), Tile(9))
+        issue = NS(value="old")
+
+        def inspect(budget=6):
+            """Query the same real endpoint reader for each controlled snapshot."""
+            cost = self.uc.InspectRiskAtTile(self.unit, Tile(5), self.enemy.known, budget, self.snapshot, issue)
+            return cost, issue.value
+
+        self.assertEqual((42, "cover_budget"), inspect(0))
+        for key in ("RemainingAbilities", "RemainingPaths"):
+            self.snapshot = new_snapshot()
+            self.uc.ReadDecisionExplosionBounds(self.unit, UCArray(), self.snapshot)
+            setattr(self.snapshot, key, 0)
+            self.assertEqual((42, "explosive_cover_limit"), inspect())
+            self.assertEqual([40], self.snapshot.UnresolvedIDs)
+            setattr(self.snapshot, key, 4)
+            self.assertEqual((42, "explosive_cover_limit"), inspect())
+        self.route.Read.assert_not_called()
+        self.actor.history.index += 1
+        self.assertEqual((42, "explosive_cover_unavailable"), inspect())
+        self.actor.history.index -= 1
+        self.snapshot = new_snapshot()
+        self.assertEqual((22, ""), inspect())
+        self.route.Read.assert_called_once()
 
     def test_fuse_survives_exhausted_dormant_events_without_any_contact(self):
         """An active box never needs a future action or the future event budget."""

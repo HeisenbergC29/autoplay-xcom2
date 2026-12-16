@@ -642,7 +642,7 @@ class DetonationDecisionTests(unittest.TestCase):
         path = self.missed_native_exit(unit)
         checked = self.env["CheckTimedObjectPath"]
         plan = self.env["FullIntel"].CanPlanAtTile = Mock(return_value=False)
-        cover = self.env["Cover"].InspectRiskAtTile = Mock(return_value=(4.0, 23))
+        cover = self.env["Cover"].InspectRiskAtTile = Mock(return_value=(4.0, 23, ""))
         self.safety.exposure[(10, 21, 3)] = 9
         self.hazards.append(path[1])
         self.assertEqual(("tile_hazard", 1), checked(unit, path, 6, 24, True)[-2:])
@@ -652,13 +652,60 @@ class DetonationDecisionTests(unittest.TestCase):
         cover.assert_not_called()
         plan.return_value = True
         self.assertEqual(("explosive_cover", 1), checked(unit, path, 6, 24, True)[-2:])
-        cover.return_value = (0.0, 23)
+        cover.return_value = (0.0, 23, "")
         self.assertEqual((False, 9, 6, 23, "exposure", 1), checked(unit, path, 6, 24, True))
         for reason, step in (("visible_unit", 2), ("native_los_budget", 0), ("decision_budget", 0)):
             self.env["Concealment"].InspectPathRisk = Mock(return_value=(True, reason, 0, step))
             self.assertEqual((False, 0, 0, 24, "concealment_" + reason, step),
                              checked(unit, path, 1, 24, True))
         self.assertEqual(2, cover.call_count)
+
+    def test_blast_forecast_reaches_both_exit_markers_without_another_query(self):
+        """Connect the real cover forecast and decision gate across four native fixture states."""
+        import test_blast_bounds_v92 as blast
+
+        unit = self.soldier(1)
+        path = self.missed_native_exit(unit)
+        fixture = blast.BlastChoiceTests()
+        fixture.setUp()
+        fixture.origin = Tile(12, 21, 3)
+        fixture.enemy.enemy.TileLocation = Tile(5, 21, 3)
+        fixture.install(path[1], path[1])
+        issue = NS()
+
+        def inspect(_unit, tile, _enemies, budget):
+            """Pass each actual step through the forecast fixture's history and output slot."""
+            cost = fixture.uc.InspectRiskAtTile(fixture.unit, tile, fixture.enemy.known, budget,
+                                                 fixture.snapshot, issue)
+            return cost, budget - 1, issue.value
+
+        cover = self.env["Cover"].InspectRiskAtTile = Mock(side_effect=inspect)
+        for condition, reason in (("RemainingPaths", "explosive_cover_limit"),
+                                  ("RemainingAbilities", "explosive_cover_limit"),
+                                  ("supported", "explosive_cover"),
+                                  ("stale", "explosive_cover_unavailable")):
+            fixture.snapshot = blast.new_snapshot()
+            fixture.uc.ReadDecisionExplosionBounds(fixture.unit, UCArray(), fixture.snapshot)
+            if condition.startswith("Remaining"):
+                setattr(fixture.snapshot, condition, 0)
+            if condition == "stale":
+                fixture.actor.history.index += 1
+            for kind in ("scan", "retained"):
+                with self.subTest(condition=condition, kind=kind):
+                    self.missed_native_exit(unit)
+                    proposal = (path, 12, (), 0, 0)
+                    if kind == "scan":
+                        unit.cache.GetAllPathableTiles.return_value = UCArray([path[-1]])
+                        proposal = None
+                    cover.reset_mock()
+                    result = self.decision(unit, "Reload", 35, proposal=proposal)
+                    self.assertEqual((unit, [], False, "ordinary"), result[:4])
+                    key = "scan_reason" if kind == "scan" else "retained_detail"
+                    self.assertIn(f"{key}={reason} ", self.markers[-1])
+                    self.assertIn(f"reject_route={kind} reject_step=1 ", self.markers[-1])
+                    unit.cache.BuildPathToTile.assert_called_once_with(path[-1])
+                    cover.assert_called_once()
+        fixture.route.Read.assert_called_once()
 
     def test_trainyard_two_endangered_units_leave_before_attack(self):
         """Use legal exits in order of fragility, with no displacement of the native dispatcher."""

@@ -266,21 +266,25 @@ static function int RemainingInspectionBudget(int RemainingChecks)
     return Max(0, RemainingChecks - 1);
 }
 
-/** A shared endpoint budget bounds movement searches. Keep the existing
- * conservative cost of uninspected destinations separate from observed damage.
+/** Charge one endpoint inspection. CoverIssue explains a conservative
+ * fallback without a second query. A measured risk leaves it empty.
  */
 static function float InspectRiskAtTile(XComGameState_Unit UnitState, TTile Tile,
     const out array<StateObjectReference> VisibleEnemies, out int RemainingCoverChecks,
-    optional APX_ExplosiveCoverKnowledge Snapshot)
+    optional APX_ExplosiveCoverKnowledge Snapshot, optional out string CoverIssue)
 {
+    CoverIssue = "";
     if (UnitState == none || `XWORLD == none || `XCOMHISTORY == none)
         return 0.0;
     if (VisibleEnemies.Length == 0 && !class'APX_FullIntel'.default.EnableFullIntel)
         return 0.0;
     if (RemainingCoverChecks <= 0)
+    {
+        CoverIssue = "cover_budget";
         return 42.0;
+    }
     RemainingCoverChecks = RemainingInspectionBudget(RemainingCoverChecks);
-    return RiskAtTile(UnitState, Tile, VisibleEnemies, Snapshot);
+    return RiskAtTile(UnitState, Tile, VisibleEnemies, Snapshot, false, CoverIssue);
 }
 
 /** Cap the soft cost of one object, using nominal damage and own health. */
@@ -541,15 +545,17 @@ static function int ObjectOpportunity(XComGameState_Unit Observer, int ObjectID,
 }
 
 /** Combine overlapping events of one prop, then take the worst single
- * prop. Unknown work may penalize an endpoint but cannot reward departure.
+ * prop. Flag an unresolved forecast, including cached work limits, only
+ * when it supplies the conservative endpoint penalty.
  */
 static function float FutureRisk(XComGameState_Unit Observer, TTile Tile,
-    APX_ExplosiveCoverKnowledge Snapshot, bool bStanding)
+    APX_ExplosiveCoverKnowledge Snapshot, bool bStanding, optional out string CoverIssue)
 {
     local TTile Low, High;
     local int Index, ObjectID, Status;
     local float HealthFraction, Damage, Worst;
 
+    CoverIssue = "";
     HealthFraction = Observer.GetCurrentStat(eStat_HP) / FMax(1.0, Observer.GetMaxStat(eStat_HP));
     for (Index = 0; Index < Snapshot.FutureIDs.Length; ++Index)
     {
@@ -564,7 +570,10 @@ static function float FutureRisk(XComGameState_Unit Observer, TTile Tile,
         {
             Status = ObjectOpportunity(Observer, ObjectID, Snapshot.FutureOrigins[Index], Snapshot);
             if (Status < 0 && !bStanding)
+            {
+                CoverIssue = "explosive_cover_limit";
                 return 42.0;
+            }
             Worst = FMax(Worst, ExplosiveCoverPenalty(Damage, Status == 1, HealthFraction));
         }
         Damage = 0.0;
@@ -573,15 +582,17 @@ static function float FutureRisk(XComGameState_Unit Observer, TTile Tile,
 }
 
 /** Reuse the same decision geometry for the path and its origin.
- * A stale observer cannot supply positive evidence or certify a cheap move.
+ * Distinguish stale or unavailable data from an unresolved forecast and
+ * from a positive opportunity, even when their movement costs coincide.
  */
 static function float RiskAtTile(XComGameState_Unit UnitState, TTile Tile,
     const out array<StateObjectReference> VisibleEnemies, optional APX_ExplosiveCoverKnowledge Snapshot,
-    optional bool bStanding)
+    optional bool bStanding, optional out string CoverIssue)
 {
     local array<TTile> Bounds;
     local float Risk;
 
+    CoverIssue = "";
     if (Snapshot == none)
         Snapshot = new class'APX_ExplosiveCoverKnowledge';
     if (Snapshot.SnapshotHistory == none)
@@ -596,13 +607,14 @@ static function float RiskAtTile(XComGameState_Unit UnitState, TTile Tile,
             return 42.0;
         if (VisibleEnemies.Length == 0 && !class'APX_FullIntel'.default.EnableFullIntel)
             return 0.0;
-        Risk = FutureRisk(UnitState, Tile, Snapshot, bStanding);
+        Risk = FutureRisk(UnitState, Tile, Snapshot, bStanding, CoverIssue);
         if (Snapshot.SnapshotHistory == `XCOMHISTORY
             && Snapshot.SnapshotIndex == `XCOMHISTORY.GetCurrentHistoryIndex())
             return Risk;
     }
     if (bStanding)
         return 0.0;
+    CoverIssue = "explosive_cover_unavailable";
     return 42.0;
 }
 

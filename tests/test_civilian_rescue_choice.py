@@ -76,7 +76,7 @@ class CivilianChoiceTests(unittest.TestCase):
                         NearestSupportDistance=lambda *_: 3.0,
                         Hazard=NS(HasBlockingHazard=lambda _, dest:dest in self.hazards),
                         Concealment=NS(InspectPathRisk=lambda _unit, _path, budget: (False, "none", budget, 0)),
-                        Cover=NS(InspectRiskAtTile=lambda _unit, _tile, _enemies, budget:(0.0, budget-1)),
+                        Cover=NS(InspectRiskAtTile=lambda _unit, _tile, _enemies, budget:(0.0, budget-1, "")),
                         GetVisibleThreats=lambda _:UCArray(), GetMeleeThreatReaches=lambda *_:None,
                         GetThreatWeights=lambda *_:None,
                         ExposureRisk=lambda _unit, dest, *_:self.exposure.get((dest.X, dest.Y, dest.Z), 0.0))
@@ -178,8 +178,9 @@ class CivilianChoiceTests(unittest.TestCase):
                                 "Concealment.InspectPathRisk(Soldier, Path, RemainingConcealmentChecks); if (Risk)")
             body = body.replace('"concealment_" $ ConcealmentReason', '"concealment_" + ConcealmentReason')
             body = body.replace("if (class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(\n"
-                                "            Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks) > 0.0)",
-                                "CoverRisk, RemainingTempoCoverChecks = Cover.InspectRiskAtTile("
+                                "            Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks, "
+                                "ExplosionSnapshot, RejectReason) > 0.0)",
+                                "CoverRisk, RemainingTempoCoverChecks, RejectReason = Cover.InspectRiskAtTile("
                                 "Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks); if (CoverRisk > 0.0)")
             body = re.sub(r"return (true|false);",
                           r"return (\1, ExtraRisk, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
