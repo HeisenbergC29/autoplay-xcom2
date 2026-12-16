@@ -91,6 +91,8 @@ class RevivalTests(unittest.TestCase):
                 ("IsRevivalObservation", "Ability,Template"),
                 ("DescribeRevivalAvailability", "UnitState,Ability"),
                 ("IsSupportedRevival", "Template,PointCost=0,ChargeCost=0"),
+                ("RevivalPatientGate", "Patient"),
+                ("RevivalActivationGate", "ResultCode"),
                 ("ScoreRevivalTarget", "History,SourceUnit,Ability,Target,PointCost,ChargeCost"),
                 ("FindSelfTarget", "Action,UnitID"),
                 ("GetActionReason", "UnitState,AbilityName,CachedAbility=None")):
@@ -124,6 +126,8 @@ class RevivalTests(unittest.TestCase):
         # Class names are already scalar in these fixtures. Carry UC out
         # parameters through nested calls without reproducing any predicates.
         body = body.replace("Instance.Class.Name", "Instance.Class")
+        if name == "ScoreRevivalTarget":
+            body = re.sub(r"return ([^;]+);", r"return (\1, Gate, PatientID);", body)
         if name == "RevivalRestoreMismatch":
             body = "StandardRelevance = none;" + body
         if name == "ReadRevivalCosts":
@@ -148,7 +152,7 @@ class RevivalTests(unittest.TestCase):
         body = body.replace("class'APX_MedicalApproach'.static.", "Medical.")
         return compile_fragment(name, args, body, self.env)
 
-    def choose(self):
+    def choose(self, review=None):
         """Execute ChooseAction through its native cache, medical, revival and fallback branches."""
         body = function_body(self.source, "ChooseAction")
         prefix = body[:body.index("if (AbilityName == 'Faceoff')")]
@@ -165,6 +169,9 @@ class RevivalTests(unittest.TestCase):
         revival = body[body.index("else if (IsSupportedRevival"):body.index("else if (IsSupportedStasis")]
         revival = revival.replace("else if (IsSupportedRevival(AbilityTemplate, RevivalPoints, RevivalCharges))",
                                   "else if (HasRevival) ")
+        revival = revival.replace("CandidateScore = ScoreRevivalTarget(",
+                                  "CandidateScore, RevivalGate, RevivalPatientID = ScoreRevivalTarget(")
+        revival = revival.replace("RevivalCharges, RevivalGate, RevivalPatientID);", "RevivalCharges);")
         prefix += ("HasRevival, RevivalPoints, RevivalCharges = IsSupportedRevival(AbilityTemplate);")
         fallback = body[body.index("else\n        {\n            SelfIndex = FindSelfTarget"):]
         fallback = fallback.replace("CandidateScore = ScoreSelfAction(",
@@ -174,13 +181,13 @@ class RevivalTests(unittest.TestCase):
                       r"OrdinaryAction, OrdinaryTarget, OrdinaryScore = KeepOrdinaryAction(\1);", body, flags=re.S)
         body = body.replace("return bFound;",
                             "return (bFound, Action, TargetIndex, Score, OrdinaryAction, OrdinaryTarget, OrdinaryScore);")
-        return self.compile("Choose", "UnitState,bRoutineReloadPolicy=True,bRecentContact=False,bSquadOverwatchSafe=True",
-                            body)(self.medic)
+        return self.compile("Choose", "UnitState,bRoutineReloadPolicy=True,bRecentContact=False,bSquadOverwatchSafe=True,TargetReview=None",
+                            body)(self.medic, TargetReview=review)
 
     def score(self):
         """Evaluate the current offered target with the usual one AP and one charge."""
         return self.env["ScoreRevivalTarget"](self.fx.history, self.medic, self.ability,
-                                               self.revival.AvailableTargets[0], 1, 1)
+                                               self.revival.AvailableTargets[0], 1, 1)[0]
 
     def test_costs_from_installed_template(self):
         """Charge and AP counting accepts either declaration order and rejects extra deductions."""

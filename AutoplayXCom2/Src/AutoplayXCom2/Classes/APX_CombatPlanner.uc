@@ -122,7 +122,7 @@ static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComG
  * decides which winner to compare using its already planned own blue move.
  * A moving melee candidate may not finish inside a known active blast area.
  * The controller may supply one shared contact assessment for a native melee path.
- * TargetReview observes completed attack scores without influencing the ranking.
+ * TargetReview observes completed attack and Revival checks without influencing the ranking.
  * StasisEvidence reports the best qualified native target or the first rejected target.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
@@ -158,13 +158,13 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local array<TTile> ReadyExplosionBounds, MeleePath;
     local TTile AttackTile;
     local name AbilityName;
-    local int Index, SelfIndex, RevivalPoints, RevivalCharges;
+    local int Index, SelfIndex, RevivalPoints, RevivalCharges, RevivalPatientID;
     local float CandidateScore, MeleePenalty, RetainedAttackValue, KillChance, ContactPenalty;
     local float BestStasisEvidenceScore;
     local int FollowUpAbilityID, FollowUpTargetID, BindMissChance;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
-    local string Detail, StasisTargetGate;
+    local string Detail, StasisTargetGate, RevivalGate;
 
     Action = EmptyAction;
     TargetIndex = INDEX_NONE;
@@ -440,10 +440,14 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         }
         else if (IsSupportedRevival(AbilityTemplate, RevivalPoints, RevivalCharges))
         {
+            if (TargetReview != none && Candidate.AvailableTargets.Length == 0)
+                TargetReview.NoteRevival(Ability.ObjectID, INDEX_NONE, 0, "no_targets", -10000.0);
             for (Index = 0; Index < Candidate.AvailableTargets.Length && Index < 32; ++Index)
             {
                 CandidateScore = ScoreRevivalTarget(History, UnitState, Ability,
-                    Candidate.AvailableTargets[Index], RevivalPoints, RevivalCharges);
+                    Candidate.AvailableTargets[Index], RevivalPoints, RevivalCharges, RevivalGate, RevivalPatientID);
+                if (TargetReview != none)
+                    TargetReview.NoteRevival(Ability.ObjectID, Index, RevivalPatientID, RevivalGate, CandidateScore);
                 if (bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -798,47 +802,101 @@ static function float ScoreRevivalUtility(float HealthFraction, int StandardPoin
         + FClamp(HealthFraction, 0.0, 1.0) * 16.0 - PointCost * 8.0 - ChargeCost * 6.0;
 }
 
-/** Score the original native target of a confirmed revival ability.
- * Revalidate live ownership, costs, and the cleanseable condition in this
- * history frame. An unconscious unit's stored AP are unavailable until revived.
+/** Check the existing patient restrictions only after local ownership is
+ * established. An empty reason permits the native target check, not dispatch.
+ */
+private static function string RevivalPatientGate(XComGameState_Unit Patient)
+{
+    if (!Patient.IsAlive())
+        return "dead";
+    if (Patient.IsBleedingOut())
+        return "bleeding_out";
+    if (Patient.IsBeingCarried())
+        return "carried";
+    if (!Patient.IsUnconscious())
+        return "not_unconscious";
+    if (Patient.IsMindControlled() || Patient.IsInStasis() || Patient.IsFrozen()
+        || Patient.IsStunned() || Patient.IsInVoidConduit())
+        return "other_incapacitation";
+    if (!Patient.IsUnitAffectedByEffectName(class'X2StatusEffects'.default.UnconsciousName))
+        return "missing_unconscious_effect";
+    return "";
+}
+
+/** Label a failed native activation without spending resources or repeating
+ * the availability check. Keep unknown native names out of marker fields.
+ */
+private static function string RevivalActivationGate(name ResultCode)
+{
+    if (ResultCode == 'AA_Success')
+        return "";
+    if (ResultCode == 'AA_CannotAfford_ActionPoints')
+        return "insufficient_ap";
+    if (ResultCode == 'AA_CannotAfford_Charges')
+        return "insufficient_charges";
+    return "activation_rejected";
+}
+
+/** Score one original native target of a confirmed revival ability. Return
+ * -10000 on rejection. Gate describes the first failed check or qualification.
+ * PatientID stays zero until the slot resolves to a locally controlled ally.
+ * Do not consult stored patient AP, rerun activation or mutate the native slot.
  */
 private static function float ScoreRevivalTarget(XComGameStateHistory History,
     XComGameState_Unit SourceUnit, XComGameState_Ability Ability, AvailableTarget Target,
-    int PointCost, int ChargeCost)
+    int PointCost, int ChargeCost, out string Gate, out int PatientID)
 {
     local XComGameState_Unit Patient;
     local int HistoryIndex;
+    local float Utility;
 
+    PatientID = 0;
+    Gate = "invalid_offer";
     if (History == none || History != `XCOMHISTORY || SourceUnit == none || Ability == none
         || Ability.OwnerStateObject.ObjectID != SourceUnit.ObjectID || Ability.bRemoved
         || SourceUnit.GetTeam() != eTeam_XCom || Target.AdditionalTargets.Length != 0
         || Target.PrimaryTarget.ObjectID <= 0)
         return -10000.0;
     HistoryIndex = History.GetCurrentHistoryIndex();
+    Gate = "stale_offer";
     if (History.GetGameStateForObjectID(SourceUnit.ObjectID, eReturnType_Reference, HistoryIndex) != SourceUnit
-        || History.GetGameStateForObjectID(Ability.ObjectID, eReturnType_Reference, HistoryIndex) != Ability
-        || Ability.CanActivateAbility(SourceUnit) != 'AA_Success')
+        || History.GetGameStateForObjectID(Ability.ObjectID, eReturnType_Reference, HistoryIndex) != Ability)
+        return -10000.0;
+    Gate = RevivalActivationGate(Ability.CanActivateAbility(SourceUnit));
+    if (Gate != "")
         return -10000.0;
 
     Patient = XComGameState_Unit(History.GetGameStateForObjectID(
         Target.PrimaryTarget.ObjectID, eReturnType_Reference, HistoryIndex));
+    Gate = "invalid_patient";
     if (Patient == none || Patient.ObjectID == SourceUnit.ObjectID
         || Patient.GetTeam() != eTeam_XCom || !SourceUnit.IsFriendlyUnit(Patient)
         || Patient.ControllingPlayer.ObjectID != SourceUnit.ControllingPlayer.ObjectID
         || Patient.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID()
         || Patient.bRemoved || Patient.bRemovedFromPlay || Patient.IsCivilian()
-        || Patient.GetMyTemplate() == none || Patient.GetMyTemplate().bIsCosmetic
-        || !Patient.IsAlive() || Patient.IsBleedingOut() || Patient.IsBeingCarried()
-        || !Patient.IsUnconscious() || Patient.IsMindControlled()
-        || Patient.IsInStasis() || Patient.IsFrozen() || Patient.IsStunned()
-        || Patient.IsInVoidConduit()
-        || !Patient.IsUnitAffectedByEffectName(class'X2StatusEffects'.default.UnconsciousName)
-        || Ability.GetMyTemplate().CheckTargetConditions(Ability, SourceUnit, Patient) != 'AA_Success'
-        || History.GetCurrentHistoryIndex() != HistoryIndex)
+        || Patient.GetMyTemplate() == none || Patient.GetMyTemplate().bIsCosmetic)
+        return -10000.0;
+    PatientID = Target.PrimaryTarget.ObjectID;
+    Gate = RevivalPatientGate(Patient);
+    if (Gate != "")
         return -10000.0;
 
-    return ScoreRevivalUtility(Patient.GetCurrentStat(eStat_HP) / FMax(1.0, Patient.GetMaxStat(eStat_HP)),
+    Gate = "target_rejected";
+    if (Ability.GetMyTemplate().CheckTargetConditions(Ability, SourceUnit, Patient) != 'AA_Success')
+        return -10000.0;
+    if (History.GetCurrentHistoryIndex() != HistoryIndex)
+    {
+        Gate = "history_changed";
+        PatientID = 0;
+        return -10000.0;
+    }
+
+    Utility = ScoreRevivalUtility(Patient.GetCurrentStat(eStat_HP) / FMax(1.0, Patient.GetMaxStat(eStat_HP)),
         class'X2CharacterTemplateManager'.default.StandardActionsPerTurn, PointCost, ChargeCost);
+    Gate = "qualified";
+    if (Utility <= -1000.0)
+        Gate = "utility_rejected";
+    return Utility;
 }
 
 /** Confirm deterministic stock-shaped effect application without invoking it.

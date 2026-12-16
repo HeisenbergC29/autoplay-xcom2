@@ -16,16 +16,17 @@ from test_routine_contact_budget_v55 import compile_fragment
 from test_ui_gating import function_body
 
 
-def recorder_entry(fixture, lines, cache, units):
+def recorder_entry(fixture, lines, cache, units, emit=None):
     """Adapt native history/cache and syntax only. Run the actual handler and both probes."""
     control = stasis.SingleTargetStasisTests()
     control.setUp()
     combat = dict(fixture.env)
     combat["DescribeStasisAvailability"] = control.env["DescribeStasisAvailability"]
-    emit = recorder.compile_lifecycle(dict(
-        bStarted=True, bFinished=False, bLimitReported=False, Sequence=0, MaxRecords=1000,
-        SessionID="revival", Decision=1, Log=lines.append, Join=lambda *xs: "".join(map(str, xs)),
-        Clamp=lambda val, lo, hi: max(lo, min(val, hi)), Safe=str))["Emit"]
+    if emit is None:
+        emit = recorder.compile_lifecycle(dict(
+            bStarted=True, bFinished=False, bLimitReported=False, Sequence=0, MaxRecords=1000,
+            SessionID="revival", Decision=1, Log=lines.append, Join=lambda *xs: "".join(map(str, xs)),
+            Clamp=lambda val, lo, hi: max(lo, min(val, hi)), Safe=str))["Emit"]
     env = dict(combat, Units=units, Cache=cache, Emit=emit,
                TACTICALRULES=NS(GetGameRulesCache_Unit=lambda ref, value: value.ready),
                IsObjectiveAbility=lambda name: False)
