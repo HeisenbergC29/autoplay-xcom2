@@ -4153,6 +4153,8 @@ function MakeDecision(XComTacticalController PC)
             MissionRecorder.Marker("melee_route_contact",
                 "unit=" $ UnitState.ObjectID @ "group=" $ AdditionalMeleeGroupID
                 @ "history=" $ FocusHistoryIndex @ MeleeContactEvidence);
+        if (TargetReview != none)
+            TargetReview.FlushRevival(MissionRecorder, UnitState.ObjectID);
         if (StasisEvidence != "" && MissionRecorder != none)
             MissionRecorder.Marker("stasis_evaluation", "unit=" $ UnitState.ObjectID @ StasisEvidence);
         if (iConditionalPaidReload > 0)

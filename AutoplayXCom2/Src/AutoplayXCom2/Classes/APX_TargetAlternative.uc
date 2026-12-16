@@ -1,4 +1,4 @@
-/** Decision-local evidence for an attack's native primary targets.
+/** Decision-local evidence for attack and Revival native primary targets.
  * Observe only scores the planner already computed. No preview, path search,
  * action submission or reference to this object survives MakeDecision.
  */
@@ -19,6 +19,40 @@ var private array<AttackSlot> Rows;
 var private int SelectedUnit, SelectedAbility, SelectedSlot, SelectedTarget, SelectedCount;
 var private float SelectedScore;
 var private bool bIncomplete;
+
+// Separate from attack ranking. Cleared after each soldier, even on a failed scan.
+var private array<string> RevivalChecks;
+
+/** Keep only scalar evidence of actual planner checks. A single soldier
+ * normally has one offer. Bound all variants together to 32 slots plus a
+ * truncation notice, without limiting the planner itself.
+ */
+function NoteRevival(int AbilityID, int Slot, int PatientID, string Gate, float Value)
+{
+    local string Detail;
+
+    if (RevivalChecks.Length >= 32)
+    {
+        if (RevivalChecks.Length == 32)
+            RevivalChecks.AddItem("gate=truncated");
+        return;
+    }
+    Detail = "ability_id=" $ AbilityID @ "target_index=" $ Slot
+        @ "target=" $ PatientID @ "gate=" $ Gate;
+    if (Gate == "qualified")
+        Detail = Detail @ "score=" $ Value;
+    RevivalChecks.AddItem(Detail);
+}
+
+/** End this soldier's scan, including an empty one, before moving to the
+ * next actor. No rejected native reference is retained for another decision.
+ */
+function FlushRevival(APX_MissionRecorder Recorder, int UnitID)
+{
+    if (Recorder != none)
+        Recorder.RecordRevivalChecks(UnitID, RevivalChecks);
+    RevivalChecks.Length = 0;
+}
 
 /** Keep the first failed gate per slot. Never retain a rejected target's identity. */
 function Reject(int AbilityID, int Slot, string Reason)

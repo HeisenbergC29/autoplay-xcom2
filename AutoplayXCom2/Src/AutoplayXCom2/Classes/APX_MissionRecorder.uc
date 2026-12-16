@@ -13,6 +13,7 @@ struct RecordedUnit
     var int UnitID;
     var string Snapshot;
     var string Abilities;
+    var array<string> RevivalChecks;
     var string Knowledge;
 };
 
@@ -185,7 +186,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v112|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v113|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1297,6 +1298,31 @@ function RecordEnemyKnowledge(XComGameState_Unit Enemy)
         Emit("enemy_knowledge", Fields);
         Units[Index].Knowledge = Fields;
     }
+}
+
+/** Record only changed Revival slots for this actor. A missing offer clears
+ * its previous observations. No patient lookup or duplicate activation check.
+ * Input is bounded by the decision-local observer and copied by value.
+ */
+function RecordRevivalChecks(int UnitID, const out array<string> Checks)
+{
+    local int Index, Slot;
+
+    if (!bStarted || bFinished || bLimitReported || bRecordingEpochInvalid || UnitID <= 0)
+        return;
+    Index = Units.Find('UnitID', UnitID);
+    if (Index == INDEX_NONE)
+    {
+        if (Checks.Length == 0)
+            return;
+        Index = UnitIndex(UnitID);
+    }
+    for (Slot = 0; Slot < Checks.Length && !bLimitReported; ++Slot)
+    {
+        if (Slot >= Units[Index].RevivalChecks.Length || Units[Index].RevivalChecks[Slot] != Checks[Slot])
+            Marker("revival_evaluation", "unit=" $ UnitID @ Checks[Slot]);
+    }
+    Units[Index].RevivalChecks = Checks;
 }
 
 /** Record native availability changes and template checks for Stasis and Revival. */
