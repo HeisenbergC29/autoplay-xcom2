@@ -32,3 +32,48 @@ przesądza o wyniku oceny pacjenta.
 Porównanie deklaracji nie ujawnia pewnego powodu odrzucenia z v111.
 Właściciel konkretnej instancji, końcowa postać szablonu po inicjalizacji
 gry oraz zgodność delegata wymagają zapisu z gry.
+
+## Odczyt od mission-report-v112
+
+`APX_MissionRecorder.RecordAvailability` zachowuje dotychczasową częstotliwość
+zapisu i dopisuje pola do istniejącego `event=ability` dla sojusznika.
+Szukaj `revival_ability_id` i `revival_template_gate`. Obejmujemy standardową
+nazwę nawet przy braku szablonu oraz zdolności o innej nazwie z uporządkowaną
+parą oczyszczenia i przywrócenia AP. Nazwa służy wyłącznie do wskazania
+wpisów do obserwacji. Brak instancji zdolności nadal oznacza brak wpisu.
+
+| Wartość | Interpretacja |
+| --- | --- |
+| `ability_owner` | Identyfikator właściciela oferty nie odpowiada jednostce. |
+| `missing_template` | Rozpoznana nazwa bez dostępnego szablonu. |
+| `mismatch` | Pierwsze niespełnione wymaganie w dotychczasowej kolejności. |
+| `recognized` | Mechanizm spełnia warunki. Legalność, dobór celu i wycenę sprawdza się oddzielnie. |
+
+`revival_field` i `revival_observed` określają pole i jego zaobserwowaną
+wartość. Flagi zapisano jako 0 lub 1, brak wpisu jako `absent`.
+`Removal.ApplyChanceFn=unexpected` oznacza niezgodną tożsamość obecnego
+delegata. Nie dowodzi, że delegat wykonał jakąkolwiek operację.
+Dla przykładu `revival_field=AbilityTriggers.Length|revival_observed=2`
+oznacza dwa wyzwalacze przy wymaganym jednym. Przykład jest syntetyczny.
+
+Wcześniejszy format v111 nie zawiera przyczyny. Rejestrator pomija identyczne
+migawki dostępności. Sama zmiana wnętrza szablonu bez zmiany dostępności
+nie wymusza wpisu. Każdy odczyt dotyczy chwili zarejestrowania oferty.
+
+## Weryfikacja
+
+1. W ramach wspólnej próby skompilować wskazane przez LEAD źródła w Windows
+   WOTC i sprawdzić oznaczenie wersji. Uruchomić Legacy Operations z samym modem.
+2. Przy specjaliście z Revival Protocol sprawdzić pierwszy wpis dostępności
+   i późniejszą zmianę po pojawieniu się legalnego celu. Zapisać również próbę,
+   w której nie było dostępnego pacjenta.
+3. Porównać `unit`, `ability`, `code`, `input`, `targets` i `handler` z nowymi
+   polami. Przy odrzuceniu zanotować pierwszy warunek i wartość. Sprawdzić,
+   że niezwiązane akcje nie otrzymały tych pól i Stasis ma własne oznaczenia.
+4. W analizie ZIP można użyć `tools/analyze-mission-log.py` z `--launch-only`
+   i `--json`. Pola znajdują się w obiektach `records`. Próba bez odpowiedniej
+   oferty nie potwierdza przyczyny odrzucenia.
+
+Testy przenośne wykonują przetłumaczone fragmenty UnrealScript z atrapami
+natywnych API i analizatorem raportów. Testy z SDK sprawdzają deklaracje.
+Weryfikacja w kompilatorze WOTC i w grze pozostaje do wspólnej próby.
