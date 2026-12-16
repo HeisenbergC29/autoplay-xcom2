@@ -612,16 +612,19 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     record_count = 0
     native_losses = {}
     console = defaultdict(dict)
+    squad_counts = {}
     for filename, content in logs:
         preceding = {}
         loss_reader = NATIVE_OUTCOME.LegacyLossReader(filename)
         trace_reader = EVIDENCE.TraceReader(filename, NATIVE_OUTCOME, console)
+        death_reader = EVIDENCE.SquadDeathReader(filename, NATIVE_OUTCOME, squad_counts)
         for number, line in enumerate(content.splitlines(), 1):
             try:
                 record = parse_record(line)
             except ValueError as error:
                 loss_reader.discard_attempt()
                 trace_reader.reset()
+                death_reader.finish('invalid_record')
                 malformed.append({'file': filename, 'line': number, 'reason': str(error)})
                 session = damaged_record_session(line)
                 if session is not None:
@@ -632,9 +635,11 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             if record is None:
                 loss_reader.observe_native(line, number)
                 trace_reader.observe_native(line, number)
+                death_reader.observe_native(line, number)
                 continue
             loss_reader.observe_record(record, number)
             trace_reader.observe_record(record)
+            death_reader.observe_record(record)
             record_count += 1
             if record_count > MAX_RECORDS:
                 raise ValueError('Recording exceeds the analysis record limit.')
@@ -653,6 +658,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             record['log_line'] = number
             sessions.setdefault(record['session'], []).append(record)
         trace_reader.finish_interval()
+        death_reader.finish()
         for session, evidence in loss_reader.losses.items():
             native_losses.setdefault(session, evidence)
     native_profiles = SCORING.native_rule_snapshots(logs)
@@ -665,6 +671,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             continue
         summary = summarize_session(name, records, name in conflicting_sessions,
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name))
+        summary['squad_deaths'] = EVIDENCE.squad_deaths(
+            summary['observed_deaths'].get('friendly', 0), squad_counts.get(name), name in conflicting_sessions)
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:
@@ -744,6 +752,8 @@ def human_summary(report: dict) -> str:
         if session.get('committed_unit_losses'):
             lines.append(f"  Observed squad HP loss={session['observed_hp_loss'].get('friendly', 0)}, "
                          f"deaths={session['observed_deaths'].get('friendly', 0)}")
+        if squad_deaths := session.get('squad_deaths'):
+            lines.append(EVIDENCE.squad_death_line(squad_deaths))
         lines.extend(DAMAGE.damage_summary_lines(session['unattributed_damage']))
         lines.extend(EVIDENCE.summary_lines(session['decision_evidence']))
         lines.extend(PSI_BOMB.summary_lines(session.get('psi_bomb', [])))
