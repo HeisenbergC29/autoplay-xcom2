@@ -285,6 +285,69 @@ class AvailabilityEvidence(unittest.TestCase):
         """Get the compact summary without altering parsed events."""
         return analyze(lines)["sessions"][0]["ability_availability"]
 
+    def two_actors(self):
+        """Use two live IDs that share an initial sequence of digits."""
+        return [line.replace("unit=1|", f"unit={unit}|")
+                for start, unit in ((1, 634), (3, 63468))
+                for line in (self.header(start), self.detail(start + 1, ability=unit + 1))]
+
+    def test_field_boundary_evidence(self):
+        """A field after the actor closes its number, even with no value yet."""
+        check = LOG.AVAILABILITY.ambiguous_recipient
+        self.assertTrue(check(dict(event="ability")))
+        self.assertFalse(check(dict(event="ability", decision=0)))
+        self.assertFalse(check(dict(event="chosen")))
+        for event, field in (("ability_set", "history"), ("ability_gap", "reason")):
+            row = dict(event=event, decision=1, unit=634)
+            self.assertTrue(check(row))
+            row[field] = ""
+            self.assertFalse(check(row))
+
+    def test_partial_event_and_partial_actor_are_not_reliable_ids(self):
+        """Cut every character after the event starts, even at parseable numeric prefixes."""
+        first = self.two_actors()
+        for event, fields in (("ability_set", "unit=63468|history=51|base=0|slots=s|sealed=1"),
+                              ("ability_gap", "unit=63468|reason=cache")):
+            line = record(5, event, fields)
+            end_id = line.index("|", line.index("unit="))
+            for cut in range(line.index("event=") + len("event="), len(line)):
+                with self.subTest(tail=line[:cut].split("event=")[1]):
+                    state = self.summary(*first, line[:cut])
+                    self.assertEqual(2, state["complete_updates"])
+                    self.assertNotIn(63468, [u["unit"] for u in state["latest"]])
+                    if cut <= end_id:
+                        self.assertEqual([], state["latest"])
+                    self.assertTrue(state["gaps"])
+
+    def test_known_actor_and_recovery_after_ambiguous_tail(self):
+        """Preserve unrelated actors on a known gap and require fresh baselines after ambiguity."""
+        first = self.two_actors()
+        gap = record(5, "ability_gap", "unit=63468|reason=cache")
+        header = self.header(5, "s").replace("unit=1|", "unit=63468|")
+        for line in (gap, gap[:-3], header.removesuffix("|sealed=1")):
+            with self.subTest(line=line):
+                state = self.summary(*first, line)
+                self.assertEqual([634], [u["unit"] for u in state["latest"]])
+        state = self.summary(*first, header)
+        self.assertEqual([[2], []], [u["row_seqs"] for u in state["latest"]])
+        ambiguous = gap.partition("unit=")[0] + "unit=634"
+        delta = self.header(6, "s,0", 3).replace("unit=1|", "unit=63468|")
+        restored = [line.replace("unit=1|", "unit=63468|")
+                    for line in (self.header(7), self.detail(8, ability=912))]
+        state = self.summary(*first, ambiguous, delta, *restored)
+        self.assertIn("missing_base", state["gaps"])
+        self.assertEqual(3, state["complete_updates"])
+        self.assertEqual([(63468, [8])], [(u["unit"], u["row_seqs"]) for u in state["latest"]])
+
+    def test_partial_limit_and_context_event_names(self):
+        """A torn end of detail recording invalidates the previously confirmed offers."""
+        first = self.two_actors()
+        for event in ("limit", "recording_context_lost"):
+            for cut in range(1, len(event)):
+                with self.subTest(event=event, cut=cut):
+                    line = record(5, event[:cut]).split("|decision=")[0]
+                    self.assertEqual([], self.summary(*first, line)["latest"])
+
     def test_partial_and_corrupt_rows_cannot_replace_the_list(self):
         """Check structure, assignment, reference validity and missing tail fields."""
         first = [self.header(1), self.detail(2)]

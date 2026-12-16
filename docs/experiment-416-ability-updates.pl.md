@@ -80,6 +80,16 @@ unieważnia wcześniejsze podstawy. Do wznowienia potrzebny jest pełny zapis.
 Jeżeli brakuje końca raportu, ostatnia obserwacja opisuje wyłącznie chwilę
 jej zapisu. Nie daje gwarancji kompletności reszty misji.
 
+Urwany wpis może kończyć się poprawną liczbą, np. `unit=634` zamiast
+`unit=63468`. Koniec identyfikatora potwierdza następne pole nagłówka
+(`history`) lub informacji o przerwie (`reason`). Przy niepewnym adresacie
+lub rozpoznawalnym urwaniu nazwy zdarzenia (`incomplete_identity`)
+analizator unieważnia podstawy w tej sesji. Każda jednostka wymaga wtedy
+nowego pełnego odczytu. Jeśli pole po identyfikatorze jest już widoczne,
+poprawnie rozdzielony wpis z uszkodzoną końcówką unieważnia tylko listę
+wskazanej jednostki. Nie można wykryć utraty całego ostatniego wiersza,
+jeżeli w pliku nie pozostał żaden ślad jego zapisu.
+
 W wyniku `tools/analyze-mission-log.py --json` sekcja `ability_availability`
 podaje liczbę pełnych aktualizacji, liczniki przyczyn przerw i `latest`.
 `row_seqs` to odsyłacze do `records` w tej sesji, w kolejności ostatniej

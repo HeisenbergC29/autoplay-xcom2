@@ -88,6 +88,24 @@ def read_batch(records, start, previous, conflicts, broken_after):
     return tuple(rows), end
 
 
+def ambiguous_recipient(row):
+    """Recognize torn APXREC fields before using their apparent event or unit.
+
+    The writer always puts decision after event, then history or reason
+    after the unit ID in these two records. A final run of digits alone
+    may be the prefix of a different actor's ID.
+    """
+    event = row['event']
+    if event == 'ability_set':
+        return 'history' not in row
+    if event == 'ability_gap':
+        return 'reason' not in row
+    return 'decision' not in row and any(
+        name != event and name.startswith(event)
+        for name in ('ability_set', 'ability_gap', 'limit', 'recording_context_lost')
+    )
+
+
 def iter_updates(records, conflicts=(), broken_after=()):
     """Yield every complete ordered observation and explicit invalidation.
 
@@ -122,6 +140,9 @@ def iter_updates(records, conflicts=(), broken_after=()):
                 yield dict(seq=seq, unit=None, rows=None, reason=reason)
             if event == 'limit':
                 saw_limit = True
+        elif ambiguous_recipient(row):
+            previous.clear()
+            yield dict(seq=seq, unit=None, rows=None, reason='incomplete_identity')
         elif event in ('ability_set', 'ability_gap') or (event == 'ability' and 'batch' in row):
             unit = row.get('unit')
             history = row.get('history')
