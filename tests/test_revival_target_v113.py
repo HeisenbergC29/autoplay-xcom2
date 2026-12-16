@@ -57,7 +57,7 @@ def bind_checks(lines, units):
 def bind_review():
     """Compile the real observation sink with its own separate, initially empty buffer."""
     env = dict(RevivalChecks=UCArray())
-    for name, args in (("NoteRevival", "AbilityID,Slot,PatientID,Gate,Value"),
+    for name, args in (("NoteRevival", "AbilityID,Slot,PatientID,Gate,Value,RecoveryDetail=''"),
                        ("FlushRevival", "Recorder,UnitID")):
         env[name] = compile_fragment(name, args, function_body(REVIEW, name), env)
     return NS(**env)
@@ -132,13 +132,12 @@ class RevivalTraceTests(unittest.TestCase):
         self.assertEqual([], report["malformed_records"])
         self.assertEqual(2, sum(r.get("kind") == "revival_evaluation" for r in report["sessions"][0]["records"]))
         self.assertEqual(([], []), self.scan()[1:])
-        fx.patient.IsUnconscious.return_value = False
-        fx.patient.IsPanicked = Mock(return_value=True)
-        fx.patient.IsUnitAffectedByEffectName = Mock(side_effect=lambda state: state == "Panicked")
+        # A healthy patient no longer qualifies in this unchanged cache.
+        revival.prepare_patient(fx.fx.objects, fx.patient, unconscious=False)
         chosen, offers, changed = self.scan()
         self.assertIs(chosen[1], fx.overwatch)
         self.assertEqual([], offers)
-        self.assertEqual([("1", "2", "not_unconscious")],
+        self.assertEqual([("1", "2", "no_revival_state")],
                          [(r["target_index"], r["target"], r["gate"]) for r in changed])
         self.assertNotIn("score", changed[0])
         self.assertEqual(([], []), self.scan()[1:])
@@ -218,10 +217,10 @@ class RevivalTraceTests(unittest.TestCase):
         gate = self.fx.env["RevivalPatientGate"]
         self.assertEqual("", gate(self.fx.patient))
         for method, reason in (("IsAlive", "dead"), ("IsBleedingOut", "bleeding_out"),
-                               ("IsBeingCarried", "carried"), ("IsUnconscious", "not_unconscious"),
+                               ("IsBeingCarried", "carried"), ("IsUnconscious", "no_revival_state"),
                                ("IsFrozen", "other_incapacitation"),
-                               ("IsUnitAffectedByEffectName", "missing_unconscious_effect")):
-            value = method in ("IsBleedingOut", "IsBeingCarried", "IsFrozen")
+                               ("IsMindControlled", "other_incapacitation")):
+            value = method in ("IsBleedingOut", "IsBeingCarried", "IsFrozen", "IsMindControlled")
             with self.subTest(method=method), patch.object(self.fx.patient, method, return_value=value):
                 self.assertEqual(reason, gate(self.fx.patient))
         self.assertEqual("", self.fx.env["RevivalActivationGate"]("AA_Success"))

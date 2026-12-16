@@ -12,6 +12,16 @@ var config array<name> SupportAbilities;
 var config int MinimumHitChance;
 var config float EmergencyHealthFraction;
 
+/** Local to one native patient check. Zero-initialized by ScoreRevivalTarget.
+ * Only formatted scalar observations leave this class.
+ */
+struct RevivalRecovery
+{
+    var bool bUnconscious, bPanicked, bDazed, bDisoriented;
+    var int BeforeAP, UnlockedAP, DazeAP, RefillAP, UsableAP;
+    var float StatRelief;
+};
+
 /** Keep the best ordinary candidate in native scan order. Only the supported
  * paid partial reload bonus can differ between the two comparisons.
  */
@@ -164,7 +174,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local int FollowUpAbilityID, FollowUpTargetID, BindMissChance;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
-    local string Detail, StasisTargetGate, RevivalGate;
+    local string Detail, StasisTargetGate, RevivalGate, RevivalDetail;
 
     Action = EmptyAction;
     TargetIndex = INDEX_NONE;
@@ -445,9 +455,10 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             for (Index = 0; Index < Candidate.AvailableTargets.Length && Index < 32; ++Index)
             {
                 CandidateScore = ScoreRevivalTarget(History, UnitState, Ability,
-                    Candidate.AvailableTargets[Index], RevivalPoints, RevivalCharges, RevivalGate, RevivalPatientID);
+                    Candidate.AvailableTargets[Index], RevivalPoints, RevivalCharges,
+                    RevivalGate, RevivalPatientID, RevivalDetail);
                 if (TargetReview != none)
-                    TargetReview.NoteRevival(Ability.ObjectID, Index, RevivalPatientID, RevivalGate, CandidateScore);
+                    TargetReview.NoteRevival(Ability.ObjectID, Index, RevivalPatientID, RevivalGate, CandidateScore, RevivalDetail);
                 if (bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -789,21 +800,32 @@ static function string DescribeRevivalAvailability(XComGameState_Unit UnitState,
     return "|revival_ability_id=" $ Ability.ObjectID $ "|revival_template_gate=" $ Gate $ Detail;
 }
 
-/** Score recovery of a living ally and its usable standard AP.
- * Count mobility even with an empty weapon and discount fragile allies.
- * The value stays below urgent stabilization. No follow-up shot is assumed.
+/** Preserve the original recovery value for a disabled patient. A unit that
+ * can already act gains only the missing AP and the estimated stat relief.
+ * Units are ranking points, not a probability of another shot.
  */
 static function float ScoreRevivalUtility(float HealthFraction, int StandardPoints,
-    int PointCost, int ChargeCost)
+    int PointCost, int ChargeCost, optional bool bAlreadyActing, optional float StatRelief)
 {
-    if (HealthFraction <= 0.0 || StandardPoints <= 0 || PointCost <= 0 || ChargeCost <= 0)
+    local float Health, Value;
+
+    if (HealthFraction <= 0.0 || StandardPoints < 0 || PointCost <= 0 || ChargeCost <= 0)
         return -10000.0;
-    return 32.0 + FMin(3.0, float(StandardPoints)) * 20.0
-        + FClamp(HealthFraction, 0.0, 1.0) * 16.0 - PointCost * 8.0 - ChargeCost * 6.0;
+    if (StandardPoints == 0 && !bAlreadyActing)
+        return -10000.0;
+    Health = FClamp(HealthFraction, 0.0, 1.0);
+    Value = FMin(3.0, float(StandardPoints)) * 20.0;
+    if (!bAlreadyActing)
+        Value += 32.0 + Health * 16.0;
+    Value += FClamp(StatRelief, 0.0, 24.0) * (0.5 + 0.5 * Health);
+    Value -= PointCost * 8.0 + ChargeCost * 6.0;
+    if (Value <= 0.0)
+        return -10000.0;
+    return Value;
 }
 
-/** Check the existing patient restrictions only after local ownership is
- * established. An empty reason permits the native target check, not dispatch.
+/** Check the native impairment flags and persistent exclusions on an owned
+ * patient. Dazed can itself set stun counters. An independent stun still vetoes.
  */
 private static function string RevivalPatientGate(XComGameState_Unit Patient)
 {
@@ -813,14 +835,143 @@ private static function string RevivalPatientGate(XComGameState_Unit Patient)
         return "bleeding_out";
     if (Patient.IsBeingCarried())
         return "carried";
-    if (!Patient.IsUnconscious())
-        return "not_unconscious";
+    if (Patient.GetMyTemplate() == none || !Patient.GetMyTemplate().bCanBeRevived)
+        return "not_revivable";
     if (Patient.IsMindControlled() || Patient.IsInStasis() || Patient.IsFrozen()
-        || Patient.IsStunned() || Patient.IsInVoidConduit())
+        || Patient.IsInVoidConduit() || (Patient.IsStunned() && !Patient.IsDazed())
+        || (Patient.IsIncapacitated() && !Patient.IsUnconscious() && !Patient.IsPanicked() && !Patient.IsDazed())
+        || Patient.IsUnitAffectedByEffectName(class'X2AbilityTemplateManager'.default.StunnedName)
+        || Patient.IsUnitAffectedByEffectName(class'X2AbilityTemplateManager'.default.BoundName))
         return "other_incapacitation";
-    if (!Patient.IsUnitAffectedByEffectName(class'X2StatusEffects'.default.UnconsciousName))
-        return "missing_unconscious_effect";
+    if (!Patient.IsUnconscious() && !Patient.IsPanicked() && !Patient.IsDazed() && !Patient.IsDisoriented())
+        return "no_revival_state";
     return "";
+}
+
+/** Match the two supported stock removal rules without executing the
+ * template's delegate or calling ShouldRemoveEffect on a live instance.
+ */
+private static function bool RevivalRemovesEffect(X2Effect_RemoveEffects Removal, X2Effect_Persistent Status)
+{
+    local X2Effect_RemoveEffectsByDamageType TypedRemoval;
+    local name DamageType;
+
+    if (Removal.EffectNamesToRemove.Find(Status.EffectName) != INDEX_NONE)
+        return true;
+    TypedRemoval = X2Effect_RemoveEffectsByDamageType(Removal);
+    if (TypedRemoval == none)
+        return false;
+    foreach Status.DamageTypes(DamageType)
+    {
+        if (TypedRemoval.DamageTypesToRemove.Find(DamageType) != INDEX_NONE)
+            return true;
+    }
+    return false;
+}
+
+/** Read the applied additive changes on this patient, not the initial config.
+ * Net positive or unknown modifiers never count as a penalty being lifted.
+ */
+private static function float RevivalStatRelief(XComGameState_Effect EffectState)
+{
+    local int Index;
+    local float AimDelta, MobilityDelta;
+
+    AimDelta = 0.0;
+    MobilityDelta = 0.0;
+    for (Index = 0; Index < EffectState.StatChanges.Length; ++Index)
+    {
+        if (EffectState.StatChanges[Index].ModOp != MODOP_Addition)
+            continue;
+        if (EffectState.StatChanges[Index].StatType == eStat_Offense)
+            AimDelta += EffectState.StatChanges[Index].StatAmount;
+        if (EffectState.StatChanges[Index].StatType == eStat_Mobility)
+            MobilityDelta += EffectState.StatChanges[Index].StatAmount;
+    }
+    return FMax(0.0, -AimDelta) * 0.6 + FMax(0.0, -MobilityDelta) * 1.5;
+}
+
+/** Require a matching live effect for each of the four observed states.
+ * A second, uncleansed blocker makes an AP recovery estimate unsafe.
+ * Panic subclasses share one flag and one recovery. Other ailments alone
+ * cannot qualify a target, even when the cleanse also covers their type.
+ */
+private static function string ReadRevivalEffects(XComGameStateHistory History, int HistoryIndex,
+    XComGameState_Unit Patient, X2Effect_RemoveEffects Removal, out RevivalRecovery Recovery)
+{
+    local StateObjectReference EffectRef;
+    local XComGameState_Effect EffectState;
+    local X2Effect_Persistent Status;
+
+    if (Removal == none || Patient.AffectedByEffects.Length > 128
+        || Patient.AffectedByEffects.Length != Patient.AffectedByEffectNames.Length)
+        return "incomplete_effects";
+    foreach Patient.AffectedByEffects(EffectRef)
+    {
+        EffectState = XComGameState_Effect(History.GetGameStateForObjectID(
+            EffectRef.ObjectID, eReturnType_Reference, HistoryIndex));
+        if (EffectState == none || EffectState.bRemoved || EffectRef.ObjectID <= 0
+            || EffectState.ObjectID != EffectRef.ObjectID
+            || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Patient.ObjectID)
+            return "invalid_effect";
+        Status = EffectState.GetX2Effect();
+        if (Status == none)
+            return "invalid_effect";
+
+        if (Status.EffectName == class'X2StatusEffects'.default.UnconsciousName)
+            Recovery.bUnconscious = true;
+        else if (Status.IsA('X2Effect_Panicked'))
+            Recovery.bPanicked = true;
+        else if (Status.EffectName == class'X2AbilityTemplateManager'.default.DazedName
+            && Status.Class == class'X2Effect_Dazed')
+            Recovery.bDazed = true;
+        else if (Status.EffectName == class'X2AbilityTemplateManager'.default.DisorientedName)
+            Recovery.bDisoriented = true;
+        else
+        {
+            if (Status.bIsImpairing || Status.IsA('X2Effect_Stunned'))
+                return "other_incapacitation";
+            continue;
+        }
+        if (!RevivalRemovesEffect(Removal, Status))
+            return "effect_not_removed";
+        if (Status.IsA('X2Effect_PersistentStatChange'))
+            Recovery.StatRelief = FMax(Recovery.StatRelief, RevivalStatRelief(EffectState));
+    }
+    if (Recovery.bUnconscious != Patient.IsUnconscious() || Recovery.bPanicked != Patient.IsPanicked()
+        || Recovery.bDazed != Patient.IsDazed() || Recovery.bDisoriented != Patient.IsDisoriented())
+        return "effect_state_mismatch";
+    return "";
+}
+
+/** Simulate the order of the two effects with scalars only. Standard points
+ * already held by a blocked unit become usable once. Daze can return a point
+ * before the top-up. Never consume, grant or inspect reserve/special points.
+ */
+private static function EstimateRevivalPoints(XComGameState_Unit Patient, int TurnPoints,
+    out RevivalRecovery Recovery)
+{
+    Recovery.BeforeAP = Patient.NumActionPoints(class'X2CharacterTemplateManager'.default.StandardActionPoint);
+    if (Recovery.bUnconscious || Recovery.bPanicked || Recovery.bDazed)
+        Recovery.UnlockedAP = Recovery.BeforeAP;
+    if (Recovery.bDazed && Patient.StunnedThisTurn > 0)
+        Recovery.DazeAP = 1;
+    Recovery.RefillAP = Max(0, TurnPoints - Recovery.BeforeAP - Recovery.DazeAP);
+    Recovery.UsableAP = Recovery.UnlockedAP + Recovery.DazeAP + Recovery.RefillAP;
+}
+
+/** Short evidence for the existing per-slot marker. Includes one shared AP
+ * total across all cleared conditions, even when multiple flags are set.
+ */
+private static function string DescribeRevivalRecovery(const out RevivalRecovery Recovery,
+    float HealthFraction, int PointCost, int ChargeCost)
+{
+    return "unconscious=" $ Recovery.bUnconscious @ "panicked=" $ Recovery.bPanicked
+        @ "dazed=" $ Recovery.bDazed @ "disoriented=" $ Recovery.bDisoriented
+        @ "ap_before=" $ Recovery.BeforeAP @ "ap_unlocked=" $ Recovery.UnlockedAP
+        @ "ap_dazed=" $ Recovery.DazeAP @ "ap_refill=" $ Recovery.RefillAP
+        @ "usable_ap=" $ Recovery.UsableAP @ "stat_relief=" $ Recovery.StatRelief
+        @ "hp_fraction=" $ HealthFraction @ "point_cost=" $ PointCost @ "charge_cost=" $ ChargeCost;
 }
 
 /** Label a failed native activation without spending resources or repeating
@@ -840,16 +991,20 @@ private static function string RevivalActivationGate(name ResultCode)
 /** Score one original native target of a confirmed revival ability. Return
  * -10000 on rejection. Gate describes the first failed check or qualification.
  * PatientID stays zero until the slot resolves to a locally controlled ally.
- * Do not consult stored patient AP, rerun activation or mutate the native slot.
+ * Evidence describes a completed estimate only. No simulated invocation,
+ * mutation of AP or changes to the native slot.
  */
 private static function float ScoreRevivalTarget(XComGameStateHistory History,
     XComGameState_Unit SourceUnit, XComGameState_Ability Ability, AvailableTarget Target,
-    int PointCost, int ChargeCost, out string Gate, out int PatientID)
+    int PointCost, int ChargeCost, out string Gate, out int PatientID, out string Evidence)
 {
     local XComGameState_Unit Patient;
     local int HistoryIndex;
-    local float Utility;
+    local float Utility, HealthFraction;
+    local RevivalRecovery Recovery;
+    local X2AbilityTemplate Template;
 
+    Evidence = "";
     PatientID = 0;
     Gate = "invalid_offer";
     if (History == none || History != `XCOMHISTORY || SourceUnit == none || Ability == none
@@ -881,18 +1036,30 @@ private static function float ScoreRevivalTarget(XComGameStateHistory History,
     if (Gate != "")
         return -10000.0;
 
+    Template = Ability.GetMyTemplate();
     Gate = "target_rejected";
-    if (Ability.GetMyTemplate().CheckTargetConditions(Ability, SourceUnit, Patient) != 'AA_Success')
+    if (Template == none || Template.AbilityTargetEffects.Length != 2
+        || Template.CheckTargetConditions(Ability, SourceUnit, Patient) != 'AA_Success')
         return -10000.0;
+    Gate = "history_changed";
+    if (History.GetCurrentHistoryIndex() == HistoryIndex)
+        Gate = ReadRevivalEffects(History, HistoryIndex, Patient,
+            X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]), Recovery);
+    if (Gate == "")
+    {
+        EstimateRevivalPoints(Patient, class'X2CharacterTemplateManager'.default.StandardActionsPerTurn, Recovery);
+        HealthFraction = Patient.GetCurrentStat(eStat_HP) / FMax(1.0, Patient.GetMaxStat(eStat_HP));
+        Utility = ScoreRevivalUtility(HealthFraction, Recovery.UsableAP, PointCost, ChargeCost,
+            !Recovery.bUnconscious && !Recovery.bPanicked && !Recovery.bDazed, Recovery.StatRelief);
+    }
     if (History.GetCurrentHistoryIndex() != HistoryIndex)
     {
         Gate = "history_changed";
         PatientID = 0;
-        return -10000.0;
     }
-
-    Utility = ScoreRevivalUtility(Patient.GetCurrentStat(eStat_HP) / FMax(1.0, Patient.GetMaxStat(eStat_HP)),
-        class'X2CharacterTemplateManager'.default.StandardActionsPerTurn, PointCost, ChargeCost);
+    if (Gate != "")
+        return -10000.0;
+    Evidence = DescribeRevivalRecovery(Recovery, HealthFraction, PointCost, ChargeCost);
     Gate = "qualified";
     if (Utility <= -1000.0)
         Gate = "utility_rejected";
@@ -2760,7 +2927,7 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
         if (IsSupportedStasis(Ability.GetMyTemplate()))
             return "temporary_single_target_control";
         if (IsSupportedRevival(Ability.GetMyTemplate()))
-            return "restore_unconscious_ally";
+            return "restore_impaired_ally";
     }
     return "outside_combat_allowlist";
 }
