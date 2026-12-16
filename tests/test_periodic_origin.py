@@ -25,6 +25,13 @@ def periodic(*rows):
     return damage_of(LOG.analyze_logs([('Launch.log', '\n'.join(rows))]))['periodic_damage']
 
 
+def no_loss(seq, history, **kwargs):
+    """Keep the committed effect result and its identity when immunity prevented all damage."""
+    row = tick(seq, history, **kwargs)
+    return (row.replace('native_hp_damage=1', 'native_hp_damage=0')
+            .replace('target_hp_after=4', 'target_hp_after=5') + '|immune=True')
+
+
 class OriginProofTests(unittest.TestCase):
     """Test the identity, time and physical-recording checks independently."""
 
@@ -81,13 +88,24 @@ class OriginProofTests(unittest.TestCase):
         malformed = DAMAGE.periodic_gaps([dict(event='patrol_history_gap', first=5)], ())
         self.assertFalse(DAMAGE.continuous_history(malformed, 1, 30, 31))
 
+    def test_periodic_results_require_canonical_valid_ticks_within_one_recording(self):
+        """Duplicates, damaged keys and unrelated native results cannot supply extra evidence."""
+        lines = [START, no_loss(2, 11, actor=30), no_loss(3, 11, actor=30),
+                 tick(4, 12).replace('effect_tick', 'ability'), tick(5, 13, actor=30),
+                 tick(6, 13, actor=40), tick(7, 14), tick(8, 15)]
+        rows = [LOG.parse_record(line) for line in lines]
+        native_frames, conflicts, _ = DAMAGE.native_damage_frames(rows)
+        self.assertIn((1, 13), conflicts)
+        self.assertEqual([2, 7], [r['seq'] for r in DAMAGE.periodic_results(rows, native_frames, 7)])
+
     def test_attach_only_from_an_earlier_public_hit_inside_the_proved_prefix(self):
         """An inferred origin is never the evidence used for the next masked entry."""
         rows = [LOG.parse_record(line) for line in (START, tick(2, 11, actor=30), tick(3, 12), tick(4, 13))]
         hits = [DAMAGE.native_loss(row, None) for row in rows[1:]]
-        DAMAGE.attach_periodic_origins(hits, rows, set(), 3)
+        frames, conflicts, _ = DAMAGE.native_damage_frames(rows)
+        DAMAGE.attach_periodic_origins(hits, rows, frames, conflicts, 3)
         self.assertNotIn('possible_origin', hits[-1])
-        DAMAGE.attach_periodic_origins(hits, rows, set(), 4)
+        DAMAGE.attach_periodic_origins(hits, rows, frames, conflicts, 4)
         self.assertNotIn('possible_origin', hits[0])
         for hit in hits[1:]:
             self.assertEqual({'basis': 'earlier_public_tick', 'source': 30, 'source_scope': 'visible_enemy',
@@ -133,6 +151,50 @@ class OriginProofTests(unittest.TestCase):
 
 class OriginZipTests(unittest.TestCase):
     """Run the actual ZIP loader, CLI and both report formats on synthetic files."""
+
+    def test_public_zero_is_evidence_but_never_an_extra_loss(self):
+        """A real public result may prove the origin even if no HP or shield was lost then."""
+        first = no_loss(2, 11, actor=30)
+        log = '\n'.join([START, first, tick(3, 13)])
+        text, report = cli(log, log)
+        hit, = damage_of(report)['periodic_damage']
+        self.assertEqual((1, 0, None, ['masked_source']),
+                         tuple(hit[k] for k in ('hp_loss', 'shield_loss', 'source', 'reasons')))
+        self.assertEqual((2, '11:1:0', 30), tuple(hit['possible_origin'][k] for k in ('seq', 'damage_key', 'source')))
+        self.assertEqual(1, text.count('Periodic damage ('))
+        self.assertEqual(1, text.count('Possible origin for '))
+        self.assertFalse(damage_of(report)['resolved_target_losses'])
+
+    def test_conflicting_zero_blocks_link_and_masked_zero_cannot_be_a_source(self):
+        """Zero loss does not erase a contradictory identity or turn a hidden tick into proof."""
+        before, after = tick(2, 11, actor=30), tick(4, 13, before=4)
+        for middle in (no_loss(3, 12, actor=31), no_loss(3, 12, actor=30, ability='Other'),
+                       no_loss(3, 12, actor=30, target=2), no_loss(3, 12, actor=30, status='Burning')):
+            with self.subTest(middle=middle):
+                text, report = cli('\n'.join([START, before, middle, after]))
+                self.assertEqual(2, len(damage_of(report)['periodic_damage']))
+                self.assertNotIn('Possible origin for ', text)
+                self.assertNotIn('possible_origin', damage_of(report)['periodic_damage'][-1])
+        self.assertNotIn('possible_origin', periodic(START, no_loss(2, 11), tick(3, 13))[-1])
+        for middle in (no_loss(3, 12), no_loss(3, 12, actor=31, effect=73)):
+            self.assertEqual(2, periodic(START, before, middle, after)[-1]['possible_origin']['seq'])
+
+    def test_conflicting_late_gap_can_only_withhold_a_link(self):
+        """A backup cannot erase a possible earlier gap, nor invalidate unrelated intervals."""
+        prefix = '\n'.join([START, tick(2, 11, actor=30), tick(3, 13)]) + '\n'
+        other = prefix + record(4, 'phase', 'history=14')
+        for notice, allowed in ((record(4, 'damage_history_gap', 'target=1|history=12'), False),
+                                (record(4, 'patrol_history_gap', 'first=10|last=11'), False),
+                                (record(4, 'damage_history_gap', 'target=2|history=12'), True),
+                                (record(4, 'damage_history_gap', 'history=14'), True)):
+            for logs in ((other, prefix + notice), (prefix + notice, other)):
+                with self.subTest(notice=notice, first=logs[0][-40:]):
+                    text, report = cli(*logs)
+                    hits = damage_of(report)['periodic_damage']
+                    self.assertEqual(2, len(hits))
+                    self.assertEqual(allowed, 'possible_origin' in hits[-1])
+                    self.assertEqual(allowed, 'Possible origin for ' in text)
+                    self.assertIn('invalid_records', damage_of(report)['coverage']['reasons'])
 
     def test_two_patients_seven_ticks_and_a_masked_source(self):
         """Link three hidden poison ticks to the nearest corresponding public tick without adding HP."""

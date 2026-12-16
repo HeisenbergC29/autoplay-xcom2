@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
+from itertools import chain
 from math import isfinite
 
 
@@ -661,7 +662,17 @@ def public_tick_source(row):
     return scope, source, ability.strip().casefold()
 
 
-def attach_periodic_origins(periodic, records, conflicts, through):
+def periodic_results(records, native, through):
+    """Yield canonical ticks in recording order, including results with no HP or shield loss."""
+    for row in records:
+        if row['event'] != NATIVE_DAMAGE_EVENT or not 1 <= row['seq'] <= through:
+            continue
+        frame = native.get((row.get('target'), row.get('history')))
+        if frame and frame.get(row.get('damage_key')) is row and has_periodic_proof(row):
+            yield row
+
+
+def attach_periodic_origins(periodic, records, native, conflicts, through, disputed_gaps=()):
     """Annotate masked ticks with an earlier public observation, preserving direct attribution.
 
     Only the uninterrupted prefix of a physical recording is eligible. A contradictory
@@ -671,25 +682,24 @@ def attach_periodic_origins(periodic, records, conflicts, through):
         return
     # The recorder initializes LastNativeDamageHistory at start and reads strictly later frames.
     start = next((index(row.get('history')) for row in records if row['event'] == 'start'), None)
-    gaps = periodic_gaps(records, conflicts)
-    ticks = {hit['seq']: hit for hit in periodic if 1 <= hit['seq'] <= through}
+    gaps = periodic_gaps(chain(records, disputed_gaps), conflicts)
+    # Only existing losses can receive an annotation. Any confirmed tick can supply or refute it.
+    masked = {hit['seq']: hit for hit in periodic if 'masked_source' in hit['reasons']}
     previous = {}
     rejected = set()
-    for row in records:
-        hit = ticks.get(row['seq'])
-        if hit is None:
-            continue
-        effect = hit['tick_effect_id']
+    for row in periodic_results(records, native, through):
+        effect = row['tick_effect_id']
         if effect in rejected:
             continue
-        identity = hit['unit'], hit['tick_status'].strip().casefold()
-        history = hit['history']
+        identity = row['target'], row['tick_status'].strip().casefold()
+        history = row['history']
         prior_identity, last_history, proof = previous.get(effect, (identity, history, None))
         if (start is not None and history <= start) or identity != prior_identity or history < last_history:
             rejected.add(effect)
             continue
-        if 'masked_source' in hit['reasons']:
-            if (proof and proof['seq'] < hit['seq'] and row.get('source_evidence', 'masked') == 'masked'
+        if row.get('source_scope') == 'unseen_other':
+            hit = masked.get(row['seq'])
+            if (hit and proof and proof['seq'] < hit['seq'] and row.get('source_evidence', 'masked') == 'masked'
                     and continuous_history(gaps, hit['unit'], proof['history'], history)):
                 hit['possible_origin'] = {
                     'basis': 'earlier_public_tick', 'seq': proof['seq'], 'history': proof['history'],
@@ -705,7 +715,7 @@ def attach_periodic_origins(periodic, records, conflicts, through):
         previous[effect] = identity, history, proof
 
 
-def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0):
+def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0, disputed_gaps=()):
     """Separate resolved, unattributed friendly loss from an unexplained sample interval."""
     results = defaultdict(list)
     losses = committed_losses(records, invalid_sequences)
@@ -723,7 +733,7 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
         for seq in invalid_sequences:
             if seq is not None:
                 periodic_through = min(periodic_through, seq - 1)
-    attach_periodic_origins(periodic, records, conflicted_native, periodic_through)
+    attach_periodic_origins(periodic, records, native, conflicted_native, periodic_through, disputed_gaps)
     bleedout, bleedout_conflicts = bleedout_deaths(records, native, legacy, results)
     conflicts |= bleedout_conflicts
     for (target, history, _), group in legacy.items():

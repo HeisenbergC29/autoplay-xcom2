@@ -8,8 +8,10 @@ Analizator sprawdza poprzednie publiczne rozliczenie tej samej instancji efektu 
 
 - Wymagane są zgodne `tick_effect_id`, cel i status oraz wcześniejsze numery `seq` i `history`. Jeżeli podano indeks początku nagrania, oba wyniki muszą pochodzić z późniejszych klatek. Rejestrator inicjuje wtedy `LastNativeDamageHistory` i zaczyna od następnej klatki.
 - Wcześniejszy publiczny wpis musi podawać sprawcę i zdolność. Sprzeczne źródła, zmiana celu lub statusu tej samej instancji i cofnięcie historii wykluczają dalsze powiązania dla tej instancji. Przy kilku zgodnych obserwacjach wykorzystywana jest ostatnia publiczna. Wcześniejszy wniosek nie staje się dowodem.
+- Gra może zapisać rozliczenie efektu, przy którym odporność zapobiegła utracie HP i tarczy. Taki wynik może potwierdzić lub podważyć pochodzenie efektu. Wskazany numer `seq` prowadzi wtedy do wpisu `damage_result` w `records`. Lista `periodic_damage` nadal zawiera wyłącznie rzeczywiste ubytki.
 - Przed połączeniem kopii archiwum sprawdzana jest ciągłość od `start` do wyniku w co najmniej jednym pliku. Zmiana świata, wczytanie gry, koniec próby, utrata kontekstu lub uszkodzenie zapisu przerywają obserwację. Sam `limit` dopuszcza dalsze wyniki z [rezerwy v116](experiment-418-damage-reserve.pl.md).
 - Luka w historii obejmująca którąkolwiek z porównywanych klatek lub czas między nimi uniemożliwia powiązanie. Dotyczy to także luk zgłoszonych po wyniku. Luka dotycząca wyłącznie innego celu nie przerywa dowodu. Nowa publiczna obserwacja po luce może być podstawą kolejnego wniosku.
+- Jeśli kopie logu różnią się pod numerem późnego zgłoszenia luki, każda wersja zgłoszenia może wstrzymać powiązanie w swoim zakresie. Sprzeczność pozostaje widoczna w ocenie kompletności. Z żadnej spornej wersji nie pobieramy źródła.
 
 ## Odczyt raportu
 
