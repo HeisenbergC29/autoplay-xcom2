@@ -385,9 +385,45 @@ def recording_context_line(context: dict) -> str:
             'observed={observed}).').format(**values)
 
 
+def observed_health(records: list[dict], losses: dict) -> tuple[Counter, set]:
+    """Return observed HP loss by scope and distinct deaths in a sequence-ordered recording."""
+    observed_losses = Counter()
+    deaths = set()
+    last_units = {}
+    for record in DAMAGE.health_samples(records, losses):
+        if record['event'] != 'unit' or 'id' not in record:
+            continue
+        unit = (str(record.get('scope', 'unknown')), record['id'])
+        previous = last_units.get(unit)
+        if previous:
+            if isinstance(previous.get('hp'), (int, float)) and isinstance(record.get('hp'), (int, float)):
+                observed_losses[unit[0]] += max(0, previous['hp'] - record['hp'])
+            if previous.get('alive') is True and record.get('alive') is False:
+                deaths.add(unit)
+        last_units[unit] = record
+    return observed_losses, deaths
+
+
+def summarize_squad_deaths(records, deaths, observation, conflicting, invalid):
+    """Require the selected counter's own uninterrupted recording to prove the same friendly deaths."""
+    friendly = {unit for scope, unit in deaths if scope == 'friendly'}
+    if observation and not observation['problem'] and not conflicting:
+        # The reader saw every sequence from 1 through this boundary in a single file.
+        # Deduplication may have kept the same rows from another copy or appended a later attempt.
+        through = observation['through']
+        if records[0]['seq'] != 1 or records[-1]['seq'] != through:
+            local = [row for row in records if 1 <= row['seq'] <= through]
+            # Rebuild losses, too. A contradictory delta in the tail can suppress a local death.
+            _, local_deaths = observed_health(local, DAMAGE.committed_losses(local, invalid))
+            if friendly != {unit for scope, unit in local_deaths if scope == 'friendly'}:
+                observation = dict(problem='death_scope_mismatch')
+    return EVIDENCE.squad_deaths(len(friendly), observation, conflicting)
+
+
 def summarize_session(session: str, records: list[dict], conflicting_records: bool = False,
                       invalid_damage_sequences: set | None = None,
-                      native_loss: dict | None = None, console: dict | None = None) -> dict:
+                      native_loss: dict | None = None, console: dict | None = None,
+                      squad_count: dict | None = None) -> dict:
     """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
@@ -447,20 +483,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         elif target in known_enemy_ids:
             scope = 'visible_enemy'
         confirmed_eliminations.add((scope, target))
-    observed_losses = Counter()
-    deaths = set()
-    last_units = {}
-    for record in DAMAGE.health_samples(records, losses):
-        if record['event'] != 'unit' or 'id' not in record:
-            continue
-        unit = (str(record.get('scope', 'unknown')), record['id'])
-        previous = last_units.get(unit)
-        if previous:
-            if isinstance(previous.get('hp'), (int, float)) and isinstance(record.get('hp'), (int, float)):
-                observed_losses[unit[0]] += max(0, previous['hp'] - record['hp'])
-            if previous.get('alive') is True and record.get('alive') is False:
-                deaths.add(unit)
-        last_units[unit] = record
+    observed_losses, deaths = observed_health(records, losses)
     sequences = [record['seq'] for record in records]
     sequence_gaps = sum(max(0, right - left - 1) for left, right in zip(sequences, sequences[1:]))
     details_truncated = SCORING.has_truncated_details(records)
@@ -597,6 +620,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'end_turn_diagnostics': end_turn,
         'warnings': warnings,
         'records': records,
+        'squad_deaths': summarize_squad_deaths(records, deaths, squad_count, conflicting_records, invalid),
     }
 
 
@@ -670,9 +694,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             upgrade_fragments[name] = records
             continue
         summary = summarize_session(name, records, name in conflicting_sessions,
-                                    invalid_damage_sequences.get(name), native_losses.get(name), console.get(name))
-        summary['squad_deaths'] = EVIDENCE.squad_deaths(
-            summary['observed_deaths'].get('friendly', 0), squad_counts.get(name), name in conflicting_sessions)
+                                    invalid_damage_sequences.get(name), native_losses.get(name), console.get(name),
+                                    squad_counts.get(name))
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:

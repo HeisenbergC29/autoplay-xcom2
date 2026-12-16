@@ -47,6 +47,29 @@ def compare(*logs):
 class SquadDeathEvidenceTests(unittest.TestCase):
     """Exercise native validity, loss of observation and backup agreement."""
 
+    def test_observed_health_preserves_scopes_and_deduplicates_poll_after_loss(self):
+        """A committed final HP pair and the next dead snapshot describe the same death."""
+        rows = [LOG.parse_record(line) for line in render([
+            (0, START), (1, death(1)), (1, 'unit|scope=friendly|id=101|hp=0|alive=False'),
+            (1, 'unit|scope=visible_enemy|id=7|hp=4|alive=True'),
+            (1, 'unit|scope=visible_enemy|id=7|hp=0|alive=False')]).splitlines()]
+        losses, deaths = LOG.observed_health(rows, LOG.DAMAGE.committed_losses(rows))
+        self.assertEqual({'friendly': 1, 'visible_enemy': 4}, losses)
+        self.assertEqual({('friendly', 101), ('visible_enemy', 7)}, deaths)
+
+    def test_comparison_uses_confirmed_range_and_preserves_prior_errors(self):
+        """A transition after the anchor is valid only through the reader's last continuous row."""
+        rows = [LOG.parse_record(line) for line in render([(0, START), (1, LIMIT), (1, death(1))]).splitlines()]
+        sample = dict(value=1, log_file='a.log', log_line=2, after_seq=1)
+        deaths = {('friendly', 101)}
+        for through, problem, conflicting, expected in ((2, None, False, 'death_scope_mismatch'),
+                                                        (3, None, False, 'matched'),
+                                                        (2, 'invalid_counter', False, 'invalid_counter'),
+                                                        (2, None, True, 'conflicting_records')):
+            observation = dict(last=sample, through=through, problem=problem)
+            result = LOG.summarize_squad_deaths(rows, deaths, observation, conflicting, set())
+            self.assertEqual(expected, result.get('reason', result['status']))
+
     def test_exact_native_count_and_source(self):
         """Keep the repeated observation's real location and distinguish it from APX sequence."""
         seen = {}
@@ -173,9 +196,63 @@ class SquadDeathEvidenceTests(unittest.TestCase):
                 self.assertEqual(('conflict', reason, None, None), tuple(result[k] for k in
                                  ('status', 'reason', 'game_count', 'unidentified')))
 
+    def test_snapshot_transition_needs_one_attempt(self):
+        """A live sample and a dead sample cannot straddle a reload to corroborate a counter."""
+        live = 'unit|scope=friendly|id=7|hp=2|alive=True'
+        dead = 'unit|scope=friendly|id=7|hp=0|alive=False'
+        rows = [(0, START), count(1), (1, live)]
+        for boundary in ('Log: LoadGame: slot', 'Log: Browse: next', (1, 'recording_context_lost'), (1, END)):
+            with self.subTest(boundary=boundary):
+                result = compare(render([*rows, boundary, (1, dead)]))
+                self.assertEqual((1, None, 'death_scope_mismatch'),
+                                 (result['identified'], result['unidentified'], result['reason']))
+        self.assertEqual('matched', compare(render([*rows, (1, dead), (1, END)]))['status'])
+
+    def test_equal_totals_do_not_prove_the_same_individuals(self):
+        """A conflicting later delta can invalidate A while adding B without changing the total."""
+        rows = [(0, START), count(1), (1, death(1)), 'Log: LoadMap: next',
+                (1, death(1).replace('hp_before=1', 'hp_before=2')), (1, death(2))]
+        result = compare(render(rows))
+        self.assertEqual((1, 'unavailable', 'death_scope_mismatch'),
+                         (result['identified'], result['status'], result['reason']))
+
 
 class SquadDeathZipTests(unittest.TestCase):
     """Run the actual ZIP input, text rendering and JSON output in a separate process."""
+
+    def test_confirmed_count_cannot_borrow_a_death_from_another_attempt_or_copy(self):
+        """Exercise physical boundaries after the counter has already been anchored."""
+        whole = render([(0, START.replace('v111', 'v116')), (1, LIMIT), count(2), (1, death(1)),
+                        (1, death(2)), (1, SCORE), (1, CLOSE)])
+        lines = whole.splitlines()
+        prefix, tail = '\n'.join(lines[:4]), '\n'.join(lines[4:])
+        without = whole.replace(count(2), '')
+        self.assertEqual(1, compare(prefix)['unidentified'])
+        for logs in ((prefix, tail), (tail, prefix), (prefix, without), (without, prefix),
+                     (prefix + '\nLog: LoadGame: Slot1\n' + tail,),
+                     (prefix + '\nLog: LoadMap: another\n' + tail,),
+                     (prefix + '\nLog: X2TacticalGameRuleset_4 CreateTacticalGame: BeginState\n' + tail,)):
+            with self.subTest(logs=logs):
+                text, report = cli(*logs)
+                run, = report['sessions']
+                self.assertEqual([], report['malformed_records'])
+                self.assertEqual({'friendly': 2}, run['observed_deaths'])
+                self.assertEqual({'friendly': 2}, run['observed_hp_loss'])
+                self.assertEqual(dict(identified=2, game_count=None, unidentified=None, source=None,
+                                      status='unavailable', reason='death_scope_mismatch'), run['squad_deaths'])
+                self.assertIn('unidentified=unknown (unavailable, death_scope_mismatch)', text)
+        for logs in ((whole,), (whole, prefix), (prefix, whole), (whole, whole)):
+            with self.subTest(logs=logs):
+                text, report = cli(*logs)
+                self.assertEqual('matched', report['sessions'][0]['squad_deaths']['status'])
+                self.assertIn('identified=2, last Kismet count=2, unidentified=0 (matched)', text)
+
+    def test_late_score_or_surviving_unit_does_not_invalidate_an_observed_death(self):
+        """The end of the tactical world can precede the score and final harmless roster polls."""
+        log = render([(0, START), count(1), (1, death(1)),
+                      'Log: X2TacticalGameRuleset_3 EndTacticalGame: BeginState',
+                      (1, 'unit|scope=friendly|id=7|hp=1|alive=True'), (1, SCORE), (1, END)])
+        self.assertEqual('matched', compare(log)['status'])
 
     def test_v111_trainyard_and_v116_reserve(self):
         """Compare three versus four, then four versus four, without reopening decision tracking."""
