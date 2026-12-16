@@ -59,6 +59,10 @@ EVIDENCE_SPEC = importlib.util.spec_from_file_location(
     'apx_mission_evidence', Path(__file__).with_name('mission_evidence.py'))
 EVIDENCE = importlib.util.module_from_spec(EVIDENCE_SPEC)
 EVIDENCE_SPEC.loader.exec_module(EVIDENCE)
+AVAILABILITY_SPEC = importlib.util.spec_from_file_location(
+    'apx_mission_availability', Path(__file__).with_name('mission_availability.py'))
+AVAILABILITY = importlib.util.module_from_spec(AVAILABILITY_SPEC)
+AVAILABILITY_SPEC.loader.exec_module(AVAILABILITY)
 
 
 def decode_log(data: bytes) -> str:
@@ -603,11 +607,13 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     seen = {}
     conflicting_sessions = set()
     invalid_damage_sequences = {}
+    broken_after = defaultdict(set)
     duplicate_count = 0
     record_count = 0
     native_losses = {}
     console = defaultdict(dict)
     for filename, content in logs:
+        preceding = {}
         loss_reader = NATIVE_OUTCOME.LegacyLossReader(filename)
         trace_reader = EVIDENCE.TraceReader(filename, NATIVE_OUTCOME, console)
         for number, line in enumerate(content.splitlines(), 1):
@@ -620,6 +626,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 session = damaged_record_session(line)
                 if session is not None:
                     invalid_damage_sequences.setdefault(session, set()).add(None)
+                    if session in preceding:
+                        broken_after[session].add(preceding[session])
                 continue
             if record is None:
                 loss_reader.observe_native(line, number)
@@ -630,6 +638,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             record_count += 1
             if record_count > MAX_RECORDS:
                 raise ValueError('Recording exceeds the analysis record limit.')
+            preceding[record['session']] = record['seq']
             key = (record['session'], record['seq'])
             if key in seen:
                 duplicate_count += 1
@@ -656,6 +665,10 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             continue
         summary = summarize_session(name, records, name in conflicting_sessions,
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name))
+        availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
+                                              broken_after.get(name, set()))
+        if availability is not None:
+            summary['ability_availability'] = availability
         summary['game_scoring'] = SCORING.score_session(
             records, SCORING.native_rules_for_session(records, native_profiles), comparison_profile)
         summary['attempt_verdict'] = SCORING.assess_attempt(
@@ -755,6 +768,11 @@ def human_summary(report: dict) -> str:
                          f"{len(window['fired_at_patrol'])}/{len(window['armed'])}")
         if session['unsupported_abilities']:
             lines.append('  Recorded unsupported abilities: ' + ', '.join(session['unsupported_abilities']))
+        if 'ability_availability' in session:
+            availability = session['ability_availability']
+            lines.append(f"  Ability updates complete={availability['complete_updates']}, "
+                         f"gaps={sum(availability['gaps'].values())}, "
+                         f"units with a confirmed list={len(availability['latest'])}")
         stasis = session['stasis_diagnostics']
         for stage, counts in stasis.items():
             if counts:

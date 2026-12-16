@@ -12,7 +12,9 @@ struct RecordedUnit
 {
     var int UnitID;
     var string Snapshot;
-    var string Abilities;
+    var array<string> AbilityRows;
+    var int AbilityBatch;
+    var int AbilityDepth;
     var array<string> RevivalChecks;
     var string Knowledge;
 };
@@ -186,7 +188,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v114|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v115|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1235,6 +1237,8 @@ function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
     }
     if (bFriendly && UnitState.IsAbleToAct())
         RecordAvailability(UnitState, Index);
+    else if (bFriendly && Units[Index].AbilityBatch > 0)
+        AvailabilityGap(Index, "unable_to_act");
 }
 
 // Called only from the current native visible-enemy list. These are installed
@@ -1325,43 +1329,203 @@ function RecordRevivalChecks(int UnitID, const out array<string> Checks)
     Units[Index].RevivalChecks = Checks;
 }
 
-/** Record native availability changes and template checks for Stasis and Revival. */
+/** End this unit's chain once per failed observation. -1 means unknown,
+ * zero means never observed. A confirmed empty list has a positive sequence.
+ */
+private function AvailabilityGap(int Index, string Cause)
+{
+    if (Units[Index].AbilityBatch == -1)
+        return;
+    Units[Index].AbilityBatch = -1;
+    Units[Index].AbilityRows.Length = 0;
+    Emit("ability_gap", "|unit=" $ Units[Index].UnitID $ "|reason=" $ Cause);
+}
+
+/** Encode ordered target slots and their additional refs, including a zero
+ * primary for free aim. Read only the offer, never resolve targets in history.
+ * An empty result means the offer cannot be represented within the limit.
+ */
+private function string AvailabilityTargets(const out AvailableAction Action)
+{
+    local AvailableTarget Target;
+    local StateObjectReference Extra;
+    local int References;
+    local string IDs;
+
+    if (Action.AvailableTargets.Length > 128)
+        return "";
+    References = Action.AvailableTargets.Length;
+    IDs = "t";
+    foreach Action.AvailableTargets(Target)
+    {
+        if (Target.PrimaryTarget.ObjectID < 0 || Target.AdditionalTargets.Length > 128 - References)
+            return "";
+        References += Target.AdditionalTargets.Length;
+        IDs = IDs $ "/" $ Target.PrimaryTarget.ObjectID;
+        foreach Target.AdditionalTargets(Extra)
+        {
+            if (Extra.ObjectID <= 0)
+                return "";
+            IDs = IDs $ "+" $ Extra.ObjectID;
+        }
+    }
+    return IDs;
+}
+
+/** One comparison key and wire payload for one native ability instance.
+ * Include diagnostics even when availability and target count stay identical.
+ */
+private function string AvailabilityFields(XComGameState_Unit UnitState,
+    XComGameState_Ability Ability, const out AvailableAction Action, string IDs)
+{
+    return "|ability_id=" $ Ability.ObjectID $ "|ability=" $ Safe(string(Ability.GetMyTemplateName()))
+        $ "|code=" $ Safe(string(Action.AvailableCode)) $ "|input=" $ Action.bInputTriggered
+        $ "|freeaim=" $ Action.bFreeAim $ "|targets=" $ Action.AvailableTargets.Length
+        $ "|target_index=" $ Action.AvailableTargetCurrIndex $ "|target_ids=" $ IDs
+        $ "|handler=" $ AbilityHandler(UnitState, Ability.GetMyTemplateName(), Ability)
+        $ class'APX_CombatPlanner'.static.DescribeStasisAvailability(UnitState, Ability)
+        $ class'APX_CombatPlanner'.static.DescribeRevivalAvailability(UnitState, Ability);
+}
+
+/** An unchanged scan is silent, including after a checkpoint is due. */
+private function bool SameAvailability(int Index, const out array<string> Rows)
+{
+    local int Slot;
+
+    if (Units[Index].AbilityBatch <= 0 || Units[Index].AbilityRows.Length != Rows.Length)
+        return false;
+    for (Slot = 0; Slot < Rows.Length; ++Slot)
+    {
+        if (Units[Index].AbilityRows[Slot] != Rows[Slot])
+            return false;
+    }
+    return true;
+}
+
+/** Publish a slot map followed immediately by one row per x in native order.
+ * Numeric slots reuse a complete row from this unit's previous batch. Only
+ * commit the next baseline after all details fit the ordinary record budget.
+ */
+private function WriteAvailability(int Index, int HistoryIndex, const out array<string> Rows)
+{
+    local int Slot, PriorSlot, PriorBatch, Batch;
+    local array<int> Changed;
+    local string SlotMap, ActorFields;
+
+    if (SameAvailability(Index, Rows))
+        return;
+    PriorBatch = Max(0, Units[Index].AbilityBatch);
+    if (Units[Index].AbilityDepth >= 31 || Rows.Length == 0)
+        PriorBatch = 0;
+    SlotMap = "s";
+    for (Slot = 0; Slot < Rows.Length; ++Slot)
+    {
+        PriorSlot = INDEX_NONE;
+        if (PriorBatch > 0)
+        {
+            if (Slot < Units[Index].AbilityRows.Length && Units[Index].AbilityRows[Slot] == Rows[Slot])
+                PriorSlot = Slot;
+            else
+                PriorSlot = Units[Index].AbilityRows.Find(Rows[Slot]);
+        }
+        if (PriorSlot == INDEX_NONE)
+        {
+            Changed.AddItem(Slot);
+            SlotMap = SlotMap $ ",x";
+        }
+        else
+            SlotMap = SlotMap $ "," $ PriorSlot;
+    }
+    if (Changed.Length == Rows.Length)
+        PriorBatch = 0;
+    ActorFields = "|unit=" $ Units[Index].UnitID;
+    Emit("ability_set", ActorFields $ "|history=" $ HistoryIndex $ "|base=" $ PriorBatch
+        $ "|slots=" $ SlotMap $ "|sealed=1");
+    Batch = Sequence;
+    foreach Changed(Slot)
+    {
+        if (bLimitReported)
+            return;
+        Emit("ability", ActorFields $ "|batch=" $ Batch $ "|slot=" $ Slot $ Rows[Slot] $ "|sealed=1");
+    }
+    if (bLimitReported)
+        return;
+    Units[Index].AbilityBatch = Batch;
+    Units[Index].AbilityRows = Rows;
+    if (PriorBatch == 0)
+        Units[Index].AbilityDepth = 0;
+    else
+        Units[Index].AbilityDepth += 1;
+}
+
+/** Called for an owned actor by Observe through RecordUnit in a validated
+ * session. Never turn a failed, partial or stale cache into a removal.
+ */
 function RecordAvailability(XComGameState_Unit UnitState, int Index)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Action;
     local XComGameState_Ability Ability;
-    local string Fingerprint, Fields;
+    local int HistoryIndex;
+    local array<int> Seen;
+    local array<string> Rows;
+    local string IDs, Detail;
 
-    if (`TACTICALRULES == none
-        || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache))
+    if (!bStarted || bFinished || bLimitReported || bRecordingEpochInvalid
+        || UnitState == none || Index < 0 || Index >= Units.Length || Units[Index].UnitID != UnitState.ObjectID
+        || UnitState.GetAssociatedPlayerID() != OwnerPlayerID || UnitState.GetTeam() != eTeam_XCom)
         return;
+    if (RecordedHistory == none || `XCOMHISTORY != RecordedHistory || `TACTICALRULES == none)
+    {
+        AvailabilityGap(Index, "context");
+        return;
+    }
+    HistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
+    if (!`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != UnitState.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex)
+    {
+        AvailabilityGap(Index, "cache");
+        return;
+    }
+    if (Cache.AvailableActions.Length > 128)
+    {
+        AvailabilityGap(Index, "offer_limit");
+        return;
+    }
     foreach Cache.AvailableActions(Action)
     {
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
-            Action.AbilityObjectRef.ObjectID));
-        if (Ability != none)
-            Fingerprint $= string(Ability.GetMyTemplateName()) $ ":" $ Action.AvailableCode
-                $ ":" $ Action.bInputTriggered $ ":" $ Action.bFreeAim
-                $ ":" $ Action.AvailableTargets.Length $ ";";
+        if (Action.AbilityObjectRef.ObjectID <= 0 || Seen.Find(Action.AbilityObjectRef.ObjectID) != INDEX_NONE)
+        {
+            AvailabilityGap(Index, "instance");
+            return;
+        }
+        Ability = XComGameState_Ability(RecordedHistory.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+        if (Ability == none || Ability.bRemoved || Ability.ObjectID != Action.AbilityObjectRef.ObjectID)
+        {
+            AvailabilityGap(Index, "instance");
+            return;
+        }
+        Seen.AddItem(Ability.ObjectID);
+        IDs = AvailabilityTargets(Action);
+        if (IDs == "")
+        {
+            AvailabilityGap(Index, "target_refs");
+            return;
+        }
+        Detail = AvailabilityFields(UnitState, Ability, Action, IDs);
+        if (Len(Detail) > 672)
+        {
+            AvailabilityGap(Index, "row_limit");
+            return;
+        }
+        Rows.AddItem(Detail);
     }
-    if (Units[Index].Abilities == Fingerprint)
-        return;
-    Units[Index].Abilities = Fingerprint;
-    foreach Cache.AvailableActions(Action)
+    if (`XCOMHISTORY != RecordedHistory || RecordedHistory.GetCurrentHistoryIndex() != HistoryIndex)
     {
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
-            Action.AbilityObjectRef.ObjectID));
-        if (Ability == none)
-            continue;
-        Fields = "|unit=" $ UnitState.ObjectID $ "|ability=" $ Ability.GetMyTemplateName()
-            $ "|code=" $ Action.AvailableCode $ "|input=" $ Action.bInputTriggered
-            $ "|freeaim=" $ Action.bFreeAim $ "|targets=" $ Action.AvailableTargets.Length
-            $ "|handler=" $ AbilityHandler(UnitState, Ability.GetMyTemplateName(), Ability)
-            $ class'APX_CombatPlanner'.static.DescribeStasisAvailability(UnitState, Ability)
-            $ class'APX_CombatPlanner'.static.DescribeRevivalAvailability(UnitState, Ability);
-        Emit("ability", Fields);
+        AvailabilityGap(Index, "history_changed");
+        return;
     }
+    WriteAvailability(Index, HistoryIndex, Rows);
 }
 
 /** Label the planner responsible for the cached native ability.
