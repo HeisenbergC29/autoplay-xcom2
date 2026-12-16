@@ -791,27 +791,60 @@ class DetonationDecisionTests(unittest.TestCase):
         collect(UCArray([dest] * 24 + tiles), UCArray(), 0, unit.TileLocation, reserve)
         self.assertEqual([dest], reserve)
 
-    def test_last_exit_filters_second_outline_partial_coverage_and_ready_fuse(self):
+    def test_last_exit_filters_second_outline_partial_coverage_and_missing_snapshot(self):
         """Reduced exposure alone is insufficient. Veto a still marked or unverified destination."""
         unit = self.soldier(1, hp=3)
         dest = Tile(12, 20, 3)
-        for problem in ("pinions", "partial", "fuse", "missing_snapshot"):
+        for problem in ("pinions", "partial", "missing_snapshot"):
             with self.subTest(problem=problem):
                 proposal = self.blocked_scan(unit, (dest, 4))
+                # Each witness is bound when the controller first creates its view.
+                self.controller.DetonationHazards = None
                 self.pinions = None
-                self.ready_bounds.clear()
                 if problem in ("pinions", "partial"):
                     result = (2.0, 1, 1, 1) if problem == "pinions" else (0.0, 0, 0, 0)
                     self.pinions = NS(PreparePlanningEstimate=lambda *_: True,
                         ReadPlanningExposure=lambda tile: result if tile == dest else (0.0, 0, 0, 1))
-                elif problem == "fuse":
-                    self.ready_bounds.AddItem(dest)
                 else:
                     self.env["Cover"].ReadExitBounds.side_effect = lambda *_: False
                 choice = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit))
                 self.assertEqual("ordinary", choice[3])
                 self.assertIn("last_exit=unverified_landing", self.markers[-1])
                 self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+
+    def test_last_exit_checks_the_same_landing_with_active_and_expired_fuse(self):
+        """Join the real fuse and box readers to the last exit gate without any Pinions exposure."""
+        import test_blast_bounds_v92 as blast
+
+        unit = self.soldier(1, hp=3)
+        dest = Tile(12, 20, 3)
+        fixture = blast.BlastChoiceTests()
+        fixture.setUp()
+        fixture.install(dest, dest, ready=False)
+        fuse = fixture.actor.fuse()
+        fixture.actor.history.rows[blast.native.EFFECT_STATE] = [fuse]
+        body = function_body(blast.CHECKS.without_comments(fixture.actor.source), "ReadExitBounds")
+        read = compile_fragment("exit_bounds", "Observer,Snapshot,Bounds", body, dict(vars(fixture.uc)))
+        cover = self.env["Cover"]
+        cover.ReadExitBounds.side_effect = lambda _unit, _snapshot, bounds: read(
+            fixture.unit, fixture.snapshot, bounds)
+        cover.IsInReadyExplosionBounds.side_effect = fixture.uc.IsInReadyExplosionBounds
+        for turns in (1, 0):
+            with self.subTest(remaining=turns):
+                fuse.iTurnsRemaining = turns
+                fixture.snapshot = blast.new_snapshot()
+                cover.IsInReadyExplosionBounds.reset_mock()
+                proposal = self.blocked_scan(unit, (dest, 4))
+                choice = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit))
+                cover.IsInReadyExplosionBounds.assert_called_once_with(dest, [dest, dest] if turns else [])
+                if turns:
+                    self.assertEqual((unit, [], False, "ordinary"), choice[:4])
+                    self.assertIn("last_exit=unverified_landing", self.markers[-1])
+                    self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+                else:
+                    self.assertEqual((unit, [unit.TileLocation, dest], True, "detonation_escape"), choice[:4])
+                    self.assertIn("last_exit=verified", self.markers[-1])
+                    self.assertEqual(8, unit.cache.BuildPathToTile.call_count)
 
     def test_last_exit_checks_middle_cost_and_keeps_remaining_budgets(self):
         """Do not reset shared inspections or trust an inexpensive endpoint over an unpriced step."""
