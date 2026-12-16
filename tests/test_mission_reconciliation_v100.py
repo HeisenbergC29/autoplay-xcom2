@@ -25,9 +25,9 @@ class ReconciliationTests(unittest.TestCase):
     def install_observe(self):
         """Keep the real UC gates, score call and drain around a controlled live roster sample."""
         body = function_body(observer.lifecycle.SOURCE, "Observe")
-        start = body.index("if (!IsRecordingMission())")
+        start = body.index("if (bDamageLimitReached || !IsRecordingMission(true))")
         roster = body.index("PlayerState = XComGameState_Player", start)
-        drain = body.index("RecordResults();", roster)
+        drain = body.rindex("RecordResults();", roster)
         stop = body.index("RecordPinionsObservation(", drain)
         segment = body[start:roster] + "ReadRoster();" + body[drain:stop]
         self.uc["ReadRoster"] = lambda: None
@@ -196,11 +196,11 @@ class ReconciliationTests(unittest.TestCase):
 
     def test_limit_within_recovered_frame_preserves_pending_history_and_close(self):
         """A refused score does not consume an award key or erase the reserved end record."""
-        self.uc.update(Sequence=99, MaxRecords=100)
+        self.uc.update(Sequence=98, MaxRecords=100)
         self.fixture.commit(11, [observer.squad_unit(2, 0, True)], [observer.award(74)])
         self.rules.BuildingLatentGameState = False
         self.uc["Finish"]("controller_destroyed")
-        self.assertEqual(["unit_loss", "limit", "end"],
+        self.assertEqual(["limit", "unit_loss", "end"],
                          [LOG.parse_record(line)["event"] for line in self.fixture.logs[-3:]])
         self.assertEqual([], self.uc["RecordedScoreKeys"])
         self.assertEqual(1, self.events("end")[0]["history_pending"])

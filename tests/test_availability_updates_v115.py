@@ -231,7 +231,7 @@ class AvailabilityRecording(unittest.TestCase):
     def test_cap_mid_update_never_advances_baseline(self):
         """Exercise the real Emit limit in the middle of a changed list."""
         self.verify(3)
-        self.env.update(MaxRecords=100, Sequence=98)
+        self.env.update(MaxRecords=111, Sequence=98)
         self.actions.clear()
         self.actions.extend([self.additional(401), self.additional(402)])
         self.observe(self.actor, 0)

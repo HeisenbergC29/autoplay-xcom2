@@ -168,7 +168,7 @@ class EnvironmentalTargetTests(unittest.TestCase):
                              X2TacticalVisibilityHelpers=self.case.visible, Helpers=self.gate,
                              Reset=reset, Forecast=NS, NewCache=lambda: self.cache, Max=max,
                              Clamp=lambda n, lo, hi: min(hi, max(lo, n)), Join=lambda *a: ''.join(map(str, a)),
-                             OwnerPlayerID=1, PendingEnvironmentChoice="", PendingEnvironmentTargets=self.pending, MaxRecords=100, Sequence=7,
+                             OwnerPlayerID=1, PendingEnvironmentChoice="", PendingEnvironmentTargets=self.pending, DetailLimit=lambda: 100, Sequence=7,
                              LastObservedMissionHistory=f.index, IsRecordingMission=Mock(return_value=True), Emit=self.emit))
 
     def shot(self, target):

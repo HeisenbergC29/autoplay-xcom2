@@ -177,8 +177,12 @@ def adapt_uc(body):
                         "for TargetIndex in range(Context.InputContext.MultiTargets.Length)")
     body = re.sub(r"(foreach Context.InputContext.MultiTargets\(TargetRef\))\s*(bOwnTarget = [^;]+;)",
                   r"\1 { \2 }", body)
-    body = re.sub(r"for \(Index = First; Index < Target.DamageResults.Length && !bLimitReported; \+\+Index\)\s*\{",
-                  "for Index in range(First,Target.DamageResults.Length) { if (bLimitReported) break;", body)
+    body = re.sub(r"for \(Index = First; Index < Target.DamageResults.Length && !bDamageLimitReached; \+\+Index\)\s*\{",
+                  "for Index in range(First,Target.DamageResults.Length) { if (bDamageLimitReached) break;", body)
+    body = body.replace("for (Index = ScanStart; Index <= Head.HistoryIndex && !bDamageLimitReached; ++Index)\n    {",
+                        "for Index in range(ScanStart, Head.HistoryIndex + 1) { if (bDamageLimitReached) break;")
+    body = re.sub(r'EmitDamage\("([^"]+)",\s*([\w.]+),\s*(.*?)\);',
+                  lambda m: 'EmitDamage("' + m[1] + '",' + m[2] + ',' + recorder.uc_concat(m[3]) + ');', body, flags=re.S)
     body = re.sub(r"--(First|HistoryCursor|RemainingHits);", r"\1 -= 1;", body)
     body = body.replace('RecordNativeUnitDamage(Target, BeforeUnit, FrameContext, HistoryIndex,',
                         'RemainingHits = RecordNativeUnitDamage(Target, BeforeUnit, FrameContext, HistoryIndex,')
@@ -271,6 +275,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("IsOwnUnitAcrossResult", "ObjectID,ResultHistoryIndex,BeforeHistoryIndex", ""),
             ("ObservedTargetHealthFields", "BeforeUnit,AfterUnit", ""),
             ("TargetHealthFields", "TargetID,HistoryIndex", 'GroupField = "";'),
+            ("RecordReservedDamage", "Head,Budget", ""),
             ("RecordResults", "NotificationHead=None", ""),
         ):
             body = setup + function_body(recorder.SOURCE, name)
@@ -379,11 +384,11 @@ class NativeDamageRecorderTests(unittest.TestCase):
                          [row["reason"] for row in rows if row["event"] == "damage_history_gap"])
 
         self.setUp()
-        self.uc["Sequence"] = 99
+        self.uc["Sequence"] = 98
         self.uc["MaxRecords"] = 100
         self.history.put(11, frame, targets[:1])
         ended = self.drain()
-        self.assertEqual(["damage_result","limit"], [row["event"] for row in ended])
+        self.assertEqual(["limit", "damage_result", "damage_history_gap"], [row["event"] for row in ended])
         self.assertEqual(10, self.uc["HistoryCursor"])
         self.assertEqual(ended, self.drain())
 

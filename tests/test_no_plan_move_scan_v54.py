@@ -242,7 +242,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         logs = []
         uc = compile_lifecycle(dict(
             bStarted=True,bFinished=False,bLimitReported=False,bRecordingEpochInvalid=False,
-            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=100,
+            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=111,
             Decision=56,SessionID="fixture",HistoryCursor=10,RecordingStartHistory=10,
             LastObservedMissionHistory=10,RecordedHistory=history,XCOMHISTORY=history,
             RecordedStartStateIndex=2,RecordedBattleID=8,RecordedMissionType="Test",

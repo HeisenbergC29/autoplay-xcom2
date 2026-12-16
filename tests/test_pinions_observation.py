@@ -421,11 +421,11 @@ class PinionsObservationTests(unittest.TestCase):
                     RecordedHistory=fixture.history, Emit=lambda event, data:records.append((event,data)))
         observe = compile_fragment("record_pinions", "VisibleEnemies", body, env)
         results = function_body(RECORDER, "RecordResults")
-        start = results.index("if (PinionsKnowledge != none)")
+        start = results.index("if (!bLimitReported && PinionsKnowledge != none)")
         stop = results.index("BeforeHistoryIndex = ResultPreviousHistoryIndex", start)
         drain = compile_fragment("drain_pinions", "HistoryState", results[start:stop].replace("PinionsKnowledge", "Recorder.PinionsKnowledge"), env)
         normal = function_body(RECORDER, "Observe")
-        begin = normal.index("RecordResults();")
+        begin = normal.rindex("RecordResults();")
         end = normal.index("RecordPatrolDrain();", begin)
         frames = []
         tail = compile_fragment("observe", "VisibleEnemies", normal[begin:end],

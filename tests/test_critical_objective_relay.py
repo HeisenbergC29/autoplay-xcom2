@@ -121,7 +121,10 @@ class CriticalObjectiveRelayContracts(unittest.TestCase):
         self.assertIn('bRecordingEpochInvalid', guard.split('BattleData =', 1)[0])
         self.assertNotIn('bRecordingEpochInvalid = false', guard)
         self.assertNotIn('LastObservedMissionHistory =', guard.split('return false;', 2)[0])
-        for name in ('Observe','OnObjectiveFailed','OnChallengeObjectiveFailed','RecordSabotageRelayCandidates'):
+        observe = function_body(self.source, 'Observe')
+        self.assertLess(observe.index('!IsRecordingMission(true)'), observe.index('ReconcileMissionDeltas('))
+        self.assertLess(observe.index('if (bLimitReported)'), observe.index('RecordSabotageRelayCandidates('))
+        for name in ('OnObjectiveFailed','OnChallengeObjectiveFailed','RecordSabotageRelayCandidates'):
             self.assertIn('!IsRecordingMission()', function_body(self.source,name))
         hud = function_body(self.source, 'RecordHUDScore')
         self.assertLess(hud.index('!IsRecordingMission()'), hud.index('LastHUDScore ='))

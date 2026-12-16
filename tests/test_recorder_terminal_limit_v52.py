@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc").read_text(
     encoding="utf-8-sig")
 STATE = ("Decision,PreparedChoiceFields,PreparedMoveUnitID,PendingMoveDecision,PendingMoveFields,"
-         "PendingNotificationIndex,ConfirmedFrame,bStarted,bFinished,bLimitReported,bRecordingEpochInvalid,Sequence,"
+         "PendingNotificationIndex,ConfirmedFrame,bStarted,bFinished,bLimitReported,bDamageLimitReached,bRecordingEpochInvalid,Sequence,"
          "RecordedHistory,LastObservedMissionHistory,bEndPending,LastEndHistory,HistoryCursor,"
          "CurrentContextIssue,FirstContextFields,ContextObservedHistory,SessionID,OwnerPlayerID,"
          "RecordingStartHistory,RecordedStartStateIndex,RecordedBattleID,RecordedMissionType,"
@@ -36,7 +36,8 @@ def uc_concat(expression):
 
 def compile_lifecycle(environment):
     """Run the actual recorder lifecycle and score paths against the supplied native doubles."""
-    namespace = dict(PreparedMoveUnitID=0, PendingMoveDecision=0, PendingMoveFields="", PreparedChoiceFields="",
+    namespace = dict(Min=min, bDamageLimitReached=False, bRecordingEpochInvalid=False, bTerminalScoreWritten=False,
+                     PreparedMoveUnitID=0, PendingMoveDecision=0, PendingMoveFields="", PreparedChoiceFields="",
                      ConfirmedFrame=None, PendingNotificationIndex=-1, RecordedRules=None,
                      RecordedStartFrame=None, eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
                      FirstContextFields="", CurrentContextIssue="", ContextObservedHistory=0,
@@ -44,6 +45,9 @@ def compile_lifecycle(environment):
                      TerminalScoreWaitSeconds=30.0, TerminalScoreProbeSeconds=0.5, FMax=max, INDEX_NONE=-1)
     namespace.update(environment)
     specs = (
+        ("DetailLimit", ""),
+        ("ReportDetailLimit", ""),
+        ("EmitDamage", "EventName,HistoryIndex,Fields"),
         ("Emit", "EventName,Fields,bTerminal=False,OriginalDecision=0"),
         ("WriteRecord", "EventName,Fields,OriginalDecision=0"),
         ("FlushMoveReceipt", ""),
@@ -75,6 +79,9 @@ def compile_lifecycle(environment):
             body = re.sub(r"GetSystemTime\((.*?)\);", r"\1 = GetSystemTime();", body)
             body = re.sub(r"class'APX_\w+'\.default\.(\w+)", r"Defaults.\1", body)
             body = re.sub(r"SessionID = ([^;]+);", lambda m: "SessionID = " + uc_concat(m[1]) + ";", body)
+        body = body.replace("Ceiling / 10", "int(Ceiling / 10)")
+        body = re.sub(r'WriteRecord\("(limit|damage_history_gap)",\s*([^;]+)\);',
+                      lambda m: 'WriteRecord("' + m[1] + '",' + uc_concat(m[2]) + ');', body)
         body = body.replace("++Sequence", "Sequence += 1")
         body = body.replace("local string ContactFields;", 'ContactFields = "";')
         body = body.replace("local string Unverified;", 'Unverified = "";')
@@ -210,7 +217,7 @@ class TerminalLifecycleTests(unittest.TestCase):
             bRecordingEpochInvalid=False, bEndPending=False, LastEndHistory=0,
             bTerminalScoreWritten=False, bHasLadderScore=False, RecordedLadderID=0,
             RecordedLadderIndex=0, RecordedLadderRung=0, NativeScoreProbe=None, LastGameScore='',
-            Sequence=0, MaxRecords=1, Decision=1, SessionID="test",
+            Sequence=0, MaxRecords=111, Decision=1, SessionID="test",
             HistoryCursor=10, RecordingStartHistory=10, LastObservedMissionHistory=10,
             RecordedHistory=self.history, XCOMHISTORY=self.history,
             RecordedStartStateIndex=2, RecordedStartFrame=self.history.start_frame, RecordedRules=self.rules,
@@ -219,7 +226,7 @@ class TerminalLifecycleTests(unittest.TestCase):
             Clamp=lambda value, lo, hi: max(lo, min(hi, value)), Max=max,
             Safe=lambda value: value, XComGameState_BattleData=lambda x: x,
             Join=lambda *parts: "".join(map(str, parts)), Log=self.logs.append,
-            Observe=self.observe, UnregisterScoreObservers=self.close,
+            Observe=self.observe, RecordResults=Mock(), UnregisterScoreObservers=self.close,
             XComGameState_LadderProgress=lambda x: x, MissionScore=score,
             NewNativeScoreProbe=lambda: SimpleNamespace(ReadNativeMissionPoints=self.ordinary_probe),
             RecordBaseScoreRules=lambda: None,
@@ -249,7 +256,7 @@ class TerminalLifecycleTests(unittest.TestCase):
             self.uc["MaxRecords"] = limit
         for _ in range(limit + 20):
             self.uc["Emit"]("unit", "|id=1")
-        self.assertEqual(limit + 1, len(self.logs))
+        self.assertEqual(self.uc["DetailLimit"]() + 1, len(self.logs))
         self.assertTrue(self.uc["bLimitReported"])
         self.assertEqual(1, sum("|event=limit|" in row for row in self.logs))
 
@@ -373,6 +380,7 @@ class TerminalLifecycleTests(unittest.TestCase):
                     self.assertTrue(self.uc['AwaitingTerminalScore']())
                     self.assertEqual(reads_before, self.history.ladder_reads)
                     self.uc['Finish'](reason, 30.0)
+                    self.uc['RecordResults'].assert_called_once_with()
                 terminal_score = self.logs[-2]
                 self.assertIn('|event=game_score|', terminal_score)
                 self.assertIn('|ladder_rung=4|', terminal_score)
@@ -433,8 +441,8 @@ class TerminalLifecycleTests(unittest.TestCase):
         self.history.battle.VictoriousPlayer.ObjectID = 5
         self.history.battle.bLocalPlayerWon = True
         self.uc['Finish']('tactical_game_ended')
-        self.assertIn('|seq=20002|event=game_score|', self.logs[-2])
-        self.assertIn('|seq=20003|event=end|', self.logs[-1])
+        self.assertIn('|seq=19490|event=game_score|', self.logs[-2])
+        self.assertIn('|seq=19491|event=end|', self.logs[-1])
         self.assertIn('|history_pending=652|details_truncated=True', self.logs[-1])
         first = self.terminal_report_rows()
 
@@ -528,7 +536,8 @@ class TerminalLifecycleTests(unittest.TestCase):
     def test_source_cursor_and_score_gates(self):
         """Keep the detail cursor and terminal allowance independent of native score safety."""
         body = function_body(SOURCE, "RecordResults")
-        self.assertIn("if (bLimitReported)\n        return;", body)
+        self.assertIn("if (bDamageLimitReached)\n        return;", body)
+        self.assertIn("RecordReservedDamage(NotificationHead, Budget);", body)
         self.assertIn("if (bLimitReported)\n        --HistoryCursor;", body)
         score = function_body(SOURCE, "RecordTerminalGameScore")
         self.assertIn("!IsRecordingMission(true)", score)

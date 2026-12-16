@@ -82,7 +82,7 @@ class FlankMoveProbeTests(unittest.TestCase):
                         SideStep=lambda delta: -1 if delta < 0 else 1,
                         Forecast=NS(Unknown=-1, FindProbeActions=self.find, ReadDirectShot=self.shot,
                                     Assess=self.assess), Route=NS(Read=self.route),
-                        OwnerPlayerID=77, Sequence=5, MaxRecords=100, IsRecordingMission=lambda: True,
+                        OwnerPlayerID=77, Sequence=5, DetailLimit=lambda: 100, IsRecordingMission=lambda: True,
                         XComGameState_Unit=lambda unit: unit, Clamp=lambda val, lo, hi: min(max(val, lo), hi),
                         Combat=NS(IsVisibleHostile=lambda own, enemy, contacts: enemy is not None),
                         Mission=NS(GetVisibleThreats=self.snapshot, GetMeleeThreatReach=lambda foe: 0,
