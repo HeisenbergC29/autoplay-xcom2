@@ -73,6 +73,22 @@ static function ReadDecisionExplosionBounds(XComGameState_Unit Observer,
         Bounds = Snapshot.SnapshotBounds;
 }
 
+/** Read the decision's ready blast boxes for a last exit. An empty set
+ * from a stale or foreign snapshot cannot clear a landing.
+ */
+static function bool ReadExitBounds(XComGameState_Unit Observer,
+    APX_ExplosiveCoverKnowledge Snapshot, out array<TTile> Bounds)
+{
+    Bounds.Length = 0;
+    if (Snapshot == none)
+        return false;
+    ReadDecisionExplosionBounds(Observer, Bounds, Snapshot);
+    return Snapshot.SnapshotHistory != none && Snapshot.SnapshotHistory == `XCOMHISTORY
+        && Snapshot.SnapshotIndex == Snapshot.SnapshotHistory.GetCurrentHistoryIndex()
+        && Snapshot.SnapshotPlayerID > 0
+        && Snapshot.SnapshotPlayerID == ReadyExplosionPlayerID(Observer, Snapshot.SnapshotHistory);
+}
+
 /** Native radial bounds include both endpoints on each axis. */
 static function bool BlastExtentsContain(int X, int Y, int Z,
     int MinX, int MinY, int MinZ, int MaxX, int MaxY, int MaxZ)

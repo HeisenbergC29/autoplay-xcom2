@@ -2663,6 +2663,91 @@ static function int ReadReloadPointCost(XComGameState_Unit UnitState,
     return Cost;
 }
 
+/** Validate a single stationary point cost before a lethal-area comparison.
+ * The native Quickdraw callback reads the source slot. A weapon surcharge
+ * also requires an owned source with a valid template. Do not evaluate
+ * unknown cost subclasses or speculative free-fire and refund effects.
+ */
+static function bool SupportsExitOrderCost(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ActionPoints Points;
+    local array<name> Seen;
+    local name Kind;
+    local int PointCosts;
+
+    if (Soldier == none || Ability == none || Ability.bRemoved
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Soldier.ActionPoints.Length > 16)
+        return false;
+    Template = Ability.GetMyTemplate();
+    if (Template == none || Template.AbilityCosts.Length > 8 || Template.BuildNewGameStateFn == none
+        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
+        || X2AbilityTarget_MovingMelee(Template.AbilityTargetStyle) != none)
+        return false;
+    if (Ability.GetMyTemplateName() == 'Reload')
+    {
+        Item = Ability.GetSourceWeapon();
+        if (!IsOwnedReloadSource(Soldier, Ability, Item) || !ReloadCostHasNoUpgradeOverride(Item))
+            return false;
+    }
+    foreach Template.AbilityCosts(Cost)
+    {
+        if (Cost == none)
+            return false;
+        if (Cost.Class == class'X2AbilityCost_Ammo' || Cost.Class == class'X2AbilityCost_Charges')
+            continue;
+        Points = X2AbilityCost_ActionPoints(Cost);
+        if (Points == none || PointCosts > 0 || Points.bMoveCost
+            || (Points.Class != class'X2AbilityCost_ActionPoints'
+                && Points.Class != class'X2AbilityCost_QuickdrawActionPoints')
+            || Points.iNumPoints < 0 || Points.AllowedTypes.Length == 0 || Points.AllowedTypes.Length > 16)
+            return false;
+        foreach Points.AllowedTypes(Kind)
+        {
+            if (Seen.Find(Kind) != INDEX_NONE)
+                return false;
+            Seen.AddItem(Kind);
+        }
+        if (Points.bAddWeaponTypicalCost || Points.Class == class'X2AbilityCost_QuickdrawActionPoints')
+        {
+            Item = Ability.GetSourceWeapon();
+            if (Item == none || Item.bRemoved || Item.ObjectID <= 0 || Item.ObjectID != Ability.SourceWeapon.ObjectID
+                || Item.OwnerStateObject.ObjectID != Soldier.ObjectID)
+                return false;
+            Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+            if (Weapon == none || (Points.bAddWeaponTypicalCost && Weapon.iTypicalActionCost < 0))
+                return false;
+        }
+        ++PointCosts;
+    }
+    return PointCosts == 1;
+}
+
+/** Count only typed points usable by this soldier's actual StandardMove.
+ * Return -1 for an unsupported forecast. Zero means the proposed action
+ * spends the last usable movement point, including consume-all costs.
+ */
+static function int MovePointsAfterExitOrder(XComGameState_Unit Soldier,
+    XComGameState_Ability Ability, X2AbilityCost_ActionPoints MoveCost)
+{
+    local array<name> Remaining;
+    local name Kind;
+    local int Usable;
+
+    if (!SupportsExitOrderCost(Soldier, Ability) || MoveCost == none
+        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, Soldier, Remaining, false, true))
+        return -1;
+    foreach Remaining(Kind)
+    {
+        if (MoveCost.AllowedTypes.Find(Kind) != INDEX_NONE)
+            ++Usable;
+    }
+    return Usable;
+}
+
 /** Freeze the actual selected reload's pre-submission reserve and supported
  * AP projection in its existing action record. -1 is unavailable, not zero.
  * No upgrade free-reload callback or native ability activation is performed.

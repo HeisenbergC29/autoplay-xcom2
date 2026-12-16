@@ -152,7 +152,7 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
         self.controller = CONTROLLER.read_text(encoding="utf-8-sig")
         mission = MISSION.read_text(encoding="utf-8-sig")
         body = function_body(mission, "ReadDetonationPathAP")
-        path_ap = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP", body, {})
+        path_ap = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP,CacheLimit=0", body, {})
         body = function_body(mission, "CanAttackWithActionPoints")
         body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
                             "for Cost in Ability.GetMyTemplate().AbilityCosts")

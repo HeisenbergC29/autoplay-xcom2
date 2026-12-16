@@ -182,7 +182,7 @@ class AidChoice(unittest.TestCase):
                      CombinedExposure=load_uc_function(mission, "CombinedExposure"),
                      ActionPointsAfterBlueMove=self.project, CanAttackWithActionPoints=lambda a, s, p: len(p) > 0)
         cost = function_body(mission.read_text(encoding="utf-8-sig"), "ReadDetonationPathAP")
-        planner.ReadDetonationPathAP = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP", cost, {})
+        planner.ReadDetonationPathAP = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP,CacheLimit=0", cost, {})
         economy = NS(ProjectAfterAction=lambda a, s, points: self.project(s, points),
                      HasVisibleRulerReaction=lambda *_: self.ruler, ScoreWithRetainedAttack=lambda s, a, value, *_: value)
         self.t = NS(NS=NS, UCArray=UCArray, string=str, INDEX_NONE=-1, FMin=min, FMax=max, eStat_HP="hp",

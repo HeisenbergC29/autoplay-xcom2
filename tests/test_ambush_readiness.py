@@ -197,7 +197,7 @@ class AmbushFixture:
             setattr(self.squad, name, bind(name, args, function_body(SOURCE, name), self.environment, outputs))
         self.environment['APX_SquadPlanner_static'] = self.squad
         for name, args in [('CanAttackWithActionPoints', 'Ability,UnitState,Points'),
-                           ('ReadDetonationPathAP', 'Cache,Path,Mobility,MaxAP')]:
+                           ('ReadDetonationPathAP', 'Cache,Path,Mobility,MaxAP,CacheLimit=0')]:
             setattr(self.mission, name, bind(name, args, function_body(MISSION, name), self.environment))
         self.opener_ability, self.opening = self.ability(self.opener, 'StandardShot', [90])
 

@@ -188,7 +188,7 @@ class LastSoldierTests(unittest.TestCase):
                          IsVisibleHostile=lambda s, enemy, refs: enemy is not None and enemy is not s)
         self.planner = NS(HasActiveMissionDeadline=lambda: False, HasBleedingSquadmate=lambda _: False,
                           ShouldEvacuate=lambda _: False, HasLegalMove=lambda _: True,
-                          ReadDetonationPathAP=compile_fragment('ReadDetonationPathAP', 'Cache,Path,Mobility,MaxAP',
+                          ReadDetonationPathAP=compile_fragment('ReadDetonationPathAP', 'Cache,Path,Mobility,MaxAP,CacheLimit=0',
                               function_body(MISSION.read_text(), 'ReadDetonationPathAP'), {}),
                           GetVisibleThreats=lambda s, out: out.extend(self.known),
                           GetMeleeThreatReaches=lambda s, known, out: out.extend([11] * len(known)),
