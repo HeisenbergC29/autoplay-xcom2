@@ -242,11 +242,22 @@ class DetonationDecisionTests(unittest.TestCase):
         self.native.history.IterateOwnedUnits = lambda: self.fixture.own
         self.env["ReadDetonationPathAP"] = compile_fragment("path_ap", "Cache,Path,Mobility,MaxAP",
             function_body(PLANNER, "ReadDetonationPathAP"), self.env)
+        self.env["ReadPathAPDetails"] = compile_fragment("path_ap_details", "Cache,Path,Mobility,MaxAP",
+            re.sub(r"return (0|CostAP);", r"return (\1, RejectReason, RejectStep);",
+                   function_body(PLANNER, "ReadDetonationPathAP")), self.env)
+        self.env["DescribeDetonationStep"] = compile_fragment("edge", "Path,Step,RouteKind",
+            function_body(PLANNER, "DescribeDetonationStep"), self.env)
+        self.env["DetonationCostReason"] = compile_fragment("cost_reason", "Cost,Mobility,MaxAP",
+            function_body(PLANNER, "DetonationCostReason"), self.env)
+        self.env["DescribeDetonationRejection"] = compile_fragment("route_report",
+            "ScanReason,ScanLimit,ScanEdge,RetainedDetail,RetainedEdge,bFound",
+            function_body(CONTROLLER, "DescribeDetonationRejection"), self.env)
         self.env["ReloadKeepsDetonationExit"] = self.bind_reload()
         self.env["Mission"] = NS(ChooseDetonationExit=self.bind_exit(), ApplyConstructiveSoftPenalty=
             load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ApplyConstructiveSoftPenalty"))
         for method in ("HasLegalMove","IsKnownCombatTile","IsSupportedCombatDestination",
-                       "ReadDetonationPathAP","CheckTimedObjectPath","GetMoveAttackOptions","ScoreDetonationExit"):
+                       "ReadDetonationPathAP","CheckTimedObjectPath","GetMoveAttackOptions","ScoreDetonationExit",
+                       "ReadPathAPDetails","DetonationCostReason","DescribeDetonationStep"):
             setattr(self.env["Mission"],method,self.env[method])
         self.env["CaptureDetonationDecision"] = self.bind_capture()
         self.env["IsCurrentDetonationDecision"] = compile_fragment("current_detonation_decision","HistoryIndex",
@@ -322,7 +333,7 @@ class DetonationDecisionTests(unittest.TestCase):
     def bind_exit(self):
         """Translate only native outputs and UC loops, executing the production conditions."""
         body = function_body(PLANNER, "ChooseDetonationExit")
-        body = "Path = UCArray(); Probes = 0;" + body
+        body = "Path = UCArray(); Probes = Sampled = 0; bCheckedPath = false;" + body
         body = body.replace("Cache.GetCacheOriginAndMaxCost(CacheOrigin, MaxCost);",
                             "CacheOrigin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
         body = body.replace("Cache.GetAllPathableTiles(Tiles, MaxCost);", "Tiles = Cache.GetAllPathableTiles(MaxCost);")
@@ -332,13 +343,18 @@ class DetonationDecisionTests(unittest.TestCase):
                             "for Sample in range(Count)").replace("Index = (Sample", "if (Probes >= 6 || RemainingCover <= 0) break; Index = (Sample")
         body = body.replace(" / Max(1, Count - 1)", " // Max(1, Count - 1)")
         body = body.replace("if (!Cache.BuildPathToTile(Tile, Path) ||", "Built, Path = Cache.BuildPathToTile(Tile); if (!Built ||")
-        body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))",
-                            "if (MoveAP == 0) continue; Safe, ExtraRisk, RemainingConcealment, RemainingCover = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover); if (!Safe)")
-        body = body.replace("if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin\n            || !Hazards.CanReduceDelayedRisk(Tile, Risk, Relief)",
-                            "Reduces, Relief = Hazards.CanReduceDelayedRisk(Tile, Risk); if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin || !Reduces")
+        body = body.replace("MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep);",
+                            "MoveAP, RejectReason, RejectStep = ReadPathAPDetails(Cache, Path, Mobility, MaxAP);")
+        body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,\n"
+                            "                ExplosionSnapshot, RejectReason, RejectStep))",
+                            "Safe = false; if (MoveAP != 0) Safe, ExtraRisk, RemainingConcealment, RemainingCover, "
+                            "RejectReason, RejectStep = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover, True); if (!Safe)")
+        body = body.replace("if (!Hazards.CanReduceDelayedRisk(Tile, Risk, Relief))",
+                            "Reduces, Relief = Hazards.CanReduceDelayedRisk(Tile, Risk); if (!Reduces)")
         body = body.replace("Result = Path;", "Result = UCArray(Path);")
         body = re.sub(r"\b(eStat_\w+)\b", r"'\1'", body)
-        body = re.sub(r"return ([^;]+);", r"return (\1, RemainingConcealment, RemainingCover, Result, ExitAP, Score);", body)
+        body = re.sub(r"return ([^;]+);", r"return (\1, RemainingConcealment, RemainingCover, Result, ExitAP, Score,"
+                      r" ScanReason, ScanLimit, ScanEdge);", body)
         return compile_fragment("choose_exit", "Soldier,Hazards,Risk,VisibleEnemies,RemainingConcealment,RemainingCover,Result", body, self.env)
 
     @staticmethod
@@ -361,16 +377,20 @@ class DetonationDecisionTests(unittest.TestCase):
         body=body.replace("class'APX_MissionPlanner'.static.","Mission.")
         body=body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
                           "Origin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
-        body=body.replace("if (!Cache.BuildPathToTile(Destination, NativePath) ||",
-                          "Built, NativePath = Cache.BuildPathToTile(Destination); if (!Built ||")
+        body=body.replace("if (!Cache.BuildPathToTile(Destination, NativePath))",
+                          "Built, NativePath = Cache.BuildPathToTile(Destination); if (!Built)")
+        body=body.replace("ExitAP = Mission.ReadDetonationPathAP(Cache, NativePath, Mobility, MaxAP,\n"
+                          "        RetainedDetail, RejectStep);",
+                          "ExitAP, RetainedDetail, RejectStep = Mission.ReadPathAPDetails(Cache, NativePath, Mobility, MaxAP);")
         body=body.replace("for (Step = 1; Step < NativePath.Length; ++Step)",
                           "for Step in range(1,NativePath.Length)")
         body,count=re.subn(r"if \(!Mission.CheckTimedObjectPath\((.*?)\)\)",
-            r"Safe, ExtraRisk, RemainingConcealment, RemainingCover = Mission.CheckTimedObjectPath(Soldier, NativePath, RemainingConcealment, RemainingCover); if (!Safe)",body,flags=re.S)
+            r"Safe, ExtraRisk, RemainingConcealment, RemainingCover, RetainedDetail, RejectStep = Mission.CheckTimedObjectPath(Soldier, NativePath, RemainingConcealment, RemainingCover, True); if (!Safe)",body,flags=re.S)
         self.assertEqual(1,count)
         body=re.sub(r"return (true|false);",
-            r"return (\1,RemainingConcealment,RemainingCover,ExitAP,MoveCost,ExtraRisk,Reason);",body)
-        return compile_fragment("verify_retained_path","Soldier,Path,RemainingConcealment,RemainingCover",body,self.env)
+            r"return (\1,RemainingConcealment,RemainingCover,ExitAP,MoveCost,ExtraRisk,Reason,"
+            r"RetainedDetail,RetainedEdge)[:7 + 2 * Report];",body)
+        return compile_fragment("verify_retained_path","Soldier,Path,RemainingConcealment,RemainingCover,Report=False",body,self.env)
 
     def bind_try_retained(self):
         """Adapt only the real scalar out args and native stat constants of the retained exit."""
@@ -380,15 +400,16 @@ class DetonationDecisionTests(unittest.TestCase):
             r"Clear, Relief, Reason = DetonationHazards.CheckRetainedPsiExit(Soldier.TileLocation, CandidatePath[CandidatePath.Length - 1]); if (!Clear)",body,flags=re.S)
         self.assertEqual(2,count)
         body,count=re.subn(r"if \(!VerifyRetainedDetonationPath\((.*?)\)\)",
-            r"Safe, RemainingConcealment, RemainingCover, CandidateAP, MoveCost, ExtraRisk, Reason = VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover); if (!Safe)",body,flags=re.S)
+            r"Safe, RemainingConcealment, RemainingCover, CandidateAP, MoveCost, ExtraRisk, Reason, RetainedDetail, RetainedEdge = VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover, True); if (!Safe)",body,flags=re.S)
         self.assertEqual(1,count)
         body=body.replace("Mission.GetMoveAttackOptions(Soldier, VisibleEnemies, BestNow, BestAfter);",
                           "BestNow, BestAfter = Mission.GetMoveAttackOptions(Soldier, VisibleEnemies);")
         body=body.replace("Path = CandidatePath;","Path = UCArray(CandidatePath);")
         body=re.sub(r"\b(eStat_\w+)\b",r"'\1'",body)
         body=re.sub(r"return (true|false);",
-            r"return (\1,RemainingConcealment,RemainingCover,Path,ExitAP,Score,Reason);",body)
-        return compile_fragment("try_retained_exit","Soldier,HistoryIndex,VisibleEnemies,RemainingConcealment,RemainingCover,Path",
+            r"return (\1,RemainingConcealment,RemainingCover,Path,ExitAP,Score,Reason,"
+            r"RetainedDetail,RetainedEdge)[:7 + 2 * Report];",body)
+        return compile_fragment("try_retained_exit","Soldier,HistoryIndex,VisibleEnemies,RemainingConcealment,RemainingCover,Path,Report=False",
             self.bind_controller_state(body),self.env)
 
     def bind_capture(self):
@@ -427,11 +448,11 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
         body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)",
                             "for Soldier in XCOMHISTORY.IterateOwnedUnits()")
-        body,count=re.subn(r"bFound = Mission.ChooseDetonationExit\((.*?)\) && CanUseMove\(Soldier, Path, true\);",
-            r"bFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score = Mission.ChooseDetonationExit(Soldier, DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover, Path); bFound = bFound && CanUseMove(Soldier, Path, true);",body,flags=re.S)
+        body,count=re.subn(r"bFound = Mission.ChooseDetonationExit\((.*?)\);",
+            r"bFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, ScanReason, ScanLimit, ScanEdge = Mission.ChooseDetonationExit(Soldier, DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover, Path);",body,flags=re.S)
         self.assertEqual(1,count)
         body,count=re.subn(r"bRetainedFound = TryRetainedDetonationExit\((.*?)\);",
-            r"bRetainedFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason = TryRetainedDetonationExit(Soldier, HistoryIndex, VisibleEnemies, RemainingConcealment, RemainingCover, Path);",body,flags=re.S)
+            r"bRetainedFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason, RetainedDetail, RetainedEdge = TryRetainedDetonationExit(Soldier, HistoryIndex, VisibleEnemies, RemainingConcealment, RemainingCover, Path, True);",body,flags=re.S)
         self.assertEqual(1,count)
         body = body.replace("for (Index = 0; Index < Evidence.Length; ++Index)\n            MissionRecorder.QueueRoutineOverwatchMarker(\"detonation_choice\", Evidence[Index] @ Detail);",
                             "for Index in range(Evidence.Length) { MissionRecorder.QueueRoutineOverwatchMarker(\"detonation_choice\", Evidence[Index] @ Detail); }")
@@ -514,6 +535,177 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertEqual(2, read(cache, path, 8.0, 2))
         costs[1] = -1.0
         self.assertEqual(0, read(cache, path, 8.0, 2))
+
+    def test_only_one_known_rejected_edge_is_reported(self):
+        """Check the formatters for boundary steps, competing examples and eventual success."""
+        edge = self.env["DescribeDetonationStep"]
+        report = self.env["DescribeDetonationRejection"]
+        path = UCArray([Tile(10, 20, 3), Tile(11, 20, 4), Tile(12, 21, 5)])
+        for invalid in (-1, 0, len(path)):
+            self.assertEqual("", edge(path, invalid, "scan"))
+        scan = edge(path, 2, "scan")
+        saved = edge(path, 1, "retained")
+        self.assertEqual(" reject_route=scan reject_step=2 from_x=11 from_y=20 from_z=4"
+                         " to_x=12 to_y=21 to_z=5", scan)
+        reasons = " scan_reason=exposure scan_limit=probe_limit retained_detail=tile_hazard"
+        for example, found, expected in ((scan, False, scan), ("", False, saved), (scan, True, "")):
+            self.assertEqual(reasons + expected,
+                report("exposure", "probe_limit", example, "tile_hazard", saved, found))
+
+    def test_failed_middle_edge_first_example_and_success_in_same_scan(self):
+        """Drive the decision gate through two vetoes, a spent ally, then a later valid route."""
+        unit = self.soldier(1)
+        self.soldier(2, ap=0)
+        first, blocked, second = Tile(11, 20, 4), Tile(12, 21, 5), Tile(10, 22, 3)
+        safe = Tile(12, 20, 3)
+        self.hazards.extend([blocked, second])
+        self.route_cache(unit, (Tile(13, 21, 5), 6, first, blocked), (safe, 4, second))
+        cover = self.env["Cover"]
+        cover.InspectRiskAtTile = Mock(wraps=cover.InspectRiskAtTile)
+        self.assertEqual((unit, [], False, "ordinary"), self.decision(unit)[:4])
+        self.assertEqual(2, len(self.markers))
+        rejected, spent = self.markers
+        self.assertIn("outcome=no_path", rejected)
+        self.assertIn("retained_exit=retained_exit_no_candidate scan_reason=tile_hazard", rejected)
+        self.assertIn("reject_route=scan reject_step=2 from_x=11 from_y=20 from_z=4"
+                      " to_x=12 to_y=21 to_z=5", rejected)
+        self.assertEqual(1, rejected.count("reject_step="))
+        self.assertEqual(2, unit.cache.BuildPathToTile.call_count)
+        self.assertEqual(1, cover.InspectRiskAtTile.call_count)
+        self.assertIn("scan_reason=no_move_ap", spent)
+        self.assertNotRegex(spent, "reject_|from_|to_|retained_detail=")
+        self.hazards.remove(second)
+        self.markers.clear()
+        self.assertEqual((unit, [unit.TileLocation, second, safe], True, "detonation_escape"),
+                         self.decision(unit)[:4])
+        self.assertIn("scan_reason=verified", self.markers[0])
+        self.assertNotRegex(self.markers[0], "reject_|from_|to_|retained_detail=|scan_limit=")
+
+    def test_whole_path_budget_precedes_checks_and_has_no_coordinates(self):
+        """A 25-step path cannot be inspected with 24 checks. Do not query or invent a tile."""
+        unit = self.soldier(1)
+        self.route_cache(unit, (Tile(60, 20, 3), 6, *(Tile(30+i, 20, 3) for i in range(24))))
+        self.env["Concealment"].InspectPathRisk = Mock()
+        self.env["Cover"].InspectRiskAtTile = Mock()
+        self.assertEqual("ordinary", self.decision(unit)[3])
+        self.assertIn("scan_reason=cover_budget", self.markers[-1])
+        self.assertNotRegex(self.markers[-1], "reject_|from_|to_")
+        self.env["Concealment"].InspectPathRisk.assert_not_called()
+        self.env["Cover"].InspectRiskAtTile.assert_not_called()
+        unit.cache.BuildPathToTile.assert_called_once()
+
+    def test_scan_limits_and_move_failure_are_separate_from_path_risk(self):
+        """Keep both scan caps and the missing route or legal move visible in the final marker."""
+        unit = self.soldier(1)
+        routes = [(Tile(40+i, 20, 3), 3) for i in range(65)]
+        self.route_cache(unit, *routes[:7])
+        unit.cache.BuildPathToTile.side_effect = lambda _: (False, UCArray())
+        self.assertEqual("ordinary", self.decision(unit)[3])
+        self.assertIn("scan_reason=path_unavailable scan_limit=probe_limit", self.markers[-1])
+        self.assertEqual(6, unit.cache.BuildPathToTile.call_count)
+        self.route_cache(unit, *routes)
+        unit.cache.IsTileReachable = Mock(return_value=False)
+        self.assertEqual("ordinary", self.decision(unit)[3])
+        self.assertIn("scan_reason=endpoint_unavailable scan_limit=sample_limit", self.markers[-1])
+        self.assertEqual(64, unit.cache.IsTileReachable.call_count)
+        unit.IsAbleToAct = lambda: False
+        self.assertEqual("ordinary", self.decision(unit)[3])
+        self.assertIn("scan_reason=move_unavailable", self.markers[-1])
+        self.assertNotIn("scan_limit=", self.markers[-1])
+        unit.cache.BuildPathToTile.assert_not_called()
+        for line in self.markers:
+            self.assertNotRegex(line, "reject_|from_|to_")
+
+    def test_cost_refusal_uses_existing_step_queries_on_both_routes(self):
+        """Distinguish unknown, AP and cache limits even when the endpoint itself is affordable."""
+        unit = self.soldier(1, ap=1)
+        path = self.missed_native_exit(unit)
+        verify = self.env["VerifyRetainedDetonationPath"]
+        read = self.env["ReadPathAPDetails"]
+        for step_cost, reason in ((0, "unknown_cost"), (9, "ap_exceeded"), (7, "cache_cost_limit")):
+            with self.subTest(step_cost=step_cost):
+                unit.cache.GetCacheOriginAndMaxCost = lambda: (unit.TileLocation, 6)
+                unit.cache.GetPathCostToTile = Mock(side_effect=[step_cost, 4])
+                self.assertEqual(reason, self.env["DetonationCostReason"](step_cost, 8, 1))
+                result = verify(unit, path, 6, 24, True)
+                self.assertEqual((False, 6, 24, 0, 0, 0, "retained_exit_cost_or_ap", reason), result[:-1])
+                self.assertIn("reject_route=retained reject_step=1", result[-1])
+                unit.cache.GetPathCostToTile.assert_called_once_with(path[1])
+                if step_cost != 7:
+                    unit.cache.GetPathCostToTile = Mock(side_effect=[step_cost, 4])
+                    self.assertEqual((0, reason, 1), read(unit.cache, path, 8, 1))
+                    unit.cache.GetPathCostToTile.assert_called_once_with(path[1])
+
+    def test_first_safety_veto_and_concealment_budget(self):
+        """Run the common safety loop with coincident hazards, native cover and concealment doubles."""
+        unit = self.soldier(1)
+        path = self.missed_native_exit(unit)
+        checked = self.env["CheckTimedObjectPath"]
+        plan = self.env["FullIntel"].CanPlanAtTile = Mock(return_value=False)
+        cover = self.env["Cover"].InspectRiskAtTile = Mock(return_value=(4.0, 23, ""))
+        self.safety.exposure[(10, 21, 3)] = 9
+        self.hazards.append(path[1])
+        self.assertEqual(("tile_hazard", 1), checked(unit, path, 6, 24, True)[-2:])
+        plan.assert_not_called()
+        self.hazards.clear()
+        self.assertEqual(("planning_blocked", 1), checked(unit, path, 6, 24, True)[-2:])
+        cover.assert_not_called()
+        plan.return_value = True
+        self.assertEqual(("explosive_cover", 1), checked(unit, path, 6, 24, True)[-2:])
+        cover.return_value = (0.0, 23, "")
+        self.assertEqual((False, 9, 6, 23, "exposure", 1), checked(unit, path, 6, 24, True))
+        for reason, step in (("visible_unit", 2), ("native_los_budget", 0), ("decision_budget", 0)):
+            self.env["Concealment"].InspectPathRisk = Mock(return_value=(True, reason, 0, step))
+            self.assertEqual((False, 0, 0, 24, "concealment_" + reason, step),
+                             checked(unit, path, 1, 24, True))
+        self.assertEqual(2, cover.call_count)
+
+    def test_blast_forecast_reaches_both_exit_markers_without_another_query(self):
+        """Connect the real cover forecast and decision gate across four native fixture states."""
+        import test_blast_bounds_v92 as blast
+
+        unit = self.soldier(1)
+        path = self.missed_native_exit(unit)
+        fixture = blast.BlastChoiceTests()
+        fixture.setUp()
+        fixture.origin = Tile(12, 21, 3)
+        fixture.enemy.enemy.TileLocation = Tile(5, 21, 3)
+        fixture.install(path[1], path[1])
+        issue = NS()
+
+        def inspect(_unit, tile, _enemies, budget):
+            """Pass each actual step through the forecast fixture's history and output slot."""
+            cost = fixture.uc.InspectRiskAtTile(fixture.unit, tile, fixture.enemy.known, budget,
+                                                 fixture.snapshot, issue)
+            return cost, budget - 1, issue.value
+
+        cover = self.env["Cover"].InspectRiskAtTile = Mock(side_effect=inspect)
+        for condition, reason in (("RemainingPaths", "explosive_cover_limit"),
+                                  ("RemainingAbilities", "explosive_cover_limit"),
+                                  ("supported", "explosive_cover"),
+                                  ("stale", "explosive_cover_unavailable")):
+            fixture.snapshot = blast.new_snapshot()
+            fixture.uc.ReadDecisionExplosionBounds(fixture.unit, UCArray(), fixture.snapshot)
+            if condition.startswith("Remaining"):
+                setattr(fixture.snapshot, condition, 0)
+            if condition == "stale":
+                fixture.actor.history.index += 1
+            for kind in ("scan", "retained"):
+                with self.subTest(condition=condition, kind=kind):
+                    self.missed_native_exit(unit)
+                    proposal = (path, 12, (), 0, 0)
+                    if kind == "scan":
+                        unit.cache.GetAllPathableTiles.return_value = UCArray([path[-1]])
+                        proposal = None
+                    cover.reset_mock()
+                    result = self.decision(unit, "Reload", 35, proposal=proposal)
+                    self.assertEqual((unit, [], False, "ordinary"), result[:4])
+                    key = "scan_reason" if kind == "scan" else "retained_detail"
+                    self.assertIn(f"{key}={reason} ", self.markers[-1])
+                    self.assertIn(f"reject_route={kind} reject_step=1 ", self.markers[-1])
+                    unit.cache.BuildPathToTile.assert_called_once_with(path[-1])
+                    cover.assert_called_once()
+        fixture.route.Read.assert_called_once()
 
     def test_trainyard_two_endangered_units_leave_before_attack(self):
         """Use legal exits in order of fragility, with no displacement of the native dispatcher."""
@@ -772,6 +964,20 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertEqual(1,self.native.radius.GetValidTilesForLocation.call_count)
         self.assertEqual(2,unit.NumActionPointsForMoving())
 
+    def test_retained_success_hides_the_failed_scan_edge(self):
+        """A usable retained escape suppresses the failed scan's example in the same decision."""
+        unit = self.soldier(1)
+        saved = UCArray([unit.TileLocation, Tile(10, 21, 3), Tile(13, 21, 3)])
+        sampled, blocked = Tile(14, 20, 3), Tile(12, 20, 3)
+        self.route_cache(unit, (sampled, 6, blocked), (saved[-1], 11, saved[1]))
+        unit.cache.GetAllPathableTiles = Mock(return_value=UCArray([sampled]))
+        self.hazards.append(blocked)
+        result = self.decision(unit, "Reload", 35, proposal=(saved, 12, (), 0, 0))
+        self.assertEqual((unit, saved, True, "detonation_escape"), result[:4])
+        self.assertEqual(2, unit.cache.BuildPathToTile.call_count)
+        self.assertIn("retained_exit=retained_exit_verified scan_reason=tile_hazard", self.markers[-1])
+        self.assertNotRegex(self.markers[-1], "reject_|from_|to_|retained_detail=")
+
     def test_retained_blue_is_reverified_after_reload_before_detonation(self):
         """One legal remaining AP may permit Reload; replan on its committed history before a shot."""
         unit=self.soldier(1)
@@ -811,6 +1017,9 @@ class DetonationDecisionTests(unittest.TestCase):
         self.assertEqual("ordinary",result[3])
         self.assertIn("outcome=no_path",self.markers[-1])
         self.assertIn("retained_exit=retained_exit_other_path_hazard",self.markers[-1])
+        self.assertIn("scan_reason=no_candidate retained_detail=tile_hazard",self.markers[-1])
+        self.assertIn("reject_route=retained reject_step=1 from_x=10 from_y=20 from_z=3"
+                      " to_x=10 to_y=21 to_z=3",self.markers[-1])
         self.assertIn("escape_selected=False",self.markers[-1])
         unit.cache.BuildPathToTile.assert_called_once_with(path[-1])
         self.assertEqual((False,6,0,[],0,-10000.0,"retained_exit_inspection_budget"),

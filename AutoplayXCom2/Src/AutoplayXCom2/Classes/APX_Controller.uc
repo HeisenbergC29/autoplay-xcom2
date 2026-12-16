@@ -2136,20 +2136,24 @@ function bool SameDetonationPath(const out array<TTile> First, const out array<T
  * Require the exact retained path, current StandardMove, reachable endpoint,
  * measured positive cumulative costs within native AP and cache limits, and
  * the existing whole-path exposure/cover/concealment checks. No A* search.
- * This consumes only the remaining exit-scan budgets; it submits no action.
+ * The detailed reason supplements the original coarse rejection. A known
+ * edge is formatted from the same native path without another cost or risk query.
  */
 function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out int RemainingConcealment, out int RemainingCover,
     out int ExitAP, out float MoveCost, out float ExtraRisk, out string Reason,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional out string RetainedDetail, optional out string RetainedEdge)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
     local array<TTile> NativePath;
     local TTile Origin, Destination;
     local float Mobility, MaxCost, StepCost;
-    local int Step, MaxAP;
+    local int Step, MaxAP, RejectStep;
 
+    RetainedDetail = "";
+    RetainedEdge = "";
     ExitAP = 0;
     MoveCost = 0.0;
     ExtraRisk = 0.0;
@@ -2158,14 +2162,25 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
         return false;
     MaxAP = Min(2, Soldier.NumActionPointsForMoving());
     if (MaxAP <= 0)
+    {
+        RetainedDetail = "no_move_ap";
         return false;
+    }
     Reason = "retained_exit_path_identity";
     if (Path.Length < 2 || Path.Length > 64 || Path[0] != Soldier.TileLocation
         || Path[Path.Length - 1] == Soldier.TileLocation)
         return false;
     Reason = "retained_exit_inspection_budget";
-    if (RemainingCover < Path.Length - 1 || (Soldier.IsConcealed() && RemainingConcealment <= 0))
+    if (RemainingCover < Path.Length - 1)
+    {
+        RetainedDetail = "cover_budget";
         return false;
+    }
+    if (Soldier.IsConcealed() && RemainingConcealment <= 0)
+    {
+        RetainedDetail = "concealment_decision_budget";
+        return false;
+    }
     Reason = "retained_exit_cache_unavailable";
     Visualizer = XGUnit(Soldier.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
@@ -2175,8 +2190,13 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
     Cache.UpdateTileCacheIfNeeded();
     Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
     MaxCost = FMin(MaxCost, Mobility * float(MaxAP));
-    if (Origin != Soldier.TileLocation || MaxCost <= 0.0 || Mobility <= 0.0)
+    if (Origin != Soldier.TileLocation)
         return false;
+    if (MaxCost <= 0.0 || Mobility <= 0.0)
+    {
+        RetainedDetail = "unknown_cost";
+        return false;
+    }
     Destination = Path[Path.Length - 1];
     Reason = "retained_exit_endpoint_unreachable";
     if (!Cache.IsTileReachable(Destination)
@@ -2184,25 +2204,48 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
         || !class'APX_MissionPlanner'.static.IsSupportedCombatDestination(Soldier, Destination))
         return false;
     Reason = "retained_exit_native_path_rejected";
-    if (!Cache.BuildPathToTile(Destination, NativePath) || !SameDetonationPath(Path, NativePath))
+    if (!Cache.BuildPathToTile(Destination, NativePath))
+    {
+        RetainedDetail = "path_unavailable";
         return false;
+    }
+    if (!SameDetonationPath(Path, NativePath))
+    {
+        RetainedDetail = "path_changed";
+        return false;
+    }
     Reason = "retained_exit_cost_or_ap";
     for (Step = 1; Step < NativePath.Length; ++Step)
     {
         StepCost = Cache.GetPathCostToTile(NativePath[Step]);
         if (StepCost <= 0.0 || StepCost > MaxCost)
+        {
+            RetainedDetail = class'APX_MissionPlanner'.static.DetonationCostReason(StepCost, Mobility, MaxAP);
+            RetainedEdge = class'APX_MissionPlanner'.static.DescribeDetonationStep(NativePath, Step, "retained");
             return false;
+        }
     }
-    ExitAP = class'APX_MissionPlanner'.static.ReadDetonationPathAP(Cache, NativePath, Mobility, MaxAP);
+    ExitAP = class'APX_MissionPlanner'.static.ReadDetonationPathAP(Cache, NativePath, Mobility, MaxAP,
+        RetainedDetail, RejectStep);
     if (ExitAP <= 0)
+    {
+        RetainedEdge = class'APX_MissionPlanner'.static.DescribeDetonationStep(NativePath, RejectStep, "retained");
         return false;
+    }
     MoveCost = Cache.GetPathCostToTile(Destination);
     if (MoveCost <= 0.0 || MoveCost > MaxCost)
+    {
+        RetainedDetail = class'APX_MissionPlanner'.static.DetonationCostReason(MoveCost, Mobility, MaxAP);
+        RetainedEdge = class'APX_MissionPlanner'.static.DescribeDetonationStep(NativePath, NativePath.Length - 1, "retained");
         return false;
+    }
     Reason = "retained_exit_other_path_hazard";
     if (!class'APX_MissionPlanner'.static.CheckTimedObjectPath(Soldier, NativePath,
-        ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
+        ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot, RetainedDetail, RejectStep))
+    {
+        RetainedEdge = class'APX_MissionPlanner'.static.DescribeDetonationStep(NativePath, RejectStep, "retained");
         return false;
+    }
     Reason = "retained_exit_path_verified";
     return true;
 }
@@ -2215,12 +2258,15 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
 function bool TryRetainedDetonationExit(XComGameState_Unit Soldier, int HistoryIndex,
     const out array<StateObjectReference> VisibleEnemies, out int RemainingConcealment,
     out int RemainingCover, out array<TTile> Path, out int ExitAP, out float Score, out string Reason,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional out string RetainedDetail, optional out string RetainedEdge)
 {
     local array<TTile> CandidatePath;
     local int Index, CandidateAP;
     local float Relief, MoveCost, ExtraRisk, BestNow, BestAfter, LostAttack, Health;
 
+    RetainedDetail = "";
+    RetainedEdge = "";
     Path.Length = 0;
     ExitAP = 0;
     Score = -10000.0;
@@ -2241,7 +2287,7 @@ function bool TryRetainedDetonationExit(XComGameState_Unit Soldier, int HistoryI
         CandidatePath[CandidatePath.Length - 1], Relief, Reason))
         return false;
     if (!VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover,
-        CandidateAP, MoveCost, ExtraRisk, Reason, ExplosionSnapshot))
+        CandidateAP, MoveCost, ExtraRisk, Reason, ExplosionSnapshot, RetainedDetail, RetainedEdge))
         return false;
     Reason = "retained_exit_stale_history";
     if (!IsCurrentDetonationDecision(HistoryIndex))
@@ -2250,8 +2296,14 @@ function bool TryRetainedDetonationExit(XComGameState_Unit Soldier, int HistoryI
         CandidatePath[CandidatePath.Length - 1], Relief, Reason))
         return false;
     Reason = "retained_exit_move_unavailable";
-    if (!Soldier.IsAbleToAct() || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
-        || Soldier.NumActionPointsForMoving() < CandidateAP || !CanUseMove(Soldier, CandidatePath, true))
+    if (!Soldier.IsAbleToAct() || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier))
+        return false;
+    if (Soldier.NumActionPointsForMoving() < CandidateAP)
+    {
+        RetainedDetail = "ap_exceeded";
+        return false;
+    }
+    if (!CanUseMove(Soldier, CandidatePath, true))
         return false;
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
     class'APX_MissionPlanner'.static.GetMoveAttackOptions(Soldier, VisibleEnemies, BestNow, BestAfter);
@@ -2538,6 +2590,7 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
     local float Risk, EndRisk, Damage, EndDamage, Score, ExitScore, OrdinaryScore, OrdinaryRelief, ChosenRelief;
     local int Inspected, ExitAP, RemainingCover, Index, StartCenters, EndCenters, StartCoverage, EndCoverage;
     local string Outcome, Detail, Ordinary, Confidence, RetainedReason;
+    local string ScanReason, ScanLimit, ScanEdge, RetainedDetail, RetainedEdge, RouteDetail;
     local bool bSelectExit, bFound, bRetainedFound;
 
     if (!CanCompareCurrentDetonationDecision(HistoryIndex))
@@ -2577,22 +2630,36 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
         Score = -10000.0;
         RemainingCover = 24;
         RetainedReason = "retained_exit_not_checked";
+        ScanReason = "not_checked";
+        ScanLimit = "uncapped";
+        ScanEdge = "";
+        RetainedDetail = "";
+        RetainedEdge = "";
         bFound = false;
         bRetainedFound = false;
         if (Risk > 0.0)
         {
             Outcome = "no_path";
             if (Soldier.NumActionPointsForMoving() == 0)
+            {
                 Outcome = "no_move_ap";
+                ScanReason = "no_move_ap";
+            }
             else
             {
                 bFound = class'APX_MissionPlanner'.static.ChooseDetonationExit(Soldier,
                     DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover,
-                    Path, ExitAP, Score, ExplosionSnapshot) && CanUseMove(Soldier, Path, true);
+                    Path, ExitAP, Score, ExplosionSnapshot, ScanReason, ScanLimit, ScanEdge);
+                if (bFound && !CanUseMove(Soldier, Path, true))
+                {
+                    ScanReason = "move_unavailable";
+                    bFound = false;
+                }
                 if (!bFound)
                 {
                     bRetainedFound = TryRetainedDetonationExit(Soldier, HistoryIndex, VisibleEnemies,
-                        RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason, ExplosionSnapshot);
+                        RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason, ExplosionSnapshot,
+                        RetainedDetail, RetainedEdge);
                     bFound = bRetainedFound;
                 }
             }
@@ -2628,6 +2695,8 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
         Confidence = "native_outline_only";
         if (StartCoverage == 0 || EndCoverage == 0)
             Confidence = "unknown_coverage";
+        RouteDetail = DescribeDetonationRejection(ScanReason, ScanLimit, ScanEdge,
+            RetainedDetail, RetainedEdge, bFound);
         Evidence.AddItem("unit=" $ Soldier.ObjectID @ "ap_before=" $ Soldier.NumActionPointsForMoving()
             @ "escape_ap=" $ ExitAP @ "estimated_damage=" $ Damage @ "endpoint_damage=" $ EndDamage
             @ "start_x=" $ Start.X @ "start_y=" $ Start.Y @ "start_z=" $ Start.Z
@@ -2635,7 +2704,7 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
             @ "risk_before=" $ Risk @ "risk_end=" $ EndRisk
             @ "pinions_centers_before=" $ StartCenters @ "pinions_centers_end=" $ EndCenters
             @ "exit_score=" $ Score @ "outcome=" $ Outcome @ "confidence=" $ Confidence
-            @ "retained_exit=" $ RetainedReason);
+            @ "retained_exit=" $ RetainedReason $ RouteDetail);
     }
     if (!CanCompareCurrentDetonationDecision(HistoryIndex))
         return false;
@@ -2657,6 +2726,26 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
         BestPath = ExitPath;
     }
     return bSelectExit;
+}
+
+/** Append compact evidence to one existing marker. Prefer the first checked
+ * scan edge to a retained edge and suppress every example after success.
+ */
+static function string DescribeDetonationRejection(string ScanReason, string ScanLimit,
+    string ScanEdge, string RetainedDetail, string RetainedEdge, bool bFound)
+{
+    local string Detail;
+
+    Detail = " scan_reason=" $ ScanReason;
+    if (ScanLimit != "uncapped")
+        Detail = Detail @ "scan_limit=" $ ScanLimit;
+    if (RetainedDetail != "")
+        Detail = Detail @ "retained_detail=" $ RetainedDetail;
+    if (bFound)
+        return Detail;
+    if (ScanEdge != "")
+        return Detail $ ScanEdge;
+    return Detail $ RetainedEdge;
 }
 
 /** Consume one pre-stop probe for this player and committed history frame.
