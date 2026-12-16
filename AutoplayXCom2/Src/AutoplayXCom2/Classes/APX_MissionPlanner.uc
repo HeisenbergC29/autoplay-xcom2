@@ -4830,23 +4830,22 @@ private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards
 }
 
 /** Give up a duplicate or non-progressing slot first, otherwise the
- * weakest geometric estimate. Do not spend native checks on this choice.
- * Never displace a short approach already inserted in this sample.
+ * weakest longer approach. Protect every distinct advancing coordinate
+ * within ShortLimit tiles, including the original sample. Return INDEX_NONE
+ * if all slots are protected. Native cost and safety checks come later.
  */
 private static function int SweepReplacementSlot(const out array<TTile> Samples,
-    const out array<TTile> Inserted, TTile Origin, TTile FirstGoal, TTile SecondGoal)
+    TTile Origin, TTile FirstGoal, TTile SecondGoal, float ShortLimit)
 {
     local int Index, Slot;
     local array<TTile> Seen;
-    local float StartFirst, StartSecond, Progress, Estimate, Lowest;
+    local float StartFirst, StartSecond, Progress, Distance, Estimate, Lowest;
 
     StartFirst = TileDistance(Origin, FirstGoal);
     StartSecond = TileDistance(Origin, SecondGoal);
     Slot = INDEX_NONE;
     for (Index = 0; Index < Samples.Length; ++Index)
     {
-        if (class'APX_PlantInteractionKnowledge'.static.ContainsTile(Inserted, Samples[Index]))
-            continue;
         if (class'APX_PlantInteractionKnowledge'.static.ContainsTile(Seen, Samples[Index]))
             return Index;
         Seen.AddItem(Samples[Index]);
@@ -4854,7 +4853,10 @@ private static function int SweepReplacementSlot(const out array<TTile> Samples,
             TileDistance(Samples[Index], FirstGoal), TileDistance(Samples[Index], SecondGoal));
         if (Progress < 1.0)
             return Index;
-        Estimate = Progress - 0.25 * TileDistance(Origin, Samples[Index]);
+        Distance = TileDistance(Origin, Samples[Index]);
+        if (Distance <= ShortLimit)
+            continue;
+        Estimate = Progress - 0.25 * Distance;
         if (Slot == INDEX_NONE || Estimate < Lowest)
         {
             Lowest = Estimate;
@@ -4911,9 +4913,13 @@ private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTi
     PrioritizeRoutineLocalCandidates(Nearby);
     for (Rank = 0; Rank < Min(Nearby.Length, Min(2, Count / 4)); ++Rank)
     {
-        Slot = SweepReplacementSlot(Samples, ShortCheck.Tiles, Origin, FirstGoal, SecondGoal);
+        Slot = SweepReplacementSlot(Samples, Origin, FirstGoal, SecondGoal, ShortLimit);
         if (Slot == INDEX_NONE)
+        {
+            if (ShortCheck.Tiles.Length == 0)
+                ShortCheck.Outcome = "already_short";
             break;
+        }
         Samples[Slot] = Nearby[Rank].Destination;
         ShortCheck.Tiles.AddItem(Nearby[Rank].Destination);
         ShortCheck.Outcome = "endpoint_rejected";

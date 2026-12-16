@@ -669,7 +669,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=body.replace("for (Index = 0; Index < Samples.Length; ++Index)",
                           "for Index in range(Samples.Length)")
         self.replace_slot=previous.compile_fragment("SweepReplacementSlot",
-            "Samples,Inserted,Origin,FirstGoal,SecondGoal",body,env)
+            "Samples,Origin,FirstGoal,SecondGoal,ShortLimit",body,env)
         env["SweepReplacementSlot"]=self.replace_slot
         body=function_body(self.source,"IncludeShortSweepTiles")
         body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
@@ -1204,6 +1204,42 @@ class MapSweepRecoveryTests(unittest.TestCase):
             self.assertIn("sweep_short_outcome=sweep_local_native_path_rejected",detail)
         self.assertIn("sweep_samples_left=0 sweep_probes_left=0",detail)
 
+    def test_short_sweep_keeps_original_approach_when_a_gap_offers_another(self):
+        """Only 200 is safe. It may be in any ordinary slot or in the gap instead."""
+        decide,partners,lists=self.cemetery_squad()
+        last=partners[-1].cache
+        self.hazard_tiles.add(300)
+        for ordinary,gap,reason in ((200,0,"endpoint_rejected"),(200,300,"endpoint_rejected"),
+                                    (300,200,"verified")):
+            for index in range(0,37,4):
+                with self.subTest(index=index,ordinary=ordinary,gap=gap):
+                    self.stop_history+=1
+                    self.stop_frame=object()
+                    lists[-1][:]=range(351,388)
+                    lists[-1][index]=ordinary
+                    lists[-1][1]=gap
+                    last.BuildPathToTile.reset_mock()
+                    self.assertEqual([-100,0,100,200],decide()[1])
+                    self.assertIs(partners[-1].unit,self.stop_selection[0])
+                    last.BuildPathToTile.assert_called_once()
+                    detail=self.stop_markers[-1][1]
+                    self.assertIn("sweep_short_sampled=1 ",detail)
+                    self.assertIn("sweep_short_outcome="+reason,detail)
+                    self.assertIn("sweep_samples_left=0 sweep_probes_left=5",detail)
+
+    def test_short_sweep_full_sample_of_short_approaches_is_preserved(self):
+        """Unique advancing short coordinates need no exchange, even before safety is known."""
+        decide,partners,lists=self.cemetery_squad()
+        lists[-1][:]=range(201,238)
+        self.unsupported_tiles.update(lists[-1])
+        lists[-1][0]=200
+        lists[-1][1]=300
+        self.hazard_tiles.add(300)
+        self.assertEqual([-100,0,100,200],decide()[1])
+        partners[-1].cache.GetAllPathableTiles.assert_called_once()
+        self.assertIn("sweep_short_sampled=0 sweep_short_probes=0 sweep_short_outcome=already_short",
+                      self.stop_markers[-1][1])
+
     def test_short_sweep_ordinary_gain_wins_and_rejections_are_checked_once(self):
         """A new short entry competes with the normal sample and has no priority bonus."""
         decide,partners,lists=self.cemetery_squad()
@@ -1258,11 +1294,12 @@ class MapSweepRecoveryTests(unittest.TestCase):
         """Only unused, advancing coordinates qualify. The second goal may be closer."""
         self.bind_stop_planner()
         args=(Tile(0),Tile(-12000),Tile(1100))
-        empty=UCArray()
-        self.assertEqual(-1,self.replace_slot(empty,empty,*args))
-        self.assertEqual(1,self.replace_slot(UCArray([400,400,200]),empty,*args))
-        self.assertEqual(2,self.replace_slot(UCArray([400,200,-100]),empty,*args))
-        self.assertEqual(2,self.replace_slot(UCArray([400,200,300]),UCArray([200]),*args))
+        self.assertEqual(-1,self.replace_slot(UCArray(),*args,4.5))
+        self.assertEqual(1,self.replace_slot(UCArray([400,400,200]),*args,4.5))
+        self.assertEqual(2,self.replace_slot(UCArray([400,200,-100]),*args,4.5))
+        self.assertEqual(-1,self.replace_slot(UCArray([400,200,450]),*args,4.5))
+        self.assertEqual(2,self.replace_slot(UCArray([500,200,451]),*args,4.5))
+        self.assertEqual(0,self.replace_slot(UCArray([400,200,300]),*args,3.0))
         for count in (4,8,10):
             samples=UCArray([Tile(200)]*count)
             tiles=UCArray([Tile(200)]*(2*count-1))
