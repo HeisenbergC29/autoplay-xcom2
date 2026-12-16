@@ -1,21 +1,57 @@
 """Exercise the Psi Bomb comparison with real UC fragments and native API doubles."""
 
 from copy import copy
+import os
+from pathlib import Path
 import re
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock
 
 import test_civilian_rescue_choice as civilian
+import test_reload_reserve_v58 as reload_costs
 from test_live_unit_stats import UCArray
 import test_pending_detonation as detonation
 from test_pending_detonation import Tile, field, ref
-from test_routine_contact_budget_v55 import CLASSES, compile_fragment
+from test_routine_contact_budget_v55 import CLASSES, RouteCandidateArray, compile_fragment
 from test_ui_gating import function_body
 from uc_math import load_uc_function
 
 CONTROLLER = (CLASSES / "APX_Controller.uc").read_text(encoding="utf-8-sig")
 PLANNER = (CLASSES / "APX_MissionPlanner.uc").read_text(encoding="utf-8-sig")
+
+
+@unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
+class LastExitSDKTests(unittest.TestCase):
+    """Verify the SDK contracts represented by the native cost callbacks in the decision tests."""
+
+    def test_pistol_consume_all_and_actual_move_types(self):
+        """Check the 1 AP cost, stock overrides and the source of movement types independently."""
+        root = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
+
+        def sdk(name, method):
+            """Read the named method from the locally installed WOTC SDK."""
+            source = (root / (name + ".uc")).read_text(encoding="cp1252")
+            return function_body(source.replace("function array<name>", "function NameArray"), method)
+
+        shot = sdk("X2Ability_WeaponCommon", "Add_PistolStandardShot")
+        for field in ("X2AbilityCost_QuickdrawActionPoints", "ActionPointCost.iNumPoints = 1",
+                      "ActionPointCost.bConsumeAllPoints = true", "X2AbilityCost_Ammo"):
+            self.assertIn(field, shot)
+        override = sdk("X2AbilityCost_QuickdrawActionPoints", "ConsumeAllPoints")
+        for field in ("HasSoldierAbility('Quickdraw')", "eInvSlot_SecondaryWeapon",
+                      "return false", "super.ConsumeAllPoints"):
+            self.assertIn(field, override)
+        standard = sdk("X2AbilityCost_ActionPoints", "ConsumeAllPoints")
+        self.assertIn("DoNotConsumeAllEffects", standard)
+        self.assertIn("DoNotConsumeAllSoldierAbilities", standard)
+        self.assertIn("ModifiedUnitState.ActionPoints.Length = 0", sdk("X2AbilityCost_ActionPoints", "ApplyCost"))
+        move = sdk("X2Ability_DefaultAbilitySet", "AddStandardMoveAbility")
+        self.assertIn("ActionPointCost.bMoveCost = true", move)
+        self.assertIn("AllowedTypes.RemoveItem(class'X2CharacterTemplateManager'.default.RunAndGunActionPoint)", move)
+        self.assertIn("X2AbilityCost_ActionPoints(Cost).AllowedTypes",
+                      sdk("X2AbilityTemplateManager", "GetStandardMoveAbilityActionTypes"))
+        self.assertIn("GetStandardMoveAbilityActionTypes()", sdk("XComGameState_Unit", "NumActionPointsForMoving"))
 
 
 class OutlineFixture:
@@ -230,7 +266,7 @@ class DetonationDecisionTests(unittest.TestCase):
                         Combat=self.combat, str=str, X2ReachableTilesCache=lambda cache: cache,
                         X2AbilityCost_ActionPoints=lambda cost: cost,
                         XComGameState_Ability=lambda ability: ability,
-                        GetMoveAttackOptions=lambda soldier, _: soldier.attacks,
+                        GetMoveAttackOptions=Mock(side_effect=lambda soldier, _: soldier.attacks),
                         IsSupportedCombatDestination=lambda *_: True,
                         CanUseMove=compile_fragment("CanUseMove",
                             "UnitState,Path,bEmergencyRevisit=False,bVerifiedReposition=False,ScanReason=''",
@@ -240,9 +276,9 @@ class DetonationDecisionTests(unittest.TestCase):
                         INDEX_NONE=-1, DecisionInterval=0.25,
                         ScoreDetonationExit=load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ScoreDetonationExit"))
         self.native.history.IterateOwnedUnits = lambda: self.fixture.own
-        self.env["ReadDetonationPathAP"] = compile_fragment("path_ap", "Cache,Path,Mobility,MaxAP",
+        self.env["ReadDetonationPathAP"] = compile_fragment("path_ap", "Cache,Path,Mobility,MaxAP,CacheLimit=0",
             function_body(PLANNER, "ReadDetonationPathAP"), self.env)
-        self.env["ReadPathAPDetails"] = compile_fragment("path_ap_details", "Cache,Path,Mobility,MaxAP",
+        self.env["ReadPathAPDetails"] = compile_fragment("path_ap_details", "Cache,Path,Mobility,MaxAP,CacheLimit=0",
             re.sub(r"return (0|CostAP);", r"return (\1, RejectReason, RejectStep);",
                    function_body(PLANNER, "ReadDetonationPathAP")), self.env)
         self.env["DescribeDetonationStep"] = compile_fragment("edge", "Path,Step,RouteKind",
@@ -253,6 +289,7 @@ class DetonationDecisionTests(unittest.TestCase):
             "ScanReason,ScanLimit,ScanEdge,RetainedDetail,RetainedEdge,bFound",
             function_body(CONTROLLER, "DescribeDetonationRejection"), self.env)
         self.env["ReloadKeepsDetonationExit"] = self.bind_reload()
+        self.bind_last_tiles()
         self.env["Mission"] = NS(ChooseDetonationExit=self.bind_exit(), ApplyConstructiveSoftPenalty=
             load_uc_function(CLASSES / "APX_MissionPlanner.uc", "ApplyConstructiveSoftPenalty"))
         for method in ("HasLegalMove","IsKnownCombatTile","IsSupportedCombatDestination",
@@ -281,6 +318,7 @@ class DetonationDecisionTests(unittest.TestCase):
         self.allows_preparation = compile_fragment("allows_preparation", "Soldier,Path,ReferenceUnit,ReferencePath",
             function_body(CONTROLLER, "AllowsDetonationPreparation").replace("MissionRecorder", "ControllerState.MissionRecorder"),
             dict(self.env, ReadDetonationMoveIncrease=lambda *args: self.env["ReadDetonationMoveIncrease"](*args)[0]))
+        self.bind_last_order()
         self.env["CompareDetonationExits"] = self.bind_compare()
         self.env["PickOrdinaryMove"] = self.bind_ordinary()
         self.select = self.bind_gate()
@@ -288,9 +326,10 @@ class DetonationDecisionTests(unittest.TestCase):
     def soldier(self, oid, origin=None, ap=2, hp=8, attacks=(40.0, 0.0)):
         """Create one squad member with current native melee/ranged and AP observations."""
         start = origin or self.native.center
-        cost = NS(Class="X2AbilityCost_ActionPoints", bMoveCost=True, bFreeCost=False,
+        cost = NS(Class="X2AbilityCost_ActionPoints", bMoveCost=True, bFreeCost=False, iNumPoints=0,
+                  bAddWeaponTypicalCost=False,
                   bConsumeAllPoints=False, AllowedTypes=UCArray(["standard", "move"]))
-        move = NS(GetMyTemplate=lambda: NS(AbilityCosts=UCArray([cost])))
+        move = NS(GetMyTemplate=lambda: NS(AbilityCosts=UCArray([cost])), OwnerStateObject=ref(oid), bRemoved=False)
         self.native.objects[1000 + oid] = move
         unit = NS(ObjectID=oid, GetAssociatedPlayerID=lambda: 1, GetTeam=lambda: "XCom",
                   IsAlive=lambda: True, bRemoved=False, bRemovedFromPlay=False,
@@ -299,7 +338,7 @@ class DetonationDecisionTests(unittest.TestCase):
                   IsConcealed=lambda: False,
                   FindAbility=lambda _: ref(1000 + oid), move_cost=cost,
                   GetCurrentStat=lambda stat: hp if stat == "eStat_HP" else 0,
-                  attacks=attacks, routes=[])
+                  attacks=attacks, routes=[], ActionPoints=UCArray(["standard"] * ap))
         self.fixture.own.AddItem(unit)
         return unit
 
@@ -330,21 +369,41 @@ class DetonationDecisionTests(unittest.TestCase):
                             "CostPoints, RetainedTotal, RetainedStandard = Combat.ReadReloadPointCost(Soldier, Ability, Ability.GetSourceWeapon()); return CostPoints >= 0")
         return compile_fragment("reload_keeps_exit", "Soldier,Ability,ExitAP", body, self.env)
 
+    def bind_last_tiles(self):
+        """Compile real unsampled-tile selection and the complete landing gate."""
+        self.ready_bounds = UCArray()
+        self.env["ExplosionSnapshot"] = object()
+        cover = self.env["Cover"]
+        cover.ReadExitBounds = Mock(side_effect=lambda _s, _snapshot, bounds:
+                                    bounds.extend(self.ready_bounds) is None)
+        cover.IsInReadyExplosionBounds = Mock(side_effect=lambda tile, bounds: tile in bounds)
+        body = function_body(PLANNER, "CollectUntriedExitTiles")
+        body = body.replace("for (Index = FirstGap; Index < Min(Tiles.Length, FirstGap + 24); ++Index)",
+                            "for Index in range(FirstGap, Min(Tiles.Length, FirstGap + 24))")
+        body = body.replace("class'APX_PlantInteractionKnowledge'.static.ContainsTile", "ContainsTile")
+        self.env["CollectUntriedExitTiles"] = compile_fragment("collect_untried",
+            "Tiles,CheckedTiles,FirstGap,Origin,Untried", body, dict(self.env, ContainsTile=lambda a,t:t in a))
+        body = function_body(PLANNER, "IsClearDetonationExit")
+        body = body.replace("Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);",
+                            "Risk, Damage, Centers, Coverage, PsiDamage = Hazards.ReadDelayedRisk(Tile);")
+        self.env["IsClearDetonationExit"] = compile_fragment("clear_exit", "Hazards,Tile,ReadyBounds", body, self.env)
+
     def bind_exit(self):
         """Translate only native outputs and UC loops, executing the production conditions."""
         body = function_body(PLANNER, "ChooseDetonationExit")
-        body = "Path = UCArray(); Probes = Sampled = 0; bCheckedPath = false;" + body
+        body = ("Path = UCArray(); CheckedTiles = UCArray(); FirstGap = CacheLimit = Probes = Sampled = 0; "
+                "bCheckedPath = false;") + body
         body = body.replace("Cache.GetCacheOriginAndMaxCost(CacheOrigin, MaxCost);",
                             "CacheOrigin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
         body = body.replace("Cache.GetAllPathableTiles(Tiles, MaxCost);", "Tiles = Cache.GetAllPathableTiles(MaxCost);")
         body = body.replace("GetMoveAttackOptions(Soldier, VisibleEnemies, BestNow, BestAfter);",
                             "BestNow, BestAfter = GetMoveAttackOptions(Soldier, VisibleEnemies);")
-        body = body.replace("for (Sample = 0; Sample < Count && Probes < 6 && RemainingCover > 0; ++Sample)",
-                            "for Sample in range(Count)").replace("Index = (Sample", "if (Probes >= 6 || RemainingCover <= 0) break; Index = (Sample")
+        body = body.replace("for (Sample = 0; Sample < Count && Probes < ProbeLimit && RemainingCover > 0; ++Sample)",
+                            "for Sample in range(Count)").replace("Index = (Sample", "if (Probes >= ProbeLimit || RemainingCover <= 0) break; Index = (Sample")
         body = body.replace(" / Max(1, Count - 1)", " // Max(1, Count - 1)")
         body = body.replace("if (!Cache.BuildPathToTile(Tile, Path) ||", "Built, Path = Cache.BuildPathToTile(Tile); if (!Built ||")
-        body = body.replace("MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep);",
-                            "MoveAP, RejectReason, RejectStep = ReadPathAPDetails(Cache, Path, Mobility, MaxAP);")
+        body = body.replace("MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep, CacheLimit);",
+                            "MoveAP, RejectReason, RejectStep = ReadPathAPDetails(Cache, Path, Mobility, MaxAP, CacheLimit);")
         body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,\n"
                             "                ExplosionSnapshot, RejectReason, RejectStep))",
                             "Safe = false; if (MoveAP != 0) Safe, ExtraRisk, RemainingConcealment, RemainingCover, "
@@ -354,8 +413,9 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("Result = Path;", "Result = UCArray(Path);")
         body = re.sub(r"\b(eStat_\w+)\b", r"'\1'", body)
         body = re.sub(r"return ([^;]+);", r"return (\1, RemainingConcealment, RemainingCover, Result, ExitAP, Score,"
-                      r" ScanReason, ScanLimit, ScanEdge);", body)
-        return compile_fragment("choose_exit", "Soldier,Hazards,Risk,VisibleEnemies,RemainingConcealment,RemainingCover,Result", body, self.env)
+                      r" ScanReason, ScanLimit, ScanEdge, BestNow, BestAfter);", body)
+        return compile_fragment("choose_exit", "Soldier,Hazards,Risk,VisibleEnemies,RemainingConcealment,RemainingCover,"
+                                "Result,Untried,bCollectUntried,bLastAttempt=False,BestNow=0,BestAfter=0", body, self.env)
 
     @staticmethod
     def bind_controller_state(body):
@@ -441,6 +501,61 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("MissionRecorder", "ControllerState.MissionRecorder")
         return compile_fragment("move_score", "Soldier,Path,BaseScore,bUrgent=False", body, self.env)
 
+    def bind_last_order(self):
+        """Join typed point spending, current order, retained exclusion and the bounded second pass."""
+        self.env["NeedsLastExitCheck"] = load_uc_function(CLASSES / "APX_Controller.uc", "NeedsLastExitCheck")
+        self.env["Mission"].IsObjectiveAbility = lambda name: name == "Interact_PlantBomb"
+        body = function_body((CLASSES / "APX_BindReload.uc").read_text(), "ValidCost")
+        self.env["ValidCost"] = compile_fragment("valid_move", "Cost,bMovement",
+            body.replace("class'X2AbilityCost_ActionPoints'", "'X2AbilityCost_ActionPoints'"), self.env)
+        env = dict(self.env, MakePoints=RouteCandidateArray,
+                   X2AbilityCost_ActionPoints=lambda cost:cost if getattr(cost,"kind","") == "AP" else None,
+                   X2AbilityTarget_MovingMelee=lambda _:None, X2WeaponTemplate=lambda item:item,
+                   MeetsPointRequirement=load_uc_function(reload_costs.ECONOMY, "MeetsPointRequirement"),
+                   IsOwnedReloadSource=lambda unit, ability, item:item.OwnerStateObject.ObjectID == unit.ObjectID,
+                   ReloadCostHasNoUpgradeOverride=lambda item:not item.free_reload)
+        projection = function_body(reload_costs.ECONOMY.read_text(), "ProjectAfterAction")
+        projection = re.sub(r"return (true|false);", r"return (\1,RemainingPoints);", projection)
+        self.project = reload_costs.compile_actual("ProjectAfterAction",
+            "Ability,UnitState,RemainingPoints,bFromRemaining=False", projection, env)
+        env["Economy"] = NS(ProjectAfterAction=self.project)
+        combat = reload_costs.COMBAT.read_text()
+        body = "PointCosts = 0;" + function_body(combat, "SupportsExitOrderCost")
+        body = body.replace("Template.TargetingMethod.default.", "Template.TargetingMethod.")
+        for cls in ("X2AbilityCost_Ammo", "X2AbilityCost_Charges"):
+            body = body.replace("class'" + cls + "'", "'" + cls + "'")
+        env["SupportsExitOrderCost"] = reload_costs.compile_actual("supports_exit_cost", "Soldier,Ability", body, env)
+        body = "Usable = 0;" + function_body(combat, "MovePointsAfterExitOrder")
+        body = body.replace("if (!SupportsExitOrderCost(Soldier, Ability) || MoveCost == none\n"
+                            "        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, Soldier, Remaining, false, true))",
+                            "if (!SupportsExitOrderCost(Soldier, Ability) || MoveCost == none) return -1; "
+                            "Valid, Remaining = Economy.ProjectAfterAction(Ability, Soldier, Remaining, false, true); if (!Valid)")
+        self.combat.MovePointsAfterExitOrder = compile_fragment("project_move", "Soldier,Ability,MoveCost", body, env)
+        body = function_body(CONTROLLER, "RemainingDetonationMovement")
+        body = body.replace("class'APX_BindReload'.static.", "").replace("class'APX_CombatPlanner'.static.", "Combat.")
+        body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
+        body = body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);", "Origin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
+        body = body.replace("Available, , , MaxCost", "Available, MaxCost")
+        body = body.replace("Risk = DetonationHazards.ReadDelayedRisk(PlannedPath[PlannedPath.Length - 1], Damage, Centers, Coverage);",
+                            "Risk, Damage, Centers, Coverage, PsiDamage = DetonationHazards.ReadDelayedRisk(PlannedPath[-1]);")
+        body = re.sub(r"\b(eStat_\w+)\b", r"'\1'", body)
+        self.env["RemainingDetonationMovement"] = compile_fragment("remaining_move", "Soldier,Ability,bMove,PlannedPath",
+            self.bind_controller_state(body), self.env)
+        body = function_body(CONTROLLER, "TryLastDetonationExit")
+        body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
+        body = body.replace("Untried.RemoveItem(RetainedDetonationMoves[Index].Path[Step]);",
+                            "RemoveTile(Untried, RetainedDetonationMoves[Index].Path[Step]);")
+        body = body.replace('Reason = Reason @ "last_limit=" $ LimitReason;', 'Reason = Reason + " last_limit=" + LimitReason;')
+        body, count = re.subn(r"if \(!Mission.ChooseDetonationExit\((.*?)\)\)",
+            "Found, RemainingConcealment, RemainingCover, CandidatePath, CandidateAP, CandidateScore, Reason, LimitReason, Edge, BestNow, BestAfter = "
+            "Mission.ChooseDetonationExit(Soldier, DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover, "
+            "CandidatePath, Untried, false, true, BestNow, BestAfter); if (!Found)", body, flags=re.S)
+        self.assertEqual(1, count)
+        body = re.sub(r"return (true|false);", r"return (\1, RemainingConcealment, RemainingCover, Path, ExitAP, Score, Reason);", body)
+        self.env["TryLastDetonationExit"] = compile_fragment("try_last_exit",
+            "Soldier,HistoryIndex,VisibleEnemies,Risk,Untried,RemainingConcealment,RemainingCover,Path,ExitAP,Score,BestNow,BestAfter",
+            self.bind_controller_state(body), dict(self.env, RemoveTile=lambda a,t: a.remove(t) if t in a else None))
+
     def bind_compare(self):
         """Execute the actual squad comparison and capture out values and marker text."""
         body = function_body(CONTROLLER, "CompareDetonationExits")
@@ -449,11 +564,17 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)",
                             "for Soldier in XCOMHISTORY.IterateOwnedUnits()")
         body,count=re.subn(r"bFound = Mission.ChooseDetonationExit\((.*?)\);",
-            r"bFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, ScanReason, ScanLimit, ScanEdge = Mission.ChooseDetonationExit(Soldier, DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover, Path);",body,flags=re.S)
+            r"bFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, ScanReason, ScanLimit, ScanEdge, BestNow, BestAfter = Mission.ChooseDetonationExit(Soldier, DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover, Path, Untried, bCheckLast);",body,flags=re.S)
         self.assertEqual(1,count)
         body,count=re.subn(r"bRetainedFound = TryRetainedDetonationExit\((.*?)\);",
             r"bRetainedFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason, RetainedDetail, RetainedEdge = TryRetainedDetonationExit(Soldier, HistoryIndex, VisibleEnemies, RemainingConcealment, RemainingCover, Path, True);",body,flags=re.S)
         self.assertEqual(1,count)
+        body,count=re.subn(r"bFound = TryLastDetonationExit\((.*?)\);",
+            "bFound, RemainingConcealment, RemainingCover, Path, ExitAP, Score, LastReason = TryLastDetonationExit("
+            "Soldier, HistoryIndex, VisibleEnemies, Risk, Untried, RemainingConcealment, RemainingCover, Path, ExitAP, Score, BestNow, BestAfter);",
+            body,flags=re.S)
+        self.assertEqual(1,count)
+        body = re.sub(r"\b(eStat_\w+)\b", r"'\1'", body)
         body = body.replace("for (Index = 0; Index < Evidence.Length; ++Index)\n            MissionRecorder.QueueRoutineOverwatchMarker(\"detonation_choice\", Evidence[Index] @ Detail);",
                             "for Index in range(Evidence.Length) { MissionRecorder.QueueRoutineOverwatchMarker(\"detonation_choice\", Evidence[Index] @ Detail); }")
         body = re.sub(r"Evidence.AddItem\(([^;]+)\);", lambda match: "Evidence.AddItem(" + " + ".join(
@@ -511,11 +632,291 @@ class DetonationDecisionTests(unittest.TestCase):
         return compile_fragment("gate", "PlayerRef,FocusHistoryIndex,bMove,BestAction,BestUnit,BestPath,BestScore,RemainingConcealmentChecks,InitialMovePlanner='ordinary',CivilianMargin=-1,OrdinaryProposal=None", gate, self.env)
 
     def decision(self, unit, name="Soulfire", score=41.0, path=(), planner="ordinary", civilian_margin=-1,
-                 proposal=None):
+                 proposal=None, order=None):
         """Evaluate one provisional winner through the normal pre-dispatch gate."""
-        self.native.objects[1400] = NS(GetMyTemplateName=lambda: name, GetSourceWeapon=lambda: object())
+        self.native.objects[1400] = order or NS(GetMyTemplateName=lambda: name, GetSourceWeapon=lambda: object(), bRemoved=True)
         return self.select(ref(1), self.native.history.GetCurrentHistoryIndex(), bool(path),
                            NS(AbilityObjectRef=ref(1400)), unit, UCArray(path), score, 6, planner, civilian_margin, proposal)
+
+    def exit_order(self, unit, name="PistolStandardShot", kind="QuickdrawCost", consume=True, required=1):
+        """Supply the SDK cost callbacks without assuming that a 1 AP action keeps the other AP."""
+        item = NS(ObjectID=3000, bRemoved=False, OwnerStateObject=ref(unit.ObjectID),
+                  GetMyTemplate=lambda: NS(iTypicalActionCost=1), free_reload=False, InventorySlot="secondary")
+        cost = NS(Class=kind, kind="AP", bMoveCost=False, bFreeCost=False, bAddWeaponTypicalCost=False,
+                  iNumPoints=required, AllowedTypes=UCArray(["standard", "runandgun"]),
+                  GetPointCost=Mock(return_value=required), ConsumeAllPoints=Mock(return_value=consume))
+        template = NS(AbilityCosts=UCArray([cost]), BuildNewGameStateFn=object(), TargetingMethod=None,
+                      AbilityTargetStyle=None)
+        if name != "Reload":
+            template.AbilityCosts.AddItem(NS(Class="X2AbilityCost_Ammo"))
+        return NS(GetMyTemplateName=lambda: name, GetMyTemplate=lambda: template,
+                  OwnerStateObject=ref(unit.ObjectID), bRemoved=False, SourceWeapon=ref(item.ObjectID),
+                  GetSourceWeapon=lambda: item)
+
+    def blocked_scan(self, unit, *alternatives):
+        """Exhaust six native builds and reject the seventh (retained) route on a middle edge."""
+        fire = Tile(11, 21, 3)
+        self.hazards.append(fire)
+        routes = [(Tile(20 + i, 20, 3), 4, fire) for i in range(7)]
+        self.route_cache(unit, *routes, *alternatives)
+        unit.cache.GetAllPathableTiles = Mock(wraps=unit.cache.GetAllPathableTiles)
+        return (UCArray([unit.TileLocation, fire, routes[6][0]]), 12, (), 0, 0)
+
+    def test_trainyard_last_exit_before_consuming_all_movement(self):
+        """One short unsampled route can beat the 60.6 shot after both previous refusals."""
+        unit = self.soldier(1, hp=3, attacks=(60.6, 0.0))
+        end, step = Tile(13, 20, 3), Tile(12, 20, 3)
+        proposal = self.blocked_scan(unit, (end, 4, step))
+        order = self.exit_order(unit)
+        result = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=order)
+        self.assertEqual((unit, [unit.TileLocation, step, end], True, "detonation_escape"), result[:4])
+        self.assertEqual((False,) * 5, result[4:])
+        marker = self.markers[-1]
+        for field in ("estimated_damage=5.62", "scan_reason=tile_hazard", "scan_limit=probe_limit",
+                      "retained_exit=retained_exit_other_path_hazard", "retained_detail=tile_hazard",
+                      "last_exit=verified", "escape_ap=1", "escape_selected=True"):
+            self.assertIn(field, marker)
+        self.assertNotIn("reject_step=", marker)
+        unit.cache.GetAllPathableTiles.assert_called_once()
+        self.env["GetMoveAttackOptions"].assert_called_once()
+        self.assertEqual(8, unit.cache.BuildPathToTile.call_count)
+        order.GetMyTemplate().AbilityCosts[0].ConsumeAllPoints.assert_called_once()
+        self.assertEqual(["standard", "standard"], unit.ActionPoints)
+
+    def test_trainyard_no_alternative_keeps_the_order_and_first_rejected_edge(self):
+        """The retained destination must not be built twice, even if it is in the reserve."""
+        unit = self.soldier(1, hp=3)
+        proposal = self.blocked_scan(unit)
+        result = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit))
+        self.assertEqual((unit, [], False, "ordinary"), result[:4])
+        self.assertIn("outcome=no_path", self.markers[-1])
+        self.assertIn("last_exit=no_alternative", self.markers[-1])
+        self.assertIn("reject_route=scan reject_step=1", self.markers[-1])
+        self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+        self.env["Cover"].ReadExitBounds.assert_not_called()
+
+    def test_last_order_cost_consumes_only_usable_types_and_preserves_strict_callers(self):
+        """Movement is a subset of leftover points. Unrecognized costs cannot confirm a last AP."""
+        unit = self.soldier(1, hp=3)
+        project = self.combat.MovePointsAfterExitOrder
+        order = self.exit_order(unit, consume=False)
+        cost = order.GetMyTemplate().AbilityCosts[0]
+        self.assertFalse(self.project(order, unit, UCArray())[0])
+        self.assertEqual(1, project(unit, order, unit.move_cost))
+        unit.ActionPoints = UCArray(["standard", "runandgun"])
+        self.assertEqual(1, project(unit, order, unit.move_cost))
+        cost.AllowedTypes = UCArray(["standard"])
+        self.assertEqual(0, project(unit, order, unit.move_cost))
+        unit.ActionPoints = UCArray(["standard", "move"])
+        self.assertEqual(1, project(unit, order, unit.move_cost))
+        cost.bFreeCost = True
+        self.assertEqual(2, project(unit, order, unit.move_cost))
+        cost.bFreeCost = False
+        order.GetSourceWeapon().bRemoved = True
+        self.assertEqual(-1, project(unit, order, unit.move_cost))
+        for extra in (self.exit_order(unit, kind="Custom"), self.exit_order(unit, required=3)):
+            self.assertEqual(-1, project(unit, extra, unit.move_cost))
+        reload = self.exit_order(unit, "Reload", "ActionPointsCost", False)
+        reload.GetSourceWeapon().free_reload = True
+        self.assertEqual(-1, project(unit, reload, unit.move_cost))
+
+    def test_retained_movement_or_unknown_cost_skips_extra_queries(self):
+        """A paid Reload, Quickdraw exception and uncertain cost all preserve the ordinary choice."""
+        unit = self.soldier(1, hp=3)
+        for name, kind, expected in (("Reload", "ActionPointsCost", "move_retained"),
+                                     ("PistolStandardShot", "QuickdrawCost", "move_retained"),
+                                     ("Unknown", "Custom", "cost_unknown"),
+                                     ("Interact_PlantBomb", "ActionPointsCost", "not_needed")):
+            with self.subTest(order=name):
+                proposal = self.blocked_scan(unit, (Tile(12, 20, 3), 4))
+                order = self.exit_order(unit, name, kind, consume=name == "Interact_PlantBomb")
+                self.assertEqual("ordinary", self.decision(unit, name, 60.6, proposal=proposal, order=order)[3])
+                self.assertIn("last_exit=" + expected, self.markers[-1])
+                self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+                self.env["Cover"].ReadExitBounds.assert_not_called()
+
+    def test_no_confirmed_lethality_or_no_ap_does_not_spend_a_probe(self):
+        """5.62 against 3 HP plus 3 shield cannot become lethal through a Pinions ranking premium."""
+        unit = self.soldier(1, hp=3)
+        unit.GetCurrentStat = lambda stat: 3
+        self.pinions = NS(PreparePlanningEstimate=lambda *_: True,
+            ReadPlanningExposure=lambda tile: (0.0, 3, 1, 1) if tile == self.native.center else (0.0, 0, 0, 1))
+        proposal = self.blocked_scan(unit, (Tile(12, 20, 3), 4))
+        order = self.exit_order(unit)
+        self.assertEqual("ordinary", self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=order)[3])
+        self.assertIn("risk_before=8.12", self.markers[-1])
+        self.assertIn("estimated_damage=5.62", self.markers[-1])
+        self.assertIn("last_exit=not_needed", self.markers[-1])
+        self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+        unit.NumActionPointsForMoving = lambda: 0
+        unit.cache.GetAllPathableTiles.reset_mock()
+        self.assertEqual("ordinary", self.decision(unit, order=order)[3])
+        self.assertIn("outcome=no_move_ap", self.markers[-1])
+        unit.cache.GetAllPathableTiles.assert_not_called()
+        order.GetMyTemplate().AbilityCosts[0].GetPointCost.assert_not_called()
+        gate = self.env["NeedsLastExitCheck"]
+        self.assertFalse(gate(False, 60, 0, 9.0, 3.0, 0.0))
+        self.assertFalse(gate(False, 60, 1, -1.0, 3.0, 0.0))
+        self.assertTrue(gate(False, 60, 1, 6.0, 3.0, 3.0))
+
+    def test_sample_gap_and_two_build_limit_with_no_second_enumeration(self):
+        """The 64-of-65 sample omits index 63. A failed two-build reserve cannot reach a third exit."""
+        unit = self.soldier(1, hp=3)
+        order = self.exit_order(unit)
+        routes = [(Tile(40 + i, 20, 3), 4) for i in range(65)]
+        self.route_cache(unit, *routes)
+        unit.cache.GetAllPathableTiles = Mock(wraps=unit.cache.GetAllPathableTiles)
+        dest = routes[63][0]
+        unit.cache.IsTileReachable = Mock(side_effect=lambda tile: tile == dest)
+        self.assertEqual(dest, self.decision(unit, "PistolStandardShot", 60.6, order=order)[1][-1])
+        unit.cache.BuildPathToTile.assert_called_once_with(dest)
+        unit.cache.GetAllPathableTiles.assert_called_once()
+        self.assertIn("scan_limit=sample_limit", self.markers[-1])
+        self.assertIn("last_exit=verified", self.markers[-1])
+        fire = Tile(11, 21, 3)
+        proposal = self.blocked_scan(unit, (Tile(14, 21, 3), 4, fire), (Tile(15, 21, 3), 4, fire), (dest, 4))
+        result = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=order)
+        self.assertEqual("ordinary", result[3])
+        self.assertIn("last_exit=tile_hazard last_limit=probe_limit", self.markers[-1])
+        unit.cache.GetAllPathableTiles.assert_called_once()
+        builds = [call.args[0] for call in unit.cache.BuildPathToTile.call_args_list]
+        self.assertEqual(9, len(builds))
+        self.assertEqual(9, len({tile.X for tile in builds}))
+        self.assertNotIn(dest, builds)
+        collect = self.env["CollectUntriedExitTiles"]
+        tiles = UCArray([r[0] for r in routes])
+        reserve = UCArray()
+        collect(tiles, UCArray(tiles[:4]), 1, unit.TileLocation, reserve)
+        self.assertEqual(tiles[4:16], reserve)
+        collect(UCArray([dest] * 24 + tiles), UCArray(), 0, unit.TileLocation, reserve)
+        self.assertEqual([dest], reserve)
+
+    def test_last_exit_filters_second_outline_partial_coverage_and_missing_snapshot(self):
+        """Reduced exposure alone is insufficient. Veto a still marked or unverified destination."""
+        unit = self.soldier(1, hp=3)
+        dest = Tile(12, 20, 3)
+        for problem in ("pinions", "partial", "missing_snapshot"):
+            with self.subTest(problem=problem):
+                proposal = self.blocked_scan(unit, (dest, 4))
+                # Each witness is bound when the controller first creates its view.
+                self.controller.DetonationHazards = None
+                self.pinions = None
+                if problem in ("pinions", "partial"):
+                    result = (2.0, 1, 1, 1) if problem == "pinions" else (0.0, 0, 0, 0)
+                    self.pinions = NS(PreparePlanningEstimate=lambda *_: True,
+                        ReadPlanningExposure=lambda tile: result if tile == dest else (0.0, 0, 0, 1))
+                else:
+                    self.env["Cover"].ReadExitBounds.side_effect = lambda *_: False
+                choice = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit))
+                self.assertEqual("ordinary", choice[3])
+                self.assertIn("last_exit=unverified_landing", self.markers[-1])
+                self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+
+    def test_last_exit_checks_the_same_landing_with_active_and_expired_fuse(self):
+        """Join the real fuse and box readers to the last exit gate without any Pinions exposure."""
+        import test_blast_bounds_v92 as blast
+
+        unit = self.soldier(1, hp=3)
+        dest = Tile(12, 20, 3)
+        fixture = blast.BlastChoiceTests()
+        fixture.setUp()
+        fixture.install(dest, dest, ready=False)
+        fuse = fixture.actor.fuse()
+        fixture.actor.history.rows[blast.native.EFFECT_STATE] = [fuse]
+        body = function_body(blast.CHECKS.without_comments(fixture.actor.source), "ReadExitBounds")
+        read = compile_fragment("exit_bounds", "Observer,Snapshot,Bounds", body, dict(vars(fixture.uc)))
+        cover = self.env["Cover"]
+        cover.ReadExitBounds.side_effect = lambda _unit, _snapshot, bounds: read(
+            fixture.unit, fixture.snapshot, bounds)
+        cover.IsInReadyExplosionBounds.side_effect = fixture.uc.IsInReadyExplosionBounds
+        for turns in (1, 0):
+            with self.subTest(remaining=turns):
+                fuse.iTurnsRemaining = turns
+                fixture.snapshot = blast.new_snapshot()
+                cover.IsInReadyExplosionBounds.reset_mock()
+                proposal = self.blocked_scan(unit, (dest, 4))
+                choice = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit))
+                cover.IsInReadyExplosionBounds.assert_called_once_with(dest, [dest, dest] if turns else [])
+                if turns:
+                    self.assertEqual((unit, [], False, "ordinary"), choice[:4])
+                    self.assertIn("last_exit=unverified_landing", self.markers[-1])
+                    self.assertEqual(7, unit.cache.BuildPathToTile.call_count)
+                else:
+                    self.assertEqual((unit, [unit.TileLocation, dest], True, "detonation_escape"), choice[:4])
+                    self.assertIn("last_exit=verified", self.markers[-1])
+                    self.assertEqual(8, unit.cache.BuildPathToTile.call_count)
+
+    def test_last_exit_checks_middle_cost_and_keeps_remaining_budgets(self):
+        """Do not reset shared inspections or trust an inexpensive endpoint over an unpriced step."""
+        unit = self.soldier(1, hp=3)
+        step, dest = Tile(12, 20, 3), Tile(13, 20, 3)
+        order = self.exit_order(unit)
+        proposal = self.blocked_scan(unit, (dest, 4, step))
+        cost = unit.cache.GetPathCostToTile
+        unit.cache.GetPathCostToTile = lambda tile: 0 if tile == step else cost(tile)
+        self.assertEqual("ordinary", self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=order)[3])
+        self.assertIn("last_exit=unknown_cost", self.markers[-1])
+        unit.cache.GetPathCostToTile = cost
+        attempt = self.env["TryLastDetonationExit"]
+        unit.IsConcealed = lambda: True
+        unit.cache.BuildPathToTile.reset_mock()
+        for conceal, cover, reason in ((1, 0, "cover_budget"), (0, 1, "concealment_decision_budget"),
+                                       (1, 1, "cover_budget")):
+            result = attempt(unit, 42, UCArray(), 5.62, UCArray([dest]), conceal, cover, UCArray(), 0, 0, 40, 0)
+            self.assertEqual((False, conceal, cover), result[:3])
+            self.assertEqual(reason, result[-1])
+        unit.cache.BuildPathToTile.assert_called_once_with(dest)
+
+    def test_planned_route_checks_both_lethal_destination_and_actual_ap_consumption(self):
+        """Only a dash ending inside the lethal outline calls for another exit at two AP."""
+        unit = self.soldier(1, hp=3)
+        end, marked = Tile(13, 20, 3), Tile(10, 21, 3)
+        for tile, cost, reason in ((Tile(14, 20, 3), 12, "planned_nonlethal"),
+                                   (marked, 4, "move_retained"), (marked, 12, "verified")):
+            with self.subTest(reason=reason):
+                proposal = self.blocked_scan(unit, (end, 4), (tile, cost))
+                move = [unit.TileLocation, tile]
+                result = self.decision(unit, score=60, path=move, proposal=proposal)
+                self.assertIn("last_exit=" + reason, self.markers[-1])
+                self.assertEqual(end if reason == "verified" else tile, result[1][-1])
+
+    def test_last_exit_stale_frame_defers_both_orders(self):
+        """Frame changes during the extra native build must still reach the final dispatch guard."""
+        unit = self.soldier(1, hp=3)
+        dest = Tile(12, 20, 3)
+        proposal = self.blocked_scan(unit, (dest, 4))
+        build = unit.cache.BuildPathToTile.side_effect
+
+        def replace_frame(tile):
+            """Keep the original history index while invalidating the captured state."""
+            if tile == dest:
+                self.native.frame = object()
+            return build(tile)
+
+        unit.cache.BuildPathToTile.side_effect = replace_frame
+        self.assertIsNone(self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit)))
+        self.assertIn("outcome=stale_history", self.markers[-1])
+        self.assertEqual(8, unit.cache.BuildPathToTile.call_count)
+
+    def test_only_winner_may_retry_and_urgent_rescue_is_protected(self):
+        """Two endangered actors still have one reserve. Emergency action and rescue retain priority."""
+        unit, ally = self.soldier(1, hp=3), self.soldier(2, Tile(9, 20, 3), hp=2)
+        dest = Tile(12, 20, 3)
+        proposal = self.blocked_scan(unit, (dest, 4))
+        self.blocked_scan(ally, (Tile(8, 20, 3), 4))
+        result = self.decision(unit, "PistolStandardShot", 60.6, proposal=proposal, order=self.exit_order(unit))
+        self.assertEqual((unit, [unit.TileLocation, dest], True, "detonation_escape"), result[:4])
+        self.assertEqual(6, ally.cache.BuildPathToTile.call_count)
+        self.assertIn("last_exit=not_needed", self.markers[-1])
+        self.env["Cover"].ReadExitBounds.assert_called_once()
+        self.env["Cover"].ReadExitBounds.reset_mock()
+        for planner in ("rescue", "civilian_rescue"):
+            path = [unit.TileLocation, Tile(10, 21, 3)]
+            result = self.decision(unit, score=40, path=path, planner=planner, civilian_margin=1)
+            self.assertEqual((unit, path, True, planner), result[:4])
+            self.assertIn("urgent_rescue=True", self.markers[-1])
+        self.assertEqual("ordinary", self.decision(unit, "Stabilize", 200, order=self.exit_order(unit, "Stabilize"))[3])
+        self.env["Cover"].ReadExitBounds.assert_not_called()
 
     def test_score_values_health_and_attack_cost(self):
         """Nominal damage, fragility and retaining an attack raise the value of departure."""

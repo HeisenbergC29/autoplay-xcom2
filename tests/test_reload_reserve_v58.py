@@ -26,6 +26,9 @@ def compile_actual(name,args,body,env):
         body=body.replace("class'"+cls+"'.static.",alias+".")
     body=body.replace("class'APX_CombatPlanner'.default.","CombatDefaults.")
     body=body.replace("class'X2AbilityCost_ActionPoints'","'ActionPointsCost'")
+    body=body.replace("class'X2AbilityCost_QuickdrawActionPoints'","'QuickdrawCost'")
+    if name == "ProjectAfterAction":
+        args += ",bAllowQuickdraw=False"
     body=body.replace("ClipSize / 3","ClipSize // 3")
     body=body.replace("local array<name> SeenTypes, RemainingPoints;",
                       "local array<name> SeenTypes; local array<name> RemainingPoints;")

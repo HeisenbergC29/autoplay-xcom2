@@ -2568,6 +2568,125 @@ function bool CompareControlledGrenadeMove(XComGameState_Unit Soldier, APX_Contr
     return bCompetitive && Forecast.IsCurrent();
 }
 
+/** Compare nominal damage with current living HP and shield. A ranking
+ * premium for overlapping fields is never damage. Protect emergency
+ * rescue and high-priority interactions when considering the winning actor.
+ */
+static function bool NeedsLastExitCheck(bool bUrgentRescue, float OrderScore,
+    int Coverage, float Damage, float Health, float Shield)
+{
+    return !bUrgentRescue && OrderScore < 140.0 && Coverage > 0
+        && Health > 0.0 && Shield >= 0.0 && Damage >= Health + Shield;
+}
+
+/** Project the winning order on the selected soldier's own movement types.
+ * A provisional move is at risk only if its actual endpoint is also lethal.
+ * Return -2 for a known nonlethal endpoint, -1 on unsupported data and
+ * zero only when no movement point survives.
+ */
+function int RemainingDetonationMovement(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    bool bMove, const out array<TTile> PlannedPath)
+{
+    local XComGameState_Ability Movement;
+    local X2AbilityCost_ActionPoints MoveCost;
+    local XGUnit Visualizer;
+    local X2ReachableTilesCache Cache;
+    local TTile Origin;
+    local int Centers, Coverage, Available, Spent;
+    local float Risk, Damage, Mobility, MaxCost;
+
+    Movement = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+        Soldier.FindAbility('StandardMove').ObjectID));
+    if (Movement == none || Movement.bRemoved || Movement.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || Movement.GetMyTemplate() == none || Movement.GetMyTemplate().AbilityCosts.Length != 1)
+        return -1;
+    MoveCost = X2AbilityCost_ActionPoints(Movement.GetMyTemplate().AbilityCosts[0]);
+    if (!class'APX_BindReload'.static.ValidCost(MoveCost, true))
+        return -1;
+    if (!bMove)
+    {
+        if (Ability == none)
+            return -1;
+        return class'APX_CombatPlanner'.static.MovePointsAfterExitOrder(Soldier, Ability, MoveCost);
+    }
+    if (PlannedPath.Length < 2 || PlannedPath.Length > 64 || PlannedPath[0] != Soldier.TileLocation)
+        return -1;
+    Risk = DetonationHazards.ReadDelayedRisk(PlannedPath[PlannedPath.Length - 1], Damage, Centers, Coverage);
+    if (Risk < 0.0 || Coverage <= 0 || Damage < 0.0)
+        return -1;
+    if (Damage < Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP))
+        return -2;
+    Available = Soldier.NumActionPointsForMoving();
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Available < 1 || Available > 2 || Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return -1;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
+    Mobility = Visualizer.GetMobility();
+    if (Origin != Soldier.TileLocation || Mobility <= 0.0 || MaxCost <= 0.0)
+        return -1;
+    Spent = class'APX_MissionPlanner'.static.ReadDetonationPathAP(Cache, PlannedPath, Mobility, Available, , , MaxCost);
+    if (Spent <= 0)
+        return -1;
+    return Available - Spent;
+}
+
+/** Spend one extra bounded sample on the current order only. Exclude the
+ * retained endpoint even if its native rebuild failed. Recheck the frame
+ * and movement permission before publishing the proposal. No dispatch here.
+ */
+function bool TryLastDetonationExit(XComGameState_Unit Soldier, int HistoryIndex,
+    const out array<StateObjectReference> VisibleEnemies, float Risk, out array<TTile> Untried,
+    out int RemainingConcealment, out int RemainingCover, out array<TTile> Path,
+    out int ExitAP, out float Score, out string Reason, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    float BestNow, float BestAfter)
+{
+    local int Index, Step, CandidateAP;
+    local array<TTile> CandidatePath;
+    local float CandidateScore;
+    local string LimitReason, Edge;
+
+    Reason = "stale_history";
+    if (!IsCurrentDetonationDecision(HistoryIndex))
+        return false;
+    Reason = "cover_budget";
+    if (RemainingCover <= 0)
+        return false;
+    Reason = "concealment_decision_budget";
+    if (Soldier.IsConcealed() && RemainingConcealment <= 0)
+        return false;
+    Reason = "no_alternative";
+    if (Untried.Length == 0 || Untried.Length > 12)
+        return false;
+    Index = RetainedDetonationMoves.Find('UnitID', Soldier.ObjectID);
+    if (Index != INDEX_NONE)
+    {
+        Step = RetainedDetonationMoves[Index].Path.Length - 1;
+        if (Step > 0)
+            Untried.RemoveItem(RetainedDetonationMoves[Index].Path[Step]);
+    }
+    if (Untried.Length == 0)
+        return false;
+    if (!class'APX_MissionPlanner'.static.ChooseDetonationExit(Soldier, DetonationHazards, Risk,
+        VisibleEnemies, RemainingConcealment, RemainingCover, CandidatePath, CandidateAP, CandidateScore,
+        ExplosionSnapshot, Reason, LimitReason, Edge, Untried, false, true, BestNow, BestAfter))
+    {
+        if (LimitReason != "uncapped")
+            Reason = Reason @ "last_limit=" $ LimitReason;
+        return false;
+    }
+    Reason = "move_unavailable";
+    if (!IsCurrentDetonationDecision(HistoryIndex) || CandidateAP <= 0
+        || Soldier.NumActionPointsForMoving() < CandidateAP || !Soldier.IsAbleToAct()
+        || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier) || !CanUseMove(Soldier, CandidatePath, true))
+        return false;
+    Path = CandidatePath;
+    ExitAP = CandidateAP;
+    Score = CandidateScore;
+    Reason = "verified";
+    return true;
+}
+
 /** Compare one bounded set of exits against the current winning order. The
  * original order loses value for staying in a measured field if its soldier
  * actually has an exit. If the bounded search fails, verify one retained
@@ -2584,14 +2703,17 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
 {
     local XComGameState_Unit Soldier, ExitUnit;
     local XComGameState_Ability OrdinaryAbility;
-    local array<TTile> Path, ExitPath;
+    local array<TTile> Path, ExitPath, Untried;
     local array<string> Evidence;
     local TTile Start, End;
     local float Risk, EndRisk, Damage, EndDamage, Score, ExitScore, OrdinaryScore, OrdinaryRelief, ChosenRelief;
     local int Inspected, ExitAP, RemainingCover, Index, StartCenters, EndCenters, StartCoverage, EndCoverage;
     local string Outcome, Detail, Ordinary, Confidence, RetainedReason;
     local string ScanReason, ScanLimit, ScanEdge, RetainedDetail, RetainedEdge, RouteDetail;
-    local bool bSelectExit, bFound, bRetainedFound;
+    local string LastReason;
+    local float BestNow, BestAfter;
+    local int RemainingMove;
+    local bool bSelectExit, bFound, bRetainedFound, bCheckLast;
 
     if (!CanCompareCurrentDetonationDecision(HistoryIndex))
         return false;
@@ -2635,6 +2757,7 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
         ScanEdge = "";
         RetainedDetail = "";
         RetainedEdge = "";
+        LastReason = "not_needed";
         bFound = false;
         bRetainedFound = false;
         if (Risk > 0.0)
@@ -2647,9 +2770,14 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
             }
             else
             {
+                bCheckLast = Soldier == BestUnit && NeedsLastExitCheck(bUrgentRescue, BestScore,
+                    StartCoverage, Damage, Soldier.GetCurrentStat(eStat_HP), Soldier.GetCurrentStat(eStat_ShieldHP))
+                    && (bMove || OrdinaryAbility == none
+                        || !class'APX_MissionPlanner'.static.IsObjectiveAbility(OrdinaryAbility.GetMyTemplateName()));
                 bFound = class'APX_MissionPlanner'.static.ChooseDetonationExit(Soldier,
                     DetonationHazards, Risk, VisibleEnemies, RemainingConcealment, RemainingCover,
-                    Path, ExitAP, Score, ExplosionSnapshot, ScanReason, ScanLimit, ScanEdge);
+                    Path, ExitAP, Score, ExplosionSnapshot, ScanReason, ScanLimit, ScanEdge, Untried, bCheckLast,
+                    false, BestNow, BestAfter);
                 if (bFound && !CanUseMove(Soldier, Path, true))
                 {
                     ScanReason = "move_unavailable";
@@ -2661,6 +2789,19 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
                         RemainingConcealment, RemainingCover, Path, ExitAP, Score, RetainedReason, ExplosionSnapshot,
                         RetainedDetail, RetainedEdge);
                     bFound = bRetainedFound;
+                }
+                if (!bFound && bCheckLast && IsCurrentDetonationDecision(HistoryIndex))
+                {
+                    LastReason = "cost_unknown";
+                    RemainingMove = RemainingDetonationMovement(Soldier, OrdinaryAbility, bMove, BestPath);
+                    if (RemainingMove == -2)
+                        LastReason = "planned_nonlethal";
+                    else if (RemainingMove > 0)
+                        LastReason = "move_retained";
+                    else if (RemainingMove == 0)
+                        bFound = TryLastDetonationExit(Soldier, HistoryIndex, VisibleEnemies, Risk, Untried,
+                            RemainingConcealment, RemainingCover, Path, ExitAP, Score, LastReason, ExplosionSnapshot,
+                            BestNow, BestAfter);
                 }
             }
             if (bFound)
@@ -2704,7 +2845,7 @@ function bool CompareDetonationExits(int PlayerID, int HistoryIndex,
             @ "risk_before=" $ Risk @ "risk_end=" $ EndRisk
             @ "pinions_centers_before=" $ StartCenters @ "pinions_centers_end=" $ EndCenters
             @ "exit_score=" $ Score @ "outcome=" $ Outcome @ "confidence=" $ Confidence
-            @ "retained_exit=" $ RetainedReason $ RouteDetail);
+            @ "retained_exit=" $ RetainedReason $ RouteDetail @ "last_exit=" $ LastReason);
     }
     if (!CanCompareCurrentDetonationDecision(HistoryIndex))
         return false;

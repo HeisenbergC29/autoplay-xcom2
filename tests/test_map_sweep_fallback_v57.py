@@ -670,7 +670,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  CopyCandidate=lambda candidate:NS(**candidate.__dict__),
                  RouteCandidateArray=previous.RouteCandidateArray,
                  ReadDetonationPathAP=compile_actual(source,"ReadDetonationPathAP",
-                     "Cache,Path,Mobility,MaxAP",{}),
+                     "Cache,Path,Mobility,MaxAP,CacheLimit=0",{}),
                  BlueRouteExposureSafe=self.exposure,BlueRouteExplosiveSafe=self.explosive,
                  Contact=NS(AssessRoute=self.route.assess,DescribeRouteContact=self.route.describe),
                  Concealment=NS(InspectPathRisk=self.conceal),

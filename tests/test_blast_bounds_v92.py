@@ -139,6 +139,19 @@ class BlastChoiceTests(unittest.TestCase):
             return self.uc.StandingRisk(self.unit, self.enemy.known, self.snapshot)
         return self.uc.InspectRiskAtTile(self.unit, tile, self.enemy.known, budget, self.snapshot)
 
+    def test_exit_bounds_require_a_current_snapshot_and_include_active_fuses(self):
+        """A missing or stale snapshot cannot certify a last exit even with empty bounds."""
+        body = function_body(CHECKS.without_comments(self.actor.source), "ReadExitBounds")
+        read = compile_fragment("exit_bounds", "Observer,Snapshot,Bounds", body, dict(vars(self.uc)))
+        self.install(Tile(5), Tile(9), ready=True)
+        bounds = UCArray()
+        self.assertTrue(read(self.unit, self.snapshot, bounds))
+        self.assertTrue(self.uc.IsInReadyExplosionBounds(Tile(5), bounds))
+        self.actor.history.index += 1
+        self.assertFalse(read(self.unit, self.snapshot, bounds))
+        self.assertEqual([], bounds)
+        self.assertFalse(read(self.unit, None, bounds))
+
     def test_world_damage_requires_effect_metadata_and_owned_equipment(self):
         """Base damage alone cannot turn a passive effect into environmental damage."""
         read = self.uc.DamagesScenery

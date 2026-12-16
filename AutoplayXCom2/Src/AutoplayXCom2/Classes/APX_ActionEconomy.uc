@@ -30,10 +30,13 @@ static function bool IsSupportedPreparation(name AbilityName)
 
 /** Spend a supported nonmovement action on a private copy of typed points.
  * Start from the actor unless the caller supplies an earlier projection.
- * A false result invalidates the entire local sequence.
+ * A false result invalidates the entire local sequence. Only the last
+ * exit check opts into the exact stock Quickdraw cost after verifying
+ * its source item. Other callers keep their original cost contract.
  */
 static function bool ProjectAfterAction(XComGameState_Ability Ability,
-    XComGameState_Unit UnitState, out array<name> RemainingPoints, optional bool bFromRemaining)
+    XComGameState_Unit UnitState, out array<name> RemainingPoints, optional bool bFromRemaining,
+    optional bool bAllowQuickdraw)
 {
     local X2AbilityCost Cost;
     local X2AbilityCost_ActionPoints APCost;
@@ -53,7 +56,8 @@ static function bool ProjectAfterAction(XComGameState_Ability Ability,
             continue;
         // Movement costs require a particular native path, and custom AP cost
         // subclasses may have additional semantics not represented by this copy.
-        if (APCost.Class != class'X2AbilityCost_ActionPoints' || APCost.bMoveCost)
+        if (APCost.bMoveCost || (APCost.Class != class'X2AbilityCost_ActionPoints'
+            && (!bAllowQuickdraw || APCost.Class != class'X2AbilityCost_QuickdrawActionPoints')))
             return false;
         Required = APCost.GetPointCost(Ability, UnitState);
         Allowed = 0;
