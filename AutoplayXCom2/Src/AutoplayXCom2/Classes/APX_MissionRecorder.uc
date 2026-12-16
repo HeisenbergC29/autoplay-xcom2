@@ -185,7 +185,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v111|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v112|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1299,7 +1299,7 @@ function RecordEnemyKnowledge(XComGameState_Unit Enemy)
     }
 }
 
-/** Record native availability changes and the template gate for relevant Stasis entries. */
+/** Record native availability changes and template checks for Stasis and Revival. */
 function RecordAvailability(XComGameState_Unit UnitState, int Index)
 {
     local GameRulesCache_Unit Cache;
@@ -1332,7 +1332,8 @@ function RecordAvailability(XComGameState_Unit UnitState, int Index)
             $ "|code=" $ Action.AvailableCode $ "|input=" $ Action.bInputTriggered
             $ "|freeaim=" $ Action.bFreeAim $ "|targets=" $ Action.AvailableTargets.Length
             $ "|handler=" $ AbilityHandler(UnitState, Ability.GetMyTemplateName(), Ability)
-            $ class'APX_CombatPlanner'.static.DescribeStasisAvailability(UnitState, Ability);
+            $ class'APX_CombatPlanner'.static.DescribeStasisAvailability(UnitState, Ability)
+            $ class'APX_CombatPlanner'.static.DescribeRevivalAvailability(UnitState, Ability);
         Emit("ability", Fields);
     }
 }

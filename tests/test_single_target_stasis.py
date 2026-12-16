@@ -121,7 +121,8 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.env["X2Effect_RemoveEffects"] = lambda obj: obj if getattr(obj, "Class", None) in (
             "X2Effect_RemoveEffects", "X2Effect_RemoveEffectsByDamageType") else None
         bind_plain_stasis_effects(self.source, self.env)
-        for name, args in (("StasisCleanupNamesMismatch", "Names"),
+        for name, args in (("HasCombatOwner", "UnitState,Ability"),
+                           ("StasisCleanupNamesMismatch", "Names"),
                            ("StasisBindCleanupMismatch", "Cleanup"),
                            ("StasisEffectGate", "Cleanup,Control"),
                            ("StasisTemplateGate", "Template"),

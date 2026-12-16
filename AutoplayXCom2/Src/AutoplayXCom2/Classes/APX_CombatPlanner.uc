@@ -515,95 +515,274 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     return bFound;
 }
 
-/** Read the declared AP and charge spend for a stationary, single-use order.
- * The native action cache establishes whether the owner can pay these costs.
+/** Format one failed check. Only bounded field names, numbers, class names and
+ * presence flags are recorded. Do not evaluate delegates or stringify objects.
  */
-private static function bool ReadRevivalCosts(X2AbilityTemplate Template,
+private static function string RevivalMismatch(string FieldName, string Observed)
+{
+    Observed = Repl(Repl(Repl(Observed, "|", "/"), Chr(13), " "), Chr(10), " ");
+    return "|revival_field=" $ FieldName $ "|revival_observed=" $ Observed;
+}
+
+/** Name the installed class without dereferencing an absent trigger, style or effect. */
+private static function string RevivalClassName(Object Instance)
+{
+    if (Instance == none)
+        return "absent";
+    return string(Instance.Class.Name);
+}
+
+/** Check the ordered structural requirements before indexing triggers or effects.
+ * Empty means this stage passed. Common exclusions use only literals and the stock enum.
+ */
+private static function string RevivalInputMismatch(X2AbilityTemplate Template)
+{
+    if (Template == none)
+        return RevivalMismatch("Template", "absent");
+    if (Template.bIsPassive)
+        return "|revival_field=bIsPassive|revival_observed=1";
+    if (Template.Hostility != eHostility_Defensive)
+        return "|revival_field=Hostility|revival_observed=" $ string(Template.Hostility);
+    if (Template.AbilityMultiTargetStyle != none)
+        return RevivalMismatch("AbilityMultiTargetStyle", RevivalClassName(Template.AbilityMultiTargetStyle));
+    if (Template.AbilityMultiTargetEffects.Length != 0)
+        return RevivalMismatch("AbilityMultiTargetEffects.Length", string(Template.AbilityMultiTargetEffects.Length));
+    if (Template.AbilityShooterEffects.Length != 0)
+        return RevivalMismatch("AbilityShooterEffects.Length", string(Template.AbilityShooterEffects.Length));
+    if (Template.AbilityTargetEffects.Length != 2)
+        return RevivalMismatch("AbilityTargetEffects.Length", string(Template.AbilityTargetEffects.Length));
+    if (Template.SecondaryTargetingMethod != none)
+        return RevivalMismatch("SecondaryTargetingMethod", string(Template.SecondaryTargetingMethod.Name));
+    if (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
+        return RevivalMismatch("TargetingMethod.ProvidesPath", "1");
+    if (Template.bAllowAmmoEffects)
+        return RevivalMismatch("bAllowAmmoEffects", "1");
+    if (Template.bAllowBonusWeaponEffects)
+        return RevivalMismatch("bAllowBonusWeaponEffects", "1");
+    if (Template.bUseThrownGrenadeEffects)
+        return RevivalMismatch("bUseThrownGrenadeEffects", "1");
+    if (Template.bUseLaunchedGrenadeEffects)
+        return RevivalMismatch("bUseLaunchedGrenadeEffects", "1");
+    if (Template.AbilityTriggers.Length != 1)
+        return RevivalMismatch("AbilityTriggers.Length", string(Template.AbilityTriggers.Length));
+    if (Template.AbilityTriggers[0] == none || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput')
+        return RevivalMismatch("AbilityTriggers[0]", RevivalClassName(Template.AbilityTriggers[0]));
+    if (Template.AbilityToHitCalc == none || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return RevivalMismatch("AbilityToHitCalc", RevivalClassName(Template.AbilityToHitCalc));
+    return "";
+}
+
+/** Verify the single target style and the first, cleansing effect. The AP effect
+ * is checked separately before validating the cleanse class and delegate.
+ */
+private static function string RevivalCleanseMismatch(X2AbilityTemplate Template)
+{
+    local X2AbilityTarget_Single SingleTarget;
+    local X2Effect_RemoveEffects Removal;
+
+    SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
+    if (SingleTarget == none || SingleTarget.Class != class'X2AbilityTarget_Single')
+        return RevivalMismatch("AbilityTargetStyle", RevivalClassName(Template.AbilityTargetStyle));
+    if (SingleTarget.bAllowInteractiveObjects)
+        return RevivalMismatch("Target.bAllowInteractiveObjects", "1");
+    if (SingleTarget.bAllowDestructibleObjects)
+        return RevivalMismatch("Target.bAllowDestructibleObjects", "1");
+
+    Removal = X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]);
+    if (Removal == none)
+        return RevivalMismatch("AbilityTargetEffects[0]", RevivalClassName(Template.AbilityTargetEffects[0]));
+    if (Removal.bCheckSource)
+        return RevivalMismatch("Removal.bCheckSource", "1");
+    if (!Removal.bCleanse)
+        return RevivalMismatch("Removal.bCleanse", "0");
+    if (!Removal.bApplyOnHit)
+        return RevivalMismatch("Removal.bApplyOnHit", "0");
+    if (Removal.bAppliesDamage)
+        return RevivalMismatch("Removal.bAppliesDamage", "1");
+    if (Removal.TargetConditions.Length != 0)
+        return RevivalMismatch("Removal.TargetConditions.Length", string(Removal.TargetConditions.Length));
+    if (Removal.DamageTypes.Length != 0)
+        return RevivalMismatch("Removal.DamageTypes.Length", string(Removal.DamageTypes.Length));
+    if (Removal.ApplyChance != 0)
+        return RevivalMismatch("Removal.ApplyChance", string(Removal.ApplyChance));
+    if (Removal.MinStatContestResult != 0)
+        return RevivalMismatch("Removal.MinStatContestResult", string(Removal.MinStatContestResult));
+    if (Removal.MaxStatContestResult != 0)
+        return RevivalMismatch("Removal.MaxStatContestResult", string(Removal.MaxStatContestResult));
+    if (Removal.EffectNamesToRemove.Find(class'X2StatusEffects'.default.UnconsciousName) == INDEX_NONE)
+        return RevivalMismatch("Removal.UnconsciousName", "absent");
+    return "";
+}
+
+/** Require plain AP restoration and then verify the original cleanse callback by
+ * identity only. Reuse the Stasis application check without emitting Stasis keys.
+ */
+private static function string RevivalRestoreMismatch(X2AbilityTemplate Template)
+{
+    local X2Effect_RestoreActionPoints Restore;
+    local X2Effect_RemoveEffects Removal;
+    local X2Effect_RemoveEffectsByDamageType TypedRemoval;
+    local delegate<X2Effect.ApplyChanceCheck> StandardRelevance;
+    local string Detail;
+
+    Restore = X2Effect_RestoreActionPoints(Template.AbilityTargetEffects[1]);
+    if (Restore == none || Restore.Class != class'X2Effect_RestoreActionPoints')
+        return RevivalMismatch("AbilityTargetEffects[1]", RevivalClassName(Template.AbilityTargetEffects[1]));
+    Detail = StasisApplicationMismatch(Restore);
+    if (Detail != "")
+    {
+        Detail = Repl(Detail, "|stasis_cleanup_field=", "|revival_field=Restore.");
+        return Repl(Detail, "|stasis_cleanup_", "|revival_");
+    }
+    if (Restore.DamageTypes.Length != 0)
+        return RevivalMismatch("Restore.DamageTypes.Length", string(Restore.DamageTypes.Length));
+
+    Removal = X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]);
+    TypedRemoval = X2Effect_RemoveEffectsByDamageType(Removal);
+    if (TypedRemoval != none && TypedRemoval.Class == class'X2Effect_RemoveEffectsByDamageType')
+        StandardRelevance = TypedRemoval.DamageTypesRelevant;
+    else if (Removal.Class != class'X2Effect_RemoveEffects')
+        return RevivalMismatch("Removal.Class", RevivalClassName(Removal));
+    if (Removal.ApplyChanceFn != none && Removal.ApplyChanceFn != StandardRelevance)
+        return RevivalMismatch("Removal.ApplyChanceFn", "unexpected");
+    return "";
+}
+
+/** Read declared AP and charge costs in either order. Empty means both are
+ * positive and all restrictions passed. Native affordability is independent.
+ */
+private static function string ReadRevivalCosts(X2AbilityTemplate Template,
     out int PointCost, out int ChargeCost)
 {
-    local X2AbilityCost Cost;
+    local X2AbilityCost Cost, UnknownCost;
     local X2AbilityCost_ActionPoints Points;
     local X2AbilityCost_Charges Charges;
 
     PointCost = 0;
     ChargeCost = 0;
     if (Template.AbilityCosts.Length != 2)
-        return false;
+        return RevivalMismatch("AbilityCosts.Length", string(Template.AbilityCosts.Length));
     foreach Template.AbilityCosts(Cost)
     {
-        if (Cost == none || Cost.bFreeCost)
-            return false;
+        if (Cost == none)
+            return RevivalMismatch("Cost", "absent");
+        if (Cost.bFreeCost)
+            return RevivalMismatch("Cost.bFreeCost", "1");
         if (Cost.Class == class'X2AbilityCost_ActionPoints')
         {
             Points = X2AbilityCost_ActionPoints(Cost);
-            if (Points.bMoveCost || Points.bConsumeAllPoints || Points.bAddWeaponTypicalCost
-                || Points.AllowedTypes.Length == 0)
-                return false;
+            if (Points.bMoveCost)
+                return RevivalMismatch("Points.bMoveCost", "1");
+            if (Points.bConsumeAllPoints)
+                return RevivalMismatch("Points.bConsumeAllPoints", "1");
+            if (Points.bAddWeaponTypicalCost)
+                return RevivalMismatch("Points.bAddWeaponTypicalCost", "1");
+            if (Points.AllowedTypes.Length == 0)
+                return RevivalMismatch("Points.AllowedTypes.Length", "0");
             PointCost = Points.iNumPoints;
         }
         else if (Cost.Class == class'X2AbilityCost_Charges')
         {
             Charges = X2AbilityCost_Charges(Cost);
-            if (Charges.SharedAbilityCharges.Length != 0 || Charges.bAlsoExpendChargesOnSharedBondmateAbility)
-                return false;
+            if (Charges.SharedAbilityCharges.Length != 0)
+                return RevivalMismatch("Charges.SharedAbilityCharges.Length", string(Charges.SharedAbilityCharges.Length));
+            if (Charges.bAlsoExpendChargesOnSharedBondmateAbility)
+                return RevivalMismatch("Charges.bAlsoExpendChargesOnSharedBondmateAbility", "1");
             ChargeCost = Charges.NumCharges;
         }
+        else if (UnknownCost == none)
+            UnknownCost = Cost;
     }
-    return PointCost > 0 && ChargeCost > 0;
+    // As before, only test for missing or nonpositive costs after checking
+    // both entries. Do not report a synthetic zero as a declared amount.
+    if (UnknownCost != none)
+        return RevivalMismatch("AbilityCosts.Class", RevivalClassName(UnknownCost));
+    if (Points == none)
+        return RevivalMismatch("AbilityCosts.ActionPoints", "absent");
+    if (PointCost <= 0)
+        return RevivalMismatch("Points.iNumPoints", string(PointCost));
+    if (Charges == none)
+        return RevivalMismatch("AbilityCosts.Charges", "absent");
+    if (ChargeCost <= 0)
+        return RevivalMismatch("Charges.NumCharges", string(ChargeCost));
+    return "";
 }
 
-/** Match an installed player-input cleanse followed by standard AP restoration.
- * Accept the stock named-effect cleanse and the stock damage-type extension.
- * Native conditions and costs stay authoritative for each candidate order.
+/** Run the same ordered gates for planning and availability reporting.
+ * The two spend outputs are usable only on success (empty mismatch).
  */
+private static function string RevivalTemplateMismatch(X2AbilityTemplate Template,
+    out int PointCost, out int ChargeCost)
+{
+    local string Detail;
+
+    Detail = RevivalInputMismatch(Template);
+    if (Detail == "")
+        Detail = RevivalCleanseMismatch(Template);
+    if (Detail == "")
+        Detail = RevivalRestoreMismatch(Template);
+    if (Detail != "")
+        return Detail;
+    return ReadRevivalCosts(Template, PointCost, ChargeCost);
+}
+
+/** Match a player-input cleanse followed by standard AP restoration, regardless of name. */
 static function bool IsSupportedRevival(X2AbilityTemplate Template,
     optional out int PointCost, optional out int ChargeCost)
 {
-    local X2Effect_RemoveEffects Removal;
-    local X2Effect_RemoveEffectsByDamageType TypedRemoval;
-    local X2Effect_RestoreActionPoints Restore;
-    local X2AbilityTarget_Single SingleTarget;
-    local delegate<X2Effect.ApplyChanceCheck> StandardRelevance;
+    return RevivalTemplateMismatch(Template, PointCost, ChargeCost) == "";
+}
 
-    if (Template == none || Template.bIsPassive || Template.Hostility != eHostility_Defensive
-        || Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
-        || Template.AbilityShooterEffects.Length != 0 || Template.AbilityTargetEffects.Length != 2
-        || Template.SecondaryTargetingMethod != none
-        || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
-        || Template.bAllowAmmoEffects || Template.bAllowBonusWeaponEffects
-        || Template.bUseThrownGrenadeEffects || Template.bUseLaunchedGrenadeEffects
-        || Template.AbilityTriggers.Length != 1 || Template.AbilityTriggers[0] == none
-        || Template.AbilityTriggers[0].Class != class'X2AbilityTrigger_PlayerInput'
-        || Template.AbilityToHitCalc == none
-        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
-        return false;
+/** Match the exact cache owner used for mechanism-based combat classification. */
+private static function bool HasCombatOwner(XComGameState_Unit UnitState, XComGameState_Ability Ability)
+{
+    return UnitState != none && Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID;
+}
 
-    SingleTarget = X2AbilityTarget_Single(Template.AbilityTargetStyle);
-    if (SingleTarget == none || SingleTarget.Class != class'X2AbilityTarget_Single'
-        || SingleTarget.bAllowInteractiveObjects || SingleTarget.bAllowDestructibleObjects)
-        return false;
+/** Keep the named stock entry visible even when malformed. Also diagnose
+ * renamed cleanse/restore pairs. This hint never authorizes an action.
+ */
+private static function bool IsRevivalObservation(XComGameState_Ability Ability, X2AbilityTemplate Template)
+{
+    if (Ability.GetMyTemplateName() == 'RevivalProtocol')
+        return true;
+    return Template != none && Template.AbilityTargetEffects.Length == 2
+        && X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]) != none
+        && X2Effect_RestoreActionPoints(Template.AbilityTargetEffects[1]) != none;
+}
 
-    Removal = X2Effect_RemoveEffects(Template.AbilityTargetEffects[0]);
-    Restore = X2Effect_RestoreActionPoints(Template.AbilityTargetEffects[1]);
-    if (Removal == none || Removal.bCheckSource || !Removal.bCleanse
-        || !Removal.bApplyOnHit || Removal.bAppliesDamage
-        || Removal.TargetConditions.Length != 0 || Removal.DamageTypes.Length != 0
-        || Removal.ApplyChance != 0 || Removal.MinStatContestResult != 0
-        || Removal.MaxStatContestResult != 0
-        || Removal.EffectNamesToRemove.Find(class'X2StatusEffects'.default.UnconsciousName) == INDEX_NONE
-        || Restore == none || Restore.Class != class'X2Effect_RestoreActionPoints'
-        || !IsPlainStasisEffect(Restore) || Restore.DamageTypes.Length != 0)
-        return false;
+/** Append evidence only for a relevant friendly offer. Missing or foreign
+ * ownership precludes template evaluation. No patient or hidden resources read.
+ */
+static function string DescribeRevivalAvailability(XComGameState_Unit UnitState, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local int PointCost, ChargeCost;
+    local string Detail, Gate;
 
-    TypedRemoval = X2Effect_RemoveEffectsByDamageType(Removal);
-    if (TypedRemoval != none && TypedRemoval.Class == class'X2Effect_RemoveEffectsByDamageType')
-        StandardRelevance = TypedRemoval.DamageTypesRelevant;
-    else if (Removal.Class != class'X2Effect_RemoveEffects')
-        return false;
-    if (Removal.ApplyChanceFn != none && Removal.ApplyChanceFn != StandardRelevance)
-        return false;
-
-    return ReadRevivalCosts(Template, PointCost, ChargeCost);
+    if (Ability == none)
+        return "";
+    Template = Ability.GetMyTemplate();
+    if (!IsRevivalObservation(Ability, Template))
+        return "";
+    if (!HasCombatOwner(UnitState, Ability))
+    {
+        Gate = "ability_owner";
+        Detail = RevivalMismatch("OwnerStateObject.ObjectID", string(Ability.OwnerStateObject.ObjectID));
+    }
+    else if (Template == none)
+    {
+        Gate = "missing_template";
+        Detail = RevivalMismatch("Template", "absent");
+    }
+    else
+    {
+        Detail = RevivalTemplateMismatch(Template, PointCost, ChargeCost);
+        Gate = "recognized";
+        if (Detail != "")
+            Gate = "mismatch";
+    }
+    return "|revival_ability_id=" $ Ability.ObjectID $ "|revival_template_gate=" $ Gate $ Detail;
 }
 
 /** Score recovery of a living ally and its usable standard AP.
@@ -2518,7 +2697,7 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
         if (AbilityRef.ObjectID > 0)
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
     }
-    if (UnitState != none && Ability != none && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID)
+    if (HasCombatOwner(UnitState, Ability))
     {
         if (IsSupportedStasis(Ability.GetMyTemplate()))
             return "temporary_single_target_control";

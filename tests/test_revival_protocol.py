@@ -80,7 +80,16 @@ class RevivalTests(unittest.TestCase):
         self.env["ScoreRevivalUtility"] = load_uc_function(bind.COMBAT, "ScoreRevivalUtility")
         bind_plain_stasis_effects(self.source, self.env)
         for name, args in (
+                ("HasCombatOwner", "UnitState,Ability"),
+                ("RevivalMismatch", "FieldName,Observed"),
+                ("RevivalClassName", "Instance"),
+                ("RevivalInputMismatch", "Template"),
+                ("RevivalCleanseMismatch", "Template"),
+                ("RevivalRestoreMismatch", "Template"),
                 ("ReadRevivalCosts", "Template,PointCost=0,ChargeCost=0"),
+                ("RevivalTemplateMismatch", "Template,PointCost=0,ChargeCost=0"),
+                ("IsRevivalObservation", "Ability,Template"),
+                ("DescribeRevivalAvailability", "UnitState,Ability"),
                 ("IsSupportedRevival", "Template,PointCost=0,ChargeCost=0"),
                 ("ScoreRevivalTarget", "History,SourceUnit,Ability,Target,PointCost,ChargeCost"),
                 ("FindSelfTarget", "Action,UnitID"),
@@ -112,13 +121,23 @@ class RevivalTests(unittest.TestCase):
         body = body.replace("class'X2CharacterTemplateManager'.default.StandardActionsPerTurn",
                             "StandardActionsPerTurn")
         body = re.sub(r"class'(X2\w+)'", r"'\1'", body)
-        if name == "IsSupportedRevival":
+        # Class names are already scalar in these fixtures. Carry UC out
+        # parameters through nested calls without reproducing any predicates.
+        body = body.replace("Instance.Class.Name", "Instance.Class")
+        if name == "RevivalRestoreMismatch":
             body = "StandardRelevance = none;" + body
-            body = body.replace("return ReadRevivalCosts(Template, PointCost, ChargeCost);",
-                                "return ReadRevivalCosts(Template);")
-        if name in ("ReadRevivalCosts", "IsSupportedRevival"):
-            body = re.sub(r"return (false|PointCost > 0 && ChargeCost > 0);",
-                          r"return (\1, PointCost, ChargeCost);", body)
+        if name == "ReadRevivalCosts":
+            body = "UnknownCost = none; Points = none; Charges = none;" + body
+            body = re.sub(r"return ([^;]+);", r"return (\1, PointCost, ChargeCost);", body)
+        if name == "RevivalTemplateMismatch":
+            body = body.replace("return Detail;", "return (Detail, PointCost, ChargeCost);")
+        if name == "IsSupportedRevival":
+            body = body.replace("return RevivalTemplateMismatch(Template, PointCost, ChargeCost)",
+                                "Detail, PointCost, ChargeCost = RevivalTemplateMismatch(Template, PointCost, ChargeCost); return (Detail")
+            body = body.replace('== "";', '== "", PointCost, ChargeCost);')
+        if name == "DescribeRevivalAvailability":
+            body = body.replace("RevivalTemplateMismatch(Template, PointCost, ChargeCost)",
+                                "RevivalTemplateMismatch(Template)[0]")
         body = body.replace("IsSupportedRevival(Ability.GetMyTemplate())", "IsSupportedRevival(Ability.GetMyTemplate())[0]")
         for array, limit in (("Candidate.AvailableTargets", " && Index < 32"), ("Action.AvailableTargets", "")):
             end = f"min({array}.Length, 32)" if limit else f"{array}.Length"
@@ -165,16 +184,16 @@ class RevivalTests(unittest.TestCase):
 
     def test_costs_from_installed_template(self):
         """Charge and AP counting accepts either declaration order and rejects extra deductions."""
-        self.assertEqual((True, 1, 1), self.env["ReadRevivalCosts"](self.template))
+        self.assertEqual(("", 1, 1), self.env["ReadRevivalCosts"](self.template))
         self.template.AbilityCosts.reverse()
         self.points.iNumPoints = 2
         self.charges.NumCharges = 3
-        self.assertEqual((True, 2, 3), self.env["ReadRevivalCosts"](self.template))
+        self.assertEqual(("", 2, 3), self.env["ReadRevivalCosts"](self.template))
         self.charges.SharedAbilityCharges.append("Shared")
-        self.assertFalse(self.env["ReadRevivalCosts"](self.template)[0])
+        self.assertIn("Charges.SharedAbilityCharges.Length", self.env["ReadRevivalCosts"](self.template)[0])
         self.charges.SharedAbilityCharges.clear()
         self.points.bConsumeAllPoints = True
-        self.assertFalse(self.env["ReadRevivalCosts"](self.template)[0])
+        self.assertIn("Points.bConsumeAllPoints", self.env["ReadRevivalCosts"](self.template)[0])
 
     def test_cleansing_before_restoring_and_diagnostics(self):
         """An equivalent renamed ability is recognized by the declared effects and owner."""
