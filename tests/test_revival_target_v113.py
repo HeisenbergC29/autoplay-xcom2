@@ -24,7 +24,9 @@ DECISION = function_body((CLASSES / "APX_Controller.uc").read_text(encoding="utf
 
 def actor(unit_id):
     """Start an empty per-actor availability and evaluation cache."""
-    return NS(UnitID=unit_id, Abilities="", RevivalChecks=UCArray())
+    unit = availability.availability_actor(unit_id)
+    unit.RevivalChecks = UCArray()
+    return unit
 
 
 def bind_checks(lines, units):
@@ -170,12 +172,10 @@ class RevivalTraceTests(unittest.TestCase):
             chosen, offers, checks = self.scan()
             self.assertIs(chosen[1], self.fx.overwatch)
             self.assertEqual(("ability_owner", []), (offers[0]["revival_template_gate"], checks))
-        self.units[0].Abilities = ""
         with patch.object(self.fx.removal, "ApplyChanceFn", bad):
             chosen, offers, checks = self.scan()
             self.assertIs(chosen[1], self.fx.overwatch)
             self.assertEqual(("Removal.ApplyChanceFn", []), (offers[0]["revival_field"], checks))
-        self.units[0].Abilities = ""
         self.fx.template.AbilityTargetEffects.reverse()
         chosen, offers, checks = self.scan()
         self.assertEqual(("AbilityTargetEffects[0]", []), (offers[0]["revival_field"], checks))

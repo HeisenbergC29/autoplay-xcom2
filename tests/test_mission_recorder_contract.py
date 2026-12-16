@@ -64,6 +64,8 @@ class MissionRecorderContracts(unittest.TestCase):
     def test_available_actions_include_handler_even_when_not_selected(self):
         available = function_body(SOURCE, 'RecordAvailability')
         self.assertIn('foreach Cache.AvailableActions(Action)', available)
+        self.assertIn('AvailabilityFields(UnitState, Ability, Action, IDs)', available)
+        available = function_body(SOURCE, 'AvailabilityFields')
         self.assertIn('|code=', available)
         self.assertIn('|input=', available)
         self.assertIn('|handler=', available)
@@ -74,7 +76,7 @@ class MissionRecorderContracts(unittest.TestCase):
 
     def test_stasis_availability_evaluation_and_chosen_use_native_evidence(self):
         """Template and target gates can be recovered independently of the final decision."""
-        available = function_body(SOURCE, 'RecordAvailability')
+        available = function_body(SOURCE, 'AvailabilityFields')
         self.assertIn('DescribeStasisAvailability(UnitState, Ability)', available)
         action_fields = function_body(SOURCE, 'ActionFields')
         self.assertIn('GetActionReason(UnitState, Ability.GetMyTemplateName(), Ability)', action_fields)

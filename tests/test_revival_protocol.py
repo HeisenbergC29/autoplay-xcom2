@@ -104,7 +104,7 @@ class RevivalTests(unittest.TestCase):
         self.medic.FindAbility = Mock(return_value=bind.ref(126))
         self.revival = self.make_action(126, 2)
         self.overwatch = self.make_action(127, 1)
-        self.fx.objects[127] = NS(OwnerStateObject=bind.ref(1), GetMyTemplateName=lambda: "overwatch",
+        self.fx.objects[127] = NS(ObjectID=127, bRemoved=False, OwnerStateObject=bind.ref(1), GetMyTemplateName=lambda: "overwatch",
                                   GetMyTemplate=lambda: self.fx.tpl)
         self.fx.actions[:] = [self.overwatch, self.revival]
         self.fx.visible.clear()
@@ -166,7 +166,8 @@ class RevivalTests(unittest.TestCase):
     @staticmethod
     def make_action(ability, target):
         """Create one player-input record with the engine's original target index."""
-        return NS(AbilityObjectRef=bind.ref(ability), bInputTriggered=True, bFreeAim=False,
+        return NS(AbilityObjectRef=bind.ref(ability), AvailableTargetCurrIndex=0,
+                  bInputTriggered=True, bFreeAim=False,
                   AvailableCode="AA_Success", AvailableTargets=UCArray([
                       NS(PrimaryTarget=bind.ref(target), AdditionalTargets=UCArray())]))
 

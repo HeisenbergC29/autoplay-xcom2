@@ -12,38 +12,51 @@ import test_revival_protocol as revival
 import test_single_target_stasis as stasis
 from test_live_unit_stats import UCArray
 from test_mission_log import LOG, record
-from test_routine_contact_budget_v55 import compile_fragment
 from test_ui_gating import function_body
 
 
+def availability_actor(unit_id):
+    """Match the recorder's empty per-actor baseline."""
+    return NS(UnitID=unit_id, AbilityBatch=0, AbilityDepth=0, AbilityRows=UCArray())
+
+
 def recorder_entry(fixture, lines, cache, units, emit=None):
-    """Adapt native history/cache and syntax only. Run the actual handler and both probes."""
+    """Run actual recording and diagnostics in the emitter's shared sequence namespace."""
     control = stasis.SingleTargetStasisTests()
     control.setUp()
-    combat = dict(fixture.env)
-    combat["DescribeStasisAvailability"] = control.env["DescribeStasisAvailability"]
     if emit is None:
         emit = recorder.compile_lifecycle(dict(
             bStarted=True, bFinished=False, bLimitReported=False, Sequence=0, MaxRecords=1000,
-            SessionID="revival", Decision=1, Log=lines.append, Join=lambda *xs: "".join(map(str, xs)),
-            Clamp=lambda val, lo, hi: max(lo, min(val, hi)), Safe=str))["Emit"]
-    env = dict(combat, Units=units, Cache=cache, Emit=emit,
+            bRecordingEpochInvalid=False, SessionID="revival", Decision=1, Log=lines.append,
+            Join=lambda *xs: "".join(map(str, xs)), Clamp=lambda val, lo, hi: max(lo, min(val, hi)),
+            Safe=lambda value: value.replace("|", "/").replace("\r", " ").replace("\n", " ")))["Emit"]
+    env = emit.__globals__
+    env.update(fixture.env)
+    env.update(Units=units, Cache=cache, UCArray=UCArray, Len=len, string=str, Max=max,
+               OwnerPlayerID=fixture.medic.GetAssociatedPlayerID(), RecordedHistory=fixture.fx.history,
                TACTICALRULES=NS(GetGameRulesCache_Unit=lambda ref, value: value.ready),
+               DescribeStasisAvailability=control.env["DescribeStasisAvailability"],
                IsObjectiveAbility=lambda name: False)
+    cache.UnitObjectRef = fixture.medic.GetReference()
+    cache.LastUpdateHistoryIndex = fixture.fx.history.GetCurrentHistoryIndex()
     for name, args in (("AbilityHandler", "UnitState,AbilityName,Ability"),
+                       ("AvailabilityGap", "Index,Cause"),
+                       ("AvailabilityTargets", "Action"),
+                       ("AvailabilityFields", "UnitState,Ability,Action,IDs"),
+                       ("SameAvailability", "Index,Rows"),
+                       ("WriteAvailability", "Index,HistoryIndex,Rows"),
                        ("RecordAvailability", "UnitState,Index")):
         body = function_body(recorder.SOURCE, name)
         body = re.sub(r"class'APX_(?:Combat|Mission)Planner'\.static\.", "", body)
         body = body.replace("class'X2TargetingMethod_MimicBeacon'", "'mimic'")
-        # A quoted semicolon cannot be split as a statement in the test translator.
-        body = body.replace('";"', "Chr(59)")
-        body = re.sub(r"Fingerprint \$= (.*?);",
-                      lambda m: "Fingerprint = " + recorder.uc_concat("Fingerprint $ " + m[1]) + ";",
-                      body, flags=re.S)
-        body = body.replace("local string Fingerprint, Fields;", 'Fingerprint = "";')
-        body = re.sub(r"\bFields\b", "Detail", body)
-        env.update(Join=lambda *xs: "".join(map(str, xs)))
-        env[name] = compile_fragment(name, args, body, env)
+        body = body.replace("for (Slot = 0; Slot < Rows.Length; ++Slot)", "for Slot in range(Rows.Length)")
+        body = body.replace("AbilityRows = Rows;", "AbilityRows = UCArray(Rows);")
+        body = re.sub(r'((?:IDs|SlotMap|ActorFields) = |return )([^;{}]*\$[^;{}]*);',
+                      lambda m: m[1] + recorder.uc_concat(m[2]) + ";", body)
+        body = re.sub(r'(Emit\("ability\w*", )([^;]+)\);',
+                      lambda m: m[1] + recorder.uc_concat(m[2]) + ");", body)
+        code = f"def {name}({args}):\n" + recorder.translate_body(body)
+        exec(compile(code, f"APX_MissionRecorder.uc:{name}", "exec"), env)
     return env["RecordAvailability"]
 
 
@@ -169,23 +182,24 @@ class RevivalDiagnosticTests(unittest.TestCase):
         """Drive normal emission and duplicate suppression with a rejected and a valid offer."""
         lines = []
         cache = NS(ready=False, AvailableActions=UCArray([self.fx.revival, self.fx.overwatch]))
-        units = [NS(Abilities="")]
+        units = UCArray([availability_actor(self.fx.medic.ObjectID)])
         observe = recorder_entry(self.fx, lines, cache, units)
         observe(self.fx.medic, 0)
-        self.assertEqual([], lines)
+        self.assertEqual(["ability_gap"], [LOG.parse_record(line)["event"] for line in lines])
         cache.ready = True
         self.fx.points.bMoveCost = True
         observe(self.fx.medic, 0)
         observe(self.fx.medic, 0)
-        self.assertEqual(2, len(lines))
+        self.assertEqual(4, len(lines))
         self.fx.points.bMoveCost = False
         self.fx.revival.AvailableCode = "AA_NoTargets"
         self.fx.revival.AvailableTargets.clear()
         observe(self.fx.medic, 0)
-        self.assertEqual(4, len(lines))
+        self.assertEqual(6, len(lines))
         report = LOG.analyze_logs([("Launch.log", "\n".join(lines))])
         self.assertEqual([], report["malformed_records"])
-        rejected, other, recognized, _ = report["sessions"][0]["records"]
+        rejected, other, recognized = [row for row in report["sessions"][0]["records"]
+                                      if row["event"] == "ability"]
         self.assertEqual(("AA_Success", "unhandled", 126, "Points.bMoveCost"),
                          (rejected["code"], rejected["handler"], rejected["revival_ability_id"],
                           rejected["revival_field"]))
