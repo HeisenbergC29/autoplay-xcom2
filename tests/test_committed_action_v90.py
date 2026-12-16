@@ -85,8 +85,6 @@ def install_observers(uc):
         ("UnregisterScoreObservers", "", ""),
     ):
         body = setup + function_body(lifecycle.SOURCE, name)
-        body = body.replace("for (Index = ScanStart; Index <= Head.HistoryIndex && !bLimitReported; ++Index)\n    {",
-                            "for Index in range(ScanStart, Head.HistoryIndex + 1) { if (bLimitReported) break;")
         body = body.replace("foreach HistoryState.IterateByClassType(class'XComGameState_ChallengeScore', ScoreState)",
                             "for ScoreState in HistoryState.Scores")
         body = body.replace('HistoryState.HistoryIndex $ ":" $ ScoreState.ObjectID',
@@ -393,12 +391,12 @@ class CommittedRecorderTests(unittest.TestCase):
 
     def test_cap_while_writing_the_hit_preserves_terminal_boundary(self):
         """Detail loss never consumes a terminal slot or advances a partially read frame."""
-        self.uc.update(MaxRecords=100, Sequence=99)
+        self.uc.update(MaxRecords=100, Sequence=98)
         self.strike(11, 88)
         self.commit(12, scores=[award(15)])
         self.uc["Finish"]("controller_destroyed")
-        self.assertEqual(["unit_loss", "limit", "end"],
-                         [LOG.parse_record(r)["event"] for r in self.logs[-3:]])
+        self.assertEqual(["limit", "unit_loss", "damage_history_gap", "end"],
+                         [LOG.parse_record(r)["event"] for r in self.logs[-4:]])
         self.assertEqual(2, LOG.parse_record(self.logs[-1])["history_pending"])
         self.assertEqual([], self.uc["RecordedScoreKeys"])
 

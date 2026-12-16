@@ -41,6 +41,7 @@ var private string PendingEnvironmentChoice;
 var private bool bStarted;
 var private bool bFinished;
 var private bool bLimitReported;
+var private bool bDamageLimitReached;
 var private bool bEndPending;
 var private int LastEndHistory;
 var private string RecordedMissionType;
@@ -94,6 +95,48 @@ function string Safe(string Value)
     return Value;
 }
 
+/** Keep the last tenth (at most 512 slots) for damage evidence and its gaps. */
+private function int DetailLimit()
+{
+    local int Ceiling;
+
+    Ceiling = Clamp(MaxRecords, 100, 100000);
+    return Ceiling - Min(512, Ceiling / 10);
+}
+
+/** The one notice is outside the shared record count, as are final score and close. */
+private function ReportDetailLimit()
+{
+    if (bLimitReported)
+        return;
+    bLimitReported = true;
+    WriteRecord("limit", "|max_records=" $ MaxRecords $ "|detail_limit=" $ DetailLimit()
+        $ "|damage_reserve=" $ (Clamp(MaxRecords, 100, 100000) - DetailLimit()));
+}
+
+/** Reserve the final slot for the first omitted observation. Sequence includes
+ * one limit notice by then. Never infer the number of unrecorded hits.
+ */
+private function EmitDamage(string EventName, int HistoryIndex, string Fields)
+{
+    if (!bStarted || bFinished || bRecordingEpochInvalid || bDamageLimitReached
+        || bTerminalScoreWritten)
+        return;
+    if (EventName != "unit_loss" && EventName != "damage_result"
+        && EventName != "bleedout_death" && EventName != "damage_history_gap")
+        return;
+    if (Sequence >= DetailLimit())
+        ReportDetailLimit();
+    if (Sequence >= Clamp(MaxRecords, 100, 100000))
+    {
+        bDamageLimitReached = true;
+        WriteRecord("damage_history_gap", "|history=" $ HistoryIndex
+            $ "|reason=damage_record_limit|omitted=" $ EventName);
+        return;
+    }
+    WriteRecord(EventName, Fields);
+}
+
 /** Write a bounded detail record or the closing event from Finish.
  * The closing allowance does not restore detail logging or advance the cursor.
  */
@@ -103,20 +146,14 @@ function Emit(string EventName, string Fields, optional bool bTerminal, optional
         return;
     if (bTerminal && EventName != "end" && EventName != "recording_context_lost")
         return;
-    if (!bTerminal && Sequence >= Clamp(MaxRecords, 100, 100000))
+    if (!bTerminal && (bLimitReported || Sequence >= DetailLimit()))
     {
-        if (!bLimitReported)
-        {
-            ++Sequence;
-            `log("APXREC|v=1|session=" $ SessionID $ "|seq=" $ Sequence
-                $ "|event=limit|decision=" $ Decision $ "|max_records=" $ MaxRecords, true, 'AutoplayXCom2');
-            bLimitReported = true;
-        }
+        ReportDetailLimit();
         return;
     }
     // A stop marker may arrive while the move reply is waiting on a stable view.
     if (PendingMoveFields != "" && (EventName == "marker" || EventName == "candidate")
-        && Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+        && Sequence + 1 >= DetailLimit())
         return;
     WriteRecord(EventName, Fields, OriginalDecision);
 }
@@ -188,7 +225,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v115|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v116|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -254,7 +291,7 @@ function UnregisterScoreObservers()
  */
 private function bool IsCommittedMissionFrame(XComGameState HistoryState)
 {
-    return HistoryState != none && IsRecordingMission(false, HistoryState)
+    return HistoryState != none && !bDamageLimitReached && IsRecordingMission(true, HistoryState)
         && HistoryState.HistoryIndex > Max(RecordingStartHistory, HistoryCursor)
         && HistoryState.HistoryIndex > LastCommittedObservation;
 }
@@ -276,7 +313,7 @@ private function bool RecordCommittedLoss(XComGameState_Unit BeforeUnit,
     bDead = Target.IsDead() && !Target.IsAlive();
     if (CurrentHP >= PreviousHP && !bDead)
         return false;
-    Emit("unit_loss", "|scope=friendly|id=" $ Target.ObjectID
+    EmitDamage("unit_loss", HistoryIndex, "|scope=friendly|id=" $ Target.ObjectID
         $ "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
         $ "|hp_before=" $ PreviousHP $ "|hp=" $ CurrentHP
         $ "|shield_before=" $ BeforeUnit.GetCurrentStat(eStat_ShieldHP)
@@ -300,11 +337,11 @@ private function bool RecordCommittedLosses(XComGameState HistoryState)
         return false;
     foreach HistoryState.IterateByClassType(class'XComGameState_Unit', Target)
     {
-        if (bLimitReported)
+        if (bDamageLimitReached)
             break;
         if (++Visited > 256)
         {
-            Emit("damage_history_gap", "|history=" $ HistoryState.HistoryIndex $ "|reason=loss_unit_budget");
+            EmitDamage("damage_history_gap", HistoryState.HistoryIndex, "|history=" $ HistoryState.HistoryIndex $ "|reason=loss_unit_budget");
             break;
         }
         if (Target.ObjectID <= 0 || Target.GetAssociatedPlayerID() != OwnerPlayerID
@@ -392,10 +429,10 @@ private function ConfirmObservedDelta(XComGameState Frame)
 private function ReportDeltaGaps(int First, int ScanStart, int FirstMissing)
 {
     if (ScanStart > First)
-        Emit("damage_history_gap", "|history=" $ First $ "|last=" $ (ScanStart - 1)
+        EmitDamage("damage_history_gap", First, "|history=" $ First $ "|last=" $ (ScanStart - 1)
             $ "|reason=loss_frame_budget");
     if (FirstMissing != INDEX_NONE && FirstMissing <= ReconciledHistory)
-        Emit("damage_history_gap", "|history=" $ FirstMissing $ "|reason=loss_frame_missing");
+        EmitDamage("damage_history_gap", FirstMissing, "|history=" $ FirstMissing $ "|reason=loss_frame_missing");
 }
 
 /**
@@ -409,12 +446,12 @@ private function XComGameState ReconcileMissionDeltas(XComGameState Head, option
     local XComGameState Frame, Published, DrainHead;
     local int First, ScanStart, Index, PriorSequence, FirstMissing;
 
-    if (Head == none || bLimitReported || Head.HistoryIndex <= Max(RecordingStartHistory, ReconciledHistory))
+    if (Head == none || bDamageLimitReached || Head.HistoryIndex <= Max(RecordingStartHistory, ReconciledHistory))
         return none;
     FirstMissing = INDEX_NONE;
     First = NextMissionDelta(Head.HistoryIndex);
     ScanStart = Max(First, Head.HistoryIndex - Clamp(MaxHistoryFramesPerObserve, 16, 2048) + 1);
-    for (Index = ScanStart; Index <= Head.HistoryIndex && !bLimitReported; ++Index)
+    for (Index = ScanStart; Index <= Head.HistoryIndex && !bDamageLimitReached; ++Index)
     {
         if (Index == Head.HistoryIndex)
             Frame = Head;
@@ -446,9 +483,9 @@ private function XComGameState ReconcileMissionDeltas(XComGameState Head, option
         ConfirmObservedDelta(Published);
         ReconciledHistory = Published.HistoryIndex;
     }
-    else if (!bLimitReported)
+    else if (!bDamageLimitReached)
         ReconciledHistory = Head.HistoryIndex;
-    if (!bLimitReported)
+    if (!bDamageLimitReached)
         ReportDeltaGaps(First, ScanStart, FirstMissing);
     return DrainHead;
 }
@@ -465,9 +502,9 @@ private function OnCommittedMissionFrame(XComGameState HistoryState)
     if (!IsCommittedMissionFrame(HistoryState))
         return;
     DrainHead = ReconcileMissionDeltas(HistoryState, true);
-    if (bLimitReported)
+    if (bDamageLimitReached)
         return;
-    if (NeedsCommittedResults(HistoryState))
+    if (!bLimitReported && NeedsCommittedResults(HistoryState))
         DrainHead = HistoryState;
     if (DrainHead == none)
         return;
@@ -1092,12 +1129,12 @@ function FlushRoutineOverwatchMarkers()
 {
     local int Index;
 
-    if (PendingRoutineKinds.Length > 0 && Sequence + 1 < Clamp(MaxRecords, 100, 100000)
+    if (PendingRoutineKinds.Length > 0 && Sequence + 1 < DetailLimit()
         && IsRecordingMission())
     {
         for (Index = 0; Index < PendingRoutineKinds.Length; ++Index)
         {
-            if (Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+            if (Sequence + 1 >= DetailLimit())
                 break;
             Marker(PendingRoutineKinds[Index], PendingRoutineDetails[Index]);
         }
@@ -1111,7 +1148,7 @@ function FlushRoutineOverwatchMarkers()
  */
 function ObserveEnvironmentTargets(XComGameState_Unit Soldier, int HistoryIndex)
 {
-    if (PendingEnvironmentTargets.Length >= 16 || Sequence + 1 >= Clamp(MaxRecords, 100, 100000)
+    if (PendingEnvironmentTargets.Length >= 16 || Sequence + 1 >= DetailLimit()
         || Soldier == none || Soldier.GetAssociatedPlayerID() != OwnerPlayerID
         || !IsRecordingMission() || LastObservedMissionHistory != HistoryIndex)
         return;
@@ -1133,11 +1170,11 @@ function FlushEnvironmentTargets()
 
     if ((PendingEnvironmentTargets.Length > 0 || PendingEnvironmentChoice != "") && IsRecordingMission())
     {
-        if (PendingEnvironmentChoice != "" && Sequence + 1 < Clamp(MaxRecords, 100, 100000))
+        if (PendingEnvironmentChoice != "" && Sequence + 1 < DetailLimit())
             Emit("environment_choice", PendingEnvironmentChoice);
         foreach PendingEnvironmentTargets(Fields)
         {
-            if (Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+            if (Sequence + 1 >= DetailLimit())
                 break;
             Emit("environment_target", Fields);
         }
@@ -1826,11 +1863,17 @@ function Observe(string Phase)
     local string PhaseState, DelayedFieldDiagnostic, PsiWitnessReport;
     local int Index, PhaseHistoryIndex, DelayedSourcesRead, DelayedPreviewQueries;
 
-    if (!IsRecordingMission())
+    if (bDamageLimitReached || !IsRecordingMission(true))
         return;
     // Historical pairs must precede the live HP snapshot to avoid counting the same drop twice.
     ReconcileMissionDeltas(ConfirmedFrame);
-    RecordGameScore(Phase);
+    if (!bLimitReported)
+        RecordGameScore(Phase);
+    if (bLimitReported)
+    {
+        RecordResults();
+        return;
+    }
     PlayerState = XComGameState_Player(`XCOMHISTORY.GetGameStateForObjectID(OwnerPlayerID));
     PhaseState = "|phase=" $ Safe(Phase);
     if (PlayerState != none)
@@ -1863,6 +1906,8 @@ function Observe(string Phase)
     }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)
     {
+        if (bLimitReported)
+            break;
         if (UnitState.GetAssociatedPlayerID() == OwnerPlayerID
             && UnitState.GetTeam() == eTeam_XCom)
         {
@@ -1873,16 +1918,20 @@ function Observe(string Phase)
                 DetonationProbeUnits.AddItem(UnitState.GetReference());
         }
     }
+    if (bLimitReported)
+    {
+        RecordResults();
+        return;
+    }
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(
         OwnerPlayerID, VisibleEnemies);
-    if (!bLimitReported)
-    {
-        DelayedPreviewQueries = 2; // Shared across witnessed active fields in this observation.
-        if (PsiBombWitness == none)
-            PsiBombWitness = new(self) class'APX_HazardKnowledge';
-    }
+    DelayedPreviewQueries = 2; // Shared across witnessed active fields in this observation.
+    if (PsiBombWitness == none)
+        PsiBombWitness = new(self) class'APX_HazardKnowledge';
     foreach VisibleEnemies(EnemyRef)
     {
+        if (bLimitReported)
+            break;
         UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
         if (UnitState == none || UnitState.GetMyTemplate().bIsCosmetic)
             continue;
@@ -1910,6 +1959,8 @@ function Observe(string Phase)
     }
     PreviousVisibleIDs = VisibleIDs;
     RecordResults();
+    if (bLimitReported)
+        return;
     RecordPinionsObservation(VisibleEnemies);
     RecordPatrolDrain();
 }
@@ -2172,7 +2223,7 @@ private function RecordBleedoutDeath(XComGameState_Unit Target, XComGameState_Un
         || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Target.ObjectID
         || X2Effect_BleedingOut(EffectState.GetX2Effect()) == none)
         return;
-    Emit("bleedout_death", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+    EmitDamage("bleedout_death", HistoryIndex, "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
         $ "|target=" $ Target.ObjectID $ "|target_scope=friendly|damage_group=" $ DamageGroupKey(HistoryIndex, Target.ObjectID)
         $ "|bleedout_effect_id=" $ TickContext.TickedEffect.ObjectID $ ObservedTargetHealthFields(BeforeUnit, Target));
 }
@@ -2252,7 +2303,7 @@ private function XComGameState EnvironmentParent(XComGameState Blast)
         || Parent.HistoryIndex >= Blast.HistoryIndex || Blast.HistoryIndex - Parent.HistoryIndex > 8
         || RecordedStartFrame == none || RecordedStartStateIndex < 0
         || RecordedHistory.GetGameStateFromHistory(RecordedStartStateIndex) != RecordedStartFrame
-        || !IsRecordingMission())
+        || !IsRecordingMission(true))
         return none;
     for (Index = Blast.HistoryIndex - 1; Index >= Parent.HistoryIndex - 1; --Index)
     {
@@ -2599,7 +2650,7 @@ private function EmitNativeDamage(const out DamageResult Damage, int TargetID,
     if (ContextKind == "area_damage")
         EnvironmentFields = EnvironmentDamageFields(Damage, TargetID, HistoryIndex, bSingleHit, VisibleEnemies);
     Group = DamageGroupKey(HistoryIndex, TargetID);
-    Emit("damage_result", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+    EmitDamage("damage_result", HistoryIndex, "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
         $ "|target=" $ TargetID $ "|target_scope=friendly|damage_group=" $ Group
         $ "|damage_key=" $ Group $ ":" $ ResultIndex $ "|result_index=" $ ResultIndex
         $ "|damage_context=" $ ContextKind $ "|source=" $ SourceID $ "|source_scope=" $ SourceScope
@@ -2644,15 +2695,15 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
     bSingleHit = !bPartial && Target.DamageResults.Length - First == 1;
     if (bSingleHit && BeforeUnit != none)
         HealthFields = "|health_delta_scope=frame" $ ObservedTargetHealthFields(BeforeUnit, Target);
-    for (Index = First; Index < Target.DamageResults.Length && !bLimitReported; ++Index)
+    for (Index = First; Index < Target.DamageResults.Length && !bDamageLimitReached; ++Index)
     {
         Damage = Target.DamageResults[Index];
         EmitNativeDamage(Damage, Target.ObjectID, HistoryIndex, Index,
             ContextKind, HealthFields, bSingleHit, VisibleEnemies, PreviousActorID);
         --RemainingHits;
     }
-    if (bPartial && !bLimitReported)
-        Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID $ "|reason=entry_budget");
+    if (bPartial && !bDamageLimitReached)
+        EmitDamage("damage_history_gap", HistoryIndex, "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID $ "|reason=entry_budget");
 }
 
 /** Read the delta frame once, including non-ability contexts. Matching the
@@ -2667,7 +2718,7 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
     local string ContextKind;
 
     HistoryIndex = HistoryState.HistoryIndex;
-    if (bLimitReported || HistoryIndex != HistoryCursor
+    if (bDamageLimitReached || (!bLimitReported && HistoryIndex != HistoryCursor)
         || HistoryIndex <= LastNativeDamageHistory || HistoryIndex <= RecordingStartHistory)
         return;
     LastNativeDamageHistory = HistoryIndex;
@@ -2686,11 +2737,11 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
     RemainingHits = 128;
     foreach HistoryState.IterateByClassType(class'XComGameState_Unit', Target)
     {
-        if (bLimitReported)
+        if (bDamageLimitReached)
             break;
         if (++Visited > 256)
         {
-            Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|reason=changed_unit_budget");
+            EmitDamage("damage_history_gap", HistoryIndex, "|history=" $ HistoryIndex $ "|reason=changed_unit_budget");
             break;
         }
         LastResult = Target.DamageResults.Length - 1;
@@ -2717,7 +2768,7 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
         }
         if (RemainingHits <= 0)
         {
-            Emit("damage_history_gap", "|history=" $ HistoryIndex $ "|reason=frame_entry_budget");
+            EmitDamage("damage_history_gap", HistoryIndex, "|history=" $ HistoryIndex $ "|reason=frame_entry_budget");
             break;
         }
         if (!bSawVisibility)
@@ -2869,6 +2920,42 @@ private function string HunkerResultFields(XComGameStateContext_Ability Context,
     return Fields $ "|defense_test=" $ VisibleDefenseRule(Context, ResultIndex, bSecondary);
 }
 
+/** After truncation only read native damage in the validated window.
+ * Keep HistoryCursor at the last complete detail frame. LastNativeDamageHistory
+ * also covers any hits read before truncation partway through a frame.
+ */
+private function RecordReservedDamage(XComGameState Head, int Budget)
+{
+    local XComGameState Frame;
+    local int First, ScanStart, Index, FirstMissing;
+
+    if (!bLimitReported || bDamageLimitReached || bRecordingEpochInvalid || Head == none || Budget <= 0)
+        return;
+    First = Max(HistoryCursor, LastNativeDamageHistory) + 1;
+    ScanStart = Max(First, Head.HistoryIndex - Budget + 1);
+    if (ScanStart > First)
+        EmitDamage("damage_history_gap", First, "|history=" $ First $ "|last=" $ (ScanStart - 1)
+            $ "|reason=native_frame_budget");
+    FirstMissing = INDEX_NONE;
+    for (Index = ScanStart; Index <= Head.HistoryIndex && !bDamageLimitReached; ++Index)
+    {
+        if (Index == Head.HistoryIndex)
+            Frame = Head;
+        else
+            Frame = RecordedHistory.GetGameStateFromHistory(Index);
+        if (Frame == none || Frame.HistoryIndex != Index)
+        {
+            if (FirstMissing == INDEX_NONE)
+                FirstMissing = Index;
+            LastNativeDamageHistory = Index;
+            continue;
+        }
+        RecordNativeDamageFrame(Frame, ResultPreviousHistoryIndex(Index, RecordedStartStateIndex));
+    }
+    if (FirstMissing != INDEX_NONE)
+        EmitDamage("damage_history_gap", FirstMissing, "|history=" $ FirstMissing $ "|reason=native_frame_missing");
+}
+
 /** Drain at most the validated head of the poll or delegate. Older score
  * observations outside the recent loss window still come through this cursor.
  */
@@ -2878,11 +2965,11 @@ private function RecordResults(optional XComGameState NotificationHead)
     local XComGameStateContext_Ability Context;
     local array<StateObjectReference> VisibleEnemies, BeforeActionEnemies;
     local StateObjectReference TargetRef;
-    local int EndIndex, SourceID, TargetID, TargetIndex, BeforeHistoryIndex, GapStart;
+    local int EndIndex, SourceID, TargetID, TargetIndex, BeforeHistoryIndex, GapStart, FirstDetail, Budget;
     local bool bOwnAction, bOwnActionBefore, bOwnTarget, bPrimaryOwnTarget, bSourceVisible;
     local string AbilityName, SourceScope;
 
-    if (bLimitReported)
+    if (bDamageLimitReached)
         return;
     if (bRecordingEpochInvalid || !HasRecordingHistory())
         return;
@@ -2892,9 +2979,16 @@ private function RecordResults(optional XComGameState NotificationHead)
         return;
     if (NotificationHead == ConfirmedFrame && NotificationHead.HistoryIndex > ReconciledHistory)
         ReconcileMissionDeltas(ConfirmedFrame);
+    Budget = Clamp(MaxHistoryFramesPerObserve, 16, 2048);
+    if (bLimitReported)
+    {
+        RecordReservedDamage(NotificationHead, Budget);
+        return;
+    }
+    FirstDetail = HistoryCursor;
     GapStart = INDEX_NONE;
     EndIndex = Min(Min(`XCOMHISTORY.GetCurrentHistoryIndex(), NotificationHead.HistoryIndex),
-        HistoryCursor + Clamp(MaxHistoryFramesPerObserve, 16, 2048));
+        HistoryCursor + Budget);
     while (HistoryCursor < EndIndex && !bLimitReported)
     {
         ++HistoryCursor;
@@ -2911,8 +3005,9 @@ private function RecordResults(optional XComGameState NotificationHead)
             Emit("patrol_history_gap", "|first=" $ GapStart $ "|last=" $ (HistoryCursor - 1));
             GapStart = INDEX_NONE;
         }
-        RecordScoreDeltas(HistoryState);
-        if (PinionsKnowledge != none)
+        if (!bLimitReported)
+            RecordScoreDeltas(HistoryState);
+        if (!bLimitReported && PinionsKnowledge != none)
             PinionsKnowledge.ObserveFrame(HistoryState);
         BeforeHistoryIndex = ResultPreviousHistoryIndex(HistoryCursor, RecordedStartStateIndex);
         RecordNativeDamageFrame(HistoryState, BeforeHistoryIndex);
@@ -3009,6 +3104,9 @@ private function RecordResults(optional XComGameState NotificationHead)
         --HistoryCursor;
     if (GapStart != INDEX_NONE)
         Emit("patrol_history_gap", "|first=" $ GapStart $ "|last=" $ HistoryCursor);
+    // A partial frame can already have supplied native results. Charge it once.
+    if (bLimitReported)
+        RecordReservedDamage(NotificationHead, Budget - (Max(HistoryCursor, LastNativeDamageHistory) - FirstDetail));
 }
 
 /** Add exact adjacent health observations and a join key for a friendly
@@ -3310,7 +3408,7 @@ function PrepareChosenMove(XComGameState_Unit UnitState, const out array<TTile> 
         $ "|turn=" $ TurnAtHistory(LastObservedMissionHistory)
         $ "|history_before=" $ LastObservedMissionHistory;
     PreparedMoveUnitID = UnitState.ObjectID;
-    if (Sequence + 1 < Clamp(MaxRecords, 100, 100000))
+    if (Sequence + 1 < DetailLimit())
         RecordMoveThreatPreviews(UnitState, Path);
 }
 
@@ -3444,7 +3542,7 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
     class'APX_MissionPlanner'.static.GetVisibleThreats(UnitState, VisibleEnemies);
     foreach VisibleEnemies(EnemyRef)
     {
-        if (Count >= 64 || Sequence + 1 >= Clamp(MaxRecords, 100, 100000))
+        if (Count >= 64 || Sequence + 1 >= DetailLimit())
             break;
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, Enemy, VisibleEnemies))
@@ -3463,7 +3561,7 @@ function RecordMoveThreatPreviews(XComGameState_Unit UnitState, const out array<
         Weight = class'APX_EnemyKnowledge'.static.ThreatWeight(Enemy);
         FlankFields = "";
         if (bMayProbeFlank && (bCurrentLOS || bDestinationLOS)
-            && Sequence < Clamp(MaxRecords, 100, 100000) && !Enemy.IsMeleeOnly()
+            && Sequence < DetailLimit() && !Enemy.IsMeleeOnly()
             && Enemy.GetMyTemplate().UnitSize == 1 && Enemy.GetMyTemplate().bCanUse_eTraversal_Normal
             && !Enemy.GetMyTemplate().bCanUse_eTraversal_Flying)
         {
@@ -3567,6 +3665,7 @@ private function CloseLostRecording()
     PendingMoveFields = "";
     Emit("recording_context_lost", "|reason=history_or_mission_changed"
         $ "|history=" $ HistoryCursor $ "|details_truncated=" $ bLimitReported
+        $ "|damage_reserve_exhausted=" $ bDamageLimitReached
         $ Unverified $ RecordingContextFields(), true);
     UnregisterScoreObservers();
     bFinished = true;
@@ -3652,6 +3751,8 @@ function Finish(string Reason, optional float DeltaTime)
     // the same native score safety gate is still closed.
     if (!bWaitingForTerminalScore || class'APX_MissionScore'.static.CanReadScoreNow())
         Observe("finish");
+    else if (bLimitReported)
+        RecordResults();
     // A detail callback may have invalidated the recording during Observe.
     // Revalidate before deriving pending frames or attaching a native result.
     if (!IsRecordingMission(true))
@@ -3673,7 +3774,8 @@ function Finish(string Reason, optional float DeltaTime)
         Outcome = BattleData.bLocalPlayerWon ? "win" : "loss";
     Emit("end", "|reason=" $ Safe(Reason) $ "|outcome=" $ Outcome
         $ "|history=" $ HistoryCursor $ "|history_pending=" $ PendingHistory
-        $ "|details_truncated=" $ bLimitReported $ Settlement $ RecordingContextFields(), true);
+        $ "|details_truncated=" $ bLimitReported
+        $ "|damage_reserve_exhausted=" $ bDamageLimitReached $ Settlement $ RecordingContextFields(), true);
     UnregisterScoreObservers();
     bFinished = true;
 }

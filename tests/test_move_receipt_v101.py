@@ -247,7 +247,7 @@ class MovementReceiptTests(unittest.TestCase):
 
     def test_stop_marker_does_not_spend_the_deferred_reply_slot(self):
         """A stop immediately after a rejected move may occur before stable validation."""
-        self.uc.update(Sequence=99, MaxRecords=100)
+        self.uc.update(Sequence=99, MaxRecords=111)
         self.uc["PrepareChosenMove"](self.unit, self.path, 40)
         self.fixture.rules.BuildingLatentGameState = True
         self.chosen(self.unit, self.path, 40, False, "exploration")
@@ -259,7 +259,7 @@ class MovementReceiptTests(unittest.TestCase):
 
     def test_final_slot_is_reserved_against_optional_previews(self):
         """A last-slot receipt still leaves the separate closing allowance intact."""
-        self.uc.update(Sequence=99, MaxRecords=100)
+        self.uc.update(Sequence=99, MaxRecords=111)
         self.uc["PrepareChosenMove"](self.unit, self.path, 40)
         self.uc["RecordMoveThreatPreviews"].assert_not_called()
         self.fixture.rules.BuildingLatentGameState = True

@@ -809,7 +809,7 @@ class RecorderBudgetTests(unittest.TestCase):
         index=self.h.GetCurrentHistoryIndex()
         uc=compile_lifecycle(dict(
             bStarted=True,bFinished=False,bLimitReported=False,bRecordingEpochInvalid=False,
-            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=100,
+            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=111,
             Decision=56,SessionID="fixture",HistoryCursor=index,RecordingStartHistory=index,
             LastObservedMissionHistory=index,RecordedHistory=self.h,XCOMHISTORY=self.h,
             RecordedStartStateIndex=self.h.start,RecordedBattleID=self.h.battle,

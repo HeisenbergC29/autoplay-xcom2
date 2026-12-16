@@ -36,10 +36,12 @@ class MissionRecorderContracts(unittest.TestCase):
 
     def test_output_and_history_work_are_bounded(self):
         emit = function_body(SOURCE, 'Emit')
-        self.assertIn('Sequence >= Clamp(MaxRecords, 100, 100000)', emit)
-        self.assertIn('event=limit', emit)
+        self.assertIn('Sequence >= DetailLimit()', emit)
+        self.assertIn('WriteRecord("limit",', function_body(SOURCE, 'ReportDetailLimit'))
+        self.assertIn('Sequence >= Clamp(MaxRecords, 100, 100000)', function_body(SOURCE, 'EmitDamage'))
         results = function_body(SOURCE, 'RecordResults')
-        self.assertIn('HistoryCursor + Clamp(MaxHistoryFramesPerObserve, 16, 2048)', results)
+        self.assertIn('Budget = Clamp(MaxHistoryFramesPerObserve, 16, 2048)', results)
+        self.assertIn('HistoryCursor + Budget', results)
         self.assertIn('HistoryCursor < EndIndex && !bLimitReported', results)
         self.assertIn('history_pending=', function_body(SOURCE, 'Finish'))
 

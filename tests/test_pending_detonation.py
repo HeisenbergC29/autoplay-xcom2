@@ -504,7 +504,7 @@ class PendingDetonationTests(unittest.TestCase):
     def visible_observe(self,record_unit,describe,own_probes=(),limit_reported=False):
         """Execute the actual existing visible-unit loop, including its new fixed read cap."""
         body=function_body(RECORDER.read_text(encoding="utf-8-sig"),"Observe")
-        start=body.index("if (!bLimitReported)\n    {\n        DelayedPreviewQueries = 2;")
+        start=body.index("DelayedPreviewQueries = 2;")
         end=body.index("for (Index = 0; Index < PreviousVisibleIDs.Length",start)
         body=body[start:end].replace("DelayedPreviewQueries = 2;", "DelayedPreviewQueries[0] = 2;")
         body=body.replace("new(self) class'APX_HazardKnowledge'", "MakeWitness()")
@@ -581,6 +581,7 @@ class PendingDetonationTests(unittest.TestCase):
         self.assertIn("detonation_preview=native_tiles_estimate", record.call_args_list[1].args[-1])
         self.assertIn("detonation_preview=unknown", record.call_args_list[2].args[-1])
         self.visible_observe(record,describe,limit_reported=True)(refs)
+        self.assertEqual(3, record.call_count)
         self.assertEqual(2,self.radius.GetValidTilesForLocation.call_count)
 
     def test_no_tactical_consumer_or_native_damage_geometry_claim(self):
