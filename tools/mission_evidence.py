@@ -1,6 +1,7 @@
 """Reconcile controller traces, receipt identities and native results without replaying orders."""
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from hashlib import sha256
 from operator import itemgetter
 import re
 
@@ -10,6 +11,142 @@ SUFFIX = r' score -?\d+(?:\.\d+)? AP before \d+'
 MOVE = re.compile(PREFIX + r'Move unit (\d{1,10}) tiles \d+ to (-?\d{1,10}) (-?\d{1,10}) (-?\d{1,10})' + SUFFIX)
 ACTION = re.compile(PREFIX + r'Ability (\w+) unit (\d{1,10}) target (\d{1,10}) target index -?\d+' + SUFFIX)
 DEATH = 'Kismet: << Handling death of an XCOM controlled unit >>'
+
+
+# WOTC prints a running total, sometimes between the detail limit and the final score.
+SQUAD_KILLED = re.compile(r'Kismet:[ \t]+(0|[1-9][0-9]{0,9})[ \t]*:[ \t]+XCOM squad units killed[ \t]*')
+
+
+class SquadDeathReader:
+    """Track only the Kismet count between consecutive APXREC rows in one physical log."""
+
+    def __init__(self, filename, native, observations):
+        """Share completed observations across backups, never the active attempt or its cursor."""
+        self.filename = filename
+        self.native = native
+        self.observations = observations
+        self.session = None
+
+    def observe_record(self, row):
+        """Require one continuous session. A limit stops decisions but keeps the counter readable."""
+        event, session, seq = row['event'], row['session'], row['seq']
+        if (type(seq) is not int or type(row['v']) is not int
+                or ('decision' in row and type(row['decision']) is not int)):
+            self.finish('invalid_record')
+            return
+        if event == 'start':
+            self.finish()
+            if seq == 1:
+                self.session = session
+                self.seq = seq
+                self.has_decisions = 'decision' in row
+                self.changes = []
+                self.interval = None
+                self.last = None
+            return
+        if self.session is None:
+            return
+        if session != self.session or seq != self.seq + 1:
+            self.finish('broken_sequence')
+            return
+        # In this layout the decision follows the event name. A torn event is not a closing anchor.
+        if self.has_decisions and 'decision' not in row:
+            self.finish('invalid_record')
+            return
+        if event == 'recording_context_lost':
+            self.finish()
+            return
+        if self.interval is not None:
+            # One signature per confirmed interval bounds memory by APX records, even with noisy logs.
+            self.changes.append((self.seq, self.interval.digest()))
+            self.interval = None
+        self.seq = seq
+        if event == 'end':
+            self.finish()
+
+    def observe_native(self, line, number):
+        """Record a strict nonnegative int32 counter, independently of notices and score events."""
+        if self.session is None:
+            return
+        native = self.native.NATIVE_LINE.fullmatch(line)
+        if not native:
+            return
+        message = native[1]
+        if (message.startswith(self.native.ATTEMPT_BOUNDARIES + ('LoadGame:', 'LoadSaveGame:'))
+                or self.native.RULESET_STATE.fullmatch(message)):
+            self.finish()
+            return
+        # Reject a torn 'killed' suffix without confusing 'in play' or 'extracted' with a count.
+        if not message.startswith('Kismet:') or 'XCOM squad units k' not in message:
+            return
+        match = SQUAD_KILLED.fullmatch(message)
+        value = int(match[1]) if match else None
+        if value is None or value > 2147483647:
+            self.finish('invalid_counter')
+            return
+        if self.last and value < self.last['value']:
+            self.finish('counter_decreased')
+            return
+        if not self.last or value != self.last['value']:
+            if self.interval is None:
+                self.interval = sha256()
+            self.interval.update(value.to_bytes(4, 'big'))
+        self.last = dict(value=value, log_file=self.filename, log_line=number, after_seq=self.seq)
+
+    def finish(self, problem=None):
+        """Close the attempt. A later file or a different session cannot confirm a trailing sample."""
+        if self.session is None:
+            return
+        session, self.session = self.session, None
+        if not problem and self.last and self.last['after_seq'] == self.seq:
+            problem = 'unconfirmed_interval'
+        if problem or self.last:
+            current = dict(last=self.last, changes=self.changes, through=self.seq, problem=problem)
+            self.observations[session] = compare_copies(self.observations.get(session), current)
+
+
+def compare_copies(previous, current):
+    """Keep one physical copy only. Accept an identical prefix but reject differing transitions."""
+    if previous is None:
+        return current
+    if previous['problem'] or current['problem']:
+        return previous if previous['problem'] else current
+    shorter, longer = sorted((previous, current), key=itemgetter('through'))
+    overlap = [change for change in longer['changes'] if change[0] < shorter['through']]
+    if shorter['changes'] != overlap:
+        return dict(problem='conflicting_copies')
+    return previous if previous['through'] >= current['through'] else current
+
+
+def squad_deaths(identified, observation, conflicting=False):
+    """Compare distinct friendly deaths to the last observed total without manufacturing unit data."""
+    result = dict(identified=identified, game_count=None, unidentified=None, source=None)
+    problem = observation['problem'] if observation else 'no_counter'
+    if conflicting:
+        problem = 'conflicting_records'
+    if problem:
+        conflict = problem in ('counter_decreased', 'conflicting_copies', 'conflicting_records')
+        return dict(result, status='conflict' if conflict else 'unavailable', reason=problem)
+    sample = observation['last']
+    count = sample['value']
+    source = dict(kind='kismet_squad_killed', log_file=sample['log_file'],
+                  log_line=sample['log_line'], after_seq=sample['after_seq'])
+    result.update(game_count=count, source=source)
+    if count < identified:
+        return dict(result, status='conflict', reason='below_identified')
+    return dict(result, status='matched' if count == identified else 'unidentified',
+                unidentified=count - identified)
+
+
+def squad_death_line(report):
+    """Render a measured count separately from individually observed deaths, including zero."""
+    count = report['game_count'] if report['game_count'] is not None else 'unknown'
+    extra = report['unidentified'] if report['unidentified'] is not None else 'unknown'
+    status = report['status']
+    if 'reason' in report:
+        status += ', ' + report['reason']
+    return (f"  Squad deaths   identified={report['identified']}, last Kismet count={count}, "
+            f"unidentified={extra} ({status})")
 
 
 def controller_trace(line):
