@@ -63,6 +63,17 @@ struct LocalRouteCandidate
     var float Risk;
 };
 
+/** Per-soldier short entries within the existing Sweep sample. Outcome
+ * follows the last attempted short path, or its furthest completed stage.
+ */
+struct SweepShortTrace
+{
+    var array<TTile> Tiles;
+    var float CostLimit;
+    var int Probes;
+    var string Outcome;
+};
+
 /** First tile check to fail, counted once for an endpoint or for an intermediate step. */
 struct SabotageStepRejections
 {
@@ -4818,6 +4829,97 @@ private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards
     return Risk == 0.0 && Coverage > 0;
 }
 
+/** Give up a duplicate or non-progressing slot first, otherwise the
+ * weakest geometric estimate. Do not spend native checks on this choice.
+ * Never displace a short approach already inserted in this sample.
+ */
+private static function int SweepReplacementSlot(const out array<TTile> Samples,
+    const out array<TTile> Inserted, TTile Origin, TTile FirstGoal, TTile SecondGoal)
+{
+    local int Index, Slot;
+    local array<TTile> Seen;
+    local float StartFirst, StartSecond, Progress, Estimate, Lowest;
+
+    StartFirst = TileDistance(Origin, FirstGoal);
+    StartSecond = TileDistance(Origin, SecondGoal);
+    Slot = INDEX_NONE;
+    for (Index = 0; Index < Samples.Length; ++Index)
+    {
+        if (class'APX_PlantInteractionKnowledge'.static.ContainsTile(Inserted, Samples[Index]))
+            continue;
+        if (class'APX_PlantInteractionKnowledge'.static.ContainsTile(Seen, Samples[Index]))
+            return Index;
+        Seen.AddItem(Samples[Index]);
+        Progress = SweepLocalProgress(StartFirst, StartSecond,
+            TileDistance(Samples[Index], FirstGoal), TileDistance(Samples[Index], SecondGoal));
+        if (Progress < 1.0)
+            return Index;
+        Estimate = Progress - 0.25 * TileDistance(Origin, Samples[Index]);
+        if (Slot == INDEX_NONE || Estimate < Lowest)
+        {
+            Lowest = Estimate;
+            Slot = Index;
+        }
+    }
+    return Slot;
+}
+
+/** Look between the ordinary sample indices using only previously returned
+ * coordinates. Read up to four entries per gap and 48 per soldier. Ranking
+ * by progress and distance is a geometry estimate, never a path cost.
+ * Replace at most two slots (at most one quarter of this soldier's share).
+ */
+private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTile Origin,
+    TTile FirstGoal, TTile SecondGoal, float ShortLimit, out array<TTile> Samples,
+    out SweepShortTrace ShortCheck)
+{
+    local array<LocalRouteCandidate> Nearby;
+    local LocalRouteCandidate Candidate;
+    local TTile Tile;
+    local int Count, Gap, LeftIndex, RightIndex, Width, Offset, Slot, Rank;
+    local float StartFirst, StartSecond, Distance, Progress;
+
+    ShortCheck.Tiles.Length = 0;
+    ShortCheck.Outcome = "not_needed";
+    Count = Samples.Length;
+    if (Count < 4 || Count > 48 || Count >= Tiles.Length)
+        return;
+    ShortCheck.Outcome = "no_match";
+    StartFirst = TileDistance(Origin, FirstGoal);
+    StartSecond = TileDistance(Origin, SecondGoal);
+    for (Gap = 1; Gap < Count; ++Gap)
+    {
+        LeftIndex = ((Gap - 1) * (Tiles.Length - 1)) / (Count - 1);
+        RightIndex = (Gap * (Tiles.Length - 1)) / (Count - 1);
+        Width = Min(RightIndex - LeftIndex - 1, Min(4, 48 / (Count - 1)));
+        for (Offset = 1; Offset <= Width; ++Offset)
+        {
+            Tile = Tiles[LeftIndex + (Offset * (RightIndex - LeftIndex)) / (Width + 1)];
+            Distance = TileDistance(Origin, Tile);
+            if (Distance <= 0.0 || Distance > ShortLimit)
+                continue;
+            Progress = SweepLocalProgress(StartFirst, StartSecond,
+                TileDistance(Tile, FirstGoal), TileDistance(Tile, SecondGoal));
+            if (Progress < 1.0 || class'APX_PlantInteractionKnowledge'.static.ContainsTile(Samples, Tile)
+                || HasRoutineLocalDestination(Nearby, Tile))
+                continue;
+            Candidate.Destination = Tile;
+            Candidate.PositionValue = Progress - 0.25 * Distance;
+            Nearby.AddItem(Candidate);
+        }
+    }
+    PrioritizeRoutineLocalCandidates(Nearby);
+    for (Rank = 0; Rank < Min(Nearby.Length, Min(2, Count / 4)); ++Rank)
+    {
+        Slot = SweepReplacementSlot(Samples, ShortCheck.Tiles, Origin, FirstGoal, SecondGoal);
+        if (Slot == INDEX_NONE)
+            break;
+        Samples[Slot] = Nearby[Rank].Destination;
+        ShortCheck.Tiles.AddItem(Nearby[Rank].Destination);
+        ShortCheck.Outcome = "endpoint_rejected";
+    }
+}
+
 /** Sample this soldier's share of up to 48 native blue endpoints, rank strictly progressing legal
  * possibilities by the ordinary gain and retain the original marker memory.
  * Cache enumeration is native; only the subsequent endpoint work is capped.
@@ -4829,13 +4931,16 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     const out array<StateObjectReference> Enemies, const out array<float> Reaches,
     const out array<float> Weights, APX_RouteTempo RouteTempo, int CurrentTurn,
     APX_HazardKnowledge Hazards, out array<LocalRouteCandidate> Candidates,
-    out int Sampled, out string Reason, int SampleLimit)
+    out int Sampled, out string Reason, int SampleLimit, out SweepShortTrace ShortCheck)
 {
     local array<TTile> Tiles;
+    local array<TTile> Samples;
+    local array<TTile> Checked;
     local LocalRouteCandidate Candidate;
     local TTile Tile;
     local int Count, Sample, Index;
     local float StartFirst, StartSecond, Progress, Cost, StartSupport, StartRisk, StartSquad, Penalty;
+    local bool bShort;
 
     Candidates.Length = 0;
     Sampled = 0;
@@ -4846,19 +4951,26 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
     StartSquad = SquadPositionScore(UnitState, UnitState.TileLocation);
     Cache.GetAllPathableTiles(Tiles, MaxCost);
-    Count = Min(SampleLimit, Tiles.Length);
+    Count = Min(48, Min(SampleLimit, Tiles.Length));
     for (Sample = 0; Sample < Count; ++Sample)
     {
-        ++Sampled;
         Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
-        Tile = Tiles[Index];
+        Samples.AddItem(Tiles[Index]);
+    }
+    ShortCheck.CostLimit = FMin(MaxCost, 4.5);
+    IncludeShortSweepTiles(Tiles, UnitState.TileLocation, FirstGoal, SecondGoal, ShortCheck.CostLimit, Samples, ShortCheck);
+    foreach Samples(Tile)
+    {
+        ++Sampled;
+        if (class'APX_PlantInteractionKnowledge'.static.ContainsTile(Checked, Tile))
+            continue;
+        Checked.AddItem(Tile);
         Progress = SweepLocalProgress(StartFirst, StartSecond,
             TileDistance(Tile, FirstGoal), TileDistance(Tile, SecondGoal));
         if (Tile == UnitState.TileLocation || Progress < 1.0)
             continue;
         Reason = "sweep_local_no_safe_endpoint";
-        if (HasRoutineLocalDestination(Candidates, Tile)
-            || RoutineEndpointBlocked(Tile, BlockedEndpoints, true, 0)
+        if (RoutineEndpointBlocked(Tile, BlockedEndpoints, true, 0)
             || !Cache.IsTileReachable(Tile) || !IsKnownCombatTile(Tile)
             || !IsSupportedCombatDestination(UnitState, Tile)
             || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(UnitState, Tile))
@@ -4866,8 +4978,9 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Tile, ReadyExplosionBounds)
             || !IsSweepLocalDelayedSafe(Hazards, Tile))
             continue;
+        bShort = class'APX_PlantInteractionKnowledge'.static.ContainsTile(ShortCheck.Tiles, Tile);
         Cost = Cache.GetPathCostToTile(Tile);
-        if (Cost <= 0.0 || Cost > MaxCost)
+        if (Cost <= 0.0 || Cost > MaxCost || (bShort && Cost > ShortCheck.CostLimit))
             continue;
         Candidate.Risk = ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights);
         if (!IsRoutineBlueExposureAllowed(StartRisk, Candidate.Risk))
@@ -4881,6 +4994,8 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             continue;
         Candidate.Destination = Tile;
         Candidates.AddItem(Candidate);
+        if (bShort)
+            ShortCheck.Outcome = "ranked";
     }
     if (Candidates.Length > 0)
     {
@@ -5158,21 +5273,25 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out array<TTile> Path, out float Score, out string Evidence, out string Reason,
-    out int Sampled, out int Probes, int SampleLimit, int ProbeLimit,
+    out int Sampled, out int Probes, int SampleLimit, int ProbeLimit, out SweepShortTrace ShortCheck,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local X2ReachableTilesCache Cache;
     local TTile Origin, Destination;
-    local float MaxCost;
+    local float MaxCost, PathLimit;
     local array<LocalRouteCandidate> Candidates;
     local array<TTile> CandidatePath;
     local int Index;
+    local bool bShort;
 
     Path.Length = 0;
     Score = 0.0;
     Evidence = "";
     Sampled = 0;
     Probes = 0;
+    ShortCheck.Tiles.Length = 0;
+    ShortCheck.Probes = 0;
+    ShortCheck.Outcome = "not_checked";
     Reason = "sweep_local_not_qualified";
     if (SampleLimit <= 0 || ProbeLimit <= 0 || UnitState == none || UnitVisualizer == none || !bContactSnapshotComplete
         || FirstGoal == SecondGoal || !UnitState.IsAbleToAct()
@@ -5194,7 +5313,7 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
         return false;
     CollectSweepLocalCandidates(UnitState, Cache, MaxCost, FirstGoal, SecondGoal, MarkerGoal,
         BlockedEndpoints, ReadyExplosionBounds, Enemies, Reaches, Weights, RouteTempo, CurrentTurn,
-        Hazards, Candidates, Sampled, Reason, SampleLimit);
+        Hazards, Candidates, Sampled, Reason, SampleLimit, ShortCheck);
     for (Index = 0; Index < Min(ProbeLimit, Candidates.Length); ++Index)
     {
         if (RemainingContactTiles <= 0 || RemainingContactDetectors <= 0 || RemainingContactLOS <= 0
@@ -5204,24 +5323,38 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
             break;
         }
         Destination = Candidates[Index].Destination;
+        bShort = class'APX_PlantInteractionKnowledge'.static.ContainsTile(ShortCheck.Tiles, Destination);
+        PathLimit = MaxCost;
+        if (bShort)
+        {
+            ++ShortCheck.Probes;
+            PathLimit = ShortCheck.CostLimit;
+        }
         ++Probes;
         CandidatePath.Length = 0;
         Reason = "sweep_local_native_path_rejected";
-        if (!Cache.BuildPathToTile(Destination, CandidatePath))
-            continue;
-        if (!CheckSweepLocalPath(UnitState, Cache, MaxCost, Destination, CandidatePath,
+        if (!Cache.BuildPathToTile(Destination, CandidatePath)
+            || !CheckSweepLocalPath(UnitState, Cache, PathLimit, Destination, CandidatePath,
             ReadyExplosionBounds, Enemies, Reaches, Weights, ContactUnits, ContactInteractives,
             bContactSnapshotComplete, ContactSnapshotReason, Hazards, RemainingContactDetectors,
             RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
             RemainingConcealmentChecks, Evidence, Reason,, ExplosionSnapshot))
+        {
+            if (bShort)
+                ShortCheck.Outcome = Reason;
             continue;
+        }
         if (!UnitState.IsAbleToAct() || UnitState.NumActionPoints('standard') < 2
             || UnitState.NumActionPointsForMoving() < 2 || !HasLegalMove(UnitState))
         {
             Evidence = "";
             Reason = "sweep_local_move_no_longer_legal";
+            if (bShort)
+                ShortCheck.Outcome = Reason;
             return false;
         }
+        if (bShort)
+            ShortCheck.Outcome = "verified";
         Path = CandidatePath;
         Score = ScoreOrdinaryRouteCandidate(Candidates[Index].PositionValue);
         Evidence = Evidence @ "goal_source=map_objective_sweep_local"
@@ -5280,6 +5413,7 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
     local array<TTile> ReadyExplosionBounds, AttemptedSweepGoal;
     local int LocalSampled, LocalProbes;
     local bool bLocalFound;
+    local SweepShortTrace ShortCheck;
 
     Path.Length = 0;
     Score = 0.0;
@@ -5337,11 +5471,13 @@ static function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TT
         RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
         RemainingTempoCoverChecks, RemainingConcealmentChecks, Path, Score, Evidence, Reason,
         LocalSampled, LocalProbes, SweepWorkShare(SamplesLeft, SoldiersLeft),
-        SweepWorkShare(ProbesLeft, SoldiersLeft), ExplosionSnapshot);
+        SweepWorkShare(ProbesLeft, SoldiersLeft), ShortCheck, ExplosionSnapshot);
     SamplesLeft -= LocalSampled;
     ProbesLeft -= LocalProbes;
     QueryDiagnostic = QueryDiagnostic @ "sweep_local_sampled=" $ LocalSampled
-        @ "sweep_local_probes=" $ LocalProbes @ "sweep_local_outcome=" $ Reason;
+        @ "sweep_local_probes=" $ LocalProbes @ "sweep_local_outcome=" $ Reason
+        @ "sweep_short_sampled=" $ ShortCheck.Tiles.Length @ "sweep_short_probes=" $ ShortCheck.Probes
+        @ "sweep_short_outcome=" $ ShortCheck.Outcome;
     if (bLocalFound)
         Evidence = DescribeRouteSource(Evidence, 'sweep_stop_local');
     return bLocalFound;

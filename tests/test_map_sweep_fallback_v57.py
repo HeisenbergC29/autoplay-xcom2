@@ -49,6 +49,11 @@ def battle(*objectives, aborted=False):
                          ActiveMission=NS(MissionObjectives=UCArray(objectives))))
 
 
+def short_trace():
+    """Supply a fresh local SweepShortTrace for one soldier's search."""
+    return NS(Tiles=UCArray(),CostLimit=0,Probes=0,Outcome="")
+
+
 def compile_actual(source, name, args, env, replacements=()):
     """Translate only explicit source fragments and the UC out-parameter boundary."""
     body=function_body(source,name)
@@ -654,6 +659,31 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertLessEqual(max_cost,self.mobility)
         tiles[:]=self.local_tiles
 
+    def bind_short_samples(self,env):
+        """Bind the real intervening indices, ranking, replacement and exact tile membership."""
+        plant=(previous.CLASSES/"APX_PlantInteractionKnowledge.uc").read_text(encoding="utf-8-sig")
+        env.update(ContainsTile=compile_actual(plant,"ContainsTile","Tiles,Tile",{}),
+                   INDEX_NONE=-1,NewShortTrace=short_trace)
+        body=function_body(self.source,"SweepReplacementSlot")
+        body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
+        body=body.replace("for (Index = 0; Index < Samples.Length; ++Index)",
+                          "for Index in range(Samples.Length)")
+        self.replace_slot=previous.compile_fragment("SweepReplacementSlot",
+            "Samples,Inserted,Origin,FirstGoal,SecondGoal",body,env)
+        env["SweepReplacementSlot"]=self.replace_slot
+        body=function_body(self.source,"IncludeShortSweepTiles")
+        body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
+        body=body.replace("local array<LocalRouteCandidate> Nearby;","Nearby = RouteCandidateArray();")
+        body=body.replace("local LocalRouteCandidate Candidate;","Candidate = MakeCandidate();")
+        body=body.replace("Nearby.AddItem(Candidate);","Nearby.AddItem(CopyCandidate(Candidate));")
+        body=body.replace("for (Gap = 1; Gap < Count; ++Gap)","for Gap in range(1,Count)")
+        body=body.replace("for (Offset = 1; Offset <= Width; ++Offset)","for Offset in range(1,Width+1)")
+        body=body.replace("for (Rank = 0; Rank < Min(Nearby.Length, Min(2, Count / 4)); ++Rank)",
+                          "for Rank in range(Min(Nearby.Length, Min(2, Count / 4)))")
+        self.short_sample=previous.compile_fragment("IncludeShortSweepTiles",
+            "Tiles,Origin,FirstGoal,SecondGoal,ShortLimit,Samples,ShortCheck",body.replace(" / "," // "),env)
+        env["IncludeShortSweepTiles"]=self.short_sample
+
     def bind_local_step(self,env):
         """Execute all actual local helpers; adapt UC structs and scalar out parameters."""
         source=self.source
@@ -675,10 +705,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  Contact=NS(AssessRoute=self.route.assess,DescribeRouteContact=self.route.describe),
                  Concealment=NS(InspectPathRisk=self.conceal),
                  ScoreOrdinaryRouteCandidate=load_uc_function(previous.MISSION,"ScoreOrdinaryRouteCandidate"))
+        self.bind_short_samples(env)
         collect_args=("UnitState,Cache,MaxCost,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,"
                       "ReadyExplosionBounds,Enemies,Reaches,Weights,RouteTempo,CurrentTurn,Hazards,"
-                      "Candidates,Sampled,Reason,SampleLimit=48")
+                      "Candidates,Sampled,Reason,SampleLimit=48,ShortCheck=None")
         body=function_body(source,"CollectSweepLocalCandidates")
+        body="if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
+        body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
         body=body.replace("local LocalRouteCandidate Candidate;","Candidate = MakeCandidate();")
         body=body.replace("for (Sample = 0; Sample < Count; ++Sample)","for Sample in range(Count)")
         body=body.replace("(Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1)",
@@ -706,15 +739,20 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.local_check=compile_diagnostic_body("CheckSweepLocalPath",check_args,body,env)
         args=("UnitState,UnitVisualizer,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,ReadyExplosionBounds,"
               "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
-              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6,ExplosionSnapshot=None")
+              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6,ShortCheck=None,ExplosionSnapshot=None")
         body=function_body(source,"TrySweepLocalStep").replace("Reason,, ExplosionSnapshot)", "Reason)")
+        body="if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
+        body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
+        body=body.replace("++ShortCheck.Probes;","ShortCheck.Probes += 1;")
         body=body.replace("local array<LocalRouteCandidate> Candidates;","Candidates = RouteCandidateArray();")
         body=body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
                           "Origin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
         body=body.replace("CollectSweepLocalCandidates(UnitState,", "Sampled, Reason = CollectSweepLocalCandidates(UnitState,")
         body=body.replace("for (Index = 0; Index < Min(ProbeLimit, Candidates.Length); ++Index)",
                           "for Index in range(Min(ProbeLimit, Candidates.Length))")
-        body,count=re.subn(r"if \(!CheckSweepLocalPath\((.*?)\)\)",
+        body,count=re.subn(r"if \(!Cache.BuildPathToTile\(Destination, CandidatePath\)\s*"
+            r"\|\| !CheckSweepLocalPath\((.*?)\)\)",
+            "bSafe = false; if (Cache.BuildPathToTile(Destination, CandidatePath)) "
             rf"bSafe, {remaining}, Evidence, Reason = CheckSweepLocalPath(\1); if (!bSafe)",body,flags=re.S)
         self.assertEqual(1,count)
         outputs=remaining+",Path,Score,Evidence,Reason,Sampled,Probes"
@@ -747,6 +785,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
              ("if (!SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal))",
               "bSelected, AlternativeGoal = SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal); if (!bSelected)")))
         body=function_body(self.source,"ChooseSweepStopAlternative")
+        body=body.replace("local SweepShortTrace ShortCheck;","ShortCheck = NewShortTrace();")
         out=("RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,"
              "RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score")
         tail="Evidence,Reason,QueryDiagnostic"
@@ -758,7 +797,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=re.sub(r"return (true|false|bLocalFound);",rf"return (\1,{out},{tail},SamplesLeft,ProbesLeft);",body)
         body=("Enemies = UCArray(); MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
               "ReadyExplosionBounds = UCArray(); AttemptedSweepGoal = UCArray(); LocalSampled = 0; LocalProbes = 0;" + body)
-        env=dict(self.env,TryMapSweepFallback=self.recover,HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
+        env=dict(self.env,TryMapSweepFallback=self.recover,NewShortTrace=short_trace,
+                 HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
                  XGUnit=lambda visualizer:visualizer,GetVisibleThreats=threats,
                  GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,
                  Cover=NS(**self.env["Cover"].__dict__,ReadDecisionExplosionBounds=lambda *_:None),
@@ -1024,6 +1064,216 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertFalse(result[0])
         self.assertEqual("sweep_native_path_unavailable",result[-2])
         return NS(unit=unit,found=False,goal=failed,marker=marker,reason=result[-2],cache=cache)
+
+    def cemetery_squad(self):
+        """Five real primary failures, five caches and synthetic endpoints like the v111 stop."""
+        original=self.failed_primary(False)
+        run=self.bind_stop_decision(original.primary_reason,turn=7)
+        self.stop_history=884
+        self.local_tiles=[Tile(t) for t in range(451,488)]
+        lists=[list(range(351,388)) for _ in range(4)]
+        self.unsupported_tiles.update(self.local_tiles+lists[0])
+        partners=[self.sweep_partner(100+i,tiles) for i,tiles in enumerate(lists)]
+
+        def decide():
+            """Use the current history, with the same retained failures and shares."""
+            return run(self.unit,original.failed_goal,self.stop_history,2,True,
+                       *original.remaining,partners=partners)
+
+        return decide,partners,lists
+
+    def test_short_sweep_fifth_soldier_only(self):
+        """The old 10 indices miss the only legal exit. Use the last partner's route."""
+        decide,partners,lists=self.cemetery_squad()
+        self.assertNotIn(1,[i*36//9 for i in range(10)])
+        lists[-1][1]=200
+        before=self.solver.call_count
+        plan,path,score,evidence,selected,second,marker=decide()
+        self.assertEqual((True,True,False,partners[-1].marker),(plan,selected,second,marker))
+        self.assertEqual([-100,0,100,200],path)
+        self.assertFalse(self.no_plan.stop_gate(best=score,have=plan))
+        self.assertIs(partners[-1].unit,self.stop_selection[0])
+        self.assertIn("route_source=sweep_stop_local",evidence)
+        self.assertEqual(1,self.solver.call_count-before)
+        self.assertEqual(5,len(self.stop_markers))
+        for cache,share,(kind,detail) in zip([self.cache]+[p.cache for p in partners],
+                                            (9,9,10,10,10),self.stop_markers):
+            cache.GetAllPathableTiles.assert_called_once()
+            self.assertEqual("sweep_stop_alternative",kind)
+            self.assertIn(f"sweep_local_sampled={share} ",detail)
+        partners[-1].cache.BuildPathToTile.assert_called_once()
+        self.assertIn("sweep_samples_left=0 sweep_probes_left=5",detail)
+        self.assertIn("sweep_short_sampled=1 sweep_short_probes=1 sweep_short_outcome=verified",detail)
+
+    def test_short_sweep_stops_without_an_exit_and_retries_only_on_new_history(self):
+        """A missing exit cannot cause repeated work or an unsafe move after OFF/ON."""
+        decide,partners,lists=self.cemetery_squad()
+        before=self.solver.call_count
+        plan,path,score,_,selected,*_=decide()
+        self.assertEqual(([],False),(path,selected))
+        self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
+        self.assertEqual(5,len(self.stop_markers))
+        for _,detail in self.stop_markers:
+            self.assertIn("sweep_local_outcome=sweep_local_no_safe_endpoint",detail)
+            self.assertIn("sweep_short_sampled=0 sweep_short_probes=0 sweep_short_outcome=no_match",detail)
+        self.assertIn("sweep_samples_left=0 sweep_probes_left=6",detail)
+        lists[-1][1]=200
+        self.stop_state.bEnabled=False
+        self.assertFalse(decide()[1])
+        self.stop_state.bEnabled=True
+        self.assertFalse(decide()[1])
+        self.assertIn("sweep_retry_unchanged_or_stale_history",self.stop_markers[-1][1])
+        self.assertEqual(1,self.solver.call_count-before)
+        for cache in [self.cache]+[p.cache for p in partners]:
+            cache.GetAllPathableTiles.assert_called_once()
+            cache.BuildPathToTile.assert_not_called()
+        self.stop_history+=1
+        self.stop_frame=object()
+        self.assertEqual([-100,0,100,200],decide()[1])
+        self.assertEqual(2,self.solver.call_count-before)
+
+    def test_short_sweep_rechecks_cost_safety_and_live_state(self):
+        """A close coordinate cannot override the ordinary checks or a stale claim."""
+        for case,probes,reason in (
+                ("low_gain",0,"endpoint_rejected"),
+                ("endpoint_cost",0,"endpoint_rejected"),
+                ("step_cost",1,"sweep_local_native_path_rejected"),
+                ("hazard",1,"sweep_local_unsafe_step"),
+                ("delayed",1,"sweep_local_unsafe_step"),
+                ("cover",1,"sweep_local_explosive_or_cover_budget"),
+                ("concealment",1,"sweep_local_concealment_rejected_"),
+                ("lost_ap",1,"sweep_local_move_no_longer_legal"),
+                ("stale",1,"verified")):
+            with self.subTest(case=case):
+                self.setUp()
+                decide,partners,lists=self.cemetery_squad()
+                last=partners[-1]
+                lists[-1][1]=0 if case=="low_gain" else 200
+                if case in ("endpoint_cost","step_cost"):
+                    costly=200 if case=="endpoint_cost" else 100
+                    last.cache.GetPathCostToTile=lambda t:4.8 if t==costly else self.distance(t,-100)
+                if case=="hazard": self.hazard_tiles.add(100)
+                if case=="delayed":
+                    self.stop_state.DetonationDecisionHistory=self.stop_history
+                    self.stop_state.DetonationHazards=NS(ReadDelayedRisk=lambda t:
+                        (5,5,0,1) if t==100 else (0,0,0,1))
+                if case=="cover": self.cover[100]=1
+                if case=="concealment":
+                    last.unit.IsConcealed=lambda:True
+                    self.concealment_risk=True
+                if case in ("lost_ap","stale"):
+                    build=last.cache.BuildPathToTile.side_effect
+
+                    def changed(destination,path):
+                        """Simulate a state change inside the native call."""
+                        if case=="stale":
+                            self.stop_frame=object()
+                        else:
+                            last.unit.NumActionPoints=lambda *_:1
+                        return build(destination,path)
+
+                    last.cache.BuildPathToTile.side_effect=changed
+                plan,path,score,_,selected,*_=decide()
+                self.assertEqual(([],False),(path,selected))
+                self.assertIsNone(self.stop_selection[0])
+                self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
+                self.assertEqual(probes,last.cache.BuildPathToTile.call_count)
+                detail=self.stop_markers[-1][1]
+                self.assertIn(f"sweep_short_sampled=1 sweep_short_probes={probes} sweep_short_outcome={reason}",detail)
+                if case=="stale":
+                    self.assertIn("outcome=sweep_retry_controller_rejected",detail)
+
+    def test_short_sweep_shared_build_cap_and_duplicates(self):
+        """Two distinct short entries per actor share six builds, even with repeated tiles."""
+        decide,partners,lists=self.cemetery_squad()
+        self.local_tiles[1:4]=[Tile(n) for n in (300,300,200)]
+        for tiles in lists:
+            tiles[1:4]=[200,200,100]
+        builds=[self.native_build]+[p.cache.BuildPathToTile for p in partners]
+        for build in builds:
+            build.side_effect=lambda *_:False
+        before=self.solver.call_count
+        plan,path,score,_,selected,*_=decide()
+        self.assertEqual(([],False),(path,selected))
+        self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
+        self.assertEqual(1,self.solver.call_count-before)
+        self.assertEqual([1,1,1,1,2],[f.call_count for f in builds])
+        for build,(_,detail) in zip(builds,self.stop_markers):
+            self.assertEqual(build.call_count,len({c.args[0] for c in build.call_args_list}))
+            self.assertIn(f"sweep_short_sampled=2 sweep_short_probes={build.call_count} ",detail)
+            self.assertIn("sweep_short_outcome=sweep_local_native_path_rejected",detail)
+        self.assertIn("sweep_samples_left=0 sweep_probes_left=0",detail)
+
+    def test_short_sweep_ordinary_gain_wins_and_rejections_are_checked_once(self):
+        """A new short entry competes with the normal sample and has no priority bonus."""
+        decide,partners,lists=self.cemetery_squad()
+        lists[-1][:]=[370]*37
+        lists[-1][1]=200
+        lists[-1][8]=400
+        cache=partners[-1].cache
+        cache.IsTileReachable=Mock(wraps=cache.IsTileReachable)
+        self.assertEqual([-100,0,100,200,300,400],decide()[1])
+        self.assertEqual(1,sum(c.args[0]==370 for c in cache.IsTileReachable.call_args_list))
+        cache.BuildPathToTile.assert_called_once()
+        self.assertEqual(400,cache.BuildPathToTile.call_args.args[0])
+        self.assertIn("sweep_short_sampled=1 sweep_short_probes=0 sweep_short_outcome=ranked",
+                      self.stop_markers[-1][1])
+
+    def test_short_sweep_gap_reads_are_bounded_and_disjoint(self):
+        """Count actual coordinate reads, including tiny gaps and very long native lists."""
+        self.bind_stop_planner()
+        reads=[]
+
+        class CountingTiles(UCArray):
+            """Record every integer index into the native list after ordinary sampling."""
+
+            def __getitem__(self,index):
+                """Observe the index without changing the returned coordinate."""
+                reads.append(index)
+                return super().__getitem__(index)
+
+        for count in (3,4,7,8,9,10,16,24,48):
+            for length in (count,count+1,37+count,10000):
+                with self.subTest(count=count,length=length):
+                    indices=[i*(length-1)//(count-1) for i in range(count)]
+                    tiles=CountingTiles([Tile(500)]*length)
+                    for i in indices:
+                        tiles[i]=Tile(-100)
+                    samples=UCArray(tiles[i] for i in indices)
+                    trace=short_trace()
+                    reads.clear()
+                    self.short_sample(tiles,Tile(0),Tile(1100),Tile(12000),4.5,samples,trace)
+                    self.assertFalse(set(indices).intersection(reads))
+                    self.assertEqual(sorted(set(reads)),reads)
+                    self.assertLessEqual(len(reads),min(48,4*(count-1)))
+                    if count<4 or length==count:
+                        self.assertEqual([],reads)
+                        self.assertEqual("not_needed",trace.Outcome)
+                    else:
+                        self.assertGreater(len(reads),0)
+                        self.assertEqual("no_match",trace.Outcome)
+                    self.assertEqual([],trace.Tiles)
+
+    def test_short_sweep_replacement_keeps_distinct_entries_and_the_stronger_approach(self):
+        """Only unused, advancing coordinates qualify. The second goal may be closer."""
+        self.bind_stop_planner()
+        args=(Tile(0),Tile(-12000),Tile(1100))
+        empty=UCArray()
+        self.assertEqual(-1,self.replace_slot(empty,empty,*args))
+        self.assertEqual(1,self.replace_slot(UCArray([400,400,200]),empty,*args))
+        self.assertEqual(2,self.replace_slot(UCArray([400,200,-100]),empty,*args))
+        self.assertEqual(2,self.replace_slot(UCArray([400,200,300]),UCArray([200]),*args))
+        for count in (4,8,10):
+            samples=UCArray([Tile(200)]*count)
+            tiles=UCArray([Tile(200)]*(2*count-1))
+            for i,t in enumerate((300,450,400,450,200,99,451,0,-200)[:count-1]):
+                tiles[i*2+1]=Tile(t)
+            trace=short_trace()
+            self.short_sample(tiles,*args,4.5,samples,trace)
+            self.assertEqual([450,400][:count//4],trace.Tiles)
+            self.assertEqual(count,len(samples))
+            self.assertEqual(count-len(trace.Tiles),samples.count(200))
+            self.assertTrue(all(samples.count(t)==1 for t in trace.Tiles))
 
     def test_sweep_partner_owns_route_after_first_actor_cannot_progress(self):
         """Exercise actual primary failures, shared recovery and MakeDecision route handoff."""
