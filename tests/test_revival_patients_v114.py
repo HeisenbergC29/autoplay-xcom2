@@ -255,6 +255,75 @@ class PatientRanking(unittest.TestCase):
         active_status(self.objects, self.unit, "Bound")
         self.checked("other_incapacitation")
 
+    def sight_penalty(self):
+        """Attach Mountain Mist's observed sight multiplier without applying it again."""
+        state = active_status(self.objects, self.unit, "Blinded", "X2Effect_Blind",
+                              changes=[("eStat_SightRadius", 0.278)], impairing=True)
+        state.StatChanges[0].ModOp = "MODOP_PostMultiplication"
+        return state
+
+    def test_sight_penalty_preserves_each_eligible_patient(self):
+        """Remaining reduced sight neither vetoes recovery nor earns a bonus for sight."""
+        for condition in ("unconscious", "panicked", "dazed", "disoriented"):
+            with self.subTest(condition=condition):
+                prepare_patient(self.objects, self.unit, unconscious=condition == "unconscious")
+                if condition == "panicked":
+                    self.panic()
+                if condition == "dazed":
+                    self.daze()
+                if condition == "disoriented":
+                    self.disorient()
+                expected = self.fx.score()
+                self.assertGreater(expected, 2.0)
+                state = self.sight_penalty()
+                row = self.checked()
+                self.assertEqual("True", row[condition])
+                self.assertEqual("2", row["usable_ap"])
+                self.assertAlmostEqual(expected, float(row["score"]))
+                self.assertFalse(state.bRemoved)
+                self.assertEqual(0.278, state.StatChanges[0].StatAmount)
+                self.unit.AffectedByEffects.reverse()
+                self.unit.AffectedByEffectNames.reverse()
+                self.assertEqual([], self.trace.scan()[2])
+                self.assertAlmostEqual(expected, self.fx.score())
+
+    def test_only_plain_sight_loss_is_nonblocking(self):
+        """Keep unknown effects, extra modifiers and callbacks out of the exception."""
+        state = self.sight_penalty()
+        status = state.GetX2Effect()
+        check = self.fx.env["IsRevivalSightPenalty"]
+        change = state.StatChanges[0]
+        self.assertTrue(check(status, state))
+        callback = Mock(side_effect=AssertionError("effect invoked"))
+        for obj, field, value in (
+                (status, "Class", "ModEffect"), (status, "EffectAddedFn", callback),
+                (status, "EffectRemovedFn", callback), (status, "EffectTickedFn", callback),
+                (status, "ApplyOnTick", UCArray([callback])), (state, "StatChanges", UCArray()),
+                (state, "StatChanges", UCArray([change, change])), (change, "ModOp", "add"),
+                (change, "StatType", "eStat_Mobility"), (change, "StatAmount", 0.0),
+                (change, "StatAmount", 1.0)):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                self.assertFalse(check(status, state))
+                self.assertLess(self.fx.score(), 0)
+        callback.assert_not_called()
+        self.assertGreater(self.fx.score(), 0)
+
+    def test_blind_alone_other_blockers_and_native_veto(self):
+        """A reduced visual radius cannot grant eligibility or bypass another refusal."""
+        self.reset()
+        self.sight_penalty()
+        self.checked("no_revival_state")
+        self.panic()
+        self.fx.template.CheckTargetConditions.return_value = "AA_UnitIsImmune"
+        self.checked("target_rejected")
+        self.fx.template.CheckTargetConditions.return_value = "AA_Success"
+        self.checked()
+        active_status(self.objects, self.unit, "ModStun", "X2Effect_Stunned", impairing=True)
+        self.checked("other_incapacitation")
+        self.unit.AffectedByEffects.reverse()
+        self.unit.AffectedByEffectNames.reverse()
+        self.assertLess(self.fx.score(), 0)
+
     def test_pure_recovery_arithmetic(self):
         """Compare every split of stored, returned and missing points for multiple limits."""
         estimate = self.fx.env["EstimateRevivalPoints"]
@@ -295,6 +364,18 @@ class NativeRecoveryContract(unittest.TestCase):
         self.assertIn("UnitState.bPanicked = false", function_body(self.source("X2Effect_Panicked"), "OnEffectRemoved"))
         changes = function_body(self.source("X2Effect_PersistentStatChange"), "OnEffectAdded")
         self.assertIn("NewEffectState.StatChanges = m_aStatChanges", changes)
+
+    def test_blind_is_a_sight_modifier(self):
+        """Verify the SDK class and distinguish the impairment event from an AP cost."""
+        source = self.source("X2Effect_Blind")
+        self.assertIn("extends X2Effect_PersistentStatChange", source)
+        self.assertRegex(source, r"bIsImpairing\s*=\s*true")
+        build = function_body(source, "CreateBlindEffect")
+        self.assertEqual(1, build.count("AddPersistentStatChange("))
+        self.assertIn("eStat_SightRadius, SightRadiusPostMultMod, MODOP_PostMultiplication", build)
+        self.assertNotIn("ActionPoints", build)
+        self.assertIn("bIsImpairing || bIsImpairingMomentarily", function_body(self.source("X2Effect"), "ApplyEffect"))
+        self.assertNotIn("IsImpaired", function_body(self.source("X2Condition_RevivalProtocol"), "CallMeetsCondition"))
 
     def test_daze_refund_and_standard_top_up(self):
         """Verify the order and units used by the AP model against stock declarations."""

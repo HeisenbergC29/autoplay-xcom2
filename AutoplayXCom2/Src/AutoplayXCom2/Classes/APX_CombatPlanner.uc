@@ -891,6 +891,20 @@ private static function float RevivalStatRelief(XComGameState_Effect EffectState
     return FMax(0.0, -AimDelta) * 0.6 + FMax(0.0, -MobilityDelta) * 1.5;
 }
 
+/** A stock blind effect signals impairment but only scales sight range.
+ * The caller already resolved this active effect on the patient. Require its
+ * applied modifier and a plain template. Do not award sight recovery or AP.
+ */
+private static function bool IsRevivalSightPenalty(X2Effect_Persistent Status, XComGameState_Effect EffectState)
+{
+    return Status.Class == class'X2Effect_Blind' && Status.EffectAddedFn == none
+        && Status.EffectRemovedFn == none && Status.EffectTickedFn == none && Status.ApplyOnTick.Length == 0
+        && EffectState.StatChanges.Length == 1
+        && EffectState.StatChanges[0].StatType == eStat_SightRadius
+        && EffectState.StatChanges[0].ModOp == MODOP_PostMultiplication
+        && EffectState.StatChanges[0].StatAmount > 0.0 && EffectState.StatChanges[0].StatAmount < 1.0;
+}
+
 /** Require a matching live effect for each of the four observed states.
  * A second, uncleansed blocker makes an AP recovery estimate unsafe.
  * Panic subclasses share one flag and one recovery. Other ailments alone
@@ -929,7 +943,8 @@ private static function string ReadRevivalEffects(XComGameStateHistory History, 
             Recovery.bDisoriented = true;
         else
         {
-            if (Status.bIsImpairing || Status.IsA('X2Effect_Stunned'))
+            if (Status.IsA('X2Effect_Stunned')
+                || (Status.bIsImpairing && !IsRevivalSightPenalty(Status, EffectState)))
                 return "other_incapacitation";
             continue;
         }

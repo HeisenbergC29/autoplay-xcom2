@@ -27,12 +27,13 @@ def active_status(objects, unit, key, kind="X2Effect_Persistent", changes=(), ty
     classes = {kind}
     if kind in ("X2Effect_Berserk", "X2Effect_Obsessed", "X2Effect_Shattered"):
         classes.add("X2Effect_Panicked")
-    if "X2Effect_Panicked" in classes:
+    if "X2Effect_Panicked" in classes or kind == "X2Effect_Blind":
         classes.add("X2Effect_PersistentStatChange")
     if kind == "X2Effect_Dazed":
         classes.add("X2Effect_Stunned")
     effect = NS(EffectName=key, Class=kind, IsA=classes.__contains__, bIsImpairing=impairing,
-                DamageTypes=UCArray(types))
+                DamageTypes=UCArray(types), ApplyOnTick=UCArray(), EffectAddedFn=None,
+                EffectRemovedFn=None, EffectTickedFn=None)
     instance = NS(ObjectID=oid, GetX2Effect=lambda: effect, bRemoved=False,
                   ApplyEffectParameters=NS(TargetStateObjectRef=bind.ref(unit.ObjectID)),
                   StatChanges=UCArray(NS(StatType=k, StatAmount=v, ModOp="add") for k, v in changes))
@@ -116,6 +117,7 @@ class RevivalTests(unittest.TestCase):
         self.env = dict(self.fx.env, eHostility_Defensive="defensive", UnconsciousName="Unconscious",
                         eReturnType_Reference="reference", NewRecovery=empty_recovery,
                         StandardActionPoint="standard", MODOP_Addition="add", eStat_Offense="eStat_Offense",
+                        eStat_SightRadius="eStat_SightRadius",
                         DazedName="Dazed", DisorientedName="Disoriented", BoundName="Bound", StunnedName="Stunned",
                         StandardActionsPerTurn=2, float=float, IsSupportedStasis=lambda _: False,
                         ScoreSelfAction=lambda unit, ability, name, *_: (2.0 if name == "overwatch" else -10000.0, 0))
@@ -139,6 +141,7 @@ class RevivalTests(unittest.TestCase):
                 ("RevivalPatientGate", "Patient"),
                 ("RevivalRemovesEffect", "Removal,Status"),
                 ("RevivalStatRelief", "EffectState"),
+                ("IsRevivalSightPenalty", "Status,EffectState"),
                 ("ReadRevivalEffects", "History,HistoryIndex,Patient,Removal,Recovery"),
                 ("EstimateRevivalPoints", "Patient,TurnPoints,Recovery"),
                 ("DescribeRevivalRecovery", "Recovery,HealthFraction,PointCost,ChargeCost"),

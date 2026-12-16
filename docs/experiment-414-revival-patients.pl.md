@@ -38,6 +38,16 @@ i przejęcie kontroli wykluczają cel. Samo `Dazed` może ustawiać liczniki
 ogłuszenia, dlatego sprawdzana jest również klasa efektu i obecność
 niezależnego ogłuszenia. Sama trucizna nie kwalifikuje do Revival.
 
+Samo oślepienie również nie kwalifikuje do Revival. Jako dodatkowy efekt
+nie blokuje oceny innego stanu, jeśli `X2Effect_Blind` ma dokładnie jeden
+zastosowany mnożnik promienia widzenia między 0 a 1, bez dodatkowych
+funkcji przy dodaniu, usunięciu lub tyknięciu i bez efektów okresowych.
+`X2Effect.ApplyEffect` wykorzystuje `bIsImpairing` do zgłoszenia zdarzenia.
+`X2Effect_Blind.CreateBlindEffect` zmienia zasięg wzroku. Z tej flagi
+nie wynika utrata wszystkich akcji. Planer nie zakłada, że wzrok powróci,
+i nie dolicza za ten efekt AP ani punktów. Pozostałe nierozpoznane efekty
+z tą flagą wciąż wstrzymują ocenę.
+
 Każdy z czterech wykrytych stanów musi pasować do `EffectNamesToRemove`
 lub, dla obsługiwanej klasy usuwającej po typie, do `DamageTypesToRemove`.
 Porównanie korzysta z danych efektu. Planer nie uruchamia delegatów.
@@ -94,7 +104,7 @@ nie uzupełniamy brakujących pól.
 
 `python -m unittest discover -s tests -p 'test_revival_patients_v114.py' -v`
 uruchamia próby na fragmentach rzeczywistego kodu z atrapami gry.
-Dwa przypadki wymagają lokalnych źródeł WOTC. Nie zastępują kompilacji.
+Trzy przypadki wymagają lokalnych źródeł WOTC. Nie zastępują kompilacji.
 
 W ramach łącznej próby Windows WOTC w Blast from the Past, np. na Trainyard,
 sprawdź turę z legalną ofertą specjalisty. Porównaj stan i indeks każdego
@@ -104,3 +114,6 @@ przewidywane AP ze stanem przed następną akcją pacjenta i sprawdź zużycie
 ładunku. W przypadku `Dazed` sprawdź kolejność zwrotu i uzupełnienia, jeśli
 ten efekt pojawi się w próbie. Brak danego stanu pozostawia przypadek
 niezweryfikowany w grze.
+Jeśli obok kwalifikującego stanu wystąpi oślepienie, sprawdź, czy
+gra udostępnia cel i jak zmieniły się AP po wykonaniu akcji. Pozostałe
+ograniczenie widoczności uwzględnij przy ocenie następnej decyzji.
