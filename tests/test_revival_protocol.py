@@ -15,6 +15,53 @@ from test_ui_gating import function_body
 from uc_math import load_uc_function
 
 
+def empty_recovery():
+    """Initialize a fresh UC-local observation for each patient."""
+    return NS(bUnconscious=False, bPanicked=False, bDazed=False, bDisoriented=False,
+              BeforeAP=0, UnlockedAP=0, DazeAP=0, RefillAP=0, UsableAP=0, StatRelief=0.0)
+
+
+def active_status(objects, unit, key, kind="X2Effect_Persistent", changes=(), types=(), impairing=False):
+    """Attach an effect state to this owned target and the same history frame."""
+    oid = max(objects) + 1
+    classes = {kind}
+    if kind in ("X2Effect_Berserk", "X2Effect_Obsessed", "X2Effect_Shattered"):
+        classes.add("X2Effect_Panicked")
+    if "X2Effect_Panicked" in classes or kind == "X2Effect_Blind":
+        classes.add("X2Effect_PersistentStatChange")
+    if kind == "X2Effect_Dazed":
+        classes.add("X2Effect_Stunned")
+    effect = NS(EffectName=key, Class=kind, IsA=classes.__contains__, bIsImpairing=impairing,
+                DamageTypes=UCArray(types), ApplyOnTick=UCArray(), EffectAddedFn=None,
+                EffectRemovedFn=None, EffectTickedFn=None)
+    instance = NS(ObjectID=oid, GetX2Effect=lambda: effect, bRemoved=False,
+                  ApplyEffectParameters=NS(TargetStateObjectRef=bind.ref(unit.ObjectID)),
+                  StatChanges=UCArray(NS(StatType=k, StatAmount=v, ModOp="add") for k, v in changes))
+    objects[oid] = instance
+    unit.AffectedByEffects.append(bind.ref(oid))
+    unit.AffectedByEffectNames.append(key)
+    return instance
+
+
+def prepare_patient(objects, unit, points=(), unconscious=True):
+    """Reset the bind fixture to the owned patient's actual active effects and AP."""
+    unit.GetMyTemplate().bCanBeRevived = True
+    unit.AffectedByEffects = UCArray()
+    unit.AffectedByEffectNames = UCArray()
+    unit.ActionPoints = UCArray(points)
+    unit.ReserveActionPoints = UCArray(["overwatch"])
+    unit.NumActionPoints = Mock(side_effect=unit.ActionPoints.count)
+    unit.StunnedThisTurn = 0
+    unit.IsUnconscious = Mock(return_value=unconscious)
+    for condition in ("IsBeingCarried", "IsInStasis", "IsFrozen", "IsStunned", "IsInVoidConduit",
+                      "IsPanicked", "IsDazed", "IsDisoriented"):
+        setattr(unit, condition, Mock(return_value=False))
+    unit.IsUnitAffectedByEffectName = Mock(side_effect=unit.AffectedByEffectNames.__contains__)
+    if unconscious:
+        active_status(objects, unit, "Unconscious", impairing=True)
+
+
+
 class RevivalTests(unittest.TestCase):
     """Run the actual decision and recognition code against current native records."""
 
@@ -27,12 +74,9 @@ class RevivalTests(unittest.TestCase):
         self.medic = self.fx.attacker
         self.patient = self.fx.victim
         self.patient.stats["eStat_HP"] = 6.0
-        self.patient.IsUnconscious = Mock(return_value=True)
-        self.patient.IsUnitAffectedByEffectName = Mock(side_effect=lambda effect: effect == "Unconscious")
-        for condition in ("IsBeingCarried", "IsInStasis", "IsFrozen", "IsStunned", "IsInVoidConduit"):
-            setattr(self.patient, condition, Mock(return_value=False))
+        prepare_patient(self.fx.objects, self.patient)
         self.removal = stock_effect("X2Effect_RemoveEffectsByDamageType",
-                                    bCheckSource=False, bCleanse=True,
+                                    bCheckSource=False, bCleanse=True, DamageTypesToRemove=UCArray(),
                                     EffectNamesToRemove=UCArray(["Unconscious", "Panicked"]))
         self.removal.DamageTypesRelevant = Mock(side_effect=AssertionError("effect evaluation during planning"))
         self.removal.ApplyChanceFn = self.removal.DamageTypesRelevant
@@ -71,7 +115,10 @@ class RevivalTests(unittest.TestCase):
         self.fx.defaults.SupportAbilities = UCArray()
         self.fx.defaults.OverwatchAbilities = UCArray(["overwatch"])
         self.env = dict(self.fx.env, eHostility_Defensive="defensive", UnconsciousName="Unconscious",
-                        eReturnType_Reference="reference",
+                        eReturnType_Reference="reference", NewRecovery=empty_recovery,
+                        StandardActionPoint="standard", MODOP_Addition="add", eStat_Offense="eStat_Offense",
+                        eStat_SightRadius="eStat_SightRadius",
+                        DazedName="Dazed", DisorientedName="Disoriented", BoundName="Bound", StunnedName="Stunned",
                         StandardActionsPerTurn=2, float=float, IsSupportedStasis=lambda _: False,
                         ScoreSelfAction=lambda unit, ability, name, *_: (2.0 if name == "overwatch" else -10000.0, 0))
         for cls in ("X2AbilityCost_ActionPoints", "X2AbilityCost_Charges", "X2AbilityTarget_Single",
@@ -92,6 +139,12 @@ class RevivalTests(unittest.TestCase):
                 ("DescribeRevivalAvailability", "UnitState,Ability"),
                 ("IsSupportedRevival", "Template,PointCost=0,ChargeCost=0"),
                 ("RevivalPatientGate", "Patient"),
+                ("RevivalRemovesEffect", "Removal,Status"),
+                ("RevivalStatRelief", "EffectState"),
+                ("IsRevivalSightPenalty", "Status,EffectState"),
+                ("ReadRevivalEffects", "History,HistoryIndex,Patient,Removal,Recovery"),
+                ("EstimateRevivalPoints", "Patient,TurnPoints,Recovery"),
+                ("DescribeRevivalRecovery", "Recovery,HealthFraction,PointCost,ChargeCost"),
                 ("RevivalActivationGate", "ResultCode"),
                 ("ScoreRevivalTarget", "History,SourceUnit,Ability,Target,PointCost,ChargeCost"),
                 ("FindSelfTarget", "Action,UnitID"),
@@ -122,12 +175,17 @@ class RevivalTests(unittest.TestCase):
         body = body.replace("class'X2StatusEffects'.default.UnconsciousName", "UnconsciousName")
         body = body.replace("class'X2CharacterTemplateManager'.default.StandardActionsPerTurn",
                             "StandardActionsPerTurn")
+        body = body.replace("class'X2AbilityTemplateManager'.default.", "")
+        body = body.replace("class'X2CharacterTemplateManager'.default.StandardActionPoint", "StandardActionPoint")
+        body = body.replace("for (Index = 0; Index < EffectState.StatChanges.Length; ++Index)",
+                            "for Index in range(EffectState.StatChanges.Length)")
         body = re.sub(r"class'(X2\w+)'", r"'\1'", body)
         # Class names are already scalar in these fixtures. Carry UC out
         # parameters through nested calls without reproducing any predicates.
         body = body.replace("Instance.Class.Name", "Instance.Class")
         if name == "ScoreRevivalTarget":
-            body = re.sub(r"return ([^;]+);", r"return (\1, Gate, PatientID);", body)
+            body = body.replace("local RevivalRecovery Recovery;", "Recovery = NewRecovery();")
+            body = re.sub(r"return ([^;]+);", r"return (\1, Gate, PatientID, Evidence);", body)
         if name == "RevivalRestoreMismatch":
             body = "StandardRelevance = none;" + body
         if name == "ReadRevivalCosts":
@@ -170,8 +228,9 @@ class RevivalTests(unittest.TestCase):
         revival = revival.replace("else if (IsSupportedRevival(AbilityTemplate, RevivalPoints, RevivalCharges))",
                                   "else if (HasRevival) ")
         revival = revival.replace("CandidateScore = ScoreRevivalTarget(",
-                                  "CandidateScore, RevivalGate, RevivalPatientID = ScoreRevivalTarget(")
-        revival = revival.replace("RevivalCharges, RevivalGate, RevivalPatientID);", "RevivalCharges);")
+                                  "CandidateScore, RevivalGate, RevivalPatientID, RevivalDetail = ScoreRevivalTarget(")
+        revival = re.sub(r"RevivalCharges,\s*RevivalGate, RevivalPatientID, RevivalDetail\);",
+                         "RevivalCharges);", revival)
         prefix += ("HasRevival, RevivalPoints, RevivalCharges = IsSupportedRevival(AbilityTemplate);")
         fallback = body[body.index("else\n        {\n            SelfIndex = FindSelfTarget"):]
         fallback = fallback.replace("CandidateScore = ScoreSelfAction(",
@@ -206,7 +265,7 @@ class RevivalTests(unittest.TestCase):
         """An equivalent renamed ability is recognized by the declared effects and owner."""
         self.assertEqual((True, 1, 1), self.env["IsSupportedRevival"](self.template))
         reason = self.env["GetActionReason"]
-        self.assertEqual("restore_unconscious_ally", reason(self.medic, "RenamedRevival"))
+        self.assertEqual("restore_impaired_ally", reason(self.medic, "RenamedRevival"))
         self.template.AbilityTargetEffects.reverse()
         self.assertEqual("outside_combat_allowlist", reason(self.medic, "RevivalProtocol"))
         self.template.AbilityTargetEffects.reverse()
@@ -242,7 +301,7 @@ class RevivalTests(unittest.TestCase):
         self.assertLess(score(0.6, 0, 1, 1), 0)
 
     def test_reject_unsafe_or_unrelated_targets(self):
-        """Contain the change to unconscious, currently owned, stable allies."""
+        """Reject healthy, foreign or unstable patients even on a cached successful offer."""
         self.assertGreater(self.score(), 2.0)
         for name, value in (("IsUnconscious", False), ("IsBleedingOut", True), ("IsBeingCarried", True),
                             ("IsInStasis", True), ("IsAlive", False), ("IsMindControlled", True)):

@@ -27,7 +27,8 @@ var private array<string> RevivalChecks;
  * normally has one offer. Bound all variants together to 32 slots plus a
  * truncation notice, without limiting the planner itself.
  */
-function NoteRevival(int AbilityID, int Slot, int PatientID, string Gate, float Value)
+function NoteRevival(int AbilityID, int Slot, int PatientID, string Gate, float Value,
+    optional string RecoveryDetail)
 {
     local string Detail;
 
@@ -39,6 +40,8 @@ function NoteRevival(int AbilityID, int Slot, int PatientID, string Gate, float 
     }
     Detail = "ability_id=" $ AbilityID @ "target_index=" $ Slot
         @ "target=" $ PatientID @ "gate=" $ Gate;
+    if (RecoveryDetail != "")
+        Detail = Detail @ RecoveryDetail;
     if (Gate == "qualified")
         Detail = Detail @ "score=" $ Value;
     RevivalChecks.AddItem(Detail);
