@@ -423,7 +423,8 @@ def summarize_squad_deaths(records, deaths, observation, conflicting, invalid):
 def summarize_session(session: str, records: list[dict], conflicting_records: bool = False,
                       invalid_damage_sequences: set | None = None,
                       native_loss: dict | None = None, console: dict | None = None,
-                      squad_count: dict | None = None) -> dict:
+                      squad_count: dict | None = None, periodic_through: int = 0,
+                      disputed_gaps: tuple | list = ()) -> dict:
     """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
@@ -606,7 +607,8 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'observed_hp_loss': dict(sorted(observed_losses.items())),
         **({'committed_unit_losses': list(losses.values())} if losses else {}),
         'unattributed_damage': DAMAGE.summarize_damage(
-            records, sequence_gaps, details_truncated, invalid_damage_sequences or set()),
+            records, sequence_gaps, details_truncated, invalid_damage_sequences or set(),
+            periodic_through, disputed_gaps),
         'psi_bomb': PSI_BOMB.summarize_marks(records, DAMAGE.native_damage_frames,
                                              invalid_damage_sequences or set(), psi_coverage),
         'observed_deaths': dict(sorted(Counter(scope for scope, _ in deaths).items())),
@@ -637,8 +639,11 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     native_losses = {}
     console = defaultdict(dict)
     squad_counts = {}
+    periodic_through = defaultdict(int)
+    disputed_gaps = defaultdict(list)
     for filename, content in logs:
         preceding = {}
+        cursor = None
         loss_reader = NATIVE_OUTCOME.LegacyLossReader(filename)
         trace_reader = EVIDENCE.TraceReader(filename, NATIVE_OUTCOME, console)
         death_reader = EVIDENCE.SquadDeathReader(filename, NATIVE_OUTCOME, squad_counts)
@@ -646,6 +651,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             try:
                 record = parse_record(line)
             except ValueError as error:
+                cursor = None
                 loss_reader.discard_attempt()
                 trace_reader.reset()
                 death_reader.finish('invalid_record')
@@ -657,10 +663,19 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                         broken_after[session].add(preceding[session])
                 continue
             if record is None:
+                if cursor and (native := NATIVE_OUTCOME.NATIVE_LINE.fullmatch(line)):
+                    if EVIDENCE.attempt_boundary(native[1], NATIVE_OUTCOME):
+                        cursor = None
                 loss_reader.observe_native(line, number)
                 trace_reader.observe_native(line, number)
                 death_reader.observe_native(line, number)
                 continue
+            # Before deduplication, prove that one physical file spans start through this tick.
+            # A matching prefix in a backup cannot extend or shorten a complete copy.
+            cursor = EVIDENCE.continuous_record(cursor, record)
+            if cursor and record['event'] == 'damage_result' and record.get('damage_context') == 'effect_tick':
+                session, seq, _ = cursor
+                periodic_through[session] = max(periodic_through[session], seq)
             loss_reader.observe_record(record, number)
             trace_reader.observe_record(record)
             death_reader.observe_record(record)
@@ -672,6 +687,11 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             if key in seen:
                 duplicate_count += 1
                 if seen[key] != record:
+                    # A late gap may refer to a frame before this conflicting sequence.
+                    # Keep both versions solely as possible reasons to withhold an inference.
+                    for candidate in (seen[key], record):
+                        if candidate['event'] in ('patrol_history_gap', 'damage_history_gap'):
+                            disputed_gaps[record['session']].append(candidate)
                     conflicting_sessions.add(record['session'])
                     invalid_damage_sequences.setdefault(record['session'], set()).add(record['seq'])
                     malformed.append({'file': filename, 'line': number,
@@ -695,7 +715,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             continue
         summary = summarize_session(name, records, name in conflicting_sessions,
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name),
-                                    squad_counts.get(name))
+                                    squad_counts.get(name), periodic_through[name], disputed_gaps.get(name, ()))
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:

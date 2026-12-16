@@ -2,6 +2,7 @@
 
 from bisect import bisect_right
 from collections import defaultdict
+from itertools import chain
 from math import isfinite
 
 
@@ -610,7 +611,111 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
     return periodic, environment, observed, unknown, unmatched, conflicts, incomplete
 
 
-def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
+def periodic_gaps(records, conflicts):
+    """Index missing history by target, including late gap notices and overlapping ranges."""
+    gaps = defaultdict(list)
+    for target, history in conflicts:
+        gaps[target].append((history, history))
+    for row in records:
+        if row['event'] == 'damage_history_gap':
+            target = index(row.get('target')) or None
+            first = index(row.get('history'))
+            last = index(row.get('last', first))
+            if row.get('reason') == 'damage_record_limit':
+                last = float('inf')
+        elif row['event'] == 'patrol_history_gap':
+            target = None
+            first, last = index(row.get('first')), index(row.get('last'))
+        else:
+            continue
+        if first is None or last is None or first > last:
+            first, last = 0, float('inf')
+        gaps[target].append((first, last))
+    for intervals in gaps.values():
+        intervals.sort()
+        # Each prefix stores its furthest missing frame, even for nested gaps.
+        for i in range(1, len(intervals)):
+            first, last = intervals[i]
+            intervals[i] = first, max(last, intervals[i - 1][1])
+    return gaps
+
+
+def continuous_history(gaps, target, earlier, later):
+    """Require increasing frame indices and no missing frame at or between the two ticks."""
+    if earlier >= later:
+        return False
+    for scope in (None, target):
+        ranges = gaps.get(scope, ())
+        end = bisect_right(ranges, (later, float('inf')))
+        if end and ranges[end - 1][1] >= earlier:
+            return False
+    return True
+
+
+def public_tick_source(row):
+    """Return only the public actor and activation of this tick, never hidden template fields."""
+    scope, source, ability = row.get('source_scope'), index(row.get('source')), row.get('ability')
+    expected = {'visible_enemy': 'visible_at_result', 'friendly': 'friendly'}.get(scope)
+    if (not expected or row.get('source_evidence', expected) != expected or not source
+            or not isinstance(ability, str) or ability.strip().casefold() in UNKNOWN_ABILITIES):
+        return None
+    return scope, source, ability.strip().casefold()
+
+
+def periodic_results(records, native, through):
+    """Yield canonical ticks in recording order, including results with no HP or shield loss."""
+    for row in records:
+        if row['event'] != NATIVE_DAMAGE_EVENT or not 1 <= row['seq'] <= through:
+            continue
+        frame = native.get((row.get('target'), row.get('history')))
+        if frame and frame.get(row.get('damage_key')) is row and has_periodic_proof(row):
+            yield row
+
+
+def attach_periodic_origins(periodic, records, native, conflicts, through, disputed_gaps=()):
+    """Annotate masked ticks with an earlier public observation, preserving direct attribution.
+
+    Only the uninterrupted prefix of a physical recording is eligible. A contradictory
+    identity or a reversed history invalidates this effect instance as a source of proof.
+    """
+    if through <= 0 or not any('masked_source' in hit['reasons'] for hit in periodic):
+        return
+    # The recorder initializes LastNativeDamageHistory at start and reads strictly later frames.
+    start = next((index(row.get('history')) for row in records if row['event'] == 'start'), None)
+    gaps = periodic_gaps(chain(records, disputed_gaps), conflicts)
+    # Only existing losses can receive an annotation. Any confirmed tick can supply or refute it.
+    masked = {hit['seq']: hit for hit in periodic if 'masked_source' in hit['reasons']}
+    previous = {}
+    rejected = set()
+    for row in periodic_results(records, native, through):
+        effect = row['tick_effect_id']
+        if effect in rejected:
+            continue
+        identity = row['target'], row['tick_status'].strip().casefold()
+        history = row['history']
+        prior_identity, last_history, proof = previous.get(effect, (identity, history, None))
+        if (start is not None and history <= start) or identity != prior_identity or history < last_history:
+            rejected.add(effect)
+            continue
+        if row.get('source_scope') == 'unseen_other':
+            hit = masked.get(row['seq'])
+            if (hit and proof and proof['seq'] < hit['seq'] and row.get('source_evidence', 'masked') == 'masked'
+                    and continuous_history(gaps, hit['unit'], proof['history'], history)):
+                hit['possible_origin'] = {
+                    'basis': 'earlier_public_tick', 'seq': proof['seq'], 'history': proof['history'],
+                    'damage_key': proof['damage_key'], 'source_scope': proof['source_scope'],
+                    'source': proof['source'], 'ability': proof['ability'],
+                }
+        else:
+            source = public_tick_source(row)
+            if not source or (proof and public_tick_source(proof) != source):
+                rejected.add(effect)
+                continue
+            proof = row
+        previous[effect] = identity, history, proof
+
+
+def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0, disputed_gaps=()):
     """Separate resolved, unattributed friendly loss from an unexplained sample interval."""
     results = defaultdict(list)
     losses = committed_losses(records, invalid_sequences)
@@ -623,6 +728,12 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences):
     native, conflicted_native, invalid = native_damage_frames(records)
     periodic, environment, observed, unattributed, unmatched, conflicts, incomplete = reconcile_native_damage(
         records, native, conflicted_native, legacy, results, losses)
+    if invalid_sequences:
+        # A conflicting APX copy can hide an intervening change of source.
+        for seq in invalid_sequences:
+            if seq is not None:
+                periodic_through = min(periodic_through, seq - 1)
+    attach_periodic_origins(periodic, records, native, conflicted_native, periodic_through, disputed_gaps)
     bleedout, bleedout_conflicts = bleedout_deaths(records, native, legacy, results)
     conflicts |= bleedout_conflicts
     for (target, history, _), group in legacy.items():
@@ -680,6 +791,10 @@ def damage_summary_lines(damage):
         yield (f"    Periodic damage (unit={row['unit']}, key={row['damage_key']}, status={row['tick_status']}, "
                f"effect={row['tick_effect_id']}, {native_amounts(row)}, "
                + (', '.join(row['reasons']) if row['reasons'] else f"source={row['source']}") + ')')
+        if origin := row.get('possible_origin'):
+            yield (f"      Possible origin for {row['damage_key']} from earlier public tick "
+                   f"(seq={origin['seq']}, key={origin['damage_key']}, "
+                   f"source={origin['source']}, ability={origin['ability']}).")
     for row in environment:
         yield environment_summary_line(row)
     for row in damage['bleedout_deaths']:

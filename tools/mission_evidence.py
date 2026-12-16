@@ -17,6 +17,26 @@ DEATH = 'Kismet: << Handling death of an XCOM controlled unit >>'
 SQUAD_KILLED = re.compile(r'Kismet:[ \t]+(0|[1-9][0-9]{0,9})[ \t]*:[ \t]+XCOM squad units killed[ \t]*')
 
 
+def attempt_boundary(message, native):
+    """Recognize world changes, loads and tactical resets in a decoded native log message."""
+    return (message.startswith(native.ATTEMPT_BOUNDARIES + ('LoadGame:', 'LoadSaveGame:'))
+            or native.RULESET_STATE.fullmatch(message) is not None)
+
+
+def continuous_record(cursor, row):
+    """Advance a physical recording from start. A break requires a fresh start in this file."""
+    session, seq, event = row['session'], row['seq'], row['event']
+    if (type(seq) is not int or type(row['v']) is not int
+            or ('decision' in row and type(row['decision']) is not int)):
+        return None
+    if event == 'start':
+        return (session, seq, 'decision' in row) if seq == 1 else None
+    if (cursor is None or session != cursor[0] or seq != cursor[1] + 1
+            or (cursor[2] and 'decision' not in row) or event in ('end', 'recording_context_lost')):
+        return None
+    return session, seq, cursor[2]
+
+
 class SquadDeathReader:
     """Track only the Kismet count between consecutive APXREC rows in one physical log."""
 
@@ -72,8 +92,7 @@ class SquadDeathReader:
         if not native:
             return
         message = native[1]
-        if (message.startswith(self.native.ATTEMPT_BOUNDARIES + ('LoadGame:', 'LoadSaveGame:'))
-                or self.native.RULESET_STATE.fullmatch(message)):
+        if attempt_boundary(message, self.native):
             self.finish()
             return
         # Reject a torn 'killed' suffix without confusing 'in play' or 'extracted' with a count.
