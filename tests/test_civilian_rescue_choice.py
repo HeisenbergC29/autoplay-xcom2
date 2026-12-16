@@ -75,7 +75,7 @@ class CivilianChoiceTests(unittest.TestCase):
                         IsKnownCombatTile=lambda _: True, IsSupportedAdvanceDestination=lambda *_:True,
                         NearestSupportDistance=lambda *_: 3.0,
                         Hazard=NS(HasBlockingHazard=lambda _, dest:dest in self.hazards),
-                        Concealment=NS(InspectPathRisk=lambda *_:False),
+                        Concealment=NS(InspectPathRisk=lambda _unit, _path, budget: (False, "none", budget, 0)),
                         Cover=NS(InspectRiskAtTile=lambda _unit, _tile, _enemies, budget:(0.0, budget-1)),
                         GetVisibleThreats=lambda _:UCArray(), GetMeleeThreatReaches=lambda *_:None,
                         GetThreatWeights=lambda *_:None,
@@ -169,15 +169,21 @@ class CivilianChoiceTests(unittest.TestCase):
         if name == "NearestRescueCivilian":
             body = "Nearest = none;" + body
         if name == "CheckTimedObjectPath":
-            body = "ConcealmentReason = ''; Reaches = UCArray(); Weights = UCArray();" + body.replace("GetVisibleThreats(Soldier, KnownEnemies);",
+            args += ",Report=False"
+            body = "Reaches = UCArray(); Weights = UCArray();" + body.replace("GetVisibleThreats(Soldier, KnownEnemies);",
                                 "KnownEnemies = GetVisibleThreats(Soldier);")
-            body = body.replace("|| class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(\n"
-                                "                Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks) > 0.0",
-                                "")
-            body = body.replace("StepRisk = ExposureRisk", "CoverRisk, RemainingTempoCoverChecks = Cover.InspectRiskAtTile(Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks);"
-                                "if (CoverRisk > 0.0) return false; StepRisk = ExposureRisk")
+            body = body.replace("if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(\n"
+                                "        Soldier, Path, ConcealmentReason, RemainingConcealmentChecks, RejectStep))",
+                                "Risk, ConcealmentReason, RemainingConcealmentChecks, RejectStep = "
+                                "Concealment.InspectPathRisk(Soldier, Path, RemainingConcealmentChecks); if (Risk)")
+            body = body.replace('"concealment_" $ ConcealmentReason', '"concealment_" + ConcealmentReason')
+            body = body.replace("if (class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(\n"
+                                "            Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks) > 0.0)",
+                                "CoverRisk, RemainingTempoCoverChecks = Cover.InspectRiskAtTile("
+                                "Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks); if (CoverRisk > 0.0)")
             body = re.sub(r"return (true|false);",
-                          r"return (\1, ExtraRisk, RemainingConcealmentChecks, RemainingTempoCoverChecks);", body)
+                          r"return (\1, ExtraRisk, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
+                          r" RejectReason, RejectStep)[:4 + 2 * Report];", body)
         if name == "ScoreCivilianPath":
             body = body.replace("if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) ||",
                                 "Built, Path = Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile); if (!Built ||")

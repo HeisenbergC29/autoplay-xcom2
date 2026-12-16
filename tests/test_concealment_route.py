@@ -93,6 +93,19 @@ class ConcealmentRouteContracts(unittest.TestCase):
             self.assertIn('InspectPathRisk(', source)
             self.assertNotIn('.static.PathRisksRevealing(', source)
 
+    def test_only_tile_specific_findings_identify_a_rejected_step(self):
+        """Check source propagation and exclude traversal uncertainty or exhausted work limits."""
+        wrapper = function_body(self.source, 'InspectPathRisk')
+        route = function_body(self.source, 'PathRisksRevealing')
+        for body in (wrapper, route):
+            self.assertLess(body.index('RiskStep = 0;'), body.index('return '))
+        self.assertIn('PathRisksRevealing(Soldier, Path, Reason, RiskStep)', wrapper)
+        assignments = route.split('RiskStep = Step;')[1:]
+        self.assertEqual(['Reason = "invalid_tile"', 'Reason = "interactive_detector"',
+                          'Reason = Detector.IsCivilian() ? "visible_civilian" : "visible_unit"',
+                          'Reason = "known_enemy"'],
+                         [section.strip().split(';', 1)[0] for section in assignments])
+
     def test_one_decision_owns_and_propagates_the_inspection_budget(self):
         controller = (CLASSES / 'APX_Controller.uc').read_text()
         decision = function_body(controller, 'MakeDecision')

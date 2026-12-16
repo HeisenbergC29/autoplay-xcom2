@@ -30,11 +30,13 @@ static function int RemainingConcealmentBudget(int RemainingChecks)
 // One caller-owned budget is threaded through the whole controller decision.
 // Exhaustion means uncertain, not safe. Never reset it per unit/search or keep
 // mutable CDO/history state just to enforce this observational work limit.
+/** Return the existing risk and optional one-based arrival step. Zero means no specific edge. */
 static function bool InspectPathRisk(XComGameState_Unit Soldier,
-    const out array<TTile> Path, out string Reason, out int RemainingChecks)
+    const out array<TTile> Path, out string Reason, out int RemainingChecks, optional out int RiskStep)
 {
     local bool bRisk;
 
+    RiskStep = 0;
     Reason = "none";
     if (Soldier == none || !Soldier.IsConcealed() || Path.Length < 2)
         return false;
@@ -44,7 +46,7 @@ static function bool InspectPathRisk(XComGameState_Unit Soldier,
         return true;
     }
     RemainingChecks = RemainingConcealmentBudget(RemainingChecks);
-    bRisk = PathRisksRevealing(Soldier, Path, Reason);
+    bRisk = PathRisksRevealing(Soldier, Path, Reason, RiskStep);
     // Only real inspections are logged; exhausted-budget proposals do not
     // produce one line per candidate. These are estimates, not chosen moves.
     `log("Concealment inspection|unit=" $ Soldier.ObjectID
@@ -104,8 +106,11 @@ static function bool CanIgnoreInteractiveDetectors(XComGameState_Unit Soldier)
 // Returns true for a detected risk, NOT a proven concealment break.
 // A capped or unavailable sample is "uncertain": downstream uses a soft
 // preference and native ability/path checks always remain authoritative.
+/** Report a step only for a tile-specific finding. Traversal points and work caps
+ * do not establish which native path edge would actually cause detection.
+ */
 static function bool PathRisksRevealing(XComGameState_Unit Soldier,
-    const out array<TTile> Path, out string Reason)
+    const out array<TTile> Path, out string Reason, optional out int RiskStep)
 {
     local array<PathPoint> Points;
     local PathPoint Point;
@@ -119,6 +124,7 @@ static function bool PathRisksRevealing(XComGameState_Unit Soldier,
     local int Step, Index, Checks, Limit, PathLimit, NativeLOSRemaining;
     local bool bChallenge, bIgnoreInteractives, bSampleClipped;
 
+    RiskStep = 0;
     Reason = "none";
     if (Soldier == none || !Soldier.IsConcealed() || Path.Length < 2)
         return false;
@@ -172,6 +178,7 @@ static function bool PathRisksRevealing(XComGameState_Unit Soldier,
         Tile = Path[Step];
         if (`XWORLD.IsTileOutOfRange(Tile))
         {
+            RiskStep = Step;
             Reason = "invalid_tile";
             return true;
         }
@@ -196,6 +203,7 @@ static function bool PathRisksRevealing(XComGameState_Unit Soldier,
                     if (VSizeSq(TilePosition - DetectorPosition)
                         <= Square(Interactive.DetectionRange))
                     {
+                        RiskStep = Step;
                         Reason = "interactive_detector";
                         return true;
                     }
@@ -206,6 +214,7 @@ static function bool PathRisksRevealing(XComGameState_Unit Soldier,
             if (Detector != none
                 && IsDetectingUnit(Soldier, Detector, Tile, Visibility, NativeLOSRemaining))
             {
+                RiskStep = Step;
                 Reason = Detector.IsCivilian() ? "visible_civilian" : "visible_unit";
                 return true;
             }
@@ -229,6 +238,7 @@ static function bool PathRisksRevealing(XComGameState_Unit Soldier,
                 if (Detector != none
                     && IsDetectingUnit(Soldier, Detector, Tile, Visibility, NativeLOSRemaining))
                 {
+                    RiskStep = Step;
                     Reason = "known_enemy";
                     return true;
                 }

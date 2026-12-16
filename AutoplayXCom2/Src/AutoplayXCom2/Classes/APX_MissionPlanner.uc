@@ -3094,13 +3094,15 @@ static function float ScoreTimedBerserkerLastAP(float Progress, int TimerTurns,
 }
 
 /**
- * Check the complete native X4 prefix with shared inspection budgets.
- * The result is a risk estimate for the current history, not future contact.
+ * Check the complete native route with shared inspection budgets.
+ * Return the first refusal and its arrival index when known. A zero index
+ * means the whole route was rejected without identifying a specific edge.
  */
 static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out float ExtraRisk,
     out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional out string RejectReason, optional out int RejectStep)
 {
     local array<StateObjectReference> KnownEnemies;
     local array<float> Reaches, Weights;
@@ -3109,27 +3111,57 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
     local int Step;
 
     ExtraRisk = 0.0;
-    if (RemainingTempoCoverChecks < Path.Length - 1
-        || class'APX_ConcealmentPlanner'.static.InspectPathRisk(
-            Soldier, Path, ConcealmentReason, RemainingConcealmentChecks))
+    RejectStep = 0;
+    RejectReason = "";
+    if (RemainingTempoCoverChecks < Path.Length - 1)
+    {
+        RejectReason = "cover_budget";
         return false;
+    }
+    if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(
+        Soldier, Path, ConcealmentReason, RemainingConcealmentChecks, RejectStep))
+    {
+        RejectReason = "concealment_" $ ConcealmentReason;
+        return false;
+    }
     GetVisibleThreats(Soldier, KnownEnemies);
     if (KnownEnemies.Length > 64)
+    {
+        RejectReason = "threat_limit";
         return false;
+    }
     GetMeleeThreatReaches(Soldier, KnownEnemies, Reaches);
     GetThreatWeights(Soldier, KnownEnemies, Weights);
     OriginRisk = ExposureRisk(Soldier, Soldier.TileLocation, KnownEnemies, Reaches, Weights);
     for (Step = 1; Step < Path.Length; ++Step)
     {
-        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Path[Step])
-            || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Path[Step])
-            || class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
-                Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks, ExplosionSnapshot) > 0.0)
+        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Path[Step]))
+        {
+            RejectReason = "tile_hazard";
+            RejectStep = Step;
             return false;
+        }
+        if (!class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Path[Step]))
+        {
+            RejectReason = "planning_blocked";
+            RejectStep = Step;
+            return false;
+        }
+        if (class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
+            Soldier, Path[Step], KnownEnemies, RemainingTempoCoverChecks, ExplosionSnapshot) > 0.0)
+        {
+            RejectReason = "explosive_cover";
+            RejectStep = Step;
+            return false;
+        }
         StepRisk = ExposureRisk(Soldier, Path[Step], KnownEnemies, Reaches, Weights);
         ExtraRisk = FMax(ExtraRisk, StepRisk - OriginRisk);
         if (ExtraRisk > 8.0)
+        {
+            RejectStep = Step;
+            RejectReason = "exposure";
             return false;
+        }
     }
     return true;
 }
@@ -3146,14 +3178,17 @@ static function float ScoreDetonationExit(float Damage, float Health,
 }
 
 /** Mirror native movement AP thresholds over the whole selected path.
- * Return zero if a step is unmeasured or exceeds the unit's AP allowance.
+ * Return zero and identify the first failing step if a cost is missing or exceeds allowance.
  */
 static function int ReadDetonationPathAP(X2ReachableTilesCache Cache,
-    const out array<TTile> Path, float Mobility, int MaxAP)
+    const out array<TTile> Path, float Mobility, int MaxAP,
+    optional out string RejectReason, optional out int RejectStep)
 {
     local int Step, CostAP;
     local float StepCost;
 
+    RejectReason = "";
+    RejectStep = 0;
     CostAP = 1;
     for (Step = 1; Step < Path.Length; ++Step)
     {
@@ -3161,34 +3196,74 @@ static function int ReadDetonationPathAP(X2ReachableTilesCache Cache,
         if (StepCost > Mobility * float(CostAP))
             ++CostAP;
         if (StepCost <= 0.0 || StepCost > Mobility * float(CostAP) || CostAP > MaxAP)
+        {
+            RejectStep = Step;
+            RejectReason = "ap_exceeded";
+            if (StepCost <= 0.0 || Mobility <= 0.0)
+                RejectReason = "unknown_cost";
             return 0;
+        }
     }
     return CostAP;
+}
+
+/** Label a previously rejected cumulative cost. A smaller cache radius need not mean missing AP. */
+static function string DetonationCostReason(float Cost, float Mobility, int MaxAP)
+{
+    if (Cost <= 0.0 || Mobility <= 0.0)
+        return "unknown_cost";
+    if (Cost > Mobility * float(MaxAP))
+        return "ap_exceeded";
+    return "cache_cost_limit";
+}
+
+/** Format the two native tiles of a known failed edge. Step one starts at the soldier.
+ * No placeholder coordinates for a whole-path refusal or an invalid step.
+ */
+static function string DescribeDetonationStep(const out array<TTile> Path, int Step, string RouteKind)
+{
+    if (Step < 1 || Step >= Path.Length)
+        return "";
+    return " reject_route=" $ RouteKind @ "reject_step=" $ Step
+        @ "from_x=" $ Path[Step - 1].X @ "from_y=" $ Path[Step - 1].Y @ "from_z=" $ Path[Step - 1].Z
+        @ "to_x=" $ Path[Step].X @ "to_y=" $ Path[Step].Y @ "to_z=" $ Path[Step].Z;
 }
 
 /** Return one affordable StandardMove that reduces measured delayed risk. Test up to
  * 64 endpoints and six native paths. The delayed outline is an endpoint cost;
  * CheckTimedObjectPath still checks every edge's destination for other risks.
  * ExitAP is the native blue/dash category. False leaves no route or AP claim.
+ * Report the first rejected edge, otherwise the first failed built path,
+ * otherwise a build or endpoint failure. ScanLimit records a separate search cap.
  */
 static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
     APX_HazardKnowledge Hazards, float Risk, const out array<StateObjectReference> VisibleEnemies,
     out int RemainingConcealment, out int RemainingCover,
     out array<TTile> Result, out int ExitAP, out float Score,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional out string ScanReason, optional out string ScanLimit, optional out string ScanEdge)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
     local array<TTile> Tiles, Path;
     local TTile CacheOrigin, Tile;
     local float Mobility, MaxCost, Cost, Health, BestNow, BestAfter, LostAttack, Value, ExtraRisk, Relief;
-    local int Count, Sample, Index, MaxAP, MoveAP, Probes;
+    local int Count, Sample, Index, MaxAP, MoveAP, Probes, Sampled, RejectStep;
+    local string RejectReason;
+    local bool bCheckedPath;
 
     Result.Length = 0;
     ExitAP = 0;
     Score = -10000.0;
-    if (!Soldier.IsAbleToAct() || !HasLegalMove(Soldier) || RemainingCover <= 0)
+    ScanEdge = "";
+    ScanLimit = "uncapped";
+    ScanReason = "move_unavailable";
+    if (!Soldier.IsAbleToAct() || !HasLegalMove(Soldier))
         return false;
+    ScanReason = "cover_budget";
+    if (RemainingCover <= 0)
+        return false;
+    ScanReason = "cache_unavailable";
     Visualizer = XGUnit(Soldier.GetVisualizer());
     if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
         return false;
@@ -3198,8 +3273,16 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
     Cache.UpdateTileCacheIfNeeded();
     Cache.GetCacheOriginAndMaxCost(CacheOrigin, MaxCost);
     MaxCost = FMin(MaxCost, Mobility * float(MaxAP));
-    if (CacheOrigin != Soldier.TileLocation || MaxCost <= 0.0)
+    if (CacheOrigin != Soldier.TileLocation)
         return false;
+    if (MaxCost <= 0.0)
+    {
+        ScanReason = "unknown_cost";
+        if (MaxAP <= 0)
+            ScanReason = "no_move_ap";
+        return false;
+    }
+    ScanReason = "no_candidate";
     Cache.GetAllPathableTiles(Tiles, MaxCost);
     Count = Min(64, Tiles.Length);
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
@@ -3207,13 +3290,24 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
     for (Sample = 0; Sample < Count && Probes < 6 && RemainingCover > 0; ++Sample)
     {
         Index = (Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1);
+        Sampled = Sample + 1;
         Tile = Tiles[Index];
         Cost = Cache.GetPathCostToTile(Tile);
-        if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin
-            || !Hazards.CanReduceDelayedRisk(Tile, Risk, Relief)
-            || !Cache.IsTileReachable(Tile) || !IsKnownCombatTile(Tile)
-            || !IsSupportedCombatDestination(Soldier, Tile))
+        if (Cost <= 0.0 || Cost > MaxCost || Tile == CacheOrigin)
+        {
+            if (Tile != CacheOrigin && ScanReason == "no_candidate")
+                ScanReason = DetonationCostReason(Cost, Mobility, MaxAP);
             continue;
+        }
+        if (!Hazards.CanReduceDelayedRisk(Tile, Risk, Relief))
+            continue;
+        if (!Cache.IsTileReachable(Tile) || !IsKnownCombatTile(Tile)
+            || !IsSupportedCombatDestination(Soldier, Tile))
+        {
+            if (ScanReason == "no_candidate")
+                ScanReason = "endpoint_unavailable";
+            continue;
+        }
         MoveAP = 1;
         LostAttack = BestNow - BestAfter;
         if (Cost > Mobility)
@@ -3225,11 +3319,24 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
         Path.Length = 0;
         if (!Cache.BuildPathToTile(Tile, Path) || Path.Length < 2
             || Path[0] != CacheOrigin || Path[Path.Length - 1] != Tile)
+        {
+            if (!bCheckedPath)
+                ScanReason = "path_unavailable";
             continue;
-        MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP);
+        }
+        MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep);
         if (MoveAP == 0
-            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
+            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
+                ExplosionSnapshot, RejectReason, RejectStep))
+        {
+            if (!bCheckedPath || (ScanEdge == "" && RejectStep > 0))
+            {
+                ScanReason = RejectReason;
+                ScanEdge = DescribeDetonationStep(Path, RejectStep, "scan");
+            }
+            bCheckedPath = true;
             continue;
+        }
         if (MoveAP == 2)
             LostAttack = BestNow;
         Value = ScoreDetonationExit(Relief, Health, LostAttack, Cost, ExtraRisk);
@@ -3240,6 +3347,17 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
             Score = Value;
         }
     }
+    if (ExitAP > 0)
+    {
+        ScanReason = "verified";
+        ScanEdge = "";
+    }
+    else if (Sampled < Count && RemainingCover <= 0)
+        ScanLimit = "cover_budget";
+    else if (Sampled < Count && Probes >= 6)
+        ScanLimit = "probe_limit";
+    else if (Tiles.Length > Count)
+        ScanLimit = "sample_limit";
     return ExitAP > 0;
 }
 

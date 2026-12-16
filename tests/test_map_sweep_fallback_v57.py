@@ -211,7 +211,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  RemainingConcealmentBudget=load_uc_function(conceal_path,"RemainingConcealmentBudget"),
                  PathRisksRevealing=lambda *_:(self.concealment_risk,"fixture_risk"),
                  Log=lambda:None),
-            (("bRisk = PathRisksRevealing(Soldier, Path, Reason);",
+            (("bRisk = PathRisksRevealing(Soldier, Path, Reason, RiskStep);",
               "bRisk, Reason = PathRisksRevealing(Soldier, Path, Reason);"),
              ("return false;","return (false,Reason,RemainingChecks);"),
              ("return true;","return (true,Reason,RemainingChecks);"),
