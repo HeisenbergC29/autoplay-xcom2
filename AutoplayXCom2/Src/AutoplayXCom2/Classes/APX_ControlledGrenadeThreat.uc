@@ -1,4 +1,4 @@
-/** One decision's nominal thrown-grenade geometry from squad-visible former allies. */
+/** One decision's nominal geometry for one selected group of visible casters. */
 class APX_ControlledGrenadeThreat extends Object;
 
 /** Fixed caster position and installed grenade characteristics in meters and HP. */
@@ -38,18 +38,22 @@ function bool IsCurrent()
         && History.GetGameStateFromHistory(ObservedIndex) == ObservedFrame;
 }
 
-/** Resolve one current hostile with a proven, recoverable change of side.
+/** Default to recoverable former allies. A separate repeat-hit snapshot
+ * considers other visible hostiles instead. Never mix both populations.
  * False reports an incomplete read, not an empty grenade inventory.
  */
-private function bool CaptureCaster(XComGameState_Unit Observer, XComGameState_Unit Caster)
+private function bool CaptureCaster(XComGameState_Unit Observer, XComGameState_Unit Caster,
+    bool bOrdinaryEnemies)
 {
     local array<float> Throws, Radii, Damages;
     local GrenadeEnvelope Envelope;
     local int Index;
 
-    if (Caster == none || !Caster.IsAlive() || Caster.IsIncapacitated()
-        || Caster.bRemovedFromPlay || `XWORLD.IsTileOutOfRange(Caster.TileLocation)
-        || !class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Observer, Caster))
+    if (Caster == none || `XWORLD.IsTileOutOfRange(Caster.TileLocation))
+        return !bOrdinaryEnemies;
+    if (!Caster.IsAlive() || Caster.IsIncapacitated() || Caster.bRemovedFromPlay)
+        return true;
+    if (class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Observer, Caster) == bOrdinaryEnemies)
         return true;
     if (!class'APX_UnitStats'.static.ReadKnownThrownGrenades(History, ObservedIndex,
         Observer.ObjectID, Caster.ObjectID, Throws, Radii, Damages)
@@ -71,7 +75,7 @@ private function bool CaptureCaster(XComGameState_Unit Observer, XComGameState_U
  * blast. Abort on a stale or oversized snapshot rather than undercount a pair.
  */
 function bool Capture(XComGameState_Unit Observer, int HistoryIndex,
-    const out array<StateObjectReference> VisibleEnemies)
+    const out array<StateObjectReference> VisibleEnemies, optional bool bOrdinaryEnemies)
 {
     local StateObjectReference Ref;
     local XComGameState_Unit Soldier, Caster;
@@ -92,7 +96,7 @@ function bool Capture(XComGameState_Unit Observer, int HistoryIndex,
     foreach VisibleEnemies(Ref)
     {
         Caster = XComGameState_Unit(History.GetGameStateForObjectID(Ref.ObjectID, eReturnType_Reference, HistoryIndex));
-        if (!CaptureCaster(Observer, Caster))
+        if (!CaptureCaster(Observer, Caster, bOrdinaryEnemies))
         {
             History = none;
             return false;
@@ -145,6 +149,39 @@ static function bool CanShareGrenade(vector Point, vector Other, vector Caster, 
     PlaneCaster.Y = Sqrt(FMax(0.0, VSizeSq(RelativeCaster) - Square(PlaneCaster.X)));
     return class'APX_PreContactPoison'.static.CanSharePoisonFieldGeometry(
         vect(0,0,0), PlaneOther, PlaneCaster, true, Radius, Throw);
+}
+
+/**
+ * Maximum nominal damage of one throw that can also cover a living ally.
+ * Restrict that ally to a previous victim at the origin. At a proposed
+ * endpoint consider everyone, including downed allies. Return -1 on stale data.
+ */
+function float SharedDamage(int MovingID, TTile Tile, const out array<int> Victims, bool bOriginalOnly)
+{
+    local GrenadeEnvelope Envelope;
+    local SquadFootprint Footprint;
+    local vector Point;
+    local float Worst;
+
+    if (!IsCurrent() || `XWORLD.IsTileOutOfRange(Tile))
+        return -1.0;
+    Point = PositionMeters(Tile);
+    foreach Envelopes(Envelope)
+    {
+        if (Envelope.Damage <= Worst || !InsideGrenadeReach(Point, Envelope.Caster, Envelope.Throw, Envelope.Radius))
+            continue;
+        foreach Squad(Footprint)
+        {
+            if (Footprint.UnitID == MovingID || (bOriginalOnly && Victims.Find(Footprint.UnitID) == INDEX_NONE))
+                continue;
+            if (CanShareGrenade(Point, Footprint.Point, Envelope.Caster, Envelope.Throw, Envelope.Radius))
+            {
+                Worst = Envelope.Damage;
+                break;
+            }
+        }
+    }
+    return Worst;
 }
 
 /** Soft risk in nominal damage units. Use the strongest exposure, with a

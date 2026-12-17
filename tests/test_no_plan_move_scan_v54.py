@@ -58,6 +58,9 @@ def compile_fragment(name, args, body, env):
     body = re.sub(r'MissionRecorder.Marker\("no_plan_move_scan",\s*(.*?)\);',
                   lambda m: 'MissionRecorder.Marker("no_plan_move_scan",'
                   + concat_expression(m[1]) + ');', body, flags=re.S)
+    body = re.sub(r'MissionRecorder.QueueRoutineOverwatchMarker\("repeat_grenade",\s*(.*?)\);',
+                  lambda m: 'MissionRecorder.QueueRoutineOverwatchMarker("repeat_grenade",'
+                  + concat_expression(m[1]) + ');', body, flags=re.S)
     def concat(match):
         """Adapt only the diagnostic assignment, retaining real field values."""
         return match[1] + concat_expression(match[2]) + ";"

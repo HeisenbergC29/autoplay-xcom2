@@ -1870,6 +1870,97 @@ static function bool CanAttackWithActionPoints(XComGameState_Ability Ability,
     return true;
 }
 
+/** Compare two independent reasons to take the SAME qualified blue route.
+ * The base already prices formation and the AP opportunity. The second
+ * valuation counts at most one avoided shared hit, at a discount to an
+ * announced detonation. Retain the higher value, never add both savings.
+ */
+static function float RepeatGrenadeScore(float BaseScore, float SharedBefore, float SharedAfter,
+    float Health, float LostAttack, float Cost, float ExtraRisk)
+{
+    local float Alternative;
+
+    if (BaseScore <= 2.0 || SharedBefore <= 0.0 || SharedAfter != 0.0 || Health <= 0.0
+        || Cost <= 0.0 || ExtraRisk < 0.0 || ExtraRisk > 8.0)
+        return BaseScore;
+    Alternative = 0.9 * ScoreDetonationExit(SharedBefore, Health, 0.0, Cost, ExtraRisk)
+        - FMax(0.0, LostAttack);
+    return FMax(BaseScore, FMin(72.0, Alternative));
+}
+
+/** Extra checks can only deny the new preference. Use the existing path,
+ * current mobility and shared inspection counters. No new path or attack
+ * search. A verified blue cost does not certify LOS after moving.
+ */
+private static function bool CheckRepeatRoute(XComGameState_Unit Soldier, XGUnit Visualizer,
+    const out array<TTile> Path, float StartSupport, APX_RepeatGrenadeRisk PairRisk,
+    out int Concealment, out int CoverChecks, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    out float Cost, out float ExtraRisk, out string Reason)
+{
+    local X2ReachableTilesCache Cache;
+    local TTile Origin, Destination;
+    local float MaxCost;
+
+    Reason = "cache";
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || Path.Length < 2)
+        return false;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
+    MaxCost = FMin(MaxCost, Visualizer.GetMobility());
+    Destination = Path[Path.Length - 1];
+    if (Origin != Soldier.TileLocation || Path[0] != Origin || MaxCost <= 0.0
+        || Origin == Destination || !Cache.IsTileReachable(Destination))
+        return false;
+    Reason = "support";
+    if (!IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(Soldier, Destination))
+        || !CheckSupportedBlueSteps(Soldier, Cache, Path, MaxCost, StartSupport, PairRisk.Delayed, Reason))
+        return false;
+    Cost = Cache.GetPathCostToTile(Destination);
+    if (!CheckTimedObjectPath(Soldier, Path, ExtraRisk, Concealment, CoverChecks, ExplosionSnapshot, Reason))
+        return false;
+    Reason = "changed";
+    return PairRisk.IsCurrent() && Soldier.IsAbleToAct() && HasLegalMove(Soldier);
+}
+
+/** Price separation only for the witnessed group, with current visible
+ * geometry. A different partner at risk means no separation credit.
+ * Append the local reason even when the ordinary route keeps its value.
+ */
+private static function float CompareRepeatGrenadeMove(APX_RepeatGrenadeRisk PairRisk,
+    XComGameState_Unit Soldier, XGUnit Visualizer, const out array<TTile> Path,
+    float BaseScore, float AttackNow, float AttackAfter, float StartSupport,
+    float CurrentRisk, float EndRisk, out int Concealment, out int CoverChecks,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out string MoveDiagnostic)
+{
+    local int Impact;
+    local float Before, After, Cost, Health, LostAttack, ExtraRisk, Result;
+    local string Reason;
+
+    if (Path.Length < 2 || !PairRisk.ReadExposure(Soldier, Path[Path.Length - 1], Before, After, Impact))
+        return BaseScore;
+    Result = BaseScore;
+    LostAttack = FMax(0.0, AttackNow - AttackAfter);
+    if (Before <= 0.0)
+        Reason = "no_shared_origin";
+    else if (After > 0.0)
+        Reason = "still_shared";
+    else if (BaseScore <= 2.0 || EndRisk > CurrentRisk)
+        Reason = "base_or_exposure";
+    else if (CheckRepeatRoute(Soldier, Visualizer, Path, StartSupport, PairRisk, Concealment,
+        CoverChecks, ExplosionSnapshot, Cost, ExtraRisk, Reason))
+    {
+        Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+        Result = RepeatGrenadeScore(BaseScore, Before, After, Health, LostAttack, Cost, ExtraRisk);
+        Reason = "ordinary_value";
+        if (Result > BaseScore)
+            Reason = "separate";
+    }
+    MoveDiagnostic = MoveDiagnostic @ "repeat_impact=" $ Impact @ "shared_before=" $ Before
+        @ "shared_after=" $ After @ "repeat_reason=" $ Reason @ "lost_attack_ap=" $ LostAttack
+        @ "repeat_base=" $ BaseScore @ "repeat_value=" $ Result;
+    return Result;
+}
+
 /** Compare current legal ranged attacks before and after the projected blue AP spend.
  * Optional pairs hold the two most valuable distinct affordable offers for
  * later endpoint checks. Do not query another cache or modify live AP.
@@ -2774,10 +2865,10 @@ private static function XComGameState_Unit NearestRescueCivilian(TTile Origin,
     return Nearest;
 }
 
-/** Reject an alternate route if any step exceeds the blue cost, loses
+/** Reject a proposed route if any step exceeds the blue cost, loses
  * squad support or lacks verified clearance from delayed effects.
  */
-private static function bool CivilianAlternateSteps(XComGameState_Unit Soldier,
+private static function bool CheckSupportedBlueSteps(XComGameState_Unit Soldier,
     X2ReachableTilesCache Cache, const out array<TTile> Path, float MaxCost,
     float StartSupport, APX_HazardKnowledge Hazards, out string Reason)
 {
@@ -2838,7 +2929,7 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
     if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) || Path.Length < 2
         || Path[0] != Origin || Path[Path.Length - 1] != Tile)
         return false;
-    if (Hazards != none && !CivilianAlternateSteps(Soldier, Visualizer.m_kReachableTilesCache,
+    if (Hazards != none && !CheckSupportedBlueSteps(Soldier, Visualizer.m_kReachableTilesCache,
         Path, MaxCost, StartSupport, Hazards, Reason))
         return false;
     if (!CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
@@ -5693,7 +5784,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     optional out string BudgetPreparationObservation, optional out array<TTile> FailedSweepGoal,
-    optional out string FailedSweepReason)
+    optional out string FailedSweepReason, optional APX_RepeatGrenadeRisk PairRisk)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -6541,6 +6632,12 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     }
     else
         Score = ScoreOrdinaryRouteCandidate(BestScore - CurrentScore);
+    if (bCombatGoal && PairRisk != none && iEmergencyRoute == 0 && !bCoverUrgent
+        && !bUsedLocalFallback && !UnitState.IsConcealed()
+        && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
+        Score = CompareRepeatGrenadeMove(PairRisk, UnitState, UnitVisualizer, Path, Score,
+            BestAttackNow, BestAttackAfterMove, StartSupport, CurrentRisk, BestRisk,
+            RemainingConcealmentChecks, RemainingTempoCoverChecks, ExplosionSnapshot, MoveDiagnostic);
     if (MemoryFallbackPath.Length > 1 && Score <= MemoryFallbackScore)
     {
         if (bSingleBlue && bBestBlueFullyClear && !bUsedLocalFallback && Path.Length > 1
