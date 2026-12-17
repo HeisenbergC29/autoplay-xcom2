@@ -22,6 +22,14 @@ struct RevivalRecovery
     var float StatRelief;
 };
 
+/** Per-target observation. No references or estimates escape this scan. */
+struct StasisThreat
+{
+    var int UnitID;
+    var float Value, Risk, Damage, Health, Shield;
+    var bool bPartial;
+};
+
 /** Keep the best ordinary candidate in native scan order. Only the supported
  * paid partial reload bonus can differ between the two comparisons.
  */
@@ -170,7 +178,10 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local name AbilityName;
     local int Index, SelfIndex, RevivalPoints, RevivalCharges, RevivalPatientID;
     local float CandidateScore, MeleePenalty, RetainedAttackValue, KillChance, ContactPenalty;
-    local float BestStasisEvidenceScore;
+    local float BestStasisEvidenceScore, BestDirectScore, DirectKillChance;
+    local int ControlTargetID, DirectTargetID;
+    local array<XComGameState_Unit> StasisSquad;
+    local string StasisDetail;
     local int FollowUpAbilityID, FollowUpTargetID, BindMissChance;
     local bool bFound, bReadReadyExplosionBounds, bRemovesPoison;
     local int iConditionalCandidate;
@@ -187,6 +198,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     MeleeContactEvidence = "";
     StasisEvidence = "";
     BestStasisEvidenceScore = -10000.0;
+    BestDirectScore = -10000.0;
+    DirectTargetID = 0;
+    DirectKillChance = 0.0;
     if (UnitState == none || !UnitState.IsAbleToAct() || `TACTICALRULES == none)
         return false;
 
@@ -340,6 +354,17 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         Detail = Detail @ "adjusted_score=" $ CandidateScore;
                         MeleeContactEvidence = Detail;
                     }
+                    // Observe the actual ranked shot once. Stasis may precede
+                    // or follow it in the cache. Neither ranking reads this trace.
+                    if (CandidateScore > -1000.0 && CandidateScore > BestDirectScore
+                        && AttackTile == UnitState.TileLocation
+                        && Candidate.AvailableTargets[Index].AdditionalTargets.Length == 0
+                        && IsStasisComparisonShot(AbilityTemplate))
+                    {
+                        BestDirectScore = CandidateScore;
+                        DirectTargetID = TargetUnit.ObjectID;
+                        DirectKillChance = KillChance;
+                    }
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
                             CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance);
@@ -480,13 +505,15 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
                     Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
                 CandidateScore = ScoreStasisTarget(UnitState, Ability,
-                    Candidate.AvailableTargets[Index], TargetUnit, VisibleEnemies, StasisTargetGate);
+                    Candidate.AvailableTargets[Index], TargetUnit, VisibleEnemies, StasisTargetGate,
+                    StasisSquad, StasisDetail);
                 if (StasisEvidence == "" || CandidateScore > BestStasisEvidenceScore)
                 {
                     BestStasisEvidenceScore = CandidateScore;
+                    ControlTargetID = Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID;
                     StasisEvidence = "ability_id=" $ Ability.ObjectID
-                        @ "target=" $ Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID
-                        @ "gate=" $ StasisTargetGate @ "score=" $ CandidateScore;
+                        @ "target=" $ ControlTargetID @ "gate=" $ StasisTargetGate @ "score=" $ CandidateScore
+                        @ StasisDetail;
                 }
                 if (CandidateScore > -1000.0 && bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
@@ -527,6 +554,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             }
         }
     }
+    if (StasisEvidence != "")
+        StasisEvidence = StasisEvidence @ DescribeStasisComparison(ControlTargetID, BestStasisEvidenceScore,
+            DirectTargetID, BestDirectScore, DirectKillChance);
     return bFound;
 }
 
@@ -1321,8 +1351,8 @@ static function string DescribeStasisAvailability(XComGameState_Unit UnitState, 
 /** Value at most one denied enemy turn in the existing action-score units.
  * Risk is the current-position exposure estimate, not predicted enemy AP.
  * Charge for the AP and for protecting the enemy from squad attacks until
- * the next source turn; low-health enemies are particularly costly to isolate.
- * A score of -10000 means no worthwhile control candidate.
+ * the next source turn. A score of -10000 rejects this baseline estimate.
+ * A separate, credible threat to a wounded soldier may still justify control.
  */
 static function float ScoreStasisUtility(float Risk, float HealthFraction, int PointCost)
 {
@@ -1337,6 +1367,287 @@ static function float ScoreStasisUtility(float Risk, float HealthFraction, int P
     return FMin(30.0, Utility);
 }
 
+/** Ordinary single-hit, stationary weapon fire. A template name alone does
+ * not establish that the comparison or the cost of protecting a target applies.
+ */
+private static function bool IsStasisComparisonShot(X2AbilityTemplate Template)
+{
+    local X2AbilityToHitCalc_StandardAim Aim;
+
+    if (Template == none || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
+        return false;
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    return Aim != none && !Aim.bMeleeAttack && !Aim.bReactionFire && !Aim.bIndirectFire
+        && !Aim.bMultiTargetOnly && BindSingleHitEffect(Template) != none;
+}
+
+/** Report the strongest direct shot from the completed native scan, even if a
+ * different action won. The scores already include their respective costs.
+ */
+private static function string DescribeStasisComparison(int ControlID, float ControlScore,
+    int ShotTargetID, float ShotScore, float KillChance)
+{
+    local string Outcome;
+
+    if (ShotTargetID <= 0)
+        return "comparison=no_supported_shot";
+    Outcome = "shot_higher";
+    if (ControlScore <= -1000.0)
+        Outcome = "control_rejected";
+    else if (ControlScore > ShotScore)
+        Outcome = "control_higher";
+    else if (ControlScore == ShotScore)
+        Outcome = "tie";
+    return "comparison=" $ Outcome @ "shot_target=" $ ShotTargetID @ "shot_score=" $ ShotScore
+        @ "shot_kill_chance=" $ KillChance @ "same_target=" $ (ShotTargetID == ControlID);
+}
+
+/** Snapshot up to eight local soldiers once per ChooseAction. The ninth entry
+ * signals an unsupported roster so iteration order cannot choose the sample.
+ */
+private static function ReadStasisSquad(out array<XComGameState_Unit> Soldiers)
+{
+    local XComGameState_Unit Ally;
+    local int PlayerID;
+
+    PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
+    if (PlayerID <= 0)
+        return;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
+    {
+        if (!class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, PlayerID)
+            || Ally.bRemoved || Ally.IsInStasis() || Ally.IsMindControlled())
+            continue;
+        Soldiers.AddItem(Ally);
+        if (Soldiers.Length > 8)
+            break;
+    }
+}
+
+/** Estimate the fraction of this target's remaining durability a legal shot
+ * could remove. Reuse the game's preview, never a future roll or a guaranteed hit.
+ */
+private static function float StasisFireShare(XComGameState_Ability Shot,
+    AvailableTarget Target, XComGameState_Unit Enemy)
+{
+    local ShotBreakdown Breakdown;
+    local WeaponDamageValue MinDamage, MaxDamage;
+    local int Chance, AllowsShield;
+    local float Armor, Low, High, Health;
+
+    Chance = Clamp(Shot.GetShotBreakdown(Target, Breakdown), 0, 100);
+    if (Chance < default.MinimumHitChance)
+        return 0.0;
+    Shot.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);
+    Armor = Enemy.GetArmorMitigationForUnitFlag();
+    if (AbilityIgnoresArmor(Shot.GetMyTemplate()))
+        Armor = 0.0;
+    Low = PreviewDamageAfterArmor(MinDamage.Damage, Armor, MinDamage.Pierce, 1);
+    High = PreviewDamageAfterArmor(MaxDamage.Damage, Armor, MaxDamage.Pierce, 1);
+    Health = Enemy.GetCurrentStat(eStat_HP);
+    if (AllowsShield > 0)
+        Health += Enemy.GetCurrentStat(eStat_ShieldHP);
+    if (Health <= 0.0 || High < Low || Low < 0.0)
+        return -1.0;
+    return float(Chance) * 0.005 * (FMin(Health, Low) + FMin(Health, High)) / Health;
+}
+
+/** Only another soldier's best current shot at the protected enemy is lost.
+ * The operator's own attack competes directly in ChooseAction. Missing or
+ * excessive cache data returns -1, withholding the new control preference.
+ */
+private static function float StasisBlockedFire(XComGameState_Unit SourceUnit,
+    XComGameState_Unit Enemy, const out array<XComGameState_Unit> Soldiers)
+{
+    local XComGameState_Unit Ally;
+    local XComGameState_Ability Shot;
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local AvailableTarget Target;
+    local int Checks;
+    local float Share, Best;
+
+    Best = 0.0;
+    Checks = 0;
+    foreach Soldiers(Ally)
+    {
+        if (Ally == SourceUnit || !Ally.IsAbleToAct() || !Ally.IsEnemyUnit(Enemy))
+            continue;
+        if (!`TACTICALRULES.GetGameRulesCache_Unit(Ally.GetReference(), Cache)
+            || Cache.AvailableActions.Length > 128)
+            return -1.0;
+        foreach Cache.AvailableActions(Candidate)
+        {
+            if (!Candidate.bInputTriggered || Candidate.bFreeAim || Candidate.AvailableCode != 'AA_Success')
+                continue;
+            Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+            if (Shot == none || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != Ally.ObjectID
+                || default.AttackAbilities.Find(Shot.GetMyTemplateName()) == INDEX_NONE
+                || !IsStasisComparisonShot(Shot.GetMyTemplate()))
+                continue;
+            if (Candidate.AvailableTargets.Length > 32)
+                return -1.0;
+            foreach Candidate.AvailableTargets(Target)
+            {
+                if (Target.PrimaryTarget.ObjectID != Enemy.ObjectID || Target.AdditionalTargets.Length != 0)
+                    continue;
+                if (Checks >= 16)
+                    return -1.0;
+                ++Checks;
+                Share = StasisFireShare(Shot, Target, Enemy);
+                if (Share < 0.0)
+                    return -1.0;
+                Best = FMax(Best, Share);
+            }
+        }
+    }
+    return Best;
+}
+
+/** Price at most one threatened wound in ranking points. A full shield can
+ * absorb the projected hit. Exposure is a cover/distance weight, not accuracy.
+ * The 78-point ceiling less 6 for the AP is a one-turn planning heuristic.
+ */
+static function float StasisWoundValue(float Risk, float Damage, float Health,
+    float MaxHealth, float Shield)
+{
+    local float Severity, Vulnerability;
+
+    if (Health <= 0.0 || MaxHealth <= Health || Damage <= Shield || Shield < 0.0 || Risk < 6.0)
+        return 0.0;
+    Severity = FClamp((Damage - Shield) / Health, 0.0, 1.0);
+    Vulnerability = FClamp(1.5 * (1.0 - Health / MaxHealth), 0.0, 1.0);
+    return FMax(0.0, 78.0 * FMin(1.0, Risk / 16.0) * Severity * Vulnerability - 6.0);
+}
+
+/** Require a recognized melee weapon already in striking range. The full
+ * movement envelope alone cannot prove a path around an obstruction.
+ */
+private static function float StasisMeleeDamage(XComGameState_Unit Ally, XComGameState_Unit Enemy,
+    XComGameState_Ability Strike, float StrikeTiles, int HistoryIndex)
+{
+    local X2WeaponTemplate Weapon;
+    local X2AbilityTemplate Template;
+    local float Damage;
+
+    if (Strike == none || StrikeTiles <= 0.0
+        || class'APX_MissionPlanner'.static.TileDistance(Ally.TileLocation, Enemy.TileLocation) > StrikeTiles)
+        return -1.0;
+    Weapon = class'APX_FlankForecast'.static.SourceTemplate(Enemy, Strike, HistoryIndex);
+    Template = Strike.GetMyTemplate();
+    if (Weapon == none || Weapon.BaseDamage.Damage <= 0 || Template == none
+        || Template.AbilityMultiTargetStyle != none
+        || (class'APX_FlankForecast'.static.ReadEffectFlags(Template.AbilityTargetEffects, Weapon)
+            & class'APX_FlankForecast'.const.Damage) == 0)
+        return -1.0;
+    Damage = class'APX_EnemyKnowledge'.static.MeanWeaponDamage(Weapon.BaseDamage.Damage, Weapon.BaseDamage.PlusOne);
+    return PreviewDamageAfterArmor(Damage, Ally.GetArmorMitigationForUnitFlag(),
+        float(Max(0, Weapon.BaseDamage.Pierce)), 1);
+}
+
+/** Read one potential new attack from the qualified source. Already active
+ * area effects and their marks are independent of this forecast. Never infer
+ * cancellation, available enemy AP or a specific target from geometry.
+ */
+private static function ReadStasisThreat(XComGameState_Unit Enemy,
+    const out array<XComGameState_Unit> Soldiers, const out array<StateObjectReference> VisibleEnemies,
+    int HistoryIndex, out StasisThreat Forecast)
+{
+    local XComGameState_Unit Ally;
+    local XComGameState_Ability Strike;
+    local float Health, MaxHealth, Shield, Risk, Damage, Value, Reach, StrikeTiles;
+    local bool bMelee;
+
+    bMelee = Enemy.IsMeleeOnly();
+    Reach = -2.0;
+    if (bMelee)
+    {
+        Reach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy, Strike, StrikeTiles);
+        if (Reach < 0.0)
+        {
+            Forecast.bPartial = true;
+            return;
+        }
+    }
+    foreach Soldiers(Ally)
+    {
+        Health = Ally.GetCurrentStat(eStat_HP);
+        MaxHealth = Ally.GetMaxStat(eStat_HP);
+        if (Health <= 0.0 || MaxHealth <= Health || Ally.IsConcealed())
+            continue;
+        if (bMelee)
+            Damage = StasisMeleeDamage(Ally, Enemy, Strike, StrikeTiles, HistoryIndex);
+        else
+            Damage = class'APX_FlankForecast'.static.EstimateStandingShotDamage(
+                Ally, Enemy, Ally.TileLocation, HistoryIndex, VisibleEnemies);
+        if (Damage < 0.0)
+            Forecast.bPartial = true;
+        if (Damage <= 0.0)
+            continue;
+        Shield = Ally.GetCurrentStat(eStat_ShieldHP);
+        Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(Ally, Enemy, Ally.TileLocation, Reach);
+        Value = StasisWoundValue(Risk, Damage, Health, MaxHealth, Shield);
+        if (Value > Forecast.Value || (Value > 0.0 && Value == Forecast.Value && Ally.ObjectID < Forecast.UnitID))
+        {
+            Forecast.UnitID = Ally.ObjectID;
+            Forecast.Value = Value;
+            Forecast.Risk = Risk;
+            Forecast.Damage = Damage;
+            Forecast.Health = Health;
+            Forecast.Shield = Shield;
+        }
+    }
+}
+
+/** Replace the old estimate only when a stronger one-turn case survives the
+ * lost allied shot. Never add two estimates of the same prevented attack.
+ */
+private static function float CompareStasisThreat(XComGameState_Unit SourceUnit,
+    XComGameState_Unit Enemy, const out array<StateObjectReference> VisibleEnemies,
+    out array<XComGameState_Unit> Soldiers, float BaseValue, out string Detail)
+{
+    local StasisThreat Forecast;
+    local int HistoryIndex;
+    local float BlockedFire, Value;
+    local string Reason;
+
+    Detail = "reason=roster_unavailable";
+    if (`XCOMHISTORY == none || `TACTICALRULES == none)
+        return BaseValue;
+    if (Soldiers.Length == 0)
+        ReadStasisSquad(Soldiers);
+    if (Soldiers.Length > 8 || Soldiers.Find(SourceUnit) == INDEX_NONE)
+        return BaseValue;
+    HistoryIndex = `XCOMHISTORY.GetCurrentHistoryIndex();
+    ReadStasisThreat(Enemy, Soldiers, VisibleEnemies, HistoryIndex, Forecast);
+    Value = BaseValue;
+    Reason = "base_control";
+    BlockedFire = -1.0;
+    if (Forecast.Value > FMax(0.0, BaseValue))
+    {
+        BlockedFire = StasisBlockedFire(SourceUnit, Enemy, Soldiers);
+        Reason = "fire_unknown";
+        if (BlockedFire >= 0.0)
+        {
+            Reason = "blocked_fire";
+            if (Forecast.Value * (1.0 - BlockedFire) > FMax(0.0, BaseValue))
+            {
+                Value = Forecast.Value * (1.0 - BlockedFire);
+                Reason = "wounded_ally";
+            }
+        }
+    }
+    if (HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
+    {
+        Detail = "reason=history_changed";
+        return BaseValue;
+    }
+    Detail = "reason=" $ Reason @ "threatened=" $ Forecast.UnitID @ "source_risk=" $ Forecast.Risk
+        @ "hit_damage=" $ Forecast.Damage @ "hp=" $ Forecast.Health @ "shield=" $ Forecast.Shield
+        @ "partial=" $ Forecast.bPartial @ "wound_value=" $ Forecast.Value @ "blocked_share=" $ BlockedFire;
+    return Value;
+}
+
 /** Score only a current native primary target of a confirmed Stasis template.
  * StasisShield friendlies, already disabled enemies and reclaimable soldiers
  * are not supported. TargetIsValidForAbility checks effect damage immunities
@@ -1344,12 +1655,14 @@ static function float ScoreStasisUtility(float Risk, float HealthFraction, int P
  */
 private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
     XComGameState_Ability Ability, AvailableTarget Target, XComGameState_Unit TargetUnit,
-    const out array<StateObjectReference> VisibleEnemies, out string Gate)
+    const out array<StateObjectReference> VisibleEnemies, out string Gate,
+    out array<XComGameState_Unit> Soldiers, out string Detail)
 {
     local X2Effect_Stasis Stasis;
     local float Risk, Utility;
 
     Gate = "target_ineligible";
+    Detail = "reason=not_eligible";
     if (SourceUnit == none || Ability == none || TargetUnit == none
         || SourceUnit.IsConcealed() || TargetUnit.GetMyTemplate() == none
         || Target.AdditionalTargets.Length != 0
@@ -1372,6 +1685,8 @@ private static function float ScoreStasisTarget(XComGameState_Unit SourceUnit,
         SourceUnit, TargetUnit, SourceUnit.TileLocation);
     Utility = ScoreStasisUtility(Risk, TargetUnit.GetCurrentStat(eStat_HP)
         / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)), 1);
+    Utility = CompareStasisThreat(SourceUnit, TargetUnit, VisibleEnemies, Soldiers, Utility, Detail);
+    Detail = Detail @ "operator_risk=" $ Risk;
     Gate = "utility_rejected";
     if (Utility > -1000.0)
         Gate = "qualified";
