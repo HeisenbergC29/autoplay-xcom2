@@ -190,6 +190,7 @@ class BindReleaseTests(unittest.TestCase):
                 ("HasActiveBindChild","History,Enemy,Victim,SustainState"),
                 ("ReadBindReleaseThreshold","Attacker,Enemy"),
                 ("BindSingleHitEffect","Template"),
+                ("IsStasisComparisonShot","Template"),
                 ("ScoreBindReleaseAttack","Attacker,Enemy,Ability,Target,Breakdown,HitChance,MinDamage,Armor"),
                 ("AbilityIgnoresArmor","AbilityTemplate"),
                 ("IsReclaimableControlledSquadmate","SourceUnit,TargetUnit"),

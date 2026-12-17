@@ -121,6 +121,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         self.env["X2Effect_RemoveEffects"] = lambda obj: obj if getattr(obj, "Class", None) in (
             "X2Effect_RemoveEffects", "X2Effect_RemoveEffectsByDamageType") else None
         bind_plain_stasis_effects(self.source, self.env)
+        self.bind_forecast()
         for name, args in (("HasCombatOwner", "UnitState,Ability"),
                            ("StasisCleanupNamesMismatch", "Names"),
                            ("StasisBindCleanupMismatch", "Cleanup"),
@@ -128,10 +129,12 @@ class SingleTargetStasisTests(unittest.TestCase):
                            ("StasisTemplateGate", "Template"),
                            ("IsSupportedStasis", "Template"),
                            ("DescribeStasisAvailability", "UnitState,Ability"),
-                           ("ScoreStasisTarget", "SourceUnit,Ability,Target,TargetUnit,VisibleEnemies")):
+                           ("ScoreStasisTarget", "SourceUnit,Ability,Target,TargetUnit,VisibleEnemies,Soldiers")):
             body = function_body(self.source, name)
             if name == "ScoreStasisTarget":
-                body = re.sub(r"return (-10000.0|Utility);", r"return (\1, Gate);", body)
+                body = body.replace("Utility = CompareStasisThreat(", "Utility, Detail = CompareStasisThreat(")
+                body = body.replace("Soldiers, Utility, Detail);", "Soldiers, Utility);")
+                body = re.sub(r"return (-10000.0|Utility);", r"return (\1, Gate, Detail);", body)
             self.env[name] = self.compile(name, args, body)
         self.env["KeepOrdinaryAction"] = self.compile("KeepOrdinaryAction",
             "Candidate,CandidateTarget,CandidateScore,OrdinaryAction,OrdinaryTarget,OrdinaryScore",
@@ -139,6 +142,54 @@ class SingleTargetStasisTests(unittest.TestCase):
             "return (OrdinaryAction,OrdinaryTarget,OrdinaryScore);")
         self.env["GetActionReason"] = self.compile("GetActionReason", "UnitState,AbilityName,CachedAbility=None",
             function_body(self.source,"GetActionReason"))
+
+    def bind_forecast(self):
+        """Use actual UC scoring. Supply explicit world, cache, reach and roster observations."""
+        self.squad = UCArray([self.fx.attacker, self.fx.victim])
+        self.ally_cache = NS(AvailableActions=UCArray())
+        self.estimate = Mock(return_value=-1.0)
+        self.weapon = Mock(return_value=None)
+        self.env["Mission"].GetMeleeThreatReach = Mock(return_value=(-1.0, None, 0.0))
+        self.env["Mission"].TileDistance = lambda a, b: abs(a-b)
+        self.env["EnemyKnowledge"].MeanWeaponDamage = load_uc_function(
+            bind.COMBAT.with_name("APX_EnemyKnowledge.uc"), "MeanWeaponDamage")
+        self.env.update(SoldierList=self.squad, AllyCache=Mock(side_effect=lambda _:self.ally_cache),
+                        Flank=NS(EstimateStandingShotDamage=self.estimate, SourceTemplate=self.weapon,
+                                 ReadEffectFlags=Mock(return_value=8), Damage=8),
+                        MakeThreat=lambda:NS(UnitID=0, Value=0.0, Risk=0.0, Health=0.0,
+                                             Shield=0.0, Damage=0.0, bPartial=False))
+        self.env["StasisWoundValue"] = load_uc_function(bind.COMBAT, "StasisWoundValue")
+        self.env["IsLocalSoldier"] = self.compile("IsLocalSoldier", "UnitState,PlayerID",
+            function_body(bind.COMBAT.with_name("APX_SquadPlanner.uc").read_text(), "IsLocalSoldier"))
+        for unit in (self.fx.enemy, self.fx.other):
+            unit.IsMeleeOnly = Mock(return_value=False)
+        for name, args in (
+                ("ReadStasisSquad", "Soldiers"),
+                ("StasisFireShare", "Shot,Target,Enemy"),
+                ("StasisBlockedFire", "SourceUnit,Enemy,Soldiers"),
+                ("StasisMeleeDamage", "Ally,Enemy,Strike,StrikeTiles,HistoryIndex"),
+                ("ReadStasisThreat", "Enemy,Soldiers,VisibleEnemies,HistoryIndex,Forecast"),
+                ("CompareStasisThreat", "SourceUnit,Enemy,VisibleEnemies,Soldiers,BaseValue"),
+                ("DescribeStasisComparison", "ControlID,ControlScore,ShotTargetID,ShotScore,KillChance")):
+            body = function_body(self.source, name)
+            body = body.replace("class'APX_SquadPlanner'.static.", "")
+            body = body.replace("class'APX_FlankForecast'.static.", "Flank.")
+            body = body.replace("class'APX_FlankForecast'.const.", "Flank.")
+            body = body.replace("class'APX_EnemyKnowledge'.static.", "EnemyKnowledge.")
+            body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)",
+                                "foreach SoldierList(Ally)")
+            body = body.replace("!`TACTICALRULES.GetGameRulesCache_Unit(Ally.GetReference(), Cache)",
+                                "Cache == none").replace("if (Cache == none",
+                                                        "Cache = AllyCache(Ally); if (Cache == none")
+            body = body.replace("Chance = Clamp(Shot.GetShotBreakdown(Target, Breakdown), 0, 100);",
+                                "Chance, Breakdown = Shot.GetShotBreakdown(Target); Chance = Clamp(Chance,0,100);")
+            body = body.replace("Shot.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);",
+                                "MinDamage, MaxDamage, AllowsShield = Shot.GetDamagePreview(Target.PrimaryTarget);")
+            body = body.replace("Reach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy, Strike, StrikeTiles);",
+                                "Reach, Strike, StrikeTiles = Mission.GetMeleeThreatReach(Enemy);")
+            if name == "CompareStasisThreat":
+                body = "Forecast = MakeThreat();" + re.sub(r"return (\w+);",r"return (\1, Detail);",body)
+            self.env[name] = self.compile(name, args, body)
 
     def compile(self, name, args, body):
         """Translate native constants/casts and known loop/out boundaries only."""
@@ -180,8 +231,10 @@ class SingleTargetStasisTests(unittest.TestCase):
         scan = body[start:medical_end] + body[control_start:control_end]
         scan = bind.adapt_attack_contact_outputs(scan)
         scan = scan.replace("CandidateScore = ScoreStasisTarget(",
-                            "CandidateScore, StasisTargetGate = ScoreStasisTarget(")
-        scan = scan.replace("TargetUnit, VisibleEnemies, StasisTargetGate);", "TargetUnit, VisibleEnemies);")
+                            "CandidateScore, StasisTargetGate, StasisDetail = ScoreStasisTarget(")
+        scan = scan.replace("VisibleEnemies, StasisTargetGate,", "VisibleEnemies,")
+        scan = scan.replace("StasisSquad, StasisDetail);", "StasisSquad);")
+        tail = body[body.index('if (StasisEvidence != "")'):body.index('return bFound;')]
         scan = scan.replace("CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(",
                             "CandidateScore, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue = Economy.ScoreWithRetainedAttack(")
         scan = re.sub(r"KeepOrdinaryAction\((.*?)\);",
@@ -192,7 +245,7 @@ class SingleTargetStasisTests(unittest.TestCase):
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),TargetReview=None,RegenReview=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
-             "} return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);").replace(
+             "}" + tail + "return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);"))
         return run(self.fx.attacker,routine)
 
@@ -200,7 +253,7 @@ class SingleTargetStasisTests(unittest.TestCase):
         """Return the real score and diagnostic for the supplied native target."""
         return self.env["ScoreStasisTarget"](
             self.fx.attacker, self.ability, self.target,
-            self.fx.objects[self.target.PrimaryTarget.ObjectID], self.fx.visible)
+            self.fx.objects[self.target.PrimaryTarget.ObjectID], self.fx.visible, UCArray())[:2]
 
     def score(self):
         """Return the real action-ranking score for the supplied native target."""
@@ -454,6 +507,248 @@ class SingleTargetStasisTests(unittest.TestCase):
         effect.TargetIsValidForAbility.assert_not_called()
         self.template.BuildNewGameStateFn.assert_not_called()
 
+    def prepare_threat(self):
+        """One wounded operator, a dangerous enemy and a different healthy shot target."""
+        self.fx.attacker.stats["eStat_HP"] = 4
+        self.fx.attacker.GetMaxStat.return_value = 12
+        self.fx.victim.stats["eStat_HP"] = 10
+        self.fx.enemy.stats["eStat_HP"] = 12
+        self.fx.enemy.GetMaxStat.return_value = 12
+        self.fx.other.stats["eStat_HP"] = 16
+        self.fx.other.GetMaxStat.return_value = 20
+        self.fx.other.GetArmorMitigationForUnitFlag.return_value = 0
+        self.fx.preview[11] = (5, 7, 0, 73, 0)
+        self.risk.return_value = 20.0
+        self.estimate.return_value = 6.0
+
+    def offer_ally_fire(self, chance=74):
+        """Another soldier can currently fire at the control target without moving."""
+        self.fx.victim.IsAbleToAct = lambda: True
+        shot = NS(ObjectID=127, bRemoved=False, OwnerStateObject=bind.ref(2),
+                  GetMyTemplateName=lambda:"RenamedShot", GetMyTemplate=lambda:self.fx.tpl,
+                  GetShotBreakdown=Mock(return_value=(chance, NS())),
+                  GetDamagePreview=Mock(return_value=(NS(Damage=6, Pierce=1), NS(Damage=8, Pierce=1), 1)))
+        self.fx.objects[127] = shot
+        self.ally_cache.AvailableActions.append(NS(
+            AbilityObjectRef=bind.ref(127), bInputTriggered=True, bFreeAim=False, AvailableCode="AA_Success",
+            AvailableTargets=UCArray([NS(PrimaryTarget=bind.ref(10), AdditionalTargets=UCArray())])))
+        return shot
+
+    def test_wound_value_is_bounded_and_shield_consumes_damage_first(self):
+        """One hit cannot expose a healthy soldier or exceed the one-turn ceiling."""
+        value = self.env["StasisWoundValue"]
+        self.assertEqual(72, value(80, 90, 4, 12, 0))
+        self.assertEqual(33, value(16, 5, 4, 12, 3))
+        for args in ((16, 6, 4, 12, 6), (0, 7, 2, 12, 0), (20, 7, 12, 12, 0),
+                     (20, 7, 0, 12, 0), (20, -1, 4, 12, 0), (20, 4, 4, 12, -1)):
+            self.assertEqual(0, value(*args))
+
+    def test_operator_threat_and_unrelated_shot_both_orders_and_rankings(self):
+        """D128-like controlled geometry, with the original native control slot preserved."""
+        self.prepare_threat()
+        self.action.AvailableTargets.insert(0, NS(PrimaryTarget=bind.ref(2), AdditionalTargets=UCArray()))
+        for _ in range(2):
+            result = self.choose(True)
+            for offset in (1, 4):
+                self.assertIs(self.action, result[offset])
+                self.assertEqual((1, 72.0), result[offset+1:offset+3])
+            for item in ("reason=wounded_ally", "threatened=1", "source_risk=20", "shot_target=11",
+                         "comparison=control_higher", "shot_kill_chance=0", "same_target=False"):
+                self.assertIn(item, result[7])
+            self.fx.actions.reverse()
+        self.estimate.return_value = 0
+        self.assertEqual((120, 11), self.winner()[:2])
+        self.estimate.return_value = 6
+        self.fx.attacker.stats["eStat_ShieldHP"] = 6
+        self.assertEqual((120, 11), self.winner()[:2])
+        self.fx.attacker.stats["eStat_ShieldHP"] = 0
+        self.risk.return_value = 3.0
+        self.assertEqual((120, 11), self.winner()[:2])
+
+    def test_wounded_teammate_overrides_low_operator_risk_without_stacking(self):
+        """Use the highest supported patient, independent of roster order and enemy name."""
+        self.prepare_threat()
+        self.fx.victim.stats["eStat_HP"] = 2
+        self.risk.side_effect = lambda unit, *_: 3 if unit == self.fx.attacker else 20
+        for _ in range(2):
+            result = self.choose()
+            self.assertEqual(72, result[3])
+            self.assertIn("threatened=2", result[7])
+            self.assertIn("operator_risk=3", result[7])
+            self.squad.reverse()
+        self.risk.side_effect = None
+        self.assertIn("threatened=1", self.choose()[7])
+        self.risk.return_value = 10
+        self.assertAlmostEqual(42.75, self.score())
+        self.fx.victim.IsConcealed.return_value = True
+        self.assertAlmostEqual(42.75, self.score())
+
+    def test_allied_fire_discounts_only_the_best_lost_opportunity(self):
+        """A current 74% shot for 6–8 against 15 HP can preserve the ordinary choice."""
+        self.prepare_threat()
+        self.fx.enemy.stats["eStat_HP"] = 15
+        self.fx.enemy.GetMaxStat.return_value = 24
+        self.fx.preview[10] = (6, 7, 0, 100, 0)
+        self.assertEqual(126, self.winner()[0])
+        shot = self.offer_ally_fire()
+        result = self.choose(True)
+        self.assertEqual((120, 0), (result[1].AbilityObjectRef.ObjectID, result[2]))
+        self.assertEqual(result[1:4], result[4:7])
+        self.assertIn("same_target=True", result[7])
+        self.assertIn("comparison=shot_higher", result[7])
+        self.assertAlmostEqual(72 * (1 - 0.74 * 7 / 15), self.score())
+        self.ally_cache.AvailableActions *= 2
+        self.assertAlmostEqual(72 * (1 - 0.74 * 7 / 15), self.score())
+        self.fx.enemy.stats["eStat_ShieldHP"] = 5
+        self.assertAlmostEqual(72 * (1 - 0.74 * 7 / 20), self.score())
+        shot.GetShotBreakdown.return_value = (0, NS())
+        self.assertEqual(72, self.score())
+
+    def test_d54_strong_fire_and_same_target_elimination_stay_preferred(self):
+        """Strong team fire and a high-confidence immediate kill both outrank control."""
+        self.prepare_threat()
+        self.fx.attacker.stats["eStat_HP"] = 6
+        self.fx.enemy.stats["eStat_HP"] = 15
+        self.fx.enemy.GetMaxStat.return_value = 24
+        self.fx.preview[10] = (5, 7, 1, 108, 0)
+        self.offer_ally_fire()
+        self.assertEqual((120, 10), self.winner()[:2])
+        self.fx.attacker.stats["eStat_HP"] = 4
+        self.ally_cache.AvailableActions.clear()
+        self.fx.enemy.stats["eStat_HP"] = 4
+        for _ in range(2):
+            result = self.choose()
+            self.assertIs(self.fx.targets[0], result[1].AvailableTargets[result[2]])
+            self.assertIn("shot_kill_chance=1", result[7])
+            self.assertIn("comparison=shot_higher", result[7])
+            self.fx.actions.reverse()
+
+    def test_only_direct_weapon_offers_enter_the_comparison(self):
+        """A renamed direct shot qualifies. Movement, indirect and reaction fire do not."""
+        read = self.env["IsStasisComparisonShot"]
+        self.assertTrue(read(self.fx.tpl))
+        for flag in ("bIndirectFire", "bMeleeAttack", "bReactionFire", "bMultiTargetOnly"):
+            setattr(self.fx.tpl.AbilityToHitCalc, flag, True)
+            self.assertFalse(read(self.fx.tpl), flag)
+            setattr(self.fx.tpl.AbilityToHitCalc, flag, False)
+        self.fx.tpl.TargetingMethod = NS(default=NS(ProvidesPath=True))
+        self.assertFalse(read(self.fx.tpl))
+        self.assertFalse(read(None))
+
+    def test_native_order_breaks_an_exact_tie(self):
+        """An equally valued direct shot does not displace a prior winner in either rank."""
+        self.prepare_threat()
+        self.fx.other.stats["eStat_HP"] = 10
+        self.fx.other.GetMaxStat.return_value = 16
+        self.fx.preview[11] = (7, 8, 0, 100, 0)
+        for _ in range(2):
+            result = self.choose(True)
+            self.assertIn("comparison=tie", result[7])
+            self.assertIs(self.fx.actions[0], result[1])
+            self.assertIs(result[1], result[4])
+            self.fx.actions.reverse()
+
+    def test_unavailable_or_unrelated_shot_never_counts_as_lost_fire(self):
+        """No credit for wrong owner, action code, different target or extra targets."""
+        self.prepare_threat()
+        shot = self.offer_ally_fire()
+        offer = self.ally_cache.AvailableActions[0]
+        offer.AvailableCode = "AA_CannotAfford_ActionPoints"
+        self.assertEqual(72, self.score())
+        offer.AvailableCode = "AA_Success"
+        shot.OwnerStateObject = bind.ref(1)
+        self.assertEqual(72, self.score())
+        shot.OwnerStateObject = bind.ref(2)
+        offer.AvailableTargets[0].PrimaryTarget = bind.ref(11)
+        self.assertEqual(72, self.score())
+        offer.AvailableTargets[0].PrimaryTarget = bind.ref(10)
+        offer.AvailableTargets[0].AdditionalTargets.append(bind.ref(11))
+        self.assertEqual(72, self.score())
+        shot.GetDamagePreview.assert_not_called()
+        self.fx.actions[0].AvailableCode = "AA_NoTargets"
+        self.assertIn("comparison=no_supported_shot", self.choose()[7])
+
+    def change_history_during_read(self):
+        """Pass the currently observed shot strength across a simulated history boundary."""
+        self.fx.index += 1
+        return 6
+
+    def test_partial_or_stale_cache_falls_back_without_reusing_a_prior_score(self):
+        """Oversized inputs, missing geometry and history changes cannot grant the premium."""
+        self.prepare_threat()
+        self.assertEqual(72, self.score())
+        self.estimate.return_value = -1
+        self.assertIn("partial=True", self.choose()[7])
+        self.assertEqual(30, self.score())
+        self.estimate.return_value = 6
+        shot = self.offer_ally_fire()
+        self.ally_cache.AvailableActions *= 17
+        self.assertEqual(30, self.score())
+        self.assertEqual(16, shot.GetDamagePreview.call_count)
+        self.ally_cache.AvailableActions *= 8
+        self.assertIn("reason=fire_unknown", self.choose()[7])
+        self.assertEqual(16, shot.GetDamagePreview.call_count)
+        self.ally_cache.AvailableActions.clear()
+        # Advance the history during the forecast rather than assuming a
+        # fixed number of history reads in every other candidate's scoring.
+        self.estimate.side_effect = lambda *_: self.change_history_during_read()
+        self.assertIn("reason=history_changed", self.choose()[7])
+        self.squad *= 5
+        self.assertEqual(30, self.score())
+
+    def test_excluded_squad_members_and_illegal_target(self):
+        """Do not promote concealed, mind-controlled, removed or opposing units."""
+        self.prepare_threat()
+        self.fx.attacker.stats["eStat_HP"] = 12
+        self.fx.victim.stats["eStat_HP"] = 1
+        self.squad.append(self.fx.enemy)
+        self.fx.victim.IsMindControlled = lambda: True
+        self.assertEqual(30, self.score())
+        self.fx.victim.IsMindControlled = lambda: False
+        self.fx.victim.bRemoved = True
+        self.assertEqual(30, self.score())
+        self.fx.victim.bRemoved = False
+        self.fx.victim.IsConcealed.return_value = True
+        self.assertEqual(30, self.score())
+        self.fx.victim.IsConcealed.return_value = False
+        self.template.AbilityTargetEffects[1].TargetIsValidForAbility.return_value = False
+        self.assertIn("comparison=control_rejected", self.choose()[7])
+        self.estimate.assert_not_called()
+
+    def test_melee_requires_the_source_weapon_and_current_strike_range(self):
+        """Movement budget alone is not proof of a hit against the wounded soldier."""
+        self.prepare_threat()
+        self.fx.enemy.IsMeleeOnly.return_value = True
+        self.fx.enemy.TileLocation = 3
+        self.env["Mission"].GetMeleeThreatReach.return_value = (15, self.fx.ability, 1.5)
+        self.assertEqual(30, self.score())
+        self.weapon.assert_not_called()
+        self.fx.enemy.TileLocation = 1
+        self.assertEqual(30, self.score())
+        self.weapon.return_value = NS(BaseDamage=NS(Damage=4, PlusOne=0, Pierce=1))
+        self.env["Flank"].ReadEffectFlags.return_value = 0
+        self.assertEqual(30, self.score())
+        self.env["Flank"].ReadEffectFlags.return_value = 8
+        self.assertEqual(72, self.score())
+        self.estimate.assert_not_called()
+
+    def test_active_bomb_still_reaches_the_escape_gate(self):
+        """Pass the winning action and its score to the actual pending-detonation decision gate."""
+        import test_detonation_escape as escape
+        self.prepare_threat()
+        self.ability.GetMyTemplateName = lambda:"Stasis"
+        winner = self.winner()
+        self.assertEqual((126, 10, 72), winner)
+        gate = escape.DetonationDecisionTests()
+        gate.setUp()
+        operator = gate.soldier(self.fx.attacker.ObjectID, hp=4)
+        safe = escape.Tile(11, 20, 3)
+        gate.route_cache(operator, (safe, 3))
+        result = gate.decision(operator, self.ability.GetMyTemplateName(), winner[2])
+        self.assertEqual(("detonation_escape", safe), (result[3], result[1][-1]))
+        self.assertTrue(any("ordinary=Stasis" in line for line in gate.markers))
+        self.template.BuildNewGameStateFn.assert_not_called()
+
     def test_bounded_utility(self):
         """Known one AP and one turn only; immunity opportunity cost penalizes wounded targets."""
         score=self.env["ScoreStasisUtility"]
@@ -592,6 +887,11 @@ class InstalledStasisTests(unittest.TestCase):
         effect = (classes / "X2Effect_Stasis.uc").read_text(encoding="utf-8-sig")
         self.assertRegex(effect, r'(?i)DuplicateResponse\s*=\s*eDupe_Refresh')
         self.assertRegex(effect, r'(?i)EffectName\s*=\s*"Stasis"')
+        self.assertIn("TargetUnit.ActionPoints.Length = 0;", function_body(effect, "OnEffectAdded"))
+        self.assertIn("TargetUnit.ReserveActionPoints.Length = 0;", function_body(effect, "OnEffectAdded"))
+        self.assertIn("ActionPoints.Length = 0;", function_body(effect, "ModifyTurnStartActionPoints"))
+        self.assertIn("return true;", function_body(effect, "ProvidesDamageImmunity"))
+        self.assertIn("return false;", function_body(effect, "CanAbilityHitUnit"))
         fixture = stock_template()
         cost = (classes / "X2AbilityCost_ActionPoints.uc").read_text(encoding="utf-8-sig")
         self.assertEqual(list(fixture.AbilityCosts[0].AllowedTypes),
