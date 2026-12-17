@@ -171,7 +171,7 @@ class ContactChoice(unittest.TestCase):
         self.assertEqual(1, self.s.env["Poison"].ContactResponse.call_count)
 
     def ordinary(self, uid, evidence="status=1 reason=revealed_native_geometry_los opening_slot=2 route_source=Local",
-                 epoch=37, urgent=False, deadline=False, checks=96, tiles=12, los=64, gain=100):
+                 epoch=37, urgent=False, deadline=False, checks=96, tiles=12, los=64, gain=100, later=0):
         """Execute the ordinary decision gate, including its real opening-slot parser and diagnostics."""
         s = self.s
         s.env.update(InStr=lambda text, key:text.find(key), Len=len, Mid=lambda t,i:t[i:],
@@ -181,8 +181,9 @@ class ContactChoice(unittest.TestCase):
         s.mission.HasBleedingSquadmate = lambda _:False
         s.mission.ShouldEvacuate = lambda _:False
         bind_ordinary(s)
-        s.bind("ScoreRoutineContact","Soldier,Path,BaseScore,Contacts,HistoryIndex,ExplosionSnapshot,RemainingLOS,Evidence,RemainingChecks,RemainingTiles",(
-            ("Cost = ReviewOpening(","Cost,RemainingChecks,RemainingTiles,RemainingLOS,Detail = ReviewOpening("),
+        s.bind("ScoreRoutineContact","Soldier,Path,BaseScore,Contacts,HistoryIndex,ExplosionSnapshot,RemainingLOS,Evidence,RemainingChecks,RemainingTiles,LaterUnits",(
+            (" / SharingUnits"," // SharingUnits"),
+            ("Cost = ReviewOpening(","Cost,PairsLeft,RemainingTiles,SightLeft,Detail = ReviewOpening("),
             ("Evidence = Evidence @ Detail;",'Evidence = Evidence + " " + Detail;'),
             ('"unit=" $ Soldier.ObjectID @ Detail','"unit=" + str(Soldier.ObjectID) + " " + Detail')),
             "RemainingLOS,Evidence,RemainingChecks,RemainingTiles","Detail='';")
@@ -190,7 +191,7 @@ class ContactChoice(unittest.TestCase):
         start = make.index("if (bCandidateMove && iCandidateRoutine > 0 && iCandidateEmergencyRoute == 0")
         body = make[start:make.index("bPenalizedMissionMove = false;",start)]
         body = body.replace("Score = ScoreRoutineContact(", "Score,RemainingContactLOS,CandidateContactEvidence,RemainingRoutineContactChecks,RoutineTileAllowance = ScoreRoutineContact(")
-        env = dict(s.env, iCandidateRoutine=1, iCandidateEmergencyRoute=0, bCombatThreats=False,
+        env = dict(s.env, RoutineUnitsRemaining=later, iCandidateRoutine=1, iCandidateEmergencyRoute=0, bCombatThreats=False,
                    bPatrolActive=False, bContactSnapshotComplete=True, CivilianMargin=-1,
                    bSquadUrgentHealAvailable=urgent, bAnyReadyObjective=False, bPreContactPoisonPrepared=False,
                    ContactSnapshotUnits=s.contact.known, FocusHistoryIndex=epoch, ExplosionSnapshot=None)

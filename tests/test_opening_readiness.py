@@ -271,6 +271,35 @@ class OpeningChoice(unittest.TestCase):
         self.assertIn("fragile_exposed=True",exposed.evidence)
         self.assertIn("shooters=0",exposed.evidence)
 
+    def test_score_in_both_orders_with_a_depleted_pool(self):
+        """Pass the first review's actual remainder to the second before comparing proposals."""
+        self.additional(tile(3))
+        self.additional(tile(3,3))
+        self.s.lanes[1,False,25] = 1
+        for checks,los in ((2,16),(16,6),(96,64)):
+            by_order = []
+            for first,second in ((1,2),(2,1)):
+                a = self.propose(first,gain=10+2*first,checks=checks,tiles=4,los=los,later=1)
+                self.assertGreaterEqual(a.checks,checks//2)
+                self.assertGreaterEqual(a.los,los//2)
+                b = self.propose(second,gain=10+2*second,checks=a.checks,tiles=4+a.tiles,los=a.los)
+                self.assertGreaterEqual(min(b.checks,b.los,b.tiles),0)
+                for proposal in (a,b):
+                    self.assertIn("readiness_partial=" + str(checks<96),proposal.evidence)
+                by_order.append(({first:a.score,second:b.score}, self.s.fx.controller_selection([a,b])[0].ObjectID))
+            self.assertEqual(by_order[0],by_order[1])
+
+    def test_unused_shares_and_last_indivisible_checks(self):
+        """Keep unspent shares available, also when a share rounds down to zero."""
+        self.additional(tile(5))
+        p = self.propose(1,checks=96,tiles=4,los=64,later=3)
+        self.assertEqual((95,3,59),(p.checks,p.tiles,p.los))
+        self.assertIn("readiness_partial=False",p.evidence)
+        p = self.propose(1,checks=1,tiles=4,los=1,later=1)
+        self.assertEqual((1,1),(p.checks,p.los))
+        self.assertIn("readiness_partial=True",p.evidence)
+        self.assertIn("route_threats=1",p.evidence)
+
     def test_shared_limits_unavailable_and_stale(self):
         """When the sample is short keep the original contact and never certify clearance."""
         s = self.s

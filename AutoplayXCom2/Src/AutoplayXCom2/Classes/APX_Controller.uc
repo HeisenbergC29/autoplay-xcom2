@@ -974,9 +974,9 @@ private function float ReviewOpening(XComGameState_Unit Soldier, const out array
 private function float ScoreRoutineContact(XComGameState_Unit Soldier, const out array<TTile> Path,
     float BaseScore, const out array<StateObjectReference> Contacts, int HistoryIndex,
     APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingLOS, out string Evidence,
-    out int RemainingChecks, out int RemainingTiles)
+    out int RemainingChecks, out int RemainingTiles, int LaterUnits)
 {
-    local int Slot, Rebuilds;
+    local int Slot, Rebuilds, SharingUnits, PairShare, SightShare, PairsLeft, SightLeft;
     local XComWorldData World;
     local XComGameStateHistory History;
     local XComGameState Frame;
@@ -1001,8 +1001,18 @@ private function float ScoreRoutineContact(XComGameState_Unit Soldier, const out
         return -10000.0;
     Rebuilds = World.NumRebuilds;
     class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(Soldier, ReadyBounds, ExplosionSnapshot);
+    // The path already has its own tile allowance. Share the remaining
+    // pair and sight work too, including wound checks and friendly shots.
+    // Charge actual use only. Any indivisible remainder stays in the pool.
+    SharingUnits = Max(1, LaterUnits + 1);
+    PairShare = RemainingChecks / SharingUnits;
+    SightShare = RemainingLOS / SharingUnits;
+    PairsLeft = PairShare;
+    SightLeft = SightShare;
     Cost = ReviewOpening(Soldier, Path, Contacts, Slot, ReadyBounds,
-        RemainingChecks, RemainingTiles, RemainingLOS, Detail);
+        PairsLeft, RemainingTiles, SightLeft, Detail);
+    RemainingChecks -= PairShare - PairsLeft;
+    RemainingLOS -= SightShare - SightLeft;
     if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
         || History.GetGameStateFromHistory(HistoryIndex) != Frame
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
@@ -5047,7 +5057,7 @@ function MakeDecision(XComTacticalController PC)
             RoutineTilesBefore = RoutineTileAllowance;
             Score = ScoreRoutineContact(UnitState, CandidatePath, Score, ContactSnapshotUnits,
                 FocusHistoryIndex, ExplosionSnapshot, RemainingContactLOS, CandidateContactEvidence,
-                RemainingRoutineContactChecks, RoutineTileAllowance);
+                RemainingRoutineContactChecks, RoutineTileAllowance, RoutineUnitsRemaining);
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (Score == -10000.0)
                 bCandidateMove = false;
