@@ -193,7 +193,7 @@ def adapt_uc(body):
                   "Viewers = VisibilityMgr.viewers_at(ObjectID, FrameIndex);", body)
     body = re.sub(r'(\b\w+)\s*\$=\s*([^;]+);',
                   lambda m: m[1] + " = " + recorder.uc_concat(m[1] + " $ " + m[2]) + ";", body)
-    body = re.sub(r'(\b(?:HealthFields|GroupField|Group|SourceFields)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
+    body = re.sub(r'(\b(?:HealthFields|GroupField|Group|SourceFields|AbilityIdentity)\s*=(?!=)\s*)([^;{}]*\$[^;{}]*);',
                   lambda m: m[1] + recorder.uc_concat(m[2]) + ";", body)
     body = re.sub(r'return\s+([^;{}]*\$[^;{}]*);',
                   lambda m: "return " + recorder.uc_concat(m[1]) + ";", body)

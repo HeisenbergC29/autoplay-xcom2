@@ -12,6 +12,9 @@ struct RecordedUnit
 {
     var int UnitID;
     var string Snapshot;
+    var string EquipmentSnapshot;
+    var int EquipmentHistory;
+    var array<int> EquippedIDs;
     var array<string> AbilityRows;
     var int AbilityBatch;
     var int AbilityDepth;
@@ -225,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v124|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v125|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1272,6 +1275,8 @@ function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
         Emit("unit", Fields);
         Units[Index].Snapshot = Fields;
     }
+    if (bFriendly)
+        RecordEquipment(UnitState, Index);
     if (bFriendly && UnitState.IsAbleToAct())
         RecordAvailability(UnitState, Index);
     else if (bFriendly && Units[Index].AbilityBatch > 0)
@@ -1407,6 +1412,114 @@ private function string AvailabilityTargets(const out AvailableAction Action)
         }
     }
     return IDs;
+}
+
+/** Collect only verified references from this unit's current inventory.
+ * Missing rows in a partial snapshot never establish that an item was removed.
+ */
+private function string EquipmentFields(XComGameState_Unit UnitState, int Index)
+{
+    local XComGameState_Item Item;
+    local int Slot, ItemID;
+    local string Gear, TemplateName, Token;
+    local bool bComplete;
+    local array<int> Seen;
+
+    Gear = "g";
+    bComplete = UnitState.InventoryItems.Length <= 48;
+    for (Slot = 0; Slot < Min(48, UnitState.InventoryItems.Length); ++Slot)
+    {
+        ItemID = UnitState.InventoryItems[Slot].ObjectID;
+        if (ItemID <= 0 || Seen.Find(ItemID) != INDEX_NONE)
+        {
+            bComplete = false;
+            continue;
+        }
+        Seen.AddItem(ItemID);
+        Item = XComGameState_Item(RecordedHistory.GetGameStateForObjectID(ItemID));
+        if (Item == none || Item.bRemoved || Item.ObjectID != ItemID || Item.InventorySlot == eInvSlot_Unknown)
+        {
+            bComplete = false;
+            continue;
+        }
+        if (!class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot))
+            continue;
+        if (Item.OwnerStateObject.ObjectID != UnitState.ObjectID || Item.GetMyTemplate() == none
+            || Item.GetMyTemplateName() == '')
+        {
+            bComplete = false;
+            continue;
+        }
+        TemplateName = string(Item.GetMyTemplateName());
+        Token = "/" $ ItemID $ ":" $ string(Item.InventorySlot) $ ":" $ int(Item.bMergedOut) $ ":" $ TemplateName;
+        if (InStr(TemplateName, "/") != INDEX_NONE || InStr(TemplateName, ":") != INDEX_NONE
+            || Safe(TemplateName) != TemplateName || Len(Gear) + Len(Token) > 600)
+        {
+            bComplete = false;
+            continue;
+        }
+        Gear = Gear $ Token;
+        // MergeAmmoAsNeeded retains the extra item but suppresses its independent offer.
+        if (!Item.bMergedOut)
+            Units[Index].EquippedIDs.AddItem(ItemID);
+    }
+    return "|complete=" $ bComplete $ "|gear=" $ Gear;
+}
+
+/** Refresh the verified set even when no new log record is needed. */
+private function RecordEquipment(XComGameState_Unit UnitState, int Index)
+{
+    local string Fields;
+    local int HistoryIndex;
+
+    if (!bStarted || bFinished || bLimitReported || bRecordingEpochInvalid
+        || UnitState == none || Index < 0 || Index >= Units.Length || Units[Index].UnitID != UnitState.ObjectID
+        || UnitState.GetAssociatedPlayerID() != OwnerPlayerID || UnitState.GetTeam() != eTeam_XCom)
+        return;
+    Units[Index].EquippedIDs.Length = 0;
+    HistoryIndex = INDEX_NONE;
+    Fields = "";
+    if (RecordedHistory != none && RecordedHistory == `XCOMHISTORY)
+    {
+        HistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
+        if (HistoryIndex >= 0 && RecordedHistory.GetGameStateForObjectID(UnitState.ObjectID) == UnitState)
+            Fields = EquipmentFields(UnitState, Index);
+        if (RecordedHistory != `XCOMHISTORY || RecordedHistory.GetCurrentHistoryIndex() != HistoryIndex)
+            Fields = "";
+    }
+    if (Fields == "")
+    {
+        HistoryIndex = INDEX_NONE;
+        Units[Index].EquippedIDs.Length = 0;
+        Fields = "|complete=false|gear=g";
+    }
+    Units[Index].EquipmentHistory = HistoryIndex;
+    if (Fields == Units[Index].EquipmentSnapshot)
+        return;
+    Emit("equipment", "|unit=" $ UnitState.ObjectID $ "|history=" $ HistoryIndex $ Fields $ "|sealed=1");
+    if (!bLimitReported)
+        Units[Index].EquipmentSnapshot = Fields;
+}
+
+/** 0 means no explicit reference. -1 means unresolved, never an item ID. */
+private function string EquipmentSources(int Index, int HistoryIndex, XComGameState_Ability Ability)
+{
+    local int WeaponID, AmmoID;
+
+    if (Ability.OwnerStateObject.ObjectID != Units[Index].UnitID)
+        return "|source_weapon_id=-1|source_ammo_id=-1";
+    WeaponID = Ability.SourceWeapon.ObjectID;
+    AmmoID = Ability.SourceAmmo.ObjectID;
+    if (WeaponID != 0 && (HistoryIndex != Units[Index].EquipmentHistory
+        || Units[Index].EquippedIDs.Find(WeaponID) == INDEX_NONE))
+        WeaponID = -1;
+    if (AmmoID != 0 && (HistoryIndex != Units[Index].EquipmentHistory
+        || Units[Index].EquippedIDs.Find(AmmoID) == INDEX_NONE))
+        AmmoID = -1;
+    // GetLoadedAmmoTemplate can match a type without identifying a specific grenade.
+    if (AmmoID == 0 && Ability.GetMyTemplate() != none && Ability.GetMyTemplate().bUseLaunchedGrenadeEffects)
+        AmmoID = -1;
+    return "|source_weapon_id=" $ WeaponID $ "|source_ammo_id=" $ AmmoID;
 }
 
 /** One comparison key and wire payload for one native ability instance.
@@ -1549,7 +1662,8 @@ function RecordAvailability(XComGameState_Unit UnitState, int Index)
             AvailabilityGap(Index, "target_refs");
             return;
         }
-        Detail = AvailabilityFields(UnitState, Ability, Action, IDs);
+        Detail = AvailabilityFields(UnitState, Ability, Action, IDs)
+            $ EquipmentSources(Index, HistoryIndex, Ability);
         if (Len(Detail) > 672)
         {
             AvailabilityGap(Index, "row_limit");
@@ -2967,7 +3081,7 @@ private function RecordResults(optional XComGameState NotificationHead)
     local StateObjectReference TargetRef;
     local int EndIndex, SourceID, TargetID, TargetIndex, BeforeHistoryIndex, GapStart, FirstDetail, Budget;
     local bool bOwnAction, bOwnActionBefore, bOwnTarget, bPrimaryOwnTarget, bSourceVisible;
-    local string AbilityName, SourceScope;
+    local string AbilityName, SourceScope, AbilityIdentity;
 
     if (bDamageLimitReached)
         return;
@@ -3055,6 +3169,9 @@ private function RecordResults(optional XComGameState NotificationHead)
             AbilityName = string(Context.InputContext.AbilityTemplateName);
         else
             SourceID = 0;
+        AbilityIdentity = "";
+        if (bOwnAction && Context.InputContext.AbilityRef.ObjectID > 0)
+            AbilityIdentity = "|ability_id=" $ Context.InputContext.AbilityRef.ObjectID;
         // Preserve friendly targets; redact enemy target IDs no longer visible.
         if (!bPrimaryOwnTarget
             && VisibleEnemies.Find('ObjectID', TargetID) == INDEX_NONE)
@@ -3066,13 +3183,13 @@ private function RecordResults(optional XComGameState NotificationHead)
         {
             Emit("interrupted", "|history=" $ HistoryCursor $ "|source=" $ SourceID
                 $ "|source_scope=" $ SourceScope
-                $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName));
+                $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName) $ AbilityIdentity);
             continue;
         }
         Emit("result", "|history=" $ HistoryCursor $ "|source=" $ SourceID
             $ "|turn=" $ TurnAtHistory(HistoryCursor)
             $ "|source_scope=" $ SourceScope
-            $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName)
+            $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName) $ AbilityIdentity
             $ "|hit=" $ string(Context.ResultContext.HitResult)
             $ "|chance=" $ Context.ResultContext.CalculatedHitChance
             $ "|interruption=" $ string(Context.InterruptionStatus)
@@ -3092,7 +3209,7 @@ private function RecordResults(optional XComGameState NotificationHead)
             Emit("result_target", "|history=" $ HistoryCursor $ "|source=" $ SourceID
                 $ "|turn=" $ TurnAtHistory(HistoryCursor)
                 $ "|source_scope=" $ SourceScope
-                $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName)
+                $ "|target=" $ TargetID $ "|ability=" $ Safe(AbilityName) $ AbilityIdentity
                 $ "|target_index=" $ TargetIndex
                 $ "|hit=" $ string(Context.ResultContext.MultiTargetHitResults[TargetIndex])
                 $ HunkerResultFields(Context, SourceScope, TargetID, BeforeHistoryIndex, HistoryCursor, true)
@@ -3155,10 +3272,15 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
     local float RetainedAttackValue;
     local bool bHasAPCombo;
     local array<StateObjectReference> VisibleEnemies;
-    local string AbilityName, Reason;
+    local string AbilityName, Reason, AbilityIdentity;
 
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
         Action.AbilityObjectRef.ObjectID));
+    AbilityIdentity = "";
+    if (Ability != none && !Ability.bRemoved && Ability.ObjectID > 0
+        && Ability.ObjectID == Action.AbilityObjectRef.ObjectID && Ability.OwnerStateObject.ObjectID == UnitState.ObjectID
+        && UnitState.GetAssociatedPlayerID() == OwnerPlayerID && UnitState.GetTeam() == eTeam_XCom)
+        AbilityIdentity = "|ability_id=" $ Action.AbilityObjectRef.ObjectID;
     AbilityName = "unknown";
     Reason = "unknown";
     Chance = -1;
@@ -3190,7 +3312,7 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         }
     }
     return "|kind=" $ Safe(Kind) $ "|unit=" $ UnitState.ObjectID
-        $ "|ability=" $ Safe(AbilityName) $ "|reason=" $ Safe(Reason) $ "|target=" $ TargetID
+        $ "|ability=" $ Safe(AbilityName) $ AbilityIdentity $ "|reason=" $ Safe(Reason) $ "|target=" $ TargetID
         $ "|target_index=" $ TargetIndex $ "|score=" $ Score $ "|chance=" $ Chance
         $ "|raw_min_damage=" $ MinDamage.Damage $ "|raw_max_damage=" $ MaxDamage.Damage
         $ "|ap_combo_available=" $ bHasAPCombo
