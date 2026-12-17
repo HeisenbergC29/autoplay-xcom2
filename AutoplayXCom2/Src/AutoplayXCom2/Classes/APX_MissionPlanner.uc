@@ -2774,34 +2774,53 @@ private static function XComGameState_Unit NearestRescueCivilian(TTile Origin,
     return Nearest;
 }
 
-/** Build one affordable blue path toward the native marker or a shorter
- * intermediate point. Check path shape, hazards, concealment and exposure
- * before using the projected proximity as a score.
+/** Reject an alternate route if any step exceeds the blue cost, loses
+ * squad support or lacks verified clearance from delayed effects.
+ */
+private static function bool CivilianAlternateSteps(XComGameState_Unit Soldier,
+    X2ReachableTilesCache Cache, const out array<TTile> Path, float MaxCost,
+    float StartSupport, APX_HazardKnowledge Hazards, out string Reason)
+{
+    local int Step;
+
+    Reason = "path_cost";
+    if (Hazards == none || Path.Length > 64 || ReadDetonationPathAP(Cache, Path, MaxCost, 1) != 1)
+        return false;
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        Reason = "support";
+        if (!IsSupportedAdvanceStep(StartSupport, NearestSupportDistance(Soldier, Path[Step])))
+            return false;
+        Reason = "delayed_risk_or_unknown";
+        if (!IsSweepLocalDelayedSafe(Hazards, Path[Step]))
+            return false;
+    }
+    return true;
+}
+
+/** Build one affordable blue path to an actual cache endpoint. All offers
+ * use the same exposure, cover, concealment and rescue score. The extra
+ * attempt supplies the current delayed snapshot and blue cache limit.
  */
 private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUnit Visualizer,
-    XComGameState_Unit Civilian, bool bShort, int Margin, int RetainedAP, float StartSupport,
+    XComGameState_Unit Civilian, TTile Tile, int Margin, int RetainedAP, float StartSupport,
     out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    out string Reason, optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    optional APX_HazardKnowledge Hazards, optional float MaxCost)
 {
-    local TTile Origin, Goal, Tile;
+    local TTile Origin;
     local float Before, After, Radius, Cost, ExtraRisk;
     local bool bInRing;
 
     Path.Length = 0;
     Score = -10000.0;
     Origin = Soldier.TileLocation;
-    Goal = Civilian.TileLocation;
-    if (bShort)
-    {
-        Goal.X = (Origin.X + Goal.X) / 2;
-        Goal.Y = (Origin.Y + Goal.Y) / 2;
-        Goal.Z = Origin.Z;
-    }
-    Tile = Visualizer.m_kReachableTilesCache.GetClosestReachableDestination(Goal);
+    Reason = "endpoint";
     if (Tile == Origin || Tile == Civilian.TileLocation || !IsKnownCombatTile(Tile)
         || !Visualizer.m_kReachableTilesCache.IsTileReachable(Tile)
         || !IsSupportedAdvanceDestination(StartSupport, NearestSupportDistance(Soldier, Tile)))
         return false;
+    Reason = "cost";
     Cost = Visualizer.m_kReachableTilesCache.GetPathCostToTile(Tile);
     if (Cost <= 0.0 || Cost > Visualizer.GetMobility())
         return false;
@@ -2811,26 +2830,37 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
     Before = TileDistance(Origin, Civilian.TileLocation);
     After = TileDistance(Tile, Civilian.TileLocation);
     bInRing = Tile.Z == Civilian.TileLocation.Z && After <= Radius;
+    Reason = "no_progress";
     if (Before <= After || (!bInRing && Before - After < 1.0)
         || (Origin.Z == Civilian.TileLocation.Z && Before <= Radius))
         return false;
+    Reason = "native_path";
     if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) || Path.Length < 2
-        || Path[0] != Origin || Path[Path.Length - 1] != Tile
-        || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot))
+        || Path[0] != Origin || Path[Path.Length - 1] != Tile)
+        return false;
+    if (Hazards != none && !CivilianAlternateSteps(Soldier, Visualizer.m_kReachableTilesCache,
+        Path, MaxCost, StartSupport, Hazards, Reason))
+        return false;
+    if (!CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
+        ExplosionSnapshot, Reason))
         return false;
 
     Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
+    Reason = "progress";
+    if (bInRing)
+        Reason = "ring";
     return Score > 0.0;
 }
 
 /** Return at most one candidate for this soldier. Try at most two nearby
  * recognized civilians and a short prefix for a rejected direct approach.
- * The controller shares path and terrain budgets across the squad.
+ * Record the attempted endpoints so the late pass cannot repeat them.
+ * Kind distinguishes projected progress from entry into a rescue ring.
  */
 static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
     const out array<StateObjectReference> Civilians, int Margin, int HistoryIndex,
     out int RemainingProbes, out int RemainingConcealment, out int RemainingCover,
-    out array<TTile> Result, out float Score, out int CivilianID,
+    out array<TTile> Result, out float Score, out int CivilianID, out string Kind, out array<TTile> Tried,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local XGUnit Visualizer;
@@ -2840,7 +2870,11 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
     local array<TTile> Path;
     local float CandidateScore, StartSupport;
     local int Probe, Branch;
+    local TTile Goal, Tile;
+    local string Reason;
 
+    Tried.Length = 0;
+    Kind = "none";
     Result.Length = 0;
     Score = -10000.0;
     CivilianID = 0;
@@ -2864,19 +2898,143 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
         for (Branch = 0; Branch < 2 && RemainingProbes > 0 && RemainingCover > 0; ++Branch)
         {
             --RemainingProbes;
-            if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Branch > 0, Margin,
-                RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover, Path, CandidateScore, ExplosionSnapshot))
+            Goal = Civilian.TileLocation;
+            if (Branch > 0)
+            {
+                Goal.X = (Soldier.TileLocation.X + Goal.X) / 2;
+                Goal.Y = (Soldier.TileLocation.Y + Goal.Y) / 2;
+                Goal.Z = Soldier.TileLocation.Z;
+            }
+            Tile = Visualizer.m_kReachableTilesCache.GetClosestReachableDestination(Goal);
+            // A midpoint query can resolve to the failed direct endpoint.
+            if (Margin <= 1 && Branch > 0 && Tried.Length > 0 && Tried[Tried.Length - 1] == Tile)
+                continue;
+            Tried.AddItem(Tile);
+            if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Tile, Margin,
+                RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover,
+                Path, CandidateScore, Reason, ExplosionSnapshot))
                 continue;
             if (CandidateScore > Score)
             {
                 Result = Path;
                 Score = CandidateScore;
                 CivilianID = Civilian.ObjectID;
+                Kind = Reason;
             }
             break;
         }
     }
     return CivilianID > 0 && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
+}
+
+/** Rank up to 24 coordinates from one native blue list for each of the
+ * two nearest visible markers. Geometry only chooses the one new endpoint
+ * to check. It cannot certify cost, safety or a successful rescue.
+ */
+private static function XComGameState_Unit CivilianAlternateTile(TTile Origin,
+    const out array<StateObjectReference> Civilians, const out array<TTile> Tiles,
+    const out array<TTile> Tried, int Margin, int RetainedAP, out TTile Destination)
+{
+    local array<int> Probed;
+    local XComGameState_Unit Civilian, BestCivilian;
+    local int Probe, Sample, Count, Index;
+    local TTile Tile;
+    local float Radius, Before, After, Estimate, BestEstimate;
+    local bool bInRing;
+
+    Count = Min(24, Tiles.Length);
+    for (Probe = 0; Probe < 2; ++Probe)
+    {
+        Civilian = NearestRescueCivilian(Origin, Civilians, Probed);
+        if (Civilian == none)
+            break;
+        Probed.AddItem(Civilian.ObjectID);
+        Radius = Civilian.RescueRingRadius / class'XComWorldData'.const.WORLD_StepSize;
+        Before = TileDistance(Origin, Civilian.TileLocation);
+        if (Origin.Z == Civilian.TileLocation.Z && Before <= Radius)
+            continue;
+        for (Sample = 0; Sample < Count; ++Sample)
+        {
+            Index = (Sample * (Tiles.Length - 1)) / Max(1, Count - 1);
+            Tile = Tiles[Index];
+            if (Tile == Origin || Tile == Civilian.TileLocation
+                || class'APX_PlantInteractionKnowledge'.static.ContainsTile(Tried, Tile))
+                continue;
+            After = TileDistance(Tile, Civilian.TileLocation);
+            bInRing = Tile.Z == Civilian.TileLocation.Z && After <= Radius;
+            Estimate = ScoreCivilianApproach(Margin, Before - After, bInRing,
+                TileDistance(Origin, Tile), 0.0, RetainedAP);
+            if (Estimate > BestEstimate)
+            {
+                BestEstimate = Estimate;
+                BestCivilian = Civilian;
+                Destination = Tile;
+            }
+        }
+    }
+    return BestCivilian;
+}
+
+/** Spend one unused squad probe on a different blue endpoint for this
+ * soldier. Even an empty native list consumes the probe. Return only a
+ * legal proposal from the current frame. The controller checks identity.
+ */
+static function bool ChooseCivilianAlternative(XComGameState_Unit Soldier,
+    const out array<StateObjectReference> Civilians, const out array<TTile> Tried,
+    int Margin, int HistoryIndex, out int RemainingProbes, out int RemainingConcealment,
+    out int RemainingCover, out array<TTile> Path, out float Score, out int CivilianID,
+    out string Reason, APX_HazardKnowledge Hazards, APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+{
+    local XGUnit Visualizer;
+    local X2ReachableTilesCache Cache;
+    local XComGameState_Unit Civilian;
+    local array<name> RemainingPoints;
+    local array<TTile> Tiles;
+    local TTile Origin, Destination;
+    local float MaxCost;
+
+    Path.Length = 0;
+    Score = -10000.0;
+    CivilianID = 0;
+    Reason = "not_eligible";
+    if (Margin < 0 || Margin > 1 || Tried.Length == 0 || Civilians.Length == 0
+        || Soldier == none || Hazards == none || !Soldier.IsAbleToAct() || !HasLegalMove(Soldier)
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return false;
+    Reason = "budget";
+    if (RemainingProbes <= 0 || RemainingCover <= 0 || (Soldier.IsConcealed() && RemainingConcealment <= 0))
+        return false;
+    Reason = "move_cost";
+    if (!ActionPointsAfterBlueMove(Soldier, RemainingPoints))
+        return false;
+    Reason = "cache";
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Cache.UpdateTileCacheIfNeeded();
+    Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
+    MaxCost = FMin(MaxCost, Visualizer.GetMobility());
+    if (Origin != Soldier.TileLocation || MaxCost <= 0.0)
+        return false;
+    --RemainingProbes;
+    Cache.GetAllPathableTiles(Tiles, MaxCost);
+    Reason = "no_new_endpoint";
+    Civilian = CivilianAlternateTile(Origin, Civilians, Tiles, Tried, Margin, RemainingPoints.Length, Destination);
+    if (Civilian == none)
+        return false;
+    CivilianID = Civilian.ObjectID;
+    if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Destination, Margin, RemainingPoints.Length,
+        NearestSupportDistance(Soldier, Origin), RemainingConcealment, RemainingCover,
+        Path, Score, Reason, ExplosionSnapshot, Hazards, MaxCost))
+        return false;
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex || !Soldier.IsAbleToAct()
+        || !HasLegalMove(Soldier) || !class'APX_CivilianRescueKnowledge'.static.IsVisibleRescueCivilian(Civilian))
+    {
+        Reason = "changed";
+        return false;
+    }
+    return true;
 }
 
 /** Nominal HP from the installed stock self-heal effect (not a future cast).

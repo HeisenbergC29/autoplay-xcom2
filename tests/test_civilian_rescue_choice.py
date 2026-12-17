@@ -46,6 +46,12 @@ class CivilianChoiceTests(unittest.TestCase):
         self.history.units = {}
         self.history.spawners = UCArray()
         self.history.GetGameStateForObjectID = self.history.units.get
+        self.frame = object()
+        self.history.GetGameStateFromHistory = lambda _:self.frame
+        self.state = NS(bEnabled=True,DetonationCaptureHistory=self.history,DetonationCaptureFrame=self.frame,
+                        CivilianProbeHistory=None,CivilianProbeFrame=None,CivilianProbeIndex=-1,CivilianProbePlayerID=0)
+        self.delayed = NS(ReadDelayedRisk=lambda _:(0,0,0,1))
+        self.can_move = Mock(return_value=True)
         self.full_intel = NS(EnableFullIntel=True)
         self.visible = {20, 21}
         self.first = self.unit(20, tile(6))
@@ -55,12 +61,15 @@ class CivilianChoiceTests(unittest.TestCase):
         self.waypoints = {}
         self.hazards = []
         self.exposure = {}
+        self.support = {}
         self.cache = NS(UpdateTileCacheIfNeeded=Mock(),
+                        GetCacheOriginAndMaxCost=lambda:(self.soldier.TileLocation,8.0),
+                        GetAllPathableTiles=Mock(),
                         GetClosestReachableDestination=Mock(side_effect=self.closest),
                         IsTileReachable=lambda dest: self.find_path(dest) is not None,
                         GetPathCostToTile=lambda dest: self.find_path(dest)[1],
                         BuildPathToTile=self.build_path)
-        self.soldier = NS(ObjectID=1, TileLocation=tile(0), IsAbleToAct=lambda: True,
+        self.soldier = NS(ObjectID=1, TileLocation=tile(0), IsAbleToAct=lambda: True, IsConcealed=lambda:False,
                           GetVisualizer=lambda: NS(m_kReachableTilesCache=self.cache, GetMobility=lambda: 8.0))
         self.env = dict(self.observer.helpers, XCOMHISTORY=self.history,
                         XWORLD=NS(IsTileOutOfRange=lambda _:False), FullIntelDefaults=self.full_intel,
@@ -73,7 +82,7 @@ class CivilianChoiceTests(unittest.TestCase):
                         WORLD_StepSize=96.0, HasLegalMove=lambda _:True,
                         ActionPointsAfterBlueMove=lambda *_:(True, UCArray(["standard"])),
                         IsKnownCombatTile=lambda _: True, IsSupportedAdvanceDestination=lambda *_:True,
-                        NearestSupportDistance=lambda *_: 3.0,
+                        NearestSupportDistance=lambda _s,t:self.support.get((t.X,t.Y),3.0),
                         Hazard=NS(HasBlockingHazard=lambda _, dest:dest in self.hazards),
                         Concealment=NS(InspectPathRisk=lambda _unit, _path, budget: (False, "none", budget, 0)),
                         Cover=NS(InspectRiskAtTile=lambda _unit, _tile, _enemies, budget:(0.0, budget-1, "")),
@@ -88,12 +97,20 @@ class CivilianChoiceTests(unittest.TestCase):
                 ("IsNearRescueCivilian", "Enemy,CivilianTiles")):
             self.env[name] = self.bind(stock.SOURCE, name, args)
         self.env["Rescue"] = NS(IsVisibleRescueCivilian=self.env["IsVisibleRescueCivilian"])
+        self.env["ContainsTile"] = self.bind(stock.CLASSES/"APX_PlantInteractionKnowledge.uc",
+                                             "ContainsTile", "Tiles,Tile")
+        self.env["IsSupportedAdvanceStep"] = load_uc_function(MISSION,"IsSupportedAdvanceStep")
         for name, args in (
                 ("ScoreCivilianApproach", "Margin,Progress,bReachesRing,Cost,ExtraRisk,RetainedAP"),
                 ("NearestRescueCivilian", "Origin,Civilians,Probed"),
                 ("CheckTimedObjectPath", "Soldier,Path,RemainingConcealmentChecks,RemainingTempoCoverChecks"),
-                ("ScoreCivilianPath", "Soldier,Visualizer,Civilian,bShort,Margin,RetainedAP,StartSupport,RemainingConcealment,RemainingCover,Path"),
-                ("ChooseCivilianMove", "Soldier,Civilians,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Result")):
+                ("ReadDetonationPathAP","Cache,Path,Mobility,MaxAP,CacheLimit=0"),
+                ("IsSweepLocalDelayedSafe","Hazards,Tile"),
+                ("CivilianAlternateSteps","Soldier,Cache,Path,MaxCost,StartSupport,Hazards"),
+                ("ScoreCivilianPath", "Soldier,Visualizer,Civilian,Tile,Margin,RetainedAP,StartSupport,RemainingConcealment,RemainingCover,Path,Hazards=None,MaxCost=0"),
+                ("ChooseCivilianMove", "Soldier,Civilians,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Result"),
+                ("CivilianAlternateTile","Origin,Civilians,Tiles,Tried,Margin,RetainedAP"),
+                ("ChooseCivilianAlternative","Soldier,Civilians,Tried,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Path,Hazards")):
             self.env[name] = self.bind(MISSION, name, args)
 
     @staticmethod
@@ -130,6 +147,7 @@ class CivilianChoiceTests(unittest.TestCase):
         body = body.replace(", ExplosionSnapshot)", ")")
         body = body.replace("class'X2TacticalVisibilityHelpers'.static.", "Visibility.")
         body = body.replace("class'APX_CivilianRescueKnowledge'.static.", "Rescue.")
+        body = body.replace("class'APX_PlantInteractionKnowledge'.static.", "")
         body = body.replace("class'APX_FullIntel'.default.", "FullIntelDefaults.")
         body = body.replace("class'APX_FullIntel'.static.", "FullIntel.")
         body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
@@ -185,24 +203,49 @@ class CivilianChoiceTests(unittest.TestCase):
             body = re.sub(r"return (true|false);",
                           r"return (\1, ExtraRisk, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
                           r" RejectReason, RejectStep)[:4 + 2 * Report];", body)
+        if name == "IsSweepLocalDelayedSafe":
+            body = body.replace("Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);",
+                                "Risk, Damage, Centers, Coverage = Hazards.ReadDelayedRisk(Tile);")
+        if name == "CivilianAlternateSteps":
+            body = re.sub(r"return (true|false);",r"return (\1,Reason);",body)
+        if name == "CivilianAlternateTile":
+            body = "Destination = BestCivilian = none; BestEstimate = 0.0;" + body
+            body = body.replace("for (Probe = 0; Probe < 2; ++Probe)", "for Probe in range(2)")
+            body = body.replace("for (Sample = 0; Sample < Count; ++Sample)", "for Sample in range(Count)")
+            body = body.replace("/ Max(1, Count - 1)", "// Max(1, Count - 1)")
+            body = body.replace("return BestCivilian;", "return (BestCivilian, Destination);")
         if name == "ScoreCivilianPath":
             body = body.replace("if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) ||",
                                 "Built, Path = Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile); if (!Built ||")
-            body = body.replace("|| !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover)",
-                                "")
-            body = body.replace("Score = ScoreCivilianApproach", "Safe, ExtraRisk, RemainingConcealment, RemainingCover = "
-                                "CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover);"
-                                "if (!Safe) return false; Score = ScoreCivilianApproach")
+            body = re.sub(r"if \(Hazards != none && !CivilianAlternateSteps\((.*?), Reason\)\)\s*return false;",
+                          r"if (Hazards != none) { Safe, Reason = CivilianAlternateSteps(\1); if (!Safe) return false; }",
+                          body, flags=re.S)
+            body = re.sub(r"if \(!CheckTimedObjectPath\(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,\s*ExplosionSnapshot, Reason\)\)",
+                          "Safe, ExtraRisk, RemainingConcealment, RemainingCover, Reason, RejectStep = "
+                          "CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover, True); if (!Safe)",body)
             body = re.sub(r"return (false|Score > 0.0);",
-                          r"return (\1, RemainingConcealment, RemainingCover, Path, Score);", body)
+                          r"return (\1, RemainingConcealment, RemainingCover, Path, Score, Reason);", body)
         if name == "ChooseCivilianMove":
+            args += ",Tried=None"
+            body = "if (Tried == none) Tried = UCArray();" + body
             body = body.replace("|| !ActionPointsAfterBlueMove(Soldier, RemainingPoints)", "")
             body = body.replace("Visualizer = XGUnit", "Affordable, RemainingPoints = ActionPointsAfterBlueMove(Soldier);"
                                 "if (!Affordable) return false; Visualizer = XGUnit")
-            body = body.replace("if (!ScoreCivilianPath(", "Found, RemainingConcealment, RemainingCover, Path, CandidateScore = ScoreCivilianPath(")
-            body = body.replace("RemainingCover, Path, CandidateScore))", "RemainingCover, Path); if (!Found)")
-            body = re.sub(r"return (.*?)\;", r"return (\1, RemainingProbes, RemainingConcealment, RemainingCover, Result, Score, CivilianID);",
+            body = body.replace("if (!ScoreCivilianPath(", "Found, RemainingConcealment, RemainingCover, Path, CandidateScore, Reason = ScoreCivilianPath(")
+            body = body.replace("Path, CandidateScore, Reason))", "Path); if (!Found)")
+            body = re.sub(r"return (.*?)\;", r"return (\1, RemainingProbes, RemainingConcealment, RemainingCover, Result, Score, CivilianID, Kind);",
                           body)
+        if name == "ChooseCivilianAlternative":
+            body = body.replace("if (!ActionPointsAfterBlueMove(Soldier, RemainingPoints))",
+                                "Affordable, RemainingPoints = ActionPointsAfterBlueMove(Soldier); if (!Affordable)")
+            body = body.replace("Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);",
+                                "Origin, MaxCost = Cache.GetCacheOriginAndMaxCost();")
+            body = body.replace("Civilian = CivilianAlternateTile(Origin, Civilians, Tiles, Tried, Margin, RemainingPoints.Length, Destination);",
+                                "Civilian, Destination = CivilianAlternateTile(Origin, Civilians, Tiles, Tried, Margin, RemainingPoints.Length);")
+            body = body.replace("if (!ScoreCivilianPath(", "Found, RemainingConcealment, RemainingCover, Path, Score, Reason = ScoreCivilianPath(")
+            body = body.replace("Path, Score, Reason, ExplosionSnapshot, Hazards, MaxCost))",
+                                "Path, Hazards, MaxCost); if (!Found)")
+            body = re.sub(r"return (true|false);",r"return (\1,RemainingProbes,RemainingConcealment,RemainingCover,Path,Score,CivilianID,Reason);",body)
         return compile_fragment(name, args, body, self.env)
 
     def options(self):
@@ -211,39 +254,340 @@ class CivilianChoiceTests(unittest.TestCase):
         result = self.env["ReadRescueOptions"](self.history, self.history.index, self.battle, civilians, tiles)
         return (*result, civilians, tiles)
 
-    def compare(self, combat_score, medical=None, competing=None, can_use_action=lambda *_: True):
-        """Use the actual controller block and optionally the full #294 medical comparator."""
-        allowed, margin, _, _, civilians, _ = self.options()
+    def bind_offers(self, medical, can_use_action):
+        """Use actual priority, self-heal handoff and post-squad retry with native boundaries."""
+        source = combat.CONTROLLER.read_text(encoding="utf-8-sig")
+        env = dict(self.env, CanUseMove=self.can_move, TraceCandidateMove=lambda *_:True,
+                   ScoreDetonationMove=lambda _unit, _path, score, _urgent:score,
+                   CompareCivilianSelfHeal=medical or (lambda *a:(0,a[9],a[10],None,-1,-10000,'')),
+                   CanUseAction=can_use_action, TraceCandidateAction=lambda *_:True,
+                   DecisionInterval=0.25, BestLocations=UCArray(), DetonationHazards=self.delayed,
+                   MakeOption=lambda:NS(Tried=UCArray()),State=self.state,PlayerRef=NS(ObjectID=1))
+        body = function_body(source,"PreferCivilianOffer")
+        body = "HealAction = none; HealTarget = -1; HealScore = 0.0;" + body.replace(
+            "Choice = CompareCivilianSelfHeal(",
+            "Choice, Comparisons, Checks, HealAction, HealTarget, HealScore, MedicalEvidence = CompareCivilianSelfHeal(")
+        body = re.sub(r"return (\d);",r"return (\1,Comparisons,Checks,MedicalEvidence,BestAction,BestTargetIndex,BestScore);",body)
+        self.prefer = compile_fragment("PreferCivilianOffer",
+            "Soldier,Path,CivilianID,Margin,HistoryIndex,Score,bCompetingAttack,Comparisons,Checks,"
+            "MedicalEvidence,BestAction,BestTargetIndex,BestScore",body,env)
+        env["PreferCivilianOffer"] = self.prefer
+        frame = function_body(source,"IsCurrentAidDecision")
+        frame = re.sub(r"\b(bEnabled|DetonationCaptureHistory|DetonationCaptureFrame)\b",r"State.\1",frame)
+        env["IsCurrentAidDecision"] = compile_fragment("IsCurrentAidDecision","HistoryIndex",frame,dict(env,State=self.state))
+        body = function_body(source,"FindCivilianAlternative").replace("class'APX_MissionPlanner'.static.","")
+        body = re.sub(r"\b(CivilianProbe\w+|DetonationCaptureHistory|DetonationCaptureFrame)\b",r"State.\1",body)
+        body = body.replace("bFound = ChooseCivilianAlternative(",
+            "bFound, Probes, Concealment, CoverChecks, Proposal, Value, TargetID, Outcome = ChooseCivilianAlternative(")
+        body = body.replace("Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot);",
+                            "Proposal, DetonationHazards);")
+        body = body.replace("Path = Proposal;", "Path = UCArray(Proposal);")
+        result = "Probes,Concealment,CoverChecks,Rescuer,Path,Score,CivilianID,Reason"
+        body = re.sub(r"return ([^;]+);",rf"return (\1,{result});",body)
+        self.find_alternate = compile_fragment("FindCivilianAlternative",
+            "Options,Civilians,Margin,HistoryIndex,PlayerID,Probes,Concealment,CoverChecks,Path",body,env)
+        env["FindCivilianAlternative"] = self.find_alternate
+        return env
+
+    def bind_decision(self, medical=None, can_use_action=lambda *_:True):
+        """Connect the two actual MakeDecision fragments across all retained squad offers."""
+        env = self.bind_offers(medical,can_use_action)
         body = function_body(combat.CONTROLLER.read_text(encoding="utf-8-sig"), "MakeDecision")
         start = body.index("if (CivilianMargin >= 0 && BestScore < 107.0")
         end = body.index("if (ChooseCompetitiveReposition", start)
+        late = body.index("if (CivilianMargin >= 0 && CivilianMargin <= 1)",end)
+        self.assertLess(body.index("ChooseLootMove(",end),late)
+        self.assertLess(late,body.index("CompareDetonationExits("))
         step = body[start:end].replace(
-            "if (CivilianMargin >= 0 && BestScore < 107.0\n"
-            "            && class'APX_MissionPlanner'.static.ChooseCivilianMove(",
-            "if (CivilianMargin >= 0 && BestScore < 107.0) {"
+            "if (class'APX_MissionPlanner'.static.ChooseCivilianMove(",
             "Found, CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
-            " CandidatePath, Score, CivilianCandidateID = ChooseCivilianMove(")
-        step = step.replace("CandidatePath, Score, CivilianCandidateID, ExplosionSnapshot)\n            && CanUseMove(",
-                            "CandidatePath); if (Found && CanUseMove(") + "}"
-        step = step.replace("CivilianMedicalChoice = CompareCivilianSelfHeal(",
-                            "CivilianMedicalChoice, CivilianMedicalComparisons, CivilianMedicalChecks,"
-                            " CivilianHealAction, CivilianHealTarget, CivilianHealScore, CivilianMedicalEvidence = CompareCivilianSelfHeal(")
-        passthrough = ("BestMovePlanner = 'existing_rank'; CivilianApproachScore = 0.0; CivilianApproachID = 0;"
-                       "CivilianProbes = 24; RemainingConcealmentChecks = 6; RemainingTempoCoverChecks = 24;"
-                       "CandidatePath = UCArray(); bHavePlan = true; bMove = false; bArea = false;"
-                       "BestUnit = UnitState; BestAction = Competing; BestTargetIndex = 0;"
-                       "CivilianMedicalComparisons = 6; CivilianMedicalChecks = 48; CivilianMedicalChoice = 0;"
-                       "CivilianHealAction = none; CivilianHealTarget = -1; CivilianHealScore = -10000.0;"
-                       "CivilianMedicalEvidence = ''; ")
-        run = compile_fragment("Compare", "UnitState,CivilianMargin,RescueCivilians,FocusHistoryIndex,BestScore,Competing",
-                               passthrough + step + "if (!bMove && CivilianMedicalChoice == 1 && BestAction == CivilianHealAction) BestMovePlanner = 'civilian_self_heal';"
-                               "return (BestMovePlanner, BestScore, CivilianApproachID);",
-                               dict(self.env, CanUseMove=lambda *_:True, TraceCandidateMove=lambda *_:True,
-                                    ScoreDetonationMove=lambda _unit, _path, score, _urgent: score,
-                                    CompareCivilianSelfHeal=medical or (lambda *args:(0,args[9],args[10],None,-1,-10000,'')),
-                                    CanUseAction=can_use_action, TraceCandidateAction=lambda *_:True,
-                                    DecisionInterval=0.25, BestLocations=UCArray()))
-        return run(self.soldier, margin if allowed else -1, civilians, self.history.index, combat_score, competing)
+            " CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind = ChooseCivilianMove(")
+        step = re.sub(r"CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind, CivilianOption.Tried,\s*ExplosionSnapshot\) && CanUseMove\(",
+                      "CandidatePath, CivilianOption.Tried); if (Found && CanUseMove(",step)
+        step = ("foreach Soldiers(UnitState) { CivilianOption = MakeOption();" + step + "}"
+                + body[late:body.index("if (ExploreUnseenMap",late)])
+        step = step.replace("if (FindCivilianAlternative(",
+            "Found, CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
+            " CivilianRescuer, CandidatePath, Score, CivilianCandidateID, CivilianRetryReason = FindCivilianAlternative(")
+        step = step.replace("CivilianRescuer,\n                CandidatePath, Score, CivilianCandidateID, CivilianRetryReason, ExplosionSnapshot))",
+                            "CandidatePath); if (Found)")
+        step = step.replace("CivilianOffer = PreferCivilianOffer(",
+            "CivilianOffer, CivilianMedicalComparisons, CivilianMedicalChecks, CivilianMedicalEvidence,"
+            " BestAction, BestTargetIndex, BestScore = PreferCivilianOffer(")
+        step = step.replace("CivilianEvidence = CivilianEvidence @", "Detail = CivilianEvidence @")
+        initial = ("BestMovePlanner = 'existing_rank'; CivilianApproachScore = 0.0; CivilianApproachID = 0;"
+                   "CivilianApproachKind = 'none';"
+                   "CivilianProbes = 24; RemainingConcealmentChecks = 6; RemainingTempoCoverChecks = 24;"
+                   "CandidatePath = UCArray(); BestPath = UCArray(); bHavePlan = true; bMove = false; bArea = false;"
+                   "BestUnit = Soldiers[0]; BestAction = Competing; BestTargetIndex = 0;"
+                   "CivilianMedicalComparisons = 6; CivilianMedicalChecks = 48; CivilianOffer = 0;"
+                   "CivilianOptions = UCArray(); CivilianMedicalEvidence = ''; Detail = CivilianEvidence;")
+        return compile_fragment("Compare",
+            "Soldiers,CivilianMargin,RescueCivilians,FocusHistoryIndex,BestScore,Competing,CivilianEvidence,"
+            "bSquadUrgentHealAvailable=False,bAnyReadyObjective=False",
+            initial + step + "if (!bMove && CivilianOffer == 2) BestMovePlanner = 'civilian_self_heal';"
+            "return (BestMovePlanner, BestScore, CivilianApproachID, BestUnit, BestPath, CivilianProbes, Detail);",env)
+
+    def compare(self, combat_score, medical=None, competing=None, can_use_action=lambda *_: True):
+        """Preserve the single-soldier interface for the medical and native scoring cases."""
+        allowed, margin, _, evidence, civilians, _ = self.options()
+        run = self.bind_decision(medical,can_use_action)
+        return run([self.soldier], margin if allowed else -1, civilians, self.history.index,
+                   combat_score, competing, evidence)[:3]
+
+    def squad(self,count=5,have=0,available=7):
+        """Supply independent caches with native direct, midpoint and blue-list calls."""
+        self.history.lists = [stock.objective_list(stock.counter(have=have,available=available))]
+        self.squad_calls = []
+        self.squad_units = []
+        for i in range(count):
+            soldier = copy(self.soldier)
+            soldier.ObjectID = 100+i
+            soldier.cache = cache = self.squad_cache(soldier)
+            soldier.GetVisualizer = lambda c=cache:NS(m_kReachableTilesCache=c,GetMobility=lambda:8.0)
+            self.squad_units.append(soldier)
+        return self.squad_units
+
+    def squad_cache(self,soldier):
+        """Control native endpoints and paths, without deciding safety or ranking in the fixture."""
+        cache = NS(ordinary={},tiles=[],steps=[],costs={},origin=soldier.TileLocation)
+
+        def direct(goal):
+            """Record a regular attempt and return its native endpoint or origin."""
+            self.squad_calls.append(("ordinary",soldier.ObjectID))
+            return cache.ordinary.get((goal.X,goal.Y),soldier.TileLocation)
+
+        def collect(tiles,limit):
+            """Charge an alternate list read and enforce the native blue limit."""
+            self.assertLessEqual(limit,8)
+            self.squad_calls.append(("alternate",soldier.ObjectID))
+            tiles[:]=cache.tiles
+
+        def build(dest):
+            """Return the configured route, including potentially dangerous intermediate tiles."""
+            return True,UCArray([soldier.TileLocation,*cache.steps,dest])
+
+        cache.UpdateTileCacheIfNeeded=Mock()
+        cache.GetClosestReachableDestination=direct
+        cache.GetCacheOriginAndMaxCost=lambda:(cache.origin,8.0)
+        cache.GetAllPathableTiles=collect
+        cache.IsTileReachable=lambda dest:dest in cache.tiles or dest in cache.ordinary.values()
+        cache.GetPathCostToTile=lambda dest:cache.costs.get((dest.X,dest.Y),distance(soldier.TileLocation,dest))
+        cache.BuildPathToTile=Mock(side_effect=build)
+        return cache
+
+    def decide(self,score=2.0,urgent=False,ready=False,medical=None):
+        """Execute all regular offers before the actual controller's single late comparison."""
+        allowed,margin,_,evidence,civilians,_ = self.options()
+        run = self.bind_decision(medical)
+        return run(self.squad_units,margin if allowed else -1,civilians,self.history.index,
+                   score,None,evidence,urgent,ready)
+
+    def test_alternate_five_soldiers_spend_only_the_four_unused_probes(self):
+        """D48-like synthetic case. Only the fourth cache has a new safe blue step."""
+        units=self.squad()
+        units[3].cache.tiles=[tile(2,1)]
+        result=self.decide()
+        self.assertEqual([("ordinary",u.ObjectID) for u in units for _ in range(4)]
+                         +[("alternate",u.ObjectID) for u in units[:4]],self.squad_calls)
+        self.assertEqual("civilian_progress",result[0])
+        self.assertGreater(result[1],2)
+        self.assertEqual(20,result[2])
+        self.assertIs(units[3],result[3])
+        self.assertEqual([tile(0),tile(2,1)],result[4])
+        self.assertEqual(0,result[5])
+        self.assertIn("margin=1",result[6])
+        self.assertIn("approach_kind=progress",result[6])
+        self.assertIn("alternate_probes=4 alternate_reason=progress alternate_choice=move",result[6])
+        self.assertEqual([0,0,0,1,0],[u.cache.BuildPathToTile.call_count for u in units])
+
+    def test_alternate_preserves_last_soldier_rescue_and_shares_budgets(self):
+        """A last soldier's ordinary ring beats unused probes. A sixth can spend the final four."""
+        for size in (5,6):
+            with self.subTest(size=size):
+                units=self.squad(size)
+                units[0].cache.tiles=[tile(2,1)]
+                if size==5:
+                    units[-1].cache.ordinary[6,0]=tile(4)
+                result=self.decide()
+                self.assertTrue(all(kind=="ordinary" for kind,_ in self.squad_calls))
+                self.assertEqual(24-len(self.squad_calls),result[5])
+                if size==5:
+                    self.assertIs(units[-1],result[3])
+                    self.assertEqual("civilian_rescue",result[0])
+                    self.assertIn("approach_kind=ring",result[6])
+                    self.assertIn("alternate_reason=ordinary_available",result[6])
+                else:
+                    self.assertEqual(("existing_rank",2.0,0),result[:3])
+                    self.assertIn("alternate_probes=0 alternate_reason=budget",result[6])
+
+    def test_alternate_declines_unsafe_or_unaffordable_steps(self):
+        """A clear destination is insufficient when the journey fails any shared gate."""
+        for case,reason in (("hazard","tile_hazard"),("exposure","exposure"),
+                            ("explosive","explosive_cover"),("concealment","concealment_fixture"),
+                            ("delayed","delayed_risk_or_unknown"),("unknown","delayed_risk_or_unknown"),
+                            ("cost","path_cost"),("support","support"),("visited","visited"),
+                            ("empty","no_new_endpoint"),("stale_cache","cache")):
+            with self.subTest(case=case):
+                self.setUp()
+                cache=self.squad(1)[0].cache
+                cache.tiles=[] if case=="empty" else [tile(4,1)]
+                cache.steps=[tile(1,1)]
+                if case=="hazard": self.hazards.append(tile(1,1))
+                if case=="exposure": self.exposure[1,1,1]=8.1
+                if case=="explosive":
+                    self.env["Cover"].InspectRiskAtTile=lambda _,t,_e,b:(int(t.X==1),b-1,"")
+                if case=="concealment":
+                    self.env["Concealment"].InspectPathRisk=lambda _s,_p,b:(True,"fixture",b-1,1)
+                if case in ("delayed","unknown"):
+                    bad=(5,5,0,1) if case=="delayed" else (0,0,0,0)
+                    self.delayed.ReadDelayedRisk=lambda t:bad if t.X==1 else (0,0,0,1)
+                if case=="cost": cache.costs[1,1]=9
+                if case=="support": self.support[1,1]=12
+                if case=="visited": self.can_move.return_value=False
+                if case=="stale_cache": cache.origin=tile(9)
+                result=self.decide()
+                self.assertEqual(("existing_rank",2.0,0),result[:3])
+                self.assertEqual([],result[4])
+                self.assertIn("alternate_reason="+reason,result[6])
+                self.assertEqual(0 if case in ("empty","stale_cache") else 1,cache.BuildPathToTile.call_count)
+
+    def test_alternate_never_rebuilds_an_ordinary_path(self):
+        """The extra offer skips both rejected destinations and retains the real new route."""
+        cache=self.squad(1)[0].cache
+        cache.ordinary.update({(6,0):tile(5),(3,0):tile(4)})
+        self.hazards.extend([tile(5),tile(4)])
+        cache.tiles=[tile(5),tile(4),tile(0),tile(6),tile(-2),tile(2),tile(2)]
+        result=self.decide()
+        self.assertEqual("civilian_progress",result[0])
+        self.assertEqual([tile(5),tile(4),tile(2)],[c.args[0] for c in cache.BuildPathToTile.call_args_list])
+
+    def test_alternate_blocked_direct_and_midpoint_do_not_repeat_on_same_frame(self):
+        """Toggling the controller cannot renew the extra scan. A new frame can."""
+        cache=self.squad(1)[0].cache
+        cache.ordinary.update({(6,0):tile(4),(3,0):tile(4)})
+        self.hazards.append(tile(4))
+        cache.tiles=[tile(4),tile(-1)]
+        first=self.decide()
+        self.assertIn("alternate_reason=no_new_endpoint",first[6])
+        cache.BuildPathToTile.assert_called_once()
+        cache.tiles.append(tile(2))
+        self.state.bEnabled=False
+        self.assertIsNone(self.decide())
+        self.state.bEnabled=True
+        repeat=self.decide()
+        self.assertIn("alternate_probes=0 alternate_reason=unchanged_frame",repeat[6])
+        self.assertEqual([],repeat[4])
+        self.history.index+=1
+        self.state.DetonationCaptureFrame=self.frame=object()
+        self.assertEqual([tile(0),tile(2)],self.decide()[4])
+        self.assertEqual(2,self.squad_calls.count(("alternate",100)))
+
+    def test_alternate_tile_uses_two_markers_and_a_bounded_sample(self):
+        """Prefer the second ring to mere progress. No extra reads for an absent third target."""
+        choose=self.env["CivilianAlternateTile"]
+        refs=self.options()[4]
+        seen=[]
+
+        class ObservedTiles(UCArray):
+            """Record indices consulted in the native cache result."""
+
+            def __getitem__(self,index):
+                """Return the unchanged coordinate."""
+                seen.append(index)
+                return super().__getitem__(index)
+
+        tiles=ObservedTiles([tile(2)]*401)
+        tiles[-1]=tile(0,5)
+        owner,dest=choose(tile(0),refs,tiles,UCArray(),1,1)
+        self.assertEqual((self.second,tile(0,5)),(owner,dest))
+        self.assertEqual(48,len(seen))
+        self.assertEqual(24,len(set(seen)))
+        self.assertEqual((self.first,tile(2)),choose(tile(0),refs,tiles,UCArray([dest]),1,0))
+        self.assertEqual((None,None),choose(tile(0),refs,UCArray([tile(6),tile(-1)]),UCArray(),0,1))
+        self.assertEqual((None,None),choose(tile(0),UCArray(),tiles,UCArray(),0,1))
+
+    def test_alternate_scores_real_cost_and_risk_across_the_squad(self):
+        """Prefer a safer and cheaper route over an earlier identical geometric offer."""
+        units=self.squad(3)
+        for u in units:
+            u.cache.tiles=[tile(4,1)]
+        units[0].cache.steps=[tile(2,2)]
+        self.exposure[2,2,1]=6
+        units[1].cache.costs[4,1]=7
+        units[2].cache.costs[4,1]=5
+        result=self.decide()
+        self.assertIs(units[2],result[3])
+        self.assertAlmostEqual(self.env["ScoreCivilianApproach"](1,6-sqrt(5),True,5,0,1),result[1])
+        self.assertEqual(9,result[5])
+        self.assertIn("alternate_probes=3 alternate_reason=ring alternate_choice=move",result[6])
+
+    def test_alternate_declines_stale_history_or_manual_off(self):
+        """Even a verified proposal from the previous soldier must be discarded on change."""
+        for change in ("history","frame","off"):
+            with self.subTest(change=change):
+                self.setUp()
+                units=self.squad()
+                for u in units: u.cache.tiles=[tile(2)]
+                original=units[1].cache.BuildPathToTile.side_effect
+
+                def changed(destination):
+                    """Change the live state during the second alternate's native query."""
+                    if change=="history": self.history.index+=1
+                    if change=="frame": self.frame=object()
+                    if change=="off": self.state.bEnabled=False
+                    return original(destination)
+
+                units[1].cache.BuildPathToTile.side_effect=changed
+                self.assertIsNone(self.decide())
+                self.assertEqual([1,1,0,0,0],[u.cache.BuildPathToTile.call_count for u in units])
+
+    def test_alternate_competes_with_native_last_enemy_when_two_plus_four_remain(self):
+        """Real lethal scoring, native refusal and rescue rank use the same committed counter."""
+        cache=self.squad(1,have=2,available=4)[0].cache
+        cache.tiles=[tile(2),tile(4,1)]
+        _,margin,last,_,_,positions=self.options()
+        self.assertEqual((0,10),(margin,last))
+        fx=combat.BindReleaseTests()
+        fx.setUp()
+        fx.env["Civilian"].IsNearRescueCivilian=self.env["IsNearRescueCivilian"]
+        fx.enemy.TileLocation=self.hostile.TileLocation
+        fx.attacker.AffectedByEffects.clear()
+        fx.victim.AffectedByEffects.clear()
+        fx.actions[0].AvailableTargets=UCArray([fx.targets[0]])
+        args=dict(CivilianMargin=margin,FinalCivilianThreatID=last,RescueCivilianTiles=positions)
+        fx.preview[10]=(12,12,0,100,0)
+        found,_,_,shot=fx.choose(**args)
+        self.assertTrue(found)
+        self.assertGreaterEqual(shot,188)
+        keep=self.decide(shot)
+        self.assertEqual(("existing_rank",shot,0),keep[:3])
+        self.assertIn("alternate_reason=priority",keep[6])
+        self.assertFalse(self.squad_calls)
+        fx.actions[0].AvailableCode="AA_NoTargets"
+        self.assertFalse(fx.choose(**args)[0])
+        rescue=self.decide()
+        self.assertEqual(("civilian_rescue",20,tile(4,1)),(rescue[0],rescue[2],rescue[4][-1]))
+        self.assertIn("approach_kind=ring",rescue[6])
+        self.assertIn("alternate_reason=ring alternate_choice=move",rescue[6])
+        self.assertEqual(0,self.options()[1])
+
+    def test_alternate_preserves_policy_scope_score_and_emergencies(self):
+        """No extra work for larger or unknown margins, emergencies or an adequate existing plan."""
+        for have,available in ((0,8),(2,-1),(6,2),(1,4)):
+            self.squad(1,have,available)[0].cache.tiles=[tile(4,1)]
+            result=self.decide()
+            self.assertEqual(("existing_rank",2.0,0),result[:3])
+            self.assertNotIn("alternate_probes",result[6])
+            self.assertNotIn(("alternate",100),self.squad_calls)
+        for flags in (dict(urgent=True),dict(ready=True)):
+            self.squad(1)[0].cache.tiles=[tile(4,1)]
+            result=self.decide(**flags)
+            self.assertIn("alternate_probes=0 alternate_reason=priority",result[6])
+        self.squad(1)[0].cache.tiles=[tile(2,1)]
+        result=self.decide(70)
+        self.assertEqual(("existing_rank",70),result[:2])
+        self.assertIn("alternate_reason=progress alternate_choice=kept_plan",result[6])
 
     def test_margin_unknown_met_or_unattainable(self):
         """Distinguish a last chance from an impossible or already achieved quota."""
