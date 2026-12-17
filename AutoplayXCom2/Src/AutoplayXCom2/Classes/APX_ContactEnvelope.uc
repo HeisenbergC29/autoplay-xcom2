@@ -557,6 +557,68 @@ static function bool HasMeleeContactGeometry(XComGameState_Unit Soldier,
         Visibility.DefaultTargetDist, SightRange, DetectionRange, bIgnoreDistance);
 }
 
+/** Sample a route already flagged by AssessRoute. Preserve its first
+ * positive witness even if the remaining tile allowance is zero. Inspect
+ * the stop first, then intermediate tiles. Return false on partial coverage,
+ * retaining up to four distinct positive IDs. Never certify a clear path.
+ */
+static function bool CollectOpeningThreats(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<StateObjectReference> Contacts, int Slot, out int RemainingChecks,
+    out int RemainingTiles, out int RemainingLOS, out array<StateObjectReference> Threats)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Detector;
+    local TTile Tile;
+    local int Step;
+    local bool bPartial;
+
+    Threats.Length = 0;
+    if (!class'APX_FullIntel'.default.EnableFullIntel || Slot <= 0 || Slot > Contacts.Length
+        || Contacts.Length > 64 || Path.Length < 2)
+        return false;
+    Detector = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Contacts[Slot - 1].ObjectID));
+    if (Detector == none || Detector.GetMyTemplate() == none || Detector.GetMyTemplate().bIsCosmetic
+        || !Detector.IsAlive() || Detector.IsIncapacitated() || Detector.bRemoved
+        || Detector.bRemovedFromPlay || Detector.IsCivilian() || !Soldier.IsEnemyUnit(Detector))
+        return false;
+    Threats.AddItem(Contacts[Slot - 1]);
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        if (Threats.Length == Contacts.Length)
+            return true;
+        if (RemainingTiles <= 0 || Step > 12)
+            return false;
+        --RemainingTiles;
+        Tile = Path[Step - 1];
+        if (Step == 1)
+            Tile = Path[Path.Length - 1];
+        foreach Contacts(Ref)
+        {
+            if (Threats.Find('ObjectID', Ref.ObjectID) != INDEX_NONE)
+                continue;
+            if (RemainingChecks <= 0 || RemainingLOS <= 0 || Threats.Length >= 4)
+                return false;
+            --RemainingChecks;
+            Detector = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+            if (Detector == none || Detector.GetMyTemplate() == none)
+            {
+                bPartial = true;
+                continue;
+            }
+            if (!Detector.IsAlive() || Detector.IsIncapacitated() || Detector.bRemoved
+                || Detector.bRemovedFromPlay || Detector.IsCivilian() || Detector.GetMyTemplate().bIsCosmetic
+                || !Soldier.IsEnemyUnit(Detector))
+                continue;
+            if (!SupportsAnchorVisibility(Soldier.UnitSize, Detector.UnitSize)
+                || `XWORLD.IsTileOutOfRange(Detector.TileLocation) || Detector.GetVisibilityRadius() <= 0.0)
+                bPartial = true;
+            else if (HasMeleeContactGeometry(Soldier, Detector, Tile, RemainingLOS))
+                Threats.AddItem(Ref);
+        }
+    }
+    return !bPartial;
+}
+
 /** Filter the existing current detector snapshot without scanning AI groups.
  * Each entry consumes one shared pair check, including the origin comparison.
  * Only a confirmed observation can add evidence for an excluded group.
