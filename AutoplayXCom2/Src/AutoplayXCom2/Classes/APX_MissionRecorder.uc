@@ -225,7 +225,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v120|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v121|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -2574,7 +2574,7 @@ private function int PreviousVisibleActor(XComGameStateContext_Ability Context, 
 
 /** Require the same resolved action, source, ability instance and affected
  * target. A carried effect in the same frame cannot borrow its actor. */
-private static function bool MatchesDamageAction(const out DamageResult Damage, int TargetID)
+static function bool MatchesDamageAction(const out DamageResult Damage, int TargetID)
 {
     local XComGameStateContext_Ability Context;
 

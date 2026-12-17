@@ -106,7 +106,7 @@ class CivilianChoiceTests(unittest.TestCase):
                 ("CheckTimedObjectPath", "Soldier,Path,RemainingConcealmentChecks,RemainingTempoCoverChecks"),
                 ("ReadDetonationPathAP","Cache,Path,Mobility,MaxAP,CacheLimit=0"),
                 ("IsSweepLocalDelayedSafe","Hazards,Tile"),
-                ("CivilianAlternateSteps","Soldier,Cache,Path,MaxCost,StartSupport,Hazards"),
+                ("CheckSupportedBlueSteps","Soldier,Cache,Path,MaxCost,StartSupport,Hazards"),
                 ("ScoreCivilianPath", "Soldier,Visualizer,Civilian,Tile,Margin,RetainedAP,StartSupport,RemainingConcealment,RemainingCover,Path,Hazards=None,MaxCost=0"),
                 ("ChooseCivilianMove", "Soldier,Civilians,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Result"),
                 ("CivilianAlternateTile","Origin,Civilians,Tiles,Tried,Margin,RetainedAP"),
@@ -206,7 +206,7 @@ class CivilianChoiceTests(unittest.TestCase):
         if name == "IsSweepLocalDelayedSafe":
             body = body.replace("Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);",
                                 "Risk, Damage, Centers, Coverage = Hazards.ReadDelayedRisk(Tile);")
-        if name == "CivilianAlternateSteps":
+        if name == "CheckSupportedBlueSteps":
             body = re.sub(r"return (true|false);",r"return (\1,Reason);",body)
         if name == "CivilianAlternateTile":
             body = "Destination = BestCivilian = none; BestEstimate = 0.0;" + body
@@ -217,8 +217,8 @@ class CivilianChoiceTests(unittest.TestCase):
         if name == "ScoreCivilianPath":
             body = body.replace("if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) ||",
                                 "Built, Path = Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile); if (!Built ||")
-            body = re.sub(r"if \(Hazards != none && !CivilianAlternateSteps\((.*?), Reason\)\)\s*return false;",
-                          r"if (Hazards != none) { Safe, Reason = CivilianAlternateSteps(\1); if (!Safe) return false; }",
+            body = re.sub(r"if \(Hazards != none && !CheckSupportedBlueSteps\((.*?), Reason\)\)\s*return false;",
+                          r"if (Hazards != none) { Safe, Reason = CheckSupportedBlueSteps(\1); if (!Safe) return false; }",
                           body, flags=re.S)
             body = re.sub(r"if \(!CheckTimedObjectPath\(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,\s*ExplosionSnapshot, Reason\)\)",
                           "Safe, ExtraRisk, RemainingConcealment, RemainingCover, Reason, RejectStep = "

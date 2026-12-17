@@ -193,6 +193,8 @@ var private int SweepProbeIndex, SweepProbePlayerID;
 var private XComGameStateHistory CivilianProbeHistory;
 var private XComGameState CivilianProbeFrame;
 var private int CivilianProbeIndex, CivilianProbePlayerID;
+/** One friendly turn of observed common hits. Independent of recording. */
+var private APX_RepeatGrenadeRisk RepeatRisk;
 var private APX_PatrolAmbushPlanner PatrolAmbushPlanner;
 var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
@@ -999,6 +1001,7 @@ function ResetRangedFocus()
 function StopAutoplay(string Reason, optional bool bPreservePendingHack = false)
 {
     bEnabled = false;
+    RepeatRisk = none;
     Status = StatusOff;
     UntilDecision = 0.0;
     LastWaitReason = '';
@@ -4163,6 +4166,10 @@ function MakeDecision(XComTacticalController PC)
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
+    if (RepeatRisk == none)
+        RepeatRisk = new(self) class'APX_RepeatGrenadeRisk';
+    RepeatRisk.Refresh(PlayerRef.ObjectID, PlayerState.PlayerTurnCount, FocusHistoryIndex,
+        FocusStartIndex, (FocusBattle != none ? FocusBattle.ObjectID : 0));
     CivilianMargin = -1;
     CivilianApproachKind = "none";
     if (class'APX_CivilianRescueKnowledge'.static.RescueObjectivePhase(FocusBattle) == 1
@@ -4391,6 +4398,9 @@ function MakeDecision(XComTacticalController PC)
             // own units and route candidates; unknown cannot certify Clear.
             bContactSnapshotReady = true;
             PatrolScout = UnitState;
+            if (bVisibleThreats && CivilianMargin < 0 && !bSquadUrgentHealAvailable
+                && RepeatRisk != none && IsCurrentAidDecision(FocusHistoryIndex))
+                RepeatRisk.Prepare(UnitState, DelayedThreatEnemies, DetonationHazards);
             bContactSnapshotComplete = class'APX_ContactEnvelope'.static.BuildSnapshot(
                 UnitState, ContactSnapshotUnits, ContactSnapshotInteractives,
                 ContactSnapshotReason, RemainingContactGroups, RemainingContactMembers,
@@ -4761,7 +4771,7 @@ function MakeDecision(XComTacticalController PC)
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
                 UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
-                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason);
+                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk);
             if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " wounded_compare=") != INDEX_NONE)
                 MissionRecorder.Marker("wounded_move_comparison", MissionMoveDiagnostic);
             // Observation of a position cost precedes the final squad choice.
@@ -4936,10 +4946,14 @@ function MakeDecision(XComTacticalController PC)
             else
                 MissionMoveOutcome = "controller_rejected";
         }
-        // Keep only a bounded summary until the real no-plan stop. A
-        // successful decision emits no additional movement diagnostic.
+        // The optional pair comparison yields space to the final order.
+        // Keep the ordinary stop summary deferred until a real no-plan stop.
         if (MissionRecorder != none)
         {
+            if (bCandidateMove && InStr(MissionMoveDiagnostic, " repeat_impact=") != INDEX_NONE)
+                MissionRecorder.QueueRoutineOverwatchMarker("repeat_grenade",
+                    "unit=" $ UnitState.ObjectID @ "comparison=" $ MissionMoveOutcome
+                    @ "best_here=" $ BestScore @ MissionMoveDiagnostic);
             if (MoveStopDiagnostics.Length < 16)
                 MoveStopDiagnostics.AddItem("unit=" $ UnitState.ObjectID
                     @ "ap=" $ UnitState.NumActionPoints()
@@ -5993,6 +6007,13 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
+    // Reject a comparison that no longer belongs to this decision.
+    if (!bEnabled || (RepeatRisk != none && RepeatRisk.Delayed != none
+        && (!IsCurrentAidDecision(FocusHistoryIndex) || !RepeatRisk.IsCurrent())))
+    {
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return;
+    }
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
@@ -6311,6 +6332,7 @@ simulated event Destroyed()
     SweepProbeFrame = none;
     CivilianProbeHistory = none;
     CivilianProbeFrame = none;
+    RepeatRisk = none;
     super.Destroyed();
 }
 

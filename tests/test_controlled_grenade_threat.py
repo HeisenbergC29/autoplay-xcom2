@@ -89,16 +89,17 @@ class ControlledGrenadeTests(unittest.TestCase):
         env = dict(XCOMHISTORY=self.history, Memory=memory, Struct=NS, Vector=Vector,
                    XWORLD=NS(IsTileOutOfRange=lambda _: False,
                              GetPositionFromTileCoordinates=lambda tile: Vector(tile.X*96, tile.Y*96, tile.Z*96)),
-                   WorldUnitsToMeters=1/64, XComGameState_Unit=lambda unit:unit, eTeam_XCom="XCom",
+                   WorldUnitsToMeters=1/64, XComGameState_Unit=lambda unit:unit, eTeam_XCom="XCom", INDEX_NONE=-1,
                    eReturnType_Reference="reference", VSizeSq=lambda point:point.squared(),
                    FMax=max, Square=lambda value:value**2, Sqrt=lambda value:value**0.5,
                    Combat=NS(IsReclaimableControlledSquadmate=lambda _, caster:caster.controlled),
                    Stats=NS(ReadKnownThrownGrenades=self.read_fields), Poison=NS(**geometry.helpers))
         for name, args in (("PositionMeters", "Tile"), ("IsCurrent", ""),
-                           ("CaptureCaster", "Observer,Caster"),
-                           ("Capture", "Observer,HistoryIndex,VisibleEnemies"),
+                           ("CaptureCaster", "Observer,Caster,bOrdinaryEnemies=False"),
+                           ("Capture", "Observer,HistoryIndex,VisibleEnemies,bOrdinaryEnemies=False"),
                            ("InsideGrenadeReach", "Point,Caster,Throw,Radius"),
                            ("CanShareGrenade", "Point,Other,Caster,Throw,Radius"),
+                           ("SharedDamage", "MovingID,Tile,Victims,bOriginalOnly"),
                            ("EstimateRisk", "MovingID,Tile")):
             body = function_body(SOURCE, name)
             body = re.sub(r"\b(History|ObservedFrame|ObservedIndex|Envelopes|Squad)\b", r"Memory.\1", body)
@@ -110,7 +111,7 @@ class ControlledGrenadeTests(unittest.TestCase):
                     ("Envelope.Throw = Throws[Index];", "Envelope = Struct(Caster=Origin); Envelope.Throw = Throws[Index];"),
                     ("for (Index = 0; Index < Throws.Length; ++Index)", "for Index in range(Throws.Length)"),
                     ("foreach Memory.History.IterateByClassType(class'XComGameState_Unit', Soldier)", "for Soldier in Memory.History.Owned()"),
-                    ("Footprint.UnitID =", "Footprint = Struct(); Footprint.UnitID ="),
+                    ("Footprint.UnitID = Soldier", "Footprint = Struct(); Footprint.UnitID = Soldier"),
                     ("PlaneOther.X = Sqrt(DistanceSquared);", "PlaneOther = Vector(Sqrt(DistanceSquared));"),
                     ("PlaneCaster.X = (RelativeCaster dot Separation) / PlaneOther.X;",
                      "Parallel = (RelativeCaster.X * Separation.X + RelativeCaster.Y * Separation.Y + RelativeCaster.Z * Separation.Z) / PlaneOther.X;"),
@@ -118,6 +119,8 @@ class ControlledGrenadeTests(unittest.TestCase):
                      "PlaneCaster = Vector(Parallel, Sqrt(FMax(0.0, VSizeSq(RelativeCaster) - Square(Parallel))));"),
                     ("vect(0,0,0)", "Vector(0)"), ("local float Risk, Damage;", "Risk = 0.0;")):
                 body = body.replace(native, fixture)
+            if name == "SharedDamage":
+                body = "Worst = 0.0;" + body
             env[name] = compile_fragment(name, args, body, env)
         return NS(**env)
 
