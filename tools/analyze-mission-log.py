@@ -63,6 +63,10 @@ AVAILABILITY_SPEC = importlib.util.spec_from_file_location(
     'apx_mission_availability', Path(__file__).with_name('mission_availability.py'))
 AVAILABILITY = importlib.util.module_from_spec(AVAILABILITY_SPEC)
 AVAILABILITY_SPEC.loader.exec_module(AVAILABILITY)
+EQUIPMENT_SPEC = importlib.util.spec_from_file_location(
+    'apx_mission_equipment', Path(__file__).with_name('mission_equipment.py'))
+EQUIPMENT = importlib.util.module_from_spec(EQUIPMENT_SPEC)
+EQUIPMENT_SPEC.loader.exec_module(EQUIPMENT)
 
 
 def decode_log(data: bytes) -> str:
@@ -720,6 +724,10 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                                               broken_after.get(name, set()))
         if availability is not None:
             summary['ability_availability'] = availability
+        equipment = EQUIPMENT.summarize(records, summary['decision_evidence']['decisions'], AVAILABILITY,
+                                        invalid_damage_sequences.get(name, set()), broken_after.get(name, set()))
+        if equipment is not None:
+            summary['equipment_evidence'] = equipment
         summary['game_scoring'] = SCORING.score_session(
             records, SCORING.native_rules_for_session(records, native_profiles), comparison_profile)
         summary['attempt_verdict'] = SCORING.assess_attempt(
@@ -826,6 +834,8 @@ def human_summary(report: dict) -> str:
             lines.append(f"  Ability updates complete={availability['complete_updates']}, "
                          f"gaps={sum(availability['gaps'].values())}, "
                          f"units with a confirmed list={len(availability['latest'])}")
+        if 'equipment_evidence' in session:
+            lines.extend(EQUIPMENT.summary_lines(session['equipment_evidence']))
         stasis = session['stasis_diagnostics']
         for stage, counts in stasis.items():
             if counts:
