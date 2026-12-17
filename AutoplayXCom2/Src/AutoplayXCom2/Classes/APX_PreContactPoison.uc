@@ -1249,6 +1249,86 @@ static function int ContactResponse(XComGameState_Unit Soldier, TTile Position,
     return 0;
 }
 
+/** Require the owned primary and its actual ammunition or charge costs.
+ * PreparationActionCost has already restricted the cost classes and AP types.
+ * Only stock read-only affordability checks on friendly equipment run here.
+ */
+private static function bool OpeningShotReady(XComGameState_Unit Soldier, XComGameState_Item Primary,
+    XComGameState_Ability Shot)
+{
+    local X2AbilityCost Cost;
+
+    if (Primary.Ammo <= 0 || Shot.GetSourceWeapon() != Primary)
+        return false;
+    foreach Shot.GetMyTemplate().AbilityCosts(Cost)
+    {
+        if ((Cost.Class == class'X2AbilityCost_Ammo' || Cost.Class == class'X2AbilityCost_Charges')
+            && Cost.CanAfford(Shot, Soldier) != 'AA_Success')
+            return false;
+    }
+    return true;
+}
+
+/** One bit per possible direct primary target (at most four). Read each
+ * friendly cache once. AA_NoTargets can support a forecast only. A reaction
+ * reservation is not a direct shot. Return -1 on incomplete or stale input.
+ */
+static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
+    const out array<StateObjectReference> Threats, bool bStationary, out int RemainingLOS)
+{
+    local XComGameStateHistory History;
+    local XComGameState Frame;
+    local XComGameState_Item Primary;
+    local X2WeaponTemplate Weapon;
+    local XComGameState_Ability Shot;
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local PreparationScan Scan;
+    local array<name> Points;
+    local array<StateObjectReference> Focus;
+    local int HistoryIndex, Index, Lanes;
+
+    History = `XCOMHISTORY;
+    if (History == none || !class'APX_FullIntel'.default.EnableFullIntel
+        || Soldier == none || !Soldier.IsAbleToAct() || (bStationary && Soldier.TileLocation != Position)
+        || Threats.Length == 0 || Threats.Length > 4)
+        return -1;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
+    if (!CurrentPreparationRead(History, HistoryIndex, Frame, Soldier, Primary))
+        return -1;
+    Weapon = X2WeaponTemplate(Primary.GetMyTemplate());
+    if (ReadPreparationInputs(Soldier, Weapon, RemainingLOS, Points, Cache, Scan, bStationary) != "")
+        return -1;
+    Focus.Length = 1;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (!IsPreparationInput(Candidate) || !FirstPreparationInput(Candidate, Scan))
+            continue;
+        Shot = XComGameState_Ability(History.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Shot == none || Shot.ObjectID != Candidate.AbilityObjectRef.ObjectID)
+            return -1;
+        if (PreparationActionCost(Soldier, Shot, Primary.ObjectID, Points) != RetainsWeaponAction
+            || !IsPreparationShot(Shot.GetMyTemplate(), Weapon, false)
+            || !OpeningShotReady(Soldier, Primary, Shot))
+            continue;
+        for (Index = 0; Index < Threats.Length; ++Index)
+        {
+            if ((Lanes & (1 << Index)) != 0)
+                continue;
+            if (RemainingLOS <= 0)
+                return -1;
+            Focus[0] = Threats[Index];
+            if (HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Focus, RemainingLOS))
+                Lanes = Lanes | (1 << Index);
+        }
+    }
+    if (!CurrentPreparationRead(History, HistoryIndex, Frame, Soldier, Primary))
+        return -1;
+    return Lanes;
+}
+
 /** Prefer preserving a useful stationary option when the moving ally retains its own.
  * Pass both reads to the ordinary comparison as well as the separate short route trace.
  */

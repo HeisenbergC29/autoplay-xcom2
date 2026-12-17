@@ -110,6 +110,17 @@ struct ContactSearchInfo
     var bool bPressure;
 };
 
+/** Local to one ordinary opening. Each row represents one friendly
+ * shooter and one bit per distinct contact in the same decision.
+ */
+struct OpeningReadiness
+{
+    var array<StateObjectReference> Threats;
+    var array<int> Rows;
+    var int Response, SupportID, AfterMoveAP;
+    var bool bPartial, bFragileExposed;
+};
+
 /** Retain the native arm action and at most one qualified blue move from the
  * same soldier for the final ordinary Overwatch comparison.
  */
@@ -732,6 +743,229 @@ private function float ReviewContactMover(XComGameState_Unit Soldier, TTile Dest
     return Cost;
 }
 
+/** Largest simultaneous set of one shooter per threat. Descending masks
+ * ensure one row is used at most once, even with multiple possible targets.
+ * At most 16 masks, seven shooters and four choices per row.
+ */
+static function int MatchedOpeningShots(const out array<int> Rows, int ThreatCount)
+{
+    local array<int> Reachable;
+    local int Lanes, Mask, Bit, Best;
+
+    if (ThreatCount < 1 || ThreatCount > 4 || Rows.Length > 7)
+        return 0;
+    Reachable.Length = 1 << ThreatCount;
+    Reachable[0] = 1;
+    foreach Rows(Lanes)
+    {
+        for (Mask = Reachable.Length - 1; Mask >= 0; --Mask)
+        {
+            // Zero means unreachable. A reachable entry stores one plus
+            // the number of assigned threats, so the empty set is valid.
+            if (Reachable[Mask] == 0)
+                continue;
+            for (Bit = 1; Bit < Reachable.Length; Bit = Bit * 2)
+            {
+                if ((Mask & Bit) == 0 && (Lanes & Bit) != 0)
+                {
+                    Reachable[Mask | Bit] = Reachable[Mask] + 1;
+                    Best = Max(Best, Reachable[Mask]);
+                }
+            }
+        }
+    }
+    return Best;
+}
+
+/** Preserve the single-contact cost. Compare, rather than sum, the old
+ * lack-of-backup cost and a deficit of independent primary responses.
+ * Only positive exposure to an opening contact adds the fragile adjustment.
+ */
+static function float OpeningDeficitCost(float Existing, int ThreatCount, int Matched, bool bFragileExposed)
+{
+    local float Deficit;
+
+    if (Matched >= ThreatCount || ThreatCount <= 0)
+        return Existing;
+    if (ThreatCount > 1)
+        Deficit = 6.0 * float(ThreatCount - Matched);
+    if (bFragileExposed)
+        Deficit += 5.0;
+    return FMax(Existing, FMin(18.0, Deficit));
+}
+
+/** The movement proposal must actually fit a single blue cost. A mover
+ * unable to stay at the destination cannot be credited with covering fire.
+ */
+private function int OpeningMovePoints(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<TTile> ReadyBounds)
+{
+    local XGUnit Visualizer;
+    local TTile Origin, Destination;
+    local array<name> Points;
+    local float Limit, Damage;
+    local int Centers, Coverage;
+
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none || Path.Length < 2 || Path.Length > 64)
+        return -1;
+    Visualizer.m_kReachableTilesCache.GetCacheOriginAndMaxCost(Origin, Limit);
+    Destination = Path[Path.Length - 1];
+    if (Origin != Soldier.TileLocation || Origin != Path[0] || Limit <= 0.0
+        || class'APX_MissionPlanner'.static.ReadDetonationPathAP(Visualizer.m_kReachableTilesCache,
+            Path, FMin(Limit, Visualizer.GetMobility()), 1) != 1
+        || !class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, Points))
+        return -1;
+    if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Destination)
+        || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Destination, ReadyBounds)
+        || (DetonationHazards != none
+            && (DetonationHazards.ReadDelayedRisk(Destination, Damage, Centers, Coverage) != 0.0 || Coverage <= 0)))
+        return -1;
+    return Points.Length;
+}
+
+/** An unmoved fragile soldier matters even with no AP, but only when
+ * a sampled hostile can see their current position. Never assume that
+ * every wounded member of a squad is exposed to a new group.
+ */
+private function CheckOpeningExposure(XComGameState_Unit Partner, out OpeningReadiness Review,
+    out int RemainingChecks, out int RemainingLOS)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Detector;
+
+    if (Review.bFragileExposed || !class'APX_CombatPlanner'.static.IsFragileSearcher(
+        Partner.GetCurrentStat(eStat_HP), Partner.GetMaxStat(eStat_HP)))
+        return;
+    foreach Review.Threats(Ref)
+    {
+        if (RemainingChecks <= 0 || RemainingLOS <= 0)
+        {
+            Review.bPartial = true;
+            return;
+        }
+        --RemainingChecks;
+        Detector = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Detector == none)
+            Review.bPartial = true;
+        else if (class'APX_ContactEnvelope'.static.HasMeleeContactGeometry(
+            Partner, Detector, Partner.TileLocation, RemainingLOS))
+        {
+            Review.bFragileExposed = true;
+            return;
+        }
+    }
+}
+
+/** Consider the mover after paying for the route, then up to six other
+ * soldiers without moving them. Use weapon reach and sight, including
+ * partners outside the local formation radius. No AP or item is modified.
+ */
+private function ReadOpeningResponses(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<TTile> ReadyBounds, out OpeningReadiness Review,
+    out int RemainingChecks, out int RemainingLOS)
+{
+    local XComGameState_Unit Partner;
+    local array<int> Seen;
+    local int Lanes, Scanned;
+
+    Review.bFragileExposed = class'APX_CombatPlanner'.static.IsFragileSearcher(
+        Soldier.GetCurrentStat(eStat_HP), Soldier.GetMaxStat(eStat_HP));
+    Review.AfterMoveAP = OpeningMovePoints(Soldier, Path, ReadyBounds);
+    if (Review.AfterMoveAP > 0)
+        Lanes = class'APX_PreContactPoison'.static.OpeningShotLanes(
+            Soldier, Path[Path.Length - 1], Review.Threats, false, RemainingLOS);
+    if (Review.AfterMoveAP < 0 || Lanes < 0)
+    {
+        Review.Response = -1;
+        Review.bPartial = true;
+    }
+    else
+        Review.Response = Lanes & 1;
+    if (Lanes > 0)
+        Review.Rows.AddItem(Lanes);
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Partner)
+    {
+        ++Scanned;
+        if (Scanned > 96)
+        {
+            Review.bPartial = true;
+            break;
+        }
+        if (Partner == none || Partner.ObjectID == Soldier.ObjectID || Partner.bRemoved
+            || !class'APX_SquadPlanner'.static.IsLocalSoldier(Partner, Soldier.GetAssociatedPlayerID())
+            || Seen.Find(Partner.ObjectID) != INDEX_NONE)
+            continue;
+        if (Seen.Length >= 6 || RemainingLOS <= 0)
+        {
+            Review.bPartial = true;
+            break;
+        }
+        Seen.AddItem(Partner.ObjectID);
+        CheckOpeningExposure(Partner, Review, RemainingChecks, RemainingLOS);
+        if (!Partner.IsAbleToAct() || Partner.ActionPoints.Length == 0 || HasAmbushStationaryHazard(Partner)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Partner.TileLocation, ReadyBounds))
+            continue;
+        Lanes = class'APX_PreContactPoison'.static.OpeningShotLanes(
+            Partner, Partner.TileLocation, Review.Threats, true, RemainingLOS);
+        if (Lanes < 0)
+            Review.bPartial = true;
+        if (Lanes <= 0)
+            continue;
+        Review.Rows.AddItem(Lanes);
+        if ((Lanes & 1) != 0 && Review.SupportID == 0)
+            Review.SupportID = Partner.ObjectID;
+    }
+    if (Review.bPartial && Review.SupportID == 0)
+        Review.SupportID = -1;
+}
+
+/** Compare one ordinary proposal. At most 32 route rays and 32 response
+ * rays are drawn from the shared budget. Unused calls remain available.
+ * A partial observation never certifies that a route is clear.
+ */
+private function float ReviewOpening(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<StateObjectReference> Contacts, int Slot, const out array<TTile> ReadyBounds,
+    out int RemainingChecks, out int RemainingTiles, out int RemainingLOS, out string Detail)
+{
+    local OpeningReadiness Review;
+    local int Initial, Budget, Matched, Checks;
+    local float Maximum, Cost;
+
+    Initial = Min(32, RemainingLOS / 2);
+    Budget = Initial;
+    Checks = Min(96, RemainingChecks);
+    Review.bPartial = !class'APX_ContactEnvelope'.static.CollectOpeningThreats(
+        Soldier, Path, Contacts, Slot, Checks, RemainingTiles, Budget, Review.Threats);
+    RemainingChecks -= Min(96, RemainingChecks) - Checks;
+    RemainingLOS -= Initial - Budget;
+    if (Review.Threats.Length == 0)
+    {
+        Review.AfterMoveAP = -1;
+        Review.Response = -1;
+        Review.SupportID = -1;
+    }
+    else
+    {
+        Initial = Min(32, RemainingLOS);
+        Budget = Initial;
+        ReadOpeningResponses(Soldier, Path, ReadyBounds, Review, RemainingChecks, Budget);
+        RemainingLOS -= Initial - Budget;
+    }
+    Matched = MatchedOpeningShots(Review.Rows, Review.Threats.Length);
+    Maximum = Soldier.GetMaxStat(eStat_HP);
+    Cost = ContactReadinessCost(Soldier.GetCurrentStat(eStat_HP), Maximum,
+        Review.Response, Review.SupportID, true, false);
+    Cost = OpeningDeficitCost(Cost, Review.Threats.Length, Matched, Review.bFragileExposed);
+    Detail = "max_hp=" $ Maximum @ "after_move_ap=" $ Review.AfterMoveAP
+        @ "contact_id=" $ Contacts[Slot - 1].ObjectID @ "opening_forecast=True"
+        @ "response_lane=" $ Review.Response @ "support_id=" $ Review.SupportID @ "readiness_cost=" $ Cost
+        @ "route_threats=" $ Review.Threats.Length @ "shooters=" $ Review.Rows.Length
+        @ "matched_shots=" $ Matched @ "fragile_exposed=" $ string(Review.bFragileExposed)
+        @ "readiness_partial=" $ string(Review.bPartial);
+    return Cost;
+}
+
 /** The ordinary local gain can saturate at 80 after all terrain costs.
  * Compare readiness AFTER that cap for a revealed, non-urgent opening.
  * Keep the original route, native checks and existing hazard comparison.
@@ -739,11 +973,13 @@ private function float ReviewContactMover(XComGameState_Unit Soldier, TTile Dest
  */
 private function float ScoreRoutineContact(XComGameState_Unit Soldier, const out array<TTile> Path,
     float BaseScore, const out array<StateObjectReference> Contacts, int HistoryIndex,
-    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingLOS, out string Evidence)
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingLOS, out string Evidence,
+    out int RemainingChecks, out int RemainingTiles, int LaterUnits)
 {
-    local int Slot, Rebuilds;
+    local int Slot, Rebuilds, SharingUnits, PairShare, SightShare, PairsLeft, SightLeft;
     local XComWorldData World;
     local XComGameStateHistory History;
+    local XComGameState Frame;
     local array<TTile> ReadyBounds;
     local string Detail;
     local float Cost, Score;
@@ -760,11 +996,25 @@ private function float ScoreRoutineContact(XComGameState_Unit Soldier, const out
     History = `XCOMHISTORY;
     if (History == none || World == none || History.GetCurrentHistoryIndex() != HistoryIndex)
         return -10000.0;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none)
+        return -10000.0;
     Rebuilds = World.NumRebuilds;
     class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(Soldier, ReadyBounds, ExplosionSnapshot);
-    Cost = ReviewContactMover(Soldier, Path[Path.Length - 1], Contacts[Slot - 1].ObjectID,
-        true, false, ReadyBounds, RemainingLOS, Detail);
+    // The path already has its own tile allowance. Share the remaining
+    // pair and sight work too, including wound checks and friendly shots.
+    // Charge actual use only. Any indivisible remainder stays in the pool.
+    SharingUnits = Max(1, LaterUnits + 1);
+    PairShare = RemainingChecks / SharingUnits;
+    SightShare = RemainingLOS / SharingUnits;
+    PairsLeft = PairShare;
+    SightLeft = SightShare;
+    Cost = ReviewOpening(Soldier, Path, Contacts, Slot, ReadyBounds,
+        PairsLeft, RemainingTiles, SightLeft, Detail);
+    RemainingChecks -= PairShare - PairsLeft;
+    RemainingLOS -= SightShare - SightLeft;
     if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
+        || History.GetGameStateFromHistory(HistoryIndex) != Frame
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
         return -10000.0;
     Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(BaseScore, Cost);
@@ -4804,8 +5054,11 @@ function MakeDecision(XComTacticalController PC)
             && bContactSnapshotComplete && CivilianMargin < 0 && !bSquadUrgentHealAvailable
             && !bAnyReadyObjective && !bPreContactPoisonPrepared)
         {
+            RoutineTilesBefore = RoutineTileAllowance;
             Score = ScoreRoutineContact(UnitState, CandidatePath, Score, ContactSnapshotUnits,
-                FocusHistoryIndex, ExplosionSnapshot, RemainingContactLOS, CandidateContactEvidence);
+                FocusHistoryIndex, ExplosionSnapshot, RemainingContactLOS, CandidateContactEvidence,
+                RemainingRoutineContactChecks, RoutineTileAllowance, RoutineUnitsRemaining);
+            RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (Score == -10000.0)
                 bCandidateMove = false;
         }

@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 
+from opening_readiness_fixture import bind_ordinary
 import test_precontact_poison as preparation
 import test_wounded_contact_search as search
 from test_live_unit_stats import UCArray
@@ -170,7 +171,7 @@ class ContactChoice(unittest.TestCase):
         self.assertEqual(1, self.s.env["Poison"].ContactResponse.call_count)
 
     def ordinary(self, uid, evidence="status=1 reason=revealed_native_geometry_los opening_slot=2 route_source=Local",
-                 epoch=37, urgent=False, deadline=False):
+                 epoch=37, urgent=False, deadline=False, checks=96, tiles=12, los=64, gain=100, later=0):
         """Execute the ordinary decision gate, including its real opening-slot parser and diagnostics."""
         s = self.s
         s.env.update(InStr=lambda text, key:text.find(key), Len=len, Mid=lambda t,i:t[i:],
@@ -179,27 +180,29 @@ class ContactChoice(unittest.TestCase):
         s.mission.HasActiveMissionDeadline = lambda:deadline
         s.mission.HasBleedingSquadmate = lambda _:False
         s.mission.ShouldEvacuate = lambda _:False
-        s.bind("ScoreRoutineContact","Soldier,Path,BaseScore,Contacts,HistoryIndex,ExplosionSnapshot,RemainingLOS,Evidence",(
-            ("Cost = ReviewContactMover(","Cost,RemainingLOS,Detail = ReviewContactMover("),
+        bind_ordinary(s)
+        s.bind("ScoreRoutineContact","Soldier,Path,BaseScore,Contacts,HistoryIndex,ExplosionSnapshot,RemainingLOS,Evidence,RemainingChecks,RemainingTiles,LaterUnits",(
+            (" / SharingUnits"," // SharingUnits"),
+            ("Cost = ReviewOpening(","Cost,PairsLeft,RemainingTiles,SightLeft,Detail = ReviewOpening("),
             ("Evidence = Evidence @ Detail;",'Evidence = Evidence + " " + Detail;'),
             ('"unit=" $ Soldier.ObjectID @ Detail','"unit=" + str(Soldier.ObjectID) + " " + Detail')),
-            "RemainingLOS,Evidence","Detail='';")
+            "RemainingLOS,Evidence,RemainingChecks,RemainingTiles","Detail='';")
         make = function_body(s.source, "MakeDecision")
         start = make.index("if (bCandidateMove && iCandidateRoutine > 0 && iCandidateEmergencyRoute == 0")
         body = make[start:make.index("bPenalizedMissionMove = false;",start)]
-        body = body.replace("Score = ScoreRoutineContact(", "Score,RemainingContactLOS,CandidateContactEvidence = ScoreRoutineContact(")
-        env = dict(s.env, iCandidateRoutine=1, iCandidateEmergencyRoute=0, bCombatThreats=False,
+        body = body.replace("Score = ScoreRoutineContact(", "Score,RemainingContactLOS,CandidateContactEvidence,RemainingRoutineContactChecks,RoutineTileAllowance = ScoreRoutineContact(")
+        env = dict(s.env, RoutineUnitsRemaining=later, iCandidateRoutine=1, iCandidateEmergencyRoute=0, bCombatThreats=False,
                    bPatrolActive=False, bContactSnapshotComplete=True, CivilianMargin=-1,
                    bSquadUrgentHealAvailable=urgent, bAnyReadyObjective=False, bPreContactPoisonPrepared=False,
                    ContactSnapshotUnits=s.contact.known, FocusHistoryIndex=epoch, ExplosionSnapshot=None)
-        gate = compile_fragment("RoutineGate","UnitState,CandidatePath,Score,CandidateContactEvidence",
-            "bCandidateMove=true; RemainingContactLOS=30;"+body+
-            "return (bCandidateMove,Score,CandidateContactEvidence);", env)
+        gate = compile_fragment("RoutineGate","UnitState,CandidatePath,Score,CandidateContactEvidence,RemainingRoutineContactChecks,RoutineTileAllowance,RemainingContactLOS",
+            "bCandidateMove=true; RemainingContactTiles=RoutineTileAllowance;"+body+
+            "return (bCandidateMove,Score,CandidateContactEvidence,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS);", env)
         p = s.proposal(uid)
         p.unit.IsConcealed = lambda:False
         p.routine = 1
-        base = load_uc_function(MISSION,"ScoreOrdinaryRouteCandidate")(100,False)
-        p.found, p.score, p.evidence = gate(p.unit, p.path, base, evidence)
+        base = load_uc_function(MISSION,"ScoreOrdinaryRouteCandidate")(gain,False)
+        p.found, p.score, p.evidence, p.checks, p.tiles, p.los = gate(p.unit, p.path, base, evidence, checks, tiles, los)
         return p
 
     def test_ordinary_opening_after_expiry(self):
