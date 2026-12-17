@@ -62,6 +62,13 @@ struct SweepRecoveryOption
     var string FirstReason;
 };
 
+/** Per-decision record of the endpoints already offered to one rescuer. */
+struct CivilianRetryOption
+{
+    var XComGameState_Unit Soldier;
+    var array<TTile> Tried;
+};
+
 struct RejectedAreaPlan
 {
     var int UnitID;
@@ -182,6 +189,10 @@ var private array<RetainedDetonationMove> RetainedDetonationMoves;
 var private XComGameStateHistory SweepProbeHistory;
 var private XComGameState SweepProbeFrame;
 var private int SweepProbeIndex, SweepProbePlayerID;
+/** A second decision in the same committed frame cannot renew spent civilian probes. */
+var private XComGameStateHistory CivilianProbeHistory;
+var private XComGameState CivilianProbeFrame;
+var private int CivilianProbeIndex, CivilianProbePlayerID;
 var private APX_PatrolAmbushPlanner PatrolAmbushPlanner;
 var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
@@ -3552,6 +3563,117 @@ private function int CompareCivilianSelfHeal(XComGameState_Unit Soldier,
     return Choice;
 }
 
+/** Apply the same shot and self-heal comparison to either kind of approach.
+ * Return 0 to keep the plan, 1 for a move or 2 for a legal heal. The caller
+ * owns the path and rechecks the frame before using either result.
+ */
+private function int PreferCivilianOffer(XComGameState_Unit Soldier, const out array<TTile> Path,
+    int CivilianID, int Margin, int HistoryIndex, float Score, bool bCompetingAttack,
+    out int Comparisons, out int Checks, out string MedicalEvidence,
+    out AvailableAction BestAction, out int BestTargetIndex, out float BestScore)
+{
+    local AvailableAction HealAction;
+    local int Choice, HealTarget;
+    local float HealScore;
+
+    if (!TraceCandidateMove(Soldier, Path, Score) || Score <= BestScore)
+        return 0;
+    Choice = CompareCivilianSelfHeal(Soldier, Path, CivilianID, Margin, HistoryIndex, Score,
+        bCompetingAttack, BestAction, BestTargetIndex, Comparisons, Checks,
+        HealAction, HealTarget, HealScore, MedicalEvidence);
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex || Choice == 2)
+        return 0;
+    if (Choice == 1 && HealScore > BestScore && CanUseAction(Soldier, HealAction, HealTarget)
+        && TraceCandidateAction(Soldier, "civilian_self_heal", HealAction, HealTarget, HealScore))
+    {
+        BestAction = HealAction;
+        BestTargetIndex = HealTarget;
+        BestScore = HealScore;
+        return 2;
+    }
+    BestScore = Score;
+    return 1;
+}
+
+/** Once the squad has completed its ordinary offers, compare at most four
+ * unused probes, one per soldier. Record the frame only after spending a
+ * probe. No route survives this decision and no order is submitted here.
+ * Reason describes the leading verified path or the last rejection.
+ */
+private function bool FindCivilianAlternative(const out array<CivilianRetryOption> Options,
+    const out array<StateObjectReference> Civilians, int Margin, int HistoryIndex, int PlayerID,
+    out int Probes, out int Concealment, out int CoverChecks, out XComGameState_Unit Rescuer,
+    out array<TTile> Path, out float Score, out int CivilianID, out string Reason,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+{
+    local CivilianRetryOption Entry;
+    local array<TTile> Proposal;
+    local string Outcome;
+    local int TargetID, InitialProbes;
+    local float Value;
+    local bool bFound;
+
+    Rescuer = none;
+    Path.Length = 0;
+    Score = 0.0;
+    CivilianID = 0;
+    InitialProbes = Probes;
+    Reason = "unchanged_frame";
+    if (CivilianProbeHistory == DetonationCaptureHistory && CivilianProbeFrame == DetonationCaptureFrame
+        && CivilianProbeIndex == HistoryIndex && CivilianProbePlayerID == PlayerID)
+        return false;
+    Reason = "no_eligible_soldier";
+    foreach Options(Entry)
+    {
+        if (InitialProbes - Probes >= 4 || !IsCurrentAidDecision(HistoryIndex))
+            break;
+        if (Probes <= 0 || CoverChecks <= 0)
+        {
+            if (Rescuer == none)
+                Reason = "budget";
+            break;
+        }
+        bFound = class'APX_MissionPlanner'.static.ChooseCivilianAlternative(Entry.Soldier,
+            Civilians, Entry.Tried, Margin, HistoryIndex, Probes, Concealment, CoverChecks,
+            Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot);
+        if (!IsCurrentAidDecision(HistoryIndex))
+            return false;
+        if (bFound && !CanUseMove(Entry.Soldier, Proposal))
+        {
+            Outcome = "visited";
+            bFound = false;
+        }
+        if (bFound)
+            Value = ScoreDetonationMove(Entry.Soldier, Proposal, Value, Outcome == "ring");
+        if (bFound && Value > Score)
+        {
+            Rescuer = Entry.Soldier;
+            Path = Proposal;
+            Score = Value;
+            CivilianID = TargetID;
+            Reason = Outcome;
+        }
+        else if (Rescuer == none)
+            Reason = Outcome;
+    }
+    if (Probes < InitialProbes && IsCurrentAidDecision(HistoryIndex))
+    {
+        CivilianProbeHistory = DetonationCaptureHistory;
+        CivilianProbeFrame = DetonationCaptureFrame;
+        CivilianProbeIndex = HistoryIndex;
+        CivilianProbePlayerID = PlayerID;
+    }
+    if (Rescuer == none)
+        return false;
+    if (!IsCurrentAidDecision(HistoryIndex) || !Rescuer.IsAbleToAct()
+        || !class'APX_MissionPlanner'.static.HasLegalMove(Rescuer))
+    {
+        Reason = "changed";
+        return false;
+    }
+    return true;
+}
+
 /** The visible-contact snapshot exists even when no delayed field was present. */
 function bool IsCurrentAidDecision(int HistoryIndex)
 {
@@ -3924,9 +4046,12 @@ function MakeDecision(XComTacticalController PC)
     local int FocusHistoryIndex, FocusStartIndex, FocusPlantPhase, FocusPreviousGroupID;
     local int NativeStrikeAttackerID;
     local int CivilianMargin, FinalCivilianThreatID, CivilianProbes, CivilianCandidateID, CivilianApproachID;
-    local float CivilianApproachScore, CivilianHealScore;
-    local AvailableAction CivilianHealAction;
-    local int CivilianHealTarget, CivilianMedicalChoice, CivilianMedicalComparisons, CivilianMedicalChecks;
+    local float CivilianApproachScore;
+    local int CivilianOffer, CivilianMedicalComparisons, CivilianMedicalChecks, CivilianProbesBefore;
+    local array<CivilianRetryOption> CivilianOptions;
+    local CivilianRetryOption CivilianOption;
+    local XComGameState_Unit CivilianRescuer;
+    local string CivilianRetryReason, CivilianRetryChoice, CivilianCandidateKind, CivilianApproachKind;
     local string CivilianMedicalEvidence;
     local array<StateObjectReference> RescueCivilians;
     local array<TTile> RescueCivilianTiles;
@@ -4039,6 +4164,7 @@ function MakeDecision(XComTacticalController PC)
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
     CivilianMargin = -1;
+    CivilianApproachKind = "none";
     if (class'APX_CivilianRescueKnowledge'.static.RescueObjectivePhase(FocusBattle) == 1
         && class'APX_CivilianRescueKnowledge'.static.ReadRescueOptions(
             `XCOMHISTORY, FocusHistoryIndex, FocusBattle, CivilianMargin, FinalCivilianThreatID,
@@ -4516,57 +4642,48 @@ function MakeDecision(XComTacticalController PC)
             bHavePlan = true;
             bSelectedRoute = false;
         }
-        if (CivilianMargin >= 0 && BestScore < 107.0
-            && class'APX_MissionPlanner'.static.ChooseCivilianMove(UnitState, RescueCivilians,
-                CivilianMargin, FocusHistoryIndex, CivilianProbes, RemainingConcealmentChecks,
-                RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID, ExplosionSnapshot)
-            && CanUseMove(UnitState, CandidatePath))
+        if (CivilianMargin >= 0 && BestScore < 107.0)
         {
-            Score = ScoreDetonationMove(UnitState, CandidatePath, Score, CivilianMargin <= 1);
-            if (Score > CivilianApproachScore)
+            if (class'APX_MissionPlanner'.static.ChooseCivilianMove(UnitState, RescueCivilians,
+                CivilianMargin, FocusHistoryIndex, CivilianProbes, RemainingConcealmentChecks,
+                RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind, CivilianOption.Tried,
+                ExplosionSnapshot) && CanUseMove(UnitState, CandidatePath))
             {
-                CivilianApproachScore = Score;
-                CivilianApproachID = CivilianCandidateID;
-            }
-            if (TraceCandidateMove(UnitState, CandidatePath, Score) && Score > BestScore)
-            {
-                CivilianMedicalChoice = CompareCivilianSelfHeal(UnitState, CandidatePath,
-                    CivilianCandidateID, CivilianMargin, FocusHistoryIndex, Score,
-                    bHavePlan && !bMove && !bArea && BestUnit == UnitState, BestAction, BestTargetIndex,
-                    CivilianMedicalComparisons, CivilianMedicalChecks,
-                    CivilianHealAction, CivilianHealTarget, CivilianHealScore, CivilianMedicalEvidence);
+                Score = ScoreDetonationMove(UnitState, CandidatePath, Score, CivilianMargin <= 1);
+                if (Score > CivilianApproachScore)
+                {
+                    CivilianApproachScore = Score;
+                    CivilianApproachID = CivilianCandidateID;
+                    CivilianApproachKind = CivilianCandidateKind;
+                }
+                CivilianOffer = PreferCivilianOffer(UnitState, CandidatePath, CivilianCandidateID, CivilianMargin,
+                    FocusHistoryIndex, Score, bHavePlan && !bMove && !bArea && BestUnit == UnitState,
+                    CivilianMedicalComparisons, CivilianMedicalChecks, CivilianMedicalEvidence,
+                    BestAction, BestTargetIndex, BestScore);
+                if (CivilianOffer > 0)
+                {
+                    bMove = CivilianOffer == 1;
+                    if (bMove)
+                    {
+                        BestPath = CandidatePath;
+                        BestMovePlanner = "civilian_rescue";
+                    }
+                    BestUnit = UnitState;
+                    bArea = false;
+                    BestLocations.Length = 0;
+                    bHavePlan = true;
+                    bSelectedRoute = false;
+                }
                 if (`XCOMHISTORY.GetCurrentHistoryIndex() != FocusHistoryIndex)
                 {
                     UntilDecision = FMax(0.25, DecisionInterval);
                     return;
                 }
-                if (CivilianMedicalChoice == 1 && CivilianHealScore > BestScore
-                    && CanUseAction(UnitState, CivilianHealAction, CivilianHealTarget)
-                    && TraceCandidateAction(UnitState, "civilian_self_heal", CivilianHealAction,
-                        CivilianHealTarget, CivilianHealScore))
-                {
-                    BestAction = CivilianHealAction;
-                    BestTargetIndex = CivilianHealTarget;
-                    BestScore = CivilianHealScore;
-                    BestUnit = UnitState;
-                    bMove = false;
-                    bArea = false;
-                    BestLocations.Length = 0;
-                    bHavePlan = true;
-                    bSelectedRoute = false;
-                }
-                else if (CivilianMedicalChoice != 2)
-                {
-                    BestPath = CandidatePath;
-                    BestMovePlanner = "civilian_rescue";
-                    BestScore = Score;
-                    BestUnit = UnitState;
-                    bMove = true;
-                    bArea = false;
-                    BestLocations.Length = 0;
-                    bHavePlan = true;
-                    bSelectedRoute = false;
-                }
+            }
+            else if (CivilianMargin <= 1 && CivilianOption.Tried.Length > 0 && CivilianOptions.Length < 6)
+            {
+                CivilianOption.Soldier = UnitState;
+                CivilianOptions.AddItem(CivilianOption);
             }
         }
         if (ChooseCompetitiveReposition(UnitState, BestScore,
@@ -5064,6 +5181,65 @@ function MakeDecision(XComTacticalController PC)
             if (MissionRecorder != none)
                 MissionRecorder.Marker("loot_candidate", "unit=" $ UnitState.ObjectID @ "score=" $ Score);
         }
+    }
+
+    // Only unspent civilian probes are available after the last soldier.
+    if (CivilianMargin >= 0 && CivilianMargin <= 1)
+    {
+        CivilianProbesBefore = CivilianProbes;
+        CivilianRetryChoice = "skipped";
+        if (CivilianApproachID > 0)
+            CivilianRetryReason = "ordinary_available";
+        else if (BestScore >= 107.0 || bAnyReadyObjective || bSquadUrgentHealAvailable
+            || (bMove && (BestMovePlanner == "rescue" || BestMovePlanner == "medical_approach")))
+            CivilianRetryReason = "priority";
+        else
+        {
+            if (FindCivilianAlternative(CivilianOptions, RescueCivilians, CivilianMargin, FocusHistoryIndex, PlayerRef.ObjectID,
+                CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks, CivilianRescuer,
+                CandidatePath, Score, CivilianCandidateID, CivilianRetryReason, ExplosionSnapshot))
+            {
+                CivilianApproachScore = Score;
+                CivilianApproachID = CivilianCandidateID;
+                CivilianApproachKind = CivilianRetryReason;
+                CivilianRetryChoice = "kept_plan";
+                CivilianOffer = PreferCivilianOffer(CivilianRescuer, CandidatePath, CivilianCandidateID, CivilianMargin,
+                    FocusHistoryIndex, Score, bHavePlan && !bMove && !bArea && BestUnit == CivilianRescuer,
+                    CivilianMedicalComparisons, CivilianMedicalChecks, CivilianMedicalEvidence,
+                    BestAction, BestTargetIndex, BestScore);
+                if (CivilianOffer > 0)
+                {
+                    bMove = CivilianOffer == 1;
+                    CivilianRetryChoice = "heal";
+                    if (bMove)
+                    {
+                        CivilianRetryChoice = "move";
+                        BestPath = CandidatePath;
+                        BestMovePlanner = "civilian_progress";
+                        if (CivilianRetryReason == "ring")
+                            BestMovePlanner = "civilian_rescue";
+                    }
+                    BestUnit = CivilianRescuer;
+                    bArea = false;
+                    BestLocations.Length = 0;
+                    bHavePlan = true;
+                    bSelectedRoute = false;
+                    bSelectedFirstBlue = false;
+                    bSelectedPatrolMove = false;
+                    BestMissionContactEvidence = "";
+                }
+            }
+            else if (CivilianProbesBefore > CivilianProbes)
+                CivilianRetryChoice = "rejected";
+            if (!IsCurrentAidDecision(FocusHistoryIndex))
+            {
+                UntilDecision = FMax(0.25, DecisionInterval);
+                return;
+            }
+        }
+        CivilianEvidence = CivilianEvidence @ "approach_kind=" $ CivilianApproachKind
+            @ "alternate_probes=" $ (CivilianProbesBefore - CivilianProbes)
+            @ "alternate_reason=" $ CivilianRetryReason @ "alternate_choice=" $ CivilianRetryChoice;
     }
 
     // Explore only when the whole squad lacks an objective, attack or useful
@@ -6133,6 +6309,8 @@ simulated event Destroyed()
     RetainedDetonationMoves.Length = 0;
     SweepProbeHistory = none;
     SweepProbeFrame = none;
+    CivilianProbeHistory = none;
+    CivilianProbeFrame = none;
     super.Destroyed();
 }
 
