@@ -112,6 +112,9 @@ class RepeatDecision(unittest.TestCase):
         self.arm = self.c.objects[120]
         self.arm.GetMyTemplateName = lambda: "Overwatch"
         self.contact = self.bind_contact()
+        self.tempo = NS(PenaltyFor=Mock(return_value=0.0))
+        self.support = {}
+        self.delayed = set()
         self.plan = self.bind_planner()
         self.compare = self.bind_controller()
 
@@ -161,8 +164,8 @@ class RepeatDecision(unittest.TestCase):
                       r"Safe, PeakRisk = BlueRouteExposureSafe(\1); if (!Safe)", body, flags=re.S)
         return bind("CheckSweepLocalPath", "UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,"
                     "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
-                    "ContactSnapshotReason,Hazards," + BUDGET + ",Evidence,Reason,PeakRisk,ExplosionSnapshot=None",
-                    outputs(body, BUDGET + ",Evidence,Reason,PeakRisk"), env)
+                    "ContactSnapshotReason,Hazards," + BUDGET + ",Evidence,Reason,PeakRisk,ExplosionSnapshot=None,InitialRisk=0",
+                    outputs(body, BUDGET + ",Evidence,Reason,PeakRisk,InitialRisk"), env)
 
     def bind_planner(self):
         """Bind the native cache and scalar out parameters around the actual search."""
@@ -173,7 +176,9 @@ class RepeatDecision(unittest.TestCase):
                    FilterLiveThreats=Mock(), GetMeleeThreatReaches=Mock(), GetThreatWeights=Mock(),
                    Cover=NS(ReadDecisionExplosionBounds=Mock(), IsInReadyExplosionBounds=lambda *_: False),
                    Hazard=NS(HasBlockingHazard=lambda _, tile: tile in self.danger),
-                   IsSweepLocalDelayedSafe=lambda *_: True, IsSupportedAdvanceStep=lambda *_: True,
+                   IsSweepLocalDelayedSafe=lambda _,tile: tile not in self.delayed, IsSupportedAdvanceStep=lambda *_: True,
+                   SquadPositionScore=lambda _,tile: self.support.get(tile, 0.0),
+                   INDEX_NONE=-1, default=NS(MinimumPositionGain=4), FMax=max, NewStep=NS,
                    BlueRouteExplosiveSafe=lambda *_: True, Concealment=NS(InspectPathRisk=lambda *_: False),
                    ExposureRisk=lambda _, tile, *args: self.risks.get(tile, 1.0),
                    TileDistance=lambda a, b: abs(a.X-b.X), IsKnownCombatTile=lambda _: True,
@@ -194,7 +199,34 @@ class RepeatDecision(unittest.TestCase):
         env["CheckSweepLocalPath"] = self.bind_path(env)
         env["BuildRepeatPath"] = bind("BuildRepeatPath", "Cache,Tile,bOpening,EnemyCount,RemainingLOS,Path,Reason",
                                       outputs(function_body(MISSION, "BuildRepeatPath"), "RemainingLOS,Reason"), env)
+        self.bind_steps(env)
         return self.bind_search(env)
+
+    def bind_steps(self, env):
+        """Translate progress ranking and copy the native out values for the path comparison."""
+        body = function_body(MISSION, "NoteRepeatStep").replace("local LocalRouteCandidate Entry;", "Entry = NewStep();")
+        env["NoteRepeatStep"] = bind("NoteRepeatStep","Origin,Tile,Goal,Steps",body,env)
+        body = function_body(MISSION, "PrioritizeRoutineLocalCandidates")
+        body = body.replace("Candidates.Remove(BestIndex, 1)", "Candidates.pop(BestIndex)")
+        body = body.replace("Candidates.InsertItem(", "Candidates.insert(")
+        env["PrioritizeRoutineLocalCandidates"] = bind("SortSteps", "Candidates", body, env)
+        env["SweepLocalGain"] = bind("SweepLocalGain", "Progress,StartRisk,EndRisk,StartSquad,EndSquad,Cost,MemoryPenalty",
+                                     function_body(MISSION, "SweepLocalGain"), env)
+        body = function_body(MISSION, "CompareRepeatSteps")
+        body = 'CandidateEvidence = ""; StartRisk = 0; PeakRisk = 0;' + body
+        body = body.replace("for (Index = 0; Index < Min(4, Steps.Length); ++Index)", "for Index in range(Min(4, Steps.Length))")
+        body = body.replace("LaneGroup = class'APX_ContactEnvelope'.static.RepeatLaneGroup",
+                            "LaneGroup, RemainingContactDetectors, RemainingContactLOS = Contact.RepeatLaneGroup")
+        body = re.sub(r"if \(!BuildRepeatPath\((.*?)\)\)",
+                      r"Built, RemainingContactLOS, Reason = BuildRepeatPath(\1); if (!Built)", body)
+        body = re.sub(r"if \(!CheckSweepLocalPath\((.*?)\)\)",
+                      rf"Safe, {BUDGET}, CandidateEvidence, Reason, PeakRisk, StartRisk = CheckSweepLocalPath(\1); if (!Safe)",
+                      body, flags=re.S)
+        body = body.replace("Comparison", "Detail")
+        env["CompareRepeatSteps"] = bind("CompareRepeatSteps", "Soldier,Shot,HistoryIndex,Cache,Limit,Steps,Bounds,"
+            "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,ExplosionSnapshot,Hazards," + BUDGET +
+            ",MarkerGoal,RouteTempo,Turn,ArmScore,Path,Evidence,Reason,ProgressGain,LaneEvidence",
+            outputs(body, BUDGET + ",ProgressGain,LaneEvidence,Path,Evidence,Reason"), env)
 
     def bind_search(self, env):
         """Translate native by-reference returns and bounded enumeration without changing rank logic."""
@@ -218,30 +250,38 @@ class RepeatDecision(unittest.TestCase):
         body = re.sub(r"if \(!BuildRepeatPath\((.*?)\)\)",
                       r"Built, RemainingContactLOS, Reason = BuildRepeatPath(\1); if (!Built)", body)
         body = re.sub(r"if \(!CheckSweepLocalPath\((.*?)\)\)",
-                      rf"Safe, {BUDGET}, CandidateEvidence, Reason, Risk = CheckSweepLocalPath(\1); if (!Safe)",
+                      rf"Safe, {BUDGET}, CandidateEvidence, Reason, Risk, InitialRisk = CheckSweepLocalPath(\1); if (!Safe)",
                       body, flags=re.S)
         body = re.sub(r"if \(bOpening && !ConfirmRepeatOpening\((.*?)\)\)\s*continue;",
                       r"if (bOpening) { Opened, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,"
                       r" CandidateEvidence = ConfirmRepeatOpening(\1); if (!Opened) continue; }", body, flags=re.S)
+        # Forward the same out tuple when the progress comparison is the final call.
+        body = outputs(body, BUDGET + ",ProgressGain,LaneEvidence,Path,Evidence,Reason")
+        body = re.sub(r"return \(CompareRepeatSteps\((.*?)\),RemainingContactDetectors,[^;]*;",
+                      r"return CompareRepeatSteps(\1);", body, flags=re.S)
         return bind("ChooseRepeatOverwatchMove", "Soldier,Arm,HistoryIndex,bCombat,BlockedEndpoints,ContactUnits,"
-                    "ContactInteractives,ExplosionSnapshot,Hazards," + BUDGET + ",Path,Evidence,Reason",
-                    outputs(body, BUDGET + ",Path,Evidence,Reason"), env)
+                    "ContactInteractives,ExplosionSnapshot,Hazards," + BUDGET + ",Path,Evidence,Reason,"
+                    "bOwnSweep=False,SweepGoal=None,MarkerGoal=None,RouteTempo=None,Turn=2,ArmScore=2,"
+                    "ProgressGain=0,LaneEvidence=''", body, env)
 
     def bind_controller(self):
         """Execute the actual legality checks and queued comparison before the normal dispatch path."""
         body = adapt_markers(function_body(CONTROLLER, "CompareRepeatOverwatch"))
         body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
         body = body.replace("class'APX_CombatPlanner'.default.", "Defaults.")
-        body = body.replace("bBetter = Mission.ChooseRepeatOverwatchMove", "bBetter, " + BUDGET +
-                            ", Path, Evidence, Reason = Mission.ChooseRepeatOverwatchMove")
+        counters = "RemainingDetectors,RemainingTiles,RemainingLOS,RemainingCover,RemainingConcealment"
+        body = body.replace("bBetter = Mission.ChooseRepeatOverwatchMove", "bBetter, " + counters +
+                            ", ProgressGain, LaneEvidence, Path, Evidence, Reason = Mission.ChooseRepeatOverwatchMove")
         body = 'Hazards = none; bBetter = false;' + body
         self.api.ChooseRepeatOverwatchMove = self.plan
         return bind("CompareRepeatOverwatch", "Soldier,Action,TargetIndex,Turn,HistoryIndex,bCombat,ContactUnits,"
                     "ContactInteractives,ExplosionSnapshot,RemainingDetectors,RemainingTiles,RemainingLOS,"
-                    "RemainingCover,RemainingConcealment,Path,Evidence", outputs(body, "Path,Evidence"),
+                    "RemainingCover,RemainingConcealment,Path,Evidence,Sweep,ArmScore,ProgressGain",
+                    outputs(body, "Path,Evidence,ProgressGain"),
                     dict(Mission=self.api, RoutineOverwatch=NS(HadSilentOrder=self.f["HadSilentOrder"]),
                          XCOMHISTORY=self.c.history, XComGameState_Ability=lambda obj: obj,
                          MissionRecorder=self.fx.recorder, CanUseAction=self.fx.use_action, CanUseMove=self.fx.use_move,
+                         RouteTempo=self.tempo,
                          HasAmbushStationaryHazard=lambda _: False, CollectRoutineBlockedEndpoints=Mock(),
                          DetonationDecisionHistory=-1, INDEX_NONE=-1, Defaults=NS(OverwatchAbilities=UCArray(["Overwatch"]))))
 
@@ -361,13 +401,13 @@ class RepeatDecision(unittest.TestCase):
         self.assertFalse(self.search()[0])
         self.assertEqual(4, self.cache.BuildPathToTile.call_count)
 
-    def choose(self, waits=3, score=5.0, urgent=False, combat=True, enabled=True):
+    def choose(self, waits=3, score=5.0, urgent=False, combat=True, enabled=True, sweep=None):
         """Execute the actual winning action replacement with the real patrol wait budget and submit doubles."""
         controller = function_body(CONTROLLER, "MakeDecision")
         start = controller.index("if (bHavePlan && !bMove && !bArea && BestUnit != none && BestScore <= 5.0")
         body = controller[start:controller.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner', start)]
         body = re.sub(r"if \(CompareRepeatOverwatch\((.*?)\)\)",
-                      r"Found, CandidatePath, CandidateContactEvidence = CompareRepeatOverwatch(\1); if (Found)",
+                      r"Found, CandidatePath, CandidateContactEvidence, RepeatGain = CompareRepeatOverwatch(\1); if (Found)",
                       body, flags=re.S)
         body += ("if (bMove) { SendMove(BestUnit, BestPath); }"
                  "else { SendArm(BestUnit, BestAction); } return (bMove, BestScore, BestMissionContactEvidence);")
@@ -386,8 +426,9 @@ class RepeatDecision(unittest.TestCase):
                    ContactSnapshotUnits=self.c.known, ContactSnapshotInteractives=UCArray(), ExplosionSnapshot=None,
                    RemainingRoutineContactChecks=128, RemainingContactTiles=32, RemainingContactLOS=120,
                    RemainingTempoCoverChecks=20, RemainingConcealmentChecks=6, BestLocations=UCArray(),
+                   RepeatSweep=sweep or NS(Soldier=None,FailedGoal=None,MarkerGoal=None),
                    SendMove=self.fx.moves, SendArm=self.fx.arms, FMax=max)
-        init = ('Found = false; CandidatePath = UCArray(); CandidateContactEvidence = "";'
+        init = ('RepeatGain = 0; Found = false; CandidatePath = UCArray(); CandidateContactEvidence = "";'
                 'BestMissionContactEvidence = ""; bMove = false;')
         return bind("Decision", "BestScore", init + body, env)(score)
 

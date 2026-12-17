@@ -5263,6 +5263,8 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
  * All steps must fit one blue AP, known safe terrain and squad support.
  * Reuse the same contact/cover/concealment work pool; Unknown is not Clear.
  * A rejected path consumes only the checks actually performed.
+ * On success InitialRisk and PeakRisk report the same exposure sample
+ * used by the gate, so callers can rank it without another LOS pass.
  */
 private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     X2ReachableTilesCache Cache, float MaxCost, TTile Destination, const out array<TTile> Path,
@@ -5273,7 +5275,7 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out string Evidence, out string Reason, optional out float PeakRisk,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out float InitialRisk)
 {
     local int Step, ContactStatus;
     local float StartSupport, StartRisk;
@@ -5298,6 +5300,7 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
             return false;
     }
     StartRisk = ExposureRisk(UnitState, UnitState.TileLocation, Enemies, Reaches, Weights);
+    InitialRisk = StartRisk;
     Reason = "sweep_local_exposure_rejected";
     if (!BlueRouteExposureSafe(UnitState, Path, Enemies, Reaches, Weights, StartRisk, PeakRisk))
         return false;
@@ -5409,10 +5412,105 @@ private static function bool BuildRepeatPath(X2ReachableTilesCache Cache, TTile 
     return true;
 }
 
+/** Rank the same short sample by progress in tiles. The ranking only
+ * chooses which routes to validate. No gain or safety is inferred yet.
+ */
+private static function NoteRepeatStep(TTile Origin, TTile Tile, TTile Goal,
+    out array<LocalRouteCandidate> Steps)
+{
+    local LocalRouteCandidate Entry;
+
+    Entry.PositionValue = TileDistance(Origin, Goal) - TileDistance(Tile, Goal);
+    if (Entry.PositionValue < 1.0 || Steps.Find('Destination', Tile) != INDEX_NONE)
+        return;
+    Entry.Destination = Tile;
+    Steps.AddItem(Entry);
+}
+
+/** Only after the covered lane search found no candidate. Use its sample
+ * and up to four unused builds. Adjacent steps already have a zero lane.
+ * For a farther step require an independent zero before trying the path.
+ * No group is excluded from detection. Charge peak risk, not just the end.
+ */
+private static function bool CompareRepeatSteps(XComGameState_Unit Soldier, XComGameState_Ability Shot,
+    int HistoryIndex, X2ReachableTilesCache Cache, float Limit, out array<LocalRouteCandidate> Steps,
+    const out array<TTile> Bounds, const out array<StateObjectReference> Enemies,
+    const out array<float> Reaches, const out array<float> Weights,
+    const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, APX_HazardKnowledge Hazards,
+    out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
+    out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
+    TTile MarkerGoal, APX_RouteTempo RouteTempo, int Turn, float ArmScore,
+    out array<TTile> Path, out string Evidence, out string Reason, out float ProgressGain,
+    out string LaneEvidence)
+{
+    local int Index, LaneGroup;
+    local float Cost, StartRisk, PeakRisk, Gain, Penalty, Progress, StartSquad;
+    local TTile Tile;
+    local array<TTile> CandidatePath;
+    local string CandidateEvidence, Comparison;
+
+    PrioritizeRoutineLocalCandidates(Steps);
+    StartSquad = SquadPositionScore(Soldier, Soldier.TileLocation);
+    for (Index = 0; Index < Min(4, Steps.Length); ++Index)
+    {
+        if (RemainingContactTiles <= 0 || RemainingContactLOS <= 0 || RemainingTempoCoverChecks <= 0
+            || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(1, ContactUnits.Length, RemainingContactDetectors))
+        {
+            Reason = "inspection_budget";
+            break;
+        }
+        Tile = Steps[Index].Destination;
+        Progress = Steps[Index].PositionValue;
+        LaneGroup = 0;
+        if (TileDistance(Soldier.TileLocation, Tile) > 1.5)
+            LaneGroup = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Tile,
+                HistoryIndex, ContactUnits, RemainingContactDetectors, RemainingContactLOS);
+        Reason = "step_lane_not_clear";
+        if (Path.Length == 0)
+            LaneEvidence = "origin_lane=0 new_lane=" $ LaneGroup @ "progress=" $ Progress;
+        if (LaneGroup != 0)
+            continue;
+        if (!BuildRepeatPath(Cache, Tile, false, Enemies.Length, RemainingContactLOS, CandidatePath, Reason))
+            continue;
+        if (!CheckSweepLocalPath(Soldier, Cache, Limit, Tile, CandidatePath, Bounds,
+            Enemies, Reaches, Weights, ContactUnits, ContactInteractives, true, "repeat_overwatch",
+            Hazards, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidateEvidence, Reason,
+            PeakRisk, ExplosionSnapshot, StartRisk))
+            continue;
+        Cost = Cache.GetPathCostToTile(Tile);
+        Reason = "step_cost_unavailable";
+        if (Cost <= 0.0 || Cost > Limit)
+            continue;
+        Penalty = RouteTempo.PenaltyFor(Soldier.ObjectID, MarkerGoal, Tile, Turn);
+        Gain = SweepLocalGain(Progress, StartRisk, PeakRisk, StartSquad,
+            SquadPositionScore(Soldier, Tile), Cost, Penalty);
+        Comparison = "origin_lane=0 new_lane=0 progress=" $ Progress @ "travel_cost=" $ Cost
+            @ "origin_risk=" $ StartRisk @ "peak_risk=" $ PeakRisk @ "memory_cost=" $ Penalty @ "step_gain=" $ Gain;
+        if (Path.Length == 0)
+            LaneEvidence = Comparison;
+        Reason = "step_gain_insufficient";
+        if (Gain < FMax(1.0, default.MinimumPositionGain) || Gain <= ArmScore || Gain <= ProgressGain)
+            continue;
+        ProgressGain = Gain;
+        Path = CandidatePath;
+        LaneEvidence = Comparison;
+        Evidence = CandidateEvidence @ "repeat_overwatch=sweep_progress followup=ap_only" @ Comparison;
+    }
+    if (Path.Length == 0)
+        return false;
+    Reason = "sweep_progress";
+    return true;
+}
+
 /** Compare a repeated arm with nearby native positions for just the winning actor.
  * The controller supplies a complete snapshot. Sample at most 24 local endpoints,
  * build at most four paths of at most three steps, reusing remaining decision budgets.
  * A newly revealed contact is limited to one step and still goes through preparation.
+ * bOwnSweep certifies this actor's failed native query during this decision.
+ * Only verified no-contact progress returns a positive ProgressGain in score points.
+ * LaneEvidence records -1 for no result, 0 for no direct line or a covered group ID.
  */
 static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
     XComGameState_Ability Arm, int HistoryIndex, bool bCombat,
@@ -5420,7 +5518,9 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
     const out array<StateObjectReference> ContactInteractives, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     APX_HazardKnowledge Hazards, out int RemainingContactDetectors, out int RemainingContactTiles,
     out int RemainingContactLOS, out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
-    out array<TTile> Path, out string Evidence, out string Reason)
+    out array<TTile> Path, out string Evidence, out string Reason,
+    bool bOwnSweep, TTile SweepGoal, TTile MarkerGoal, APX_RouteTempo RouteTempo,
+    int Turn, float ArmScore, out float ProgressGain, out string LaneEvidence)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
@@ -5432,8 +5532,11 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
     local int Index, LaneGroup, Probes, StartLane;
     local float MaxCost, Risk, BestRisk, StartSupport;
     local string CandidateEvidence;
-    local bool bOpening;
+    local bool bOpening, bCompareSteps;
+    local array<LocalRouteCandidate> Steps;
 
+    ProgressGain = 0.0;
+    LaneEvidence = "origin_lane=-1 new_lane=-1";
     Path.Length = 0;
     Evidence = "";
     GetImmediateThreats(Soldier, Immediate);
@@ -5442,6 +5545,7 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
         return false;
     StartLane = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Soldier.TileLocation,
         HistoryIndex, ContactUnits, RemainingContactDetectors, RemainingContactLOS);
+    LaneEvidence = "origin_lane=" $ StartLane @ "new_lane=-1";
     Reason = "origin_lane_unknown";
     if (StartLane > 0)
         Reason = "origin_lane_present";
@@ -5463,6 +5567,7 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
     GetThreatWeights(Soldier, Enemies, Weights);
     class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(Soldier, Bounds, ExplosionSnapshot);
     bOpening = !bCombat && Immediate.Length == 0 && !Soldier.IsConcealed();
+    bCompareSteps = bOpening && bOwnSweep && RouteTempo != none && Enemies.Length > 0;
     StartSupport = NearestSupportDistance(Soldier, Origin);
     Cache.GetAllPathableTiles(Tiles, FMin(MaxCost, 4.5));
     Reason = "no_covered_lane";
@@ -5471,16 +5576,30 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
         if (RemainingContactTiles <= 0 || RemainingContactLOS <= 0 || RemainingTempoCoverChecks <= 0
             || !class'APX_ContactEnvelope'.static.HasRoutinePairBudget(2, ContactUnits.Length, RemainingContactDetectors))
         {
+            bCompareSteps = false;
             Reason = "inspection_budget";
             break;
         }
         Tile = Tiles[Index];
-        if (!RepeatEndpointAllowed(Soldier, Cache, Tile, bOpening, StartSupport, BlockedEndpoints))
+        if (!RepeatEndpointAllowed(Soldier, Cache, Tile, bOpening && !bCompareSteps, StartSupport, BlockedEndpoints))
             continue;
+        // Longer approaches cannot open contact. Defer their lane reads
+        // until every original one-step option has had priority.
+        if (bCompareSteps && TileDistance(Origin, Tile) > 1.5)
+        {
+            NoteRepeatStep(Origin, Tile, SweepGoal, Steps);
+            continue;
+        }
         LaneGroup = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Tile,
             HistoryIndex, ContactUnits, RemainingContactDetectors, RemainingContactLOS);
+        if (LaneGroup >= 0 && bCompareSteps)
+            LaneEvidence = "origin_lane=0 new_lane=" $ LaneGroup;
+        if (LaneGroup == 0 && bCompareSteps)
+            NoteRepeatStep(Origin, Tile, SweepGoal, Steps);
         if (LaneGroup <= 0)
             continue;
+        // A covered line requires the original group checks, even if they fail.
+        bCompareSteps = false;
         Reason = "other_or_unknown_group";
         if (!class'APX_ContactEnvelope'.static.RepeatRouteDetectors(Soldier, LaneGroup, HistoryIndex,
             bCombat, Immediate, ContactUnits, OtherDetectors, RemainingContactDetectors))
@@ -5501,12 +5620,19 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
         {
             Path = CandidatePath;
             BestRisk = Risk;
+            LaneEvidence = "origin_lane=0 new_lane=" $ LaneGroup;
             Evidence = CandidateEvidence @ "repeat_overwatch=covered_lane group=" $ LaneGroup
                 @ "peak_risk=" $ Risk @ "followup=ap_only";
             if (bCombat && !Soldier.IsConcealed())
                 Evidence = Evidence @ "contact_scope=other_groups";
         }
     }
+    if (Path.Length == 0 && Probes == 0 && bCompareSteps && Steps.Length > 0)
+        return CompareRepeatSteps(Soldier, Shot, HistoryIndex, Cache, FMin(MaxCost, 4.5), Steps,
+            Bounds, Enemies, Reaches, Weights, ContactUnits, ContactInteractives, ExplosionSnapshot, Hazards,
+            RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, MarkerGoal, RouteTempo, Turn,
+            ArmScore, Path, Evidence, Reason, ProgressGain, LaneEvidence);
     if (Path.Length == 0)
         return false;
     Reason = "covered_lane";

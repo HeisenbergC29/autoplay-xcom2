@@ -3513,13 +3513,17 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
     const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
     APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingDetectors, out int RemainingTiles,
     out int RemainingLOS, out int RemainingCover, out int RemainingConcealment,
-    out array<TTile> Path, out string Evidence)
+    out array<TTile> Path, out string Evidence, const out SweepRecoveryOption Sweep,
+    float ArmScore, out float ProgressGain)
 {
     local XComGameState_Ability Arm;
     local APX_HazardKnowledge Hazards;
     local array<TTile> Blocked;
-    local string Reason;
+    local string Reason, LaneEvidence;
     local bool bBetter;
+
+    ProgressGain = 0.0;
+    LaneEvidence = "origin_lane=-1 new_lane=-1";
 
     if (!RoutineOverwatch.HadSilentOrder(Soldier.GetAssociatedPlayerID(), Turn, Soldier.ObjectID, HistoryIndex)
         || !CanUseAction(Soldier, Action, TargetIndex))
@@ -3540,11 +3544,13 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
         bBetter = class'APX_MissionPlanner'.static.ChooseRepeatOverwatchMove(Soldier, Arm,
             HistoryIndex, bCombat, Blocked, ContactUnits, ContactInteractives, ExplosionSnapshot,
             Hazards, RemainingDetectors, RemainingTiles, RemainingLOS, RemainingCover,
-            RemainingConcealment, Path, Evidence, Reason);
+            RemainingConcealment, Path, Evidence, Reason, Sweep.Soldier == Soldier,
+            Sweep.FailedGoal, Sweep.MarkerGoal, RouteTempo, Turn, ArmScore, ProgressGain, LaneEvidence);
         if (bBetter && (!CanUseMove(Soldier, Path) || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
             || !RoutineOverwatch.HadSilentOrder(Soldier.GetAssociatedPlayerID(), Turn, Soldier.ObjectID, HistoryIndex)))
         {
             bBetter = false;
+            ProgressGain = 0.0;
             Reason = "move_revalidation_failed";
         }
     }
@@ -3552,7 +3558,8 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
         MissionRecorder.QueueRoutineOverwatchMarker("repeat_overwatch",
             "unit=" $ Soldier.ObjectID @ "turn=" $ Turn @ "prior_turn=" $ (Turn - 1)
             @ "ap=" $ Soldier.NumActionPoints('standard') @ "move_preferred=" $ string(bBetter)
-            @ "reason=" $ Reason @ "los_left=" $ RemainingLOS @ "pairs_left=" $ RemainingDetectors);
+            @ "reason=" $ Reason @ "los_left=" $ RemainingLOS @ "pairs_left=" $ RemainingDetectors
+            @ "arm_score=" $ ArmScore @ LaneEvidence);
     return bBetter;
 }
 
@@ -4243,6 +4250,8 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Unit BudgetPreparationUnit, ShortPreparationPartner, SweepRecoveryUnit;
     local array<TTile> FailedSweepGoal;
     local array<SweepRecoveryOption> SweepOptions;
+    local SweepRecoveryOption RepeatSweep;
+    local float RepeatGain;
     local TTile SweepRecoveryMarker;
     local string FailedSweepReason;
     local int ShortPreparationShooter, ShortPreparationSteps, ShortPreparationEndpoints;
@@ -5030,6 +5039,16 @@ function MakeDecision(XComTacticalController PC)
             // Keep each eligible actor's own marker and failed pursuit for this decision.
             if (!bCandidateMove && FailedSweepGoal.Length == 1)
                 RememberSweepOption(SweepOptions, UnitState, FailedSweepGoal[0], CandidateRouteGoal, FailedSweepReason);
+            // Keep the winning actor's own failed query, even when another
+            // soldier's different goal owns the separate before-stop retry.
+            if (!bCandidateMove && FailedSweepGoal.Length == 1 && FailedSweepReason == "sweep_native_path_unavailable"
+                && BestUnit == UnitState && !bMove && !bArea && MeaningfulActionsThisTurn > 0
+                && !bCombatThreats && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging())
+            {
+                RepeatSweep.Soldier = UnitState;
+                RepeatSweep.FailedGoal = FailedSweepGoal[0];
+                RepeatSweep.MarkerGoal = CandidateRouteGoal;
+            }
             // One saved path for the entire decision. Never compete with it
             // until the final ordinary opener and MayPrepare are established.
             if (BudgetPreparationUnit == none && UnitBudgetPreparationPath.Length > 1)
@@ -5885,7 +5904,8 @@ function MakeDecision(XComTacticalController PC)
         if (CompareRepeatOverwatch(BestUnit, BestAction, BestTargetIndex, PlayerState.PlayerTurnCount,
             FocusHistoryIndex, bCombatThreats, ContactSnapshotUnits, ContactSnapshotInteractives,
             ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
-            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, CandidateContactEvidence))
+            RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, CandidateContactEvidence,
+            RepeatSweep, BestScore, RepeatGain))
         {
             BestPath = CandidatePath;
             BestMovePlanner = "mission";
@@ -5893,7 +5913,15 @@ function MakeDecision(XComTacticalController PC)
             BestScore = FMax(3.0, BestScore + 1.0);
             BestLocations.Length = 0;
             bMove = true;
-            bSelectedRoute = false;
+            bSelectedRoute = RepeatGain > 0.0;
+            if (bSelectedRoute)
+            {
+                // Remember only the accepted endpoint. Never issue a second-blue ticket.
+                BestScore = RepeatGain;
+                BestRouteGoal = RepeatSweep.MarkerGoal;
+                SelectedRouteUnitID = BestUnit.ObjectID;
+                SelectedRouteDestination = BestPath[BestPath.Length - 1];
+            }
             bSelectedFirstBlue = false;
             bSelectedPatrolMove = false;
             bPreContactChoice = false;
