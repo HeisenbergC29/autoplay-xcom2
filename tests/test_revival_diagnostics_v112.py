@@ -17,7 +17,8 @@ from test_ui_gating import function_body
 
 def availability_actor(unit_id):
     """Match the recorder's empty per-actor baseline."""
-    return NS(UnitID=unit_id, AbilityBatch=0, AbilityDepth=0, AbilityRows=UCArray())
+    return NS(UnitID=unit_id, AbilityBatch=0, AbilityDepth=0, AbilityRows=UCArray(),
+              EquipmentSnapshot="", EquipmentHistory=-1, EquippedIDs=UCArray())
 
 
 def recorder_entry(fixture, lines, cache, units, emit=None):
@@ -37,11 +38,17 @@ def recorder_entry(fixture, lines, cache, units, emit=None):
                TACTICALRULES=NS(GetGameRulesCache_Unit=lambda ref, value: value.ready),
                DescribeStasisAvailability=control.env["DescribeStasisAvailability"],
                IsObjectiveAbility=lambda name: False)
+    for action in cache.AvailableActions:
+        ability = fixture.fx.objects.get(action.AbilityObjectRef.ObjectID)
+        if ability is not None and not hasattr(ability, "SourceWeapon"):
+            ability.SourceWeapon = NS(ObjectID=0)
+            ability.SourceAmmo = NS(ObjectID=0)
     cache.UnitObjectRef = fixture.medic.GetReference()
     cache.LastUpdateHistoryIndex = fixture.fx.history.GetCurrentHistoryIndex()
     for name, args in (("AbilityHandler", "UnitState,AbilityName,Ability"),
                        ("AvailabilityGap", "Index,Cause"),
                        ("AvailabilityTargets", "Action"),
+                       ("EquipmentSources", "Index,HistoryIndex,Ability"),
                        ("AvailabilityFields", "UnitState,Ability,Action,IDs"),
                        ("SameAvailability", "Index,Rows"),
                        ("WriteAvailability", "Index,HistoryIndex,Rows"),
@@ -51,7 +58,7 @@ def recorder_entry(fixture, lines, cache, units, emit=None):
         body = body.replace("class'X2TargetingMethod_MimicBeacon'", "'mimic'")
         body = body.replace("for (Slot = 0; Slot < Rows.Length; ++Slot)", "for Slot in range(Rows.Length)")
         body = body.replace("AbilityRows = Rows;", "AbilityRows = UCArray(Rows);")
-        body = re.sub(r'((?:IDs|SlotMap|ActorFields) = |return )([^;{}]*\$[^;{}]*);',
+        body = re.sub(r'((?:IDs|SlotMap|ActorFields|Detail) = |return )([^;{}]*\$[^;{}]*);',
                       lambda m: m[1] + recorder.uc_concat(m[2]) + ";", body)
         body = re.sub(r'(Emit\("ability\w*", )([^;]+)\);',
                       lambda m: m[1] + recorder.uc_concat(m[2]) + ");", body)
