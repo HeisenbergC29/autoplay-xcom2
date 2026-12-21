@@ -73,15 +73,17 @@ def grenade_log():
 class EquipmentReportTests(unittest.TestCase):
     """Verify strict instance attribution and conservative interpretation of missing data."""
 
-    def test_v126_preserves_equipment_evidence(self):
-        """The Sweep diagnostics revision still resolves the same item, offer and result."""
+    def test_sweep_revisions_preserve_equipment_evidence(self):
+        """The Sweep revisions still resolve the same item, offer and result."""
         original = grenade_log()
-        current = original.replace("mission-report-v125", "mission-report-v126")
-        self.assertNotEqual(original, current)
         _, legacy = cli(original)
-        _, updated = cli(current)
-        self.assertEqual(legacy["sessions"][0]["equipment_evidence"],
-                         updated["sessions"][0]["equipment_evidence"])
+        for version in (126, 127):
+            with self.subTest(version=version):
+                current = original.replace("mission-report-v125", f"mission-report-v{version}")
+                self.assertNotEqual(original, current)
+                _, updated = cli(current)
+                self.assertEqual(legacy["sessions"][0]["equipment_evidence"],
+                                 updated["sessions"][0]["equipment_evidence"])
 
     def test_recorded_grenades_through_zip_and_duplicate_backup(self):
         """One selected grenade, two victims and two copies still give one outcome."""

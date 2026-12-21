@@ -51,7 +51,8 @@ def battle(*objectives, aborted=False):
 
 def short_trace():
     """Supply a fresh local SweepShortTrace for one soldier's search."""
-    return NS(Tiles=UCArray(),CostLimit=0,Probes=0,Outcome="",EndpointSummary="")
+    return NS(Tiles=UCArray(),CostLimit=0,Probes=0,Outcome="",EndpointSummary="",
+              Steps=previous.RouteCandidateArray(),StepOutcome="",Origin=None)
 
 
 def endpoint_counts():
@@ -82,7 +83,7 @@ def compile_diagnostic_body(name,args,body,env):
         for op,part in zip(parts[1::2],parts[2::2]):
             result+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
         return match[1]+result+";"
-    body=re.sub(r"((?:Reason|Evidence|QueryDiagnostic)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
+    body=re.sub(r"((?:Reason|Evidence|QueryDiagnostic|Trial\.Query)\s*=\s*)([^;]*[@$][^;]*);",concat,body)
     return previous.compile_fragment(name,args,body,env)
 
 
@@ -676,17 +677,23 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=body.replace("for (Index = 0; Index < Samples.Length; ++Index)",
                           "for Index in range(Samples.Length)")
         self.replace_slot=previous.compile_fragment("SweepReplacementSlot",
-            "Samples,Origin,FirstGoal,SecondGoal,ShortLimit",body,env)
+            "Samples,Origin,FirstGoal,SecondGoal,ShortLimit,bSpareOnly=False",body,env)
         env["SweepReplacementSlot"]=self.replace_slot
+        body=function_body(self.source,"AddSweepApproaches")
+        body=body.replace("for (Rank = 0; Rank < Min(Nearby.Length, SlotsLeft); ++Rank)",
+                          "for Rank in range(Min(Nearby.Length, SlotsLeft))")
+        self.add_approaches=previous.compile_fragment("AddSweepApproaches",
+            "Nearby,Origin,FirstGoal,SecondGoal,ShortLimit,Samples,ShortCheck,bSpareOnly",
+            body.replace(" / "," // "),env)
+        env["AddSweepApproaches"]=self.add_approaches
         body=function_body(self.source,"IncludeShortSweepTiles")
         body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
-        body=body.replace("local array<LocalRouteCandidate> Nearby;","Nearby = RouteCandidateArray();")
+        body=body.replace("local array<LocalRouteCandidate> Nearby, Diagonal;",
+                          "Nearby = RouteCandidateArray(); Diagonal = RouteCandidateArray();")
         body=body.replace("local LocalRouteCandidate Candidate;","Candidate = MakeCandidate();")
-        body=body.replace("Nearby.AddItem(Candidate);","Nearby.AddItem(CopyCandidate(Candidate));")
+        body=body.replace(".AddItem(Candidate);",".AddItem(CopyCandidate(Candidate));")
         body=body.replace("for (Gap = 1; Gap < Count; ++Gap)","for Gap in range(1,Count)")
         body=body.replace("for (Offset = 1; Offset <= Width; ++Offset)","for Offset in range(1,Width+1)")
-        body=body.replace("for (Rank = 0; Rank < Min(Nearby.Length, Min(2, Count / 4)); ++Rank)",
-                          "for Rank in range(Min(Nearby.Length, Min(2, Count / 4)))")
         self.short_sample=previous.compile_fragment("IncludeShortSweepTiles",
             "Tiles,Origin,FirstGoal,SecondGoal,ShortLimit,Samples,ShortCheck",body.replace(" / "," // "),env)
         env["IncludeShortSweepTiles"]=self.short_sample
@@ -726,6 +733,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  ScoreOrdinaryRouteCandidate=load_uc_function(previous.MISSION,"ScoreOrdinaryRouteCandidate"))
         self.bind_short_samples(env)
         self.bind_endpoint_counts(env)
+        self.worth_step=load_uc_function(previous.MISSION,"WorthSweepStep")
+        env["WorthSweepStep"]=self.worth_step
         collect_args=("UnitState,Cache,MaxCost,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,"
                       "ReadyExplosionBounds,Enemies,Reaches,Weights,RouteTempo,CurrentTurn,Hazards,"
                       "Candidates,Sampled,Reason,SampleLimit=48,ShortCheck=None")
@@ -738,17 +747,22 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=body.replace("for (Sample = 0; Sample < Count; ++Sample)","for Sample in range(Count)")
         body=body.replace("(Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1)",
                           "(Sample * Max(0, Tiles.Length - 1)) // Max(1, Count - 1)")
-        body=body.replace("Candidates.AddItem(Candidate);","Candidates.AddItem(CopyCandidate(Candidate));")
+        body=body.replace(".AddItem(Candidate);",".AddItem(CopyCandidate(Candidate));")
         self.local_collect=previous.compile_fragment("CollectSweepLocalCandidates",collect_args,
             body+"return (Sampled,Reason);",env)
         remaining=("RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,"
                    "RemainingTempoCoverChecks,RemainingConcealmentChecks")
         check_args=("UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,Enemies,Reaches,Weights,"
                     "ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,Hazards,"
-                    +remaining+",Evidence,Reason")
+                    +remaining+",Evidence,Reason,PeakRisk=0,ExplosionSnapshot=None,InitialRisk=0")
+        exposure=function_body(source,"BlueRouteExposureSafe").replace(
+            "for (Index = 1; Index < Path.Length; ++Index)", "for Index in range(1, Path.Length)")
+        env["BlueRouteExposureSafe"]=previous.compile_fragment("BlueRouteExposureSafe",
+            "UnitState,Path,VisibleEnemies,MeleeThreatReaches,ThreatWeights,StartRisk,PeakRisk",
+            re.sub(r"return (true|false);",r"return (\1,PeakRisk);",exposure),env)
         body=function_body(source,"CheckSweepLocalPath").replace(", ExplosionSnapshot)", ")")
-        # Sweep only consumes the safety result. Peak exposure ranks repeat Overwatch routes.
-        body=body.replace("Weights, StartRisk, PeakRisk)", "Weights, StartRisk)")
+        body=re.sub(r"if \(!BlueRouteExposureSafe\((.*?)\)\)",
+                    r"Safe, PeakRisk = BlueRouteExposureSafe(\1); if (!Safe)",body,flags=re.S)
         body='ContactReason = ""; ConcealmentReason = "";'+body
         body,count=re.subn(r"if \(!BlueRouteExplosiveSafe\((.*?)\)\)",
             r"bCoverSafe, RemainingTempoCoverChecks = BlueRouteExplosiveSafe(\1); if (!bCoverSafe)",body,flags=re.S)
@@ -757,13 +771,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
             r"bRisk, ConcealmentReason, RemainingConcealmentChecks = Concealment.InspectPathRisk(\1); if (bRisk)",
             body,flags=re.S)
         self.assertEqual(1,count)
-        body=re.sub(r"return (true|false);",rf"return (\1,{remaining},Evidence,Reason);",body)
+        body=re.sub(r"return (true|false);",rf"return (\1,{remaining},Evidence,Reason,PeakRisk,InitialRisk);",body)
         self.local_check=compile_diagnostic_body("CheckSweepLocalPath",check_args,body,env)
         args=("UnitState,UnitVisualizer,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,ReadyExplosionBounds,"
               "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
-              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6,ShortCheck=None,ExplosionSnapshot=None")
-        body=function_body(source,"TrySweepLocalStep").replace("Reason,, ExplosionSnapshot)", "Reason)")
-        body="if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
+              "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6,ShortCheck=None,ExplosionSnapshot=None,bStepPass=False")
+        body=function_body(source,"TrySweepLocalStep")
+        body="PeakRisk = 0; InitialRisk = 0; if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
         body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
         body=body.replace("++ShortCheck.Probes;","ShortCheck.Probes += 1;")
         body=body.replace("local array<LocalRouteCandidate> Candidates;","Candidates = RouteCandidateArray();")
@@ -775,7 +789,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body,count=re.subn(r"if \(!Cache.BuildPathToTile\(Destination, CandidatePath\)\s*"
             r"\|\| !CheckSweepLocalPath\((.*?)\)\)",
             "bSafe = false; if (Cache.BuildPathToTile(Destination, CandidatePath)) "
-            rf"bSafe, {remaining}, Evidence, Reason = CheckSweepLocalPath(\1); if (!bSafe)",body,flags=re.S)
+            rf"bSafe, {remaining}, Evidence, Reason, PeakRisk, InitialRisk = CheckSweepLocalPath(\1); if (!bSafe)",body,flags=re.S)
         self.assertEqual(1,count)
         outputs=remaining+",Path,Score,Evidence,Reason,Sampled,Probes"
         body=re.sub(r"return (true|false);",rf"return (\1,{outputs});",body)
@@ -799,6 +813,10 @@ class MapSweepRecoveryTests(unittest.TestCase):
             """Use the fixture's current authorized enemy snapshot."""
             enemies[:]=self.enemies
 
+        def bounds(_unit, result, _snapshot):
+            """Expose this actor's ready explosive extents to both passes."""
+            result[:]=getattr(self,"ready_bounds",())
+
         self.work_share=compile_actual(self.source,"SweepWorkShare","Available,SoldiersLeft",{},
             (("Available / SoldiersLeft","Available // SoldiersLeft"),))
         self.matches_goal=compile_actual(self.source,"MatchesSweepRetryGoal",
@@ -807,30 +825,45 @@ class MapSweepRecoveryTests(unittest.TestCase):
              ("if (!SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal))",
               "bSelected, AlternativeGoal = SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal); if (!bSelected)")))
         body=function_body(self.source,"ChooseSweepStopAlternative")
-        body=body.replace("local SweepShortTrace ShortCheck;","ShortCheck = NewShortTrace();")
+        body=re.sub(r"\b(SweepSampled|SweepProbed)\b",r"Owner.\1",body)
+        body=body.replace("HasSweepSteps()", "Owner.HasSweepSteps()")
         out=("RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,"
              "RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score")
-        tail="Evidence,Reason,QueryDiagnostic"
+        tail="Evidence,Reason"
         body=re.sub(r"if \(TryMapSweepFallback\((.*?)\)\)",
-            rf"Found, {out}, RetainedMarker, {tail} = TryMapSweepFallback(\1); if (Found)",body,flags=re.S)
+            rf"Found, {out}, RetainedMarker, {tail}, Trial.Query = TryMapSweepFallback(\1); if (Found)",body,flags=re.S)
         body,count=re.subn(r"bLocalFound = TrySweepLocalStep\((.*?)\);",
             rf"bLocalFound, {out}, Evidence, Reason, LocalSampled, LocalProbes = TrySweepLocalStep(\1);",body,flags=re.S)
         self.assertEqual(1,count)
         body=re.sub(r"return (true|false|bLocalFound);",rf"return (\1,{out},{tail},SamplesLeft,ProbesLeft);",body)
-        body=("Enemies = UCArray(); MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
-              "ReadyExplosionBounds = UCArray(); AttemptedSweepGoal = UCArray(); LocalSampled = 0; LocalProbes = 0;" + body)
+        body="Trial = Owner.Trial; AttemptedSweepGoal = UCArray(); LocalSampled = 0; LocalProbes = 0;" + body
         env=dict(self.env,TryMapSweepFallback=self.recover,NewShortTrace=short_trace,
                  HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
                  XGUnit=lambda visualizer:visualizer,GetVisibleThreats=threats,
                  GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,
-                 Cover=NS(**self.env["Cover"].__dict__,ReadDecisionExplosionBounds=lambda *_:None),
+                 Cover=NS(**self.env["Cover"].__dict__,ReadDecisionExplosionBounds=bounds),
                  DescribeRouteSource=self.route.describe_route_source)
-        args=("UnitState,MarkerGoal,FailedSweepGoal,BlockedEndpoints,ContactUnits,ContactInteractives,"
+        args=("Owner,UnitState,MarkerGoal,FailedSweepGoal,BlockedEndpoints,ContactUnits,ContactInteractives,"
               "bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,ExplosionSnapshot,"
-              +out+","+tail+",SharedRetryGoal,SoldiersLeft,SamplesLeft,ProbesLeft,FirstReason='',LocalHazards=None")
+              +out+","+tail+",SharedRetryGoal,SoldiersLeft,SamplesLeft,ProbesLeft,FirstReason='',LocalHazards=None,bStepPass=False")
         env.update(TrySweepLocalStep=self.bind_local_step(env),SweepWorkShare=self.work_share,
                    MatchesSweepRetryGoal=self.matches_goal)
-        return compile_diagnostic_body("ChooseSweepStopAlternative",args,body,env)
+        choose=compile_diagnostic_body("ChooseSweepStopAlternative",args,body,env)
+        has=compile_actual(self.source,"HasSweepSteps","Trial",{})
+        describe=compile_actual(self.source,"DescribeSweepTrial","Trial,SweepSampled,SweepProbed",{})
+
+        def new_planner():
+            """Create the same per-soldier transient state as the controller."""
+            trial=NS(Enemies=UCArray(),Reaches=UCArray(),Weights=UCArray(),Bounds=UCArray(),
+                     Trace=short_trace(),Query="",LocalReason="")
+            owner=NS(Trial=trial,SweepSampled=0,SweepProbed=0,SweepOutcome="")
+            owner.HasSweepSteps=lambda:has(trial)
+            owner.DescribeSweepTrial=lambda:describe(trial,owner.SweepSampled,owner.SweepProbed)
+            owner.ChooseSweepStopAlternative=lambda *params:choose(owner,*params)
+            return owner
+
+        self.new_planner=new_planner
+        return new_planner
 
     def bind_controller_probe(self,planner,visited):
         """Execute the real controller's frame claim, diagnosis and endpoint gate."""
@@ -864,23 +897,29 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.trace_option=previous.compile_fragment("TraceSweepOption",
             "Entry,HistoryIndex,Reason,QueryDiagnostic,SamplesLeft,ProbesLeft",
             function_body(source,"TraceSweepOption"),dict(MissionRecorder=marker))
+        trace_trials=compile_actual(source,"TraceSweepTrials","Options,Trials,HistoryIndex",
+            dict(TraceSweepOption=self.trace_option),
+            (("for (Index = 0; Index < Trials.Length; ++Index)","for Index in range(Trials.Length)"),))
         body=bind_state(function_body(source,"TrySweepAlternativeBeforeStop"))
-        body=body.replace("class'APX_MissionPlanner'.static.","")
+        body=body.replace("new(self) class'APX_MissionPlanner'","NewPlanner()")
+        body=body.replace("for (Phase = 0; Phase < 2; ++Phase)","for Phase in range(2)")
+        body=body.replace("for (Index = 0; Index < Options.Length; ++Index)","for Index in range(Options.Length)")
         out=("RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,"
              "RemainingTempoCoverChecks,RemainingConcealmentChecks,Path,Score,Evidence")
-        body=re.sub(r"if \(ChooseSweepStopAlternative\((.*?)\)\)",
-            rf"Planned, {out}, Reason, QueryDiagnostic, SamplesLeft, ProbesLeft = ChooseSweepStopAlternative(\1); if (Planned)",body,flags=re.S)
+        body=re.sub(r"if \(Planner\.ChooseSweepStopAlternative\((.*?)\)\)",
+            rf"Planned, {out}, Reason, SamplesLeft, ProbesLeft = Planner.ChooseSweepStopAlternative(\1); if (Planned)",body,flags=re.S)
         out+=",SelectedSoldier,SelectedMarker"
         body=re.sub(r"return (false|true);",rf"return (\1,{out});",body)
         body=("bFound = false; LocalHazards = none; BlockedEndpoints = UCArray(); FailedSweepGoal = UCArray();"
-              "Reason = ''; QueryDiagnostic = '';"+body)
+              "Reason = '';"+body)
         args=("Options,PlayerID,HistoryIndex,CurrentTurn,ContactUnits,ContactInteractives,"
               "bContactSnapshotComplete,ContactSnapshotReason,ExplosionSnapshot,"+out)
         return previous.compile_fragment("TrySweepAlternativeBeforeStop",args,body,
             dict(self.env,State=self.stop_state,ClaimSweepStopProbe=claim,CanUseMove=can_move,
                  SweepClaimCurrent=self.claim_current,TraceSweepOption=self.trace_option,
-                 CollectRoutineBlockedEndpoints=blocked,ChooseSweepStopAlternative=planner,
-                 ScoreDetonationMove=lambda _unit,_path,score:score,MissionRecorder=marker,RouteTempo=None))
+                 CollectRoutineBlockedEndpoints=blocked,NewPlanner=planner,TraceSweepTrials=trace_trials,
+                 ScoreDetonationMove=lambda _unit,_path,score:score,MissionRecorder=marker,
+                 RouteTempo=getattr(self,"route_tempo",None)))
 
     def bind_stop_decision(self,primary_reason,visited=(),turn=2):
         """Run the actual squad-level selection immediately before the existing stop."""
@@ -1178,6 +1217,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 decide,partners,lists=self.cemetery_squad()
                 last=partners[-1]
                 lists[-1][1]=0 if case=="low_gain" else 200
+                if case=="low_gain": self.risk[0]=2  # 2.75 gain minus two exposure points.
                 if case in ("endpoint_cost","step_cost"):
                     costly=200 if case=="endpoint_cost" else 100
                     last.cache.GetPathCostToTile=lambda t:4.8 if t==costly else self.distance(t,-100)
@@ -1236,11 +1276,11 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertIn("sweep_samples_left=0 sweep_probes_left=0",detail)
 
     def test_short_sweep_keeps_original_approach_when_a_gap_offers_another(self):
-        """Only 200 is safe. It may be in any ordinary slot or in the gap instead."""
+        """200 is the only safe ordinary move. A smaller gain in a gap must defer."""
         decide,partners,lists=self.cemetery_squad()
         last=partners[-1].cache
         self.hazard_tiles.add(300)
-        for ordinary,gap,reason in ((200,0,"endpoint_rejected"),(200,300,"endpoint_rejected"),
+        for ordinary,gap,reason in ((200,0,"ranked"),(200,300,"endpoint_rejected"),
                                     (300,200,"verified")):
             for index in range(0,37,4):
                 with self.subTest(index=index,ordinary=ordinary,gap=gap):

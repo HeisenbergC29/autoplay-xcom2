@@ -40,7 +40,7 @@ class SweepEndpoints(unittest.TestCase):
         bounds = UCArray([Tile(206), Tile(207)])
         delayed = Mock(side_effect=lambda tile: (5, 5, 1, 1) if 207 <= tile <= 208 else (0, 0, 0, 1))
         f.cost_read.side_effect = lambda tile: 6 if tile == 209 else f.cost(tile)
-        f.risk.update({209: 5, 210: 4})
+        f.risk.update({209: 5, 210: 4, 100: 2})  # One tile of progress leaves only 0.75 net gain.
         trace = sweep.short_trace()
         candidates = sweep.previous.RouteCandidateArray()
         sampled, reason = f.local_collect(f.unit, f.cache, 5, Tile(1100), Tile(12000), Tile(-1200),
@@ -102,9 +102,14 @@ class SweepEndpoints(unittest.TestCase):
         goal = NS(X=coord, Y=coord, Z=coord)
         actor = NS(Soldier=NS(ObjectID=2147483647), FailedGoal=goal, FirstReason="sweep_native_path_unavailable")
         reason = "sweep_local_contact_rejected_-1_visible_object_snapshot_truncated"
-        query = (f"sweep_query=shared_goal sweep_goal_x={coord} sweep_goal_y={coord} sweep_goal_z={coord} "
-                 f"sweep_local_sampled=48 sweep_local_probes=6 sweep_local_outcome={reason} "
-                 f"sweep_short_sampled=2 sweep_short_probes=2 sweep_short_outcome={reason} {suffix}")
+        planner = f.new_planner()
+        planner.SweepSampled, planner.SweepProbed = 48, 6
+        planner.Trial.Query = f"sweep_query=shared_goal sweep_goal_x={coord} sweep_goal_y={coord} sweep_goal_z={coord}"
+        planner.Trial.LocalReason = reason
+        trace = planner.Trial.Trace
+        trace.Tiles.extend([Tile(100), Tile(200)])
+        trace.Probes, trace.Outcome, trace.EndpointSummary, trace.StepOutcome = 2, reason, suffix, "failed"
+        query = planner.DescribeSweepTrial()
         f.trace_option(actor, 2147483647, reason, query, 48, 6)
         fixture = recording.RecorderBudgetTests()
         fixture.setUp()
@@ -121,5 +126,6 @@ class SweepEndpoints(unittest.TestCase):
         self.assertEqual(f.stop_markers[-1], (record["kind"], record["details"]))
         fields = LOG.marker_details(record)
         self.assertEqual("6", fields["sweep_probes_left"])
+        self.assertEqual("failed", fields["sweep_step"])
         self.assertEqual("separate,exposure", fields["sweep_short_ends"])
         self.assertEqual(dict.fromkeys(REASONS, 48), counts(fields))
