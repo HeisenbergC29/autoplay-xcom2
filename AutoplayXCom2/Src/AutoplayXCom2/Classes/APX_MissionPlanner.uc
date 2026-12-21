@@ -5149,16 +5149,21 @@ private static function int SweepReplacementSlot(const out array<TTile> Samples,
     return Slot;
 }
 
-/** Insert the highest-ranked distinct approaches until the existing
- * two-slot cap is met. Fractional progress uses leftover slots only.
+/** Keep the first two approaches in their original order. Only the
+ * fractional pass may fill a third slot, using a duplicate or a tile
+ * with at most half a tile of progress. Both passes share the same cap
+ * of one quarter of this soldier's sample.
  */
 private static function AddSweepApproaches(out array<LocalRouteCandidate> Nearby,
     TTile Origin, TTile FirstGoal, TTile SecondGoal, float ShortLimit,
     out array<TTile> Samples, out SweepShortTrace ShortCheck, bool bSpareOnly)
 {
-    local int Rank, Slot, SlotsLeft;
+    local int Rank, Slot, SlotsLeft, InsertLimit;
 
-    SlotsLeft = Min(2, Samples.Length / 4) - ShortCheck.Tiles.Length;
+    InsertLimit = 2;
+    if (bSpareOnly)
+        InsertLimit = 3;
+    SlotsLeft = Min(InsertLimit, Samples.Length / 4) - ShortCheck.Tiles.Length;
     if (SlotsLeft <= 0 || Nearby.Length == 0)
         return;
     PrioritizeRoutineLocalCandidates(Nearby);
@@ -5180,7 +5185,7 @@ private static function AddSweepApproaches(out array<LocalRouteCandidate> Nearby
 /** Look between the ordinary sample indices using only previously returned
  * coordinates. Read up to four entries per gap and 48 per soldier. Ranking
  * by progress and distance is a geometry estimate, never a path cost.
- * Replace at most two slots (at most one quarter of this soldier's share).
+ * Use at most two full-tile approaches and three insertions in total.
  */
 private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTile Origin,
     TTile FirstGoal, TTile SecondGoal, float ShortLimit, out array<TTile> Samples,
@@ -5230,7 +5235,7 @@ private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTi
     AddSweepApproaches(Diagonal, Origin, FirstGoal, SecondGoal, ShortLimit, Samples, ShortCheck, true);
 }
 
-/** Append a label only for a newly inserted short tile (zero to two).
+/** Append a label only for a newly inserted short tile (zero to three).
  * The order follows the sample, independently of any later path ranking.
  */
 private static function NoteShortEndpoint(out SweepEndpointCounts Counts, bool bShort, string Result)

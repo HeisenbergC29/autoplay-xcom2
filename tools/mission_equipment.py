@@ -1,4 +1,4 @@
-"""Trace v125 through v127 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v128 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -387,7 +387,8 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     """Stream ordered batches alongside the session, without expanding repeated lists."""
     start = next((r for r in records if r['event'] == 'start'), None)
     if start:
-        if start.get('revision') not in ('mission-report-v125', 'mission-report-v126', 'mission-report-v127'):
+        if start.get('revision') not in ('mission-report-v125', 'mission-report-v126',
+                                         'mission-report-v127', 'mission-report-v128'):
             return None
     elif not any(r['event'] == 'equipment' for r in records):
         return None
