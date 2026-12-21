@@ -51,7 +51,14 @@ def battle(*objectives, aborted=False):
 
 def short_trace():
     """Supply a fresh local SweepShortTrace for one soldier's search."""
-    return NS(Tiles=UCArray(),CostLimit=0,Probes=0,Outcome="")
+    return NS(Tiles=UCArray(),CostLimit=0,Probes=0,Outcome="",EndpointSummary="")
+
+
+def endpoint_counts():
+    """Model the zero-initialized, per-call SweepEndpointCounts value."""
+    return NS(Repeated=0, Origin=0, LowProgress=0, Blocked=0, Unreachable=0,
+              UnknownTile=0, Unsupported=0, Separated=0, Hazard=0, Explosion=0,
+              Delayed=0, BadCost=0, Exposed=0, LowGain=0, ShortEnds="")
 
 
 def compile_actual(source, name, args, env, replacements=()):
@@ -684,6 +691,18 @@ class MapSweepRecoveryTests(unittest.TestCase):
             "Tiles,Origin,FirstGoal,SecondGoal,ShortLimit,Samples,ShortCheck",body.replace(" / "," // "),env)
         env["IncludeShortSweepTiles"]=self.short_sample
 
+    def bind_endpoint_counts(self, env):
+        """Bind the safety checks and the exact compact endpoint format."""
+        blocker = function_body(self.source, "SweepEndpointBlocker")
+        self.blocker = previous.compile_fragment("SweepEndpointBlocker",
+            "UnitState,Cache,Tile,StartSupport,BlockedEndpoints,ReadyExplosionBounds,Hazards,Counts",
+            re.sub(r"\+\+(Counts\.\w+);", r"\1 += 1;", blocker), env)
+        note = function_body(self.source, "NoteShortEndpoint").replace(" $ ", " + ")
+        self.note_short = previous.compile_fragment("NoteShortEndpoint", "Counts,bShort,Result", note, {})
+        self.describe_ends = compile_actual(self.source, "DescribeSweepEndpoints", "Counts,Ranked", {})
+        env.update(NewEndpointCounts=endpoint_counts, NoteShortEndpoint=self.note_short,
+                   SweepEndpointBlocker=self.blocker, DescribeSweepEndpoints=self.describe_ends)
+
     def bind_local_step(self,env):
         """Execute all actual local helpers; adapt UC structs and scalar out parameters."""
         source=self.source
@@ -706,10 +725,13 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  Concealment=NS(InspectPathRisk=self.conceal),
                  ScoreOrdinaryRouteCandidate=load_uc_function(previous.MISSION,"ScoreOrdinaryRouteCandidate"))
         self.bind_short_samples(env)
+        self.bind_endpoint_counts(env)
         collect_args=("UnitState,Cache,MaxCost,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,"
                       "ReadyExplosionBounds,Enemies,Reaches,Weights,RouteTempo,CurrentTurn,Hazards,"
                       "Candidates,Sampled,Reason,SampleLimit=48,ShortCheck=None")
         body=function_body(source,"CollectSweepLocalCandidates")
+        body=body.replace("local SweepEndpointCounts Counts;", "Counts = NewEndpointCounts();")
+        body=re.sub(r"\+\+(Counts\.\w+);", r"\1 += 1;", body)
         body="if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
         body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
         body=body.replace("local LocalRouteCandidate Candidate;","Candidate = MakeCandidate();")
@@ -1104,6 +1126,11 @@ class MapSweepRecoveryTests(unittest.TestCase):
         partners[-1].cache.BuildPathToTile.assert_called_once()
         self.assertIn("sweep_samples_left=0 sweep_probes_left=5",detail)
         self.assertIn("sweep_short_sampled=1 sweep_short_probes=1 sweep_short_outcome=verified",detail)
+        self.assertIn("sweep_short_ends=ranked ", detail)
+        self.assertIn("sweep_ranked=1 ", detail)
+        for _, earlier in self.stop_markers[:-1]:
+            self.assertIn("sweep_ranked=0 ", earlier)
+            self.assertNotIn("sweep_short_ends=", earlier)
 
     def test_short_sweep_stops_without_an_exit_and_retries_only_on_new_history(self):
         """A missing exit cannot cause repeated work or an unsafe move after OFF/ON."""
@@ -1123,6 +1150,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.stop_state.bEnabled=True
         self.assertFalse(decide()[1])
         self.assertIn("sweep_retry_unchanged_or_stale_history",self.stop_markers[-1][1])
+        self.assertNotIn("sweep_reject=", self.stop_markers[-1][1])
+        self.assertNotIn("sweep_ranked=", self.stop_markers[-1][1])
         self.assertEqual(1,self.solver.call_count-before)
         for cache in [self.cache]+[p.cache for p in partners]:
             cache.GetAllPathableTiles.assert_called_once()
@@ -1180,6 +1209,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 self.assertEqual(probes,last.cache.BuildPathToTile.call_count)
                 detail=self.stop_markers[-1][1]
                 self.assertIn(f"sweep_short_sampled=1 sweep_short_probes={probes} sweep_short_outcome={reason}",detail)
+                expected = {"low_gain": "gain", "endpoint_cost": "cost"}.get(case, "ranked")
+                self.assertIn(f"sweep_short_ends={expected} ", detail)
                 if case=="stale":
                     self.assertIn("outcome=sweep_retry_controller_rejected",detail)
 
@@ -1511,6 +1542,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(6,self.native_build.call_count)
         self.cache.GetAllPathableTiles.assert_called_once()
         self.assertIn("sweep_local_sampled=48 sweep_local_probes=6",self.stop_markers[-1][1])
+        self.assertIn("sweep_ranked=9 ", self.stop_markers[-1][1])
         self.assertIn("outcome=sweep_local_native_path_rejected",self.stop_markers[-1][1])
         self.assertEqual(3,self.solver.call_count)
 
