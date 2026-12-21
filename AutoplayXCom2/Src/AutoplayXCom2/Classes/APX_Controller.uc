@@ -3226,9 +3226,28 @@ private function TraceSweepOption(SweepRecoveryOption Entry, int HistoryIndex, s
     MissionRecorder.QueueRoutineOverwatchMarker("sweep_stop_alternative", Detail);
 }
 
-/** One extra long query per frame. Only a genuine double failure opens
- * the shared local search. Return the first safe route with its actual
- * actor and memory key. All units draw from the same inspection budgets.
+/** Report each sampled soldier once, in squad order. The remaining
+ * totals include any deferred probes attributed to that same soldier.
+ */
+private function TraceSweepTrials(const out array<SweepRecoveryOption> Options,
+    const out array<APX_MissionPlanner> Trials, int HistoryIndex)
+{
+    local int Index, SamplesLeft, ProbesLeft;
+
+    SamplesLeft = 48;
+    ProbesLeft = 6;
+    for (Index = 0; Index < Trials.Length; ++Index)
+    {
+        SamplesLeft -= Trials[Index].SweepSampled;
+        ProbesLeft -= Trials[Index].SweepProbed;
+        TraceSweepOption(Options[Index], HistoryIndex, Trials[Index].SweepOutcome,
+            Trials[Index].DescribeSweepTrial(), SamplesLeft, ProbesLeft);
+    }
+}
+
+/** One extra long query, one shared local search. Probe ordinary
+ * paths for the whole squad before spending unused work on short
+ * progress. All decisions share the original claim and safety budgets.
  */
 function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption> Options,
     int PlayerID, int HistoryIndex, int CurrentTurn,
@@ -3240,10 +3259,12 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
     out XComGameState_Unit SelectedSoldier, out TTile SelectedMarker)
 {
     local array<TTile> BlockedEndpoints, FailedSweepGoal, SharedRetryGoal;
-    local string Reason, QueryDiagnostic;
+    local string Reason;
+    local array<APX_MissionPlanner> Trials;
+    local APX_MissionPlanner Planner;
     local APX_HazardKnowledge LocalHazards;
     local SweepRecoveryOption Entry;
-    local int SoldiersLeft, SamplesLeft, ProbesLeft;
+    local int Phase, Index, SamplesLeft, ProbesLeft, StepsLeft, SoldiersLeft;
     local bool bFound;
 
     Path.Length = 0;
@@ -3260,39 +3281,66 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
     }
     if (DetonationDecisionHistory == HistoryIndex)
         LocalHazards = DetonationHazards;
+    StepsLeft = 0;
     SamplesLeft = 48;
     ProbesLeft = 6;
-    SoldiersLeft = Options.Length;
-    foreach Options(Entry)
+    for (Phase = 0; Phase < 2; ++Phase)
     {
-        if (!SweepClaimCurrent(PlayerID, HistoryIndex) || SamplesLeft <= 0 || ProbesLeft <= 0)
-            break;
-        FailedSweepGoal.Length = 0;
-        FailedSweepGoal.AddItem(Entry.FailedGoal);
-        CollectRoutineBlockedEndpoints(Entry.Soldier.ObjectID, BlockedEndpoints);
-        if (class'APX_MissionPlanner'.static.ChooseSweepStopAlternative(Entry.Soldier, Entry.MarkerGoal,
-            FailedSweepGoal, BlockedEndpoints, ContactUnits, ContactInteractives, bContactSnapshotComplete,
-            ContactSnapshotReason, RouteTempo, CurrentTurn, ExplosionSnapshot, RemainingContactDetectors,
-            RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
-            Path, Score, Evidence, Reason, QueryDiagnostic, SharedRetryGoal, SoldiersLeft,
-            SamplesLeft, ProbesLeft, Entry.FirstReason, LocalHazards))
+        for (Index = 0; Index < Options.Length; ++Index)
         {
-            Score = ScoreDetonationMove(Entry.Soldier, Path, Score);
-            bFound = SweepClaimCurrent(PlayerID, HistoryIndex)
-                && Score > 2.0 && CanUseMove(Entry.Soldier, Path);
-            if (!bFound)
-                Reason = "sweep_retry_controller_rejected";
+            if (!SweepClaimCurrent(PlayerID, HistoryIndex) || ProbesLeft <= 0)
+                break;
+            Entry = Options[Index];
+            if (Phase == 0)
+            {
+                if (SamplesLeft <= 0)
+                    break;
+                Planner = new(self) class'APX_MissionPlanner';
+                Trials.AddItem(Planner);
+                SoldiersLeft = Options.Length - Index;
+                CollectRoutineBlockedEndpoints(Entry.Soldier.ObjectID, BlockedEndpoints);
+            }
+            else
+            {
+                if (Index >= Trials.Length)
+                    break;
+                Planner = Trials[Index];
+                if (!Planner.HasSweepSteps())
+                    continue;
+                SoldiersLeft = StepsLeft;
+                StepsLeft -= 1;
+                BlockedEndpoints.Length = 0;
+            }
+            FailedSweepGoal.Length = 0;
+            FailedSweepGoal.AddItem(Entry.FailedGoal);
+            if (Planner.ChooseSweepStopAlternative(Entry.Soldier, Entry.MarkerGoal,
+                FailedSweepGoal, BlockedEndpoints, ContactUnits, ContactInteractives, bContactSnapshotComplete,
+                ContactSnapshotReason, RouteTempo, CurrentTurn, ExplosionSnapshot, RemainingContactDetectors,
+                RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks,
+                Path, Score, Evidence, Reason, SharedRetryGoal, SoldiersLeft,
+                SamplesLeft, ProbesLeft, Entry.FirstReason, LocalHazards, Phase == 1))
+            {
+                Score = ScoreDetonationMove(Entry.Soldier, Path, Score);
+                bFound = SweepClaimCurrent(PlayerID, HistoryIndex)
+                    && Score > 2.0 && CanUseMove(Entry.Soldier, Path);
+                if (!bFound)
+                    Reason = "sweep_retry_controller_rejected";
+            }
+            Planner.SweepOutcome = Reason;
+            if (Phase == 0 && Planner.HasSweepSteps())
+                ++StepsLeft;
+            if (bFound || SharedRetryGoal.Length != 1)
+                break;
         }
-        TraceSweepOption(Entry, HistoryIndex, Reason, QueryDiagnostic, SamplesLeft, ProbesLeft);
-        if (bFound)
-        {
-            SelectedSoldier = Entry.Soldier;
-            SelectedMarker = Entry.MarkerGoal;
-            return true;
-        }
-        if (SharedRetryGoal.Length != 1)
+        if (bFound || SharedRetryGoal.Length != 1 || StepsLeft == 0)
             break;
-        SoldiersLeft -= 1;
+    }
+    TraceSweepTrials(Options, Trials, HistoryIndex);
+    if (bFound)
+    {
+        SelectedSoldier = Entry.Soldier;
+        SelectedMarker = Entry.MarkerGoal;
+        return true;
     }
     Path.Length = 0;
     Score = 0.0;
