@@ -97,6 +97,7 @@ class SweepEndpoints(unittest.TestCase):
         f.note_short(totals, False, "delay")
         f.note_short(totals, True, "separate")
         f.note_short(totals, True, "exposure")
+        f.note_short(totals, True, "separate")
         suffix = f.describe_ends(totals, 48)
         coord = -2147483648
         goal = NS(X=coord, Y=coord, Z=coord)
@@ -107,8 +108,8 @@ class SweepEndpoints(unittest.TestCase):
         planner.Trial.Query = f"sweep_query=shared_goal sweep_goal_x={coord} sweep_goal_y={coord} sweep_goal_z={coord}"
         planner.Trial.LocalReason = reason
         trace = planner.Trial.Trace
-        trace.Tiles.extend([Tile(100), Tile(200)])
-        trace.Probes, trace.Outcome, trace.EndpointSummary, trace.StepOutcome = 2, reason, suffix, "failed"
+        trace.Tiles.extend([Tile(100), Tile(200), Tile(101)])
+        trace.Probes, trace.Outcome, trace.EndpointSummary, trace.StepOutcome = 3, reason, suffix, "failed"
         query = planner.DescribeSweepTrial()
         f.trace_option(actor, 2147483647, reason, query, 48, 6)
         fixture = recording.RecorderBudgetTests()
@@ -127,5 +128,7 @@ class SweepEndpoints(unittest.TestCase):
         fields = LOG.marker_details(record)
         self.assertEqual("6", fields["sweep_probes_left"])
         self.assertEqual("failed", fields["sweep_step"])
-        self.assertEqual("separate,exposure", fields["sweep_short_ends"])
+        self.assertEqual("3", fields["sweep_short_sampled"])
+        self.assertEqual("3", fields["sweep_short_probes"])
+        self.assertEqual("separate,exposure,separate", fields["sweep_short_ends"])
         self.assertEqual(dict.fromkeys(REASONS, 48), counts(fields))
