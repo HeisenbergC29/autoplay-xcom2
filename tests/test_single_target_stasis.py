@@ -216,7 +216,7 @@ class SingleTargetStasisTests(unittest.TestCase):
                             "for Index in range(min(Candidate.AvailableTargets.Length,32))")
         return compile_fragment(name,args,body,self.env)
 
-    def choose(self, routine=False):
+    def choose(self, routine=False, **options):
         """Run actual ChooseAction cache scan, attack/medical and Stasis branches."""
         body = function_body(self.source,"ChooseAction")
         prefix = body[:body.index("if (AbilityName == 'Faceoff')")]
@@ -243,11 +243,16 @@ class SingleTargetStasisTests(unittest.TestCase):
         run = self.compile("ChooseStasisFixture",
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
-            "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),TargetReview=None,RegenReview=None",
-            ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
-             "}" + tail + "return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);").replace(
+            "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),TargetReview=None,RegenReview=None,"
+            "StandingShots=None,ContactHistoryIndex=0,MeleeContactChecks=0",
+            ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"
+             "bReadReadyExplosionBounds=false; ReadyExplosionBounds=UCArray();"+prefix+scan+
+             "}" + tail + "return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence,"
+             "DirectTargetID,BestDirectScore,DirectKillChance);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence);"))
-        return run(self.fx.attacker,routine)
+        result = run(self.fx.attacker, routine, **options)
+        self.direct = result[8:]
+        return result[:8]
 
     def target_evaluation(self):
         """Return the real score and diagnostic for the supplied native target."""

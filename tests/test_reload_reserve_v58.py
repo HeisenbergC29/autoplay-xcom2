@@ -275,7 +275,8 @@ class ReloadReserveTests(unittest.TestCase):
         outputs=",Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,iConditionalPaidReload"
         body=body.replace("return false;","return (false"+outputs+");")
         body=body.replace("return bFound;","return (bFound"+outputs+");")
-        run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy",
+        run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,"
+            "StandingShots=None",
             "FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+body,
             dict(XComGameState_Unit=lambda x:x,Medical=NS(HasRemovableEffect=lambda *_:False,
                  HasConfirmedPoisonRemoval=lambda *_:False,

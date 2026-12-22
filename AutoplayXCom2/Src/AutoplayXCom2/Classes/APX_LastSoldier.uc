@@ -26,6 +26,11 @@ var float StrikeReplies, StrikePeak, StrikeRisk, ExpectedRisk;
 var string RefillReason;
 var bool bMelee, bMoveThenReload, bReloadThenMove, bReloadFirst, bStaleMelee;
 
+// Optional shot on UnitID's same TargetID. Zero ability ID means absent.
+// The planner score precedes the controller's opening penalty.
+var int StandingShotID, StandingShotIndex, StandingHistory;
+var float StandingPlannerScore, StandingKillChance;
+
 /** A teammate who has spent all AP is still a combatant. Never infer the
  * roster from the available-action list or count an incapacitated observer.
  */
@@ -964,14 +969,20 @@ function bool CompareMelee(XComGameState_Unit Soldier, AvailableAction Action, i
 /** Extra evidence for the moving-melee branch of the last_soldier marker. */
 function string DescribeMelee()
 {
+    local string StandingDetail;
+
     if (!bMelee)
         return "";
+    if (StandingShotID > 0 && !bStaleMelee)
+        StandingDetail = " standing_ability=" $ StandingShotID @ "standing_index=" $ StandingShotIndex
+            @ "standing_history=" $ StandingHistory @ "standing_score_before_opening=" $ StandingPlannerScore
+            @ "standing_kill_estimate=" $ StandingKillChance;
     return "attack_kind=melee" @ "raw_aim=" $ RawAim @ "strike_tiles=" $ StrikePath.Length
         @ "strike_peak=" $ StrikePeak @ "strike_end=" $ StrikeRisk @ "strike_expected=" $ ExpectedRisk
         @ "move_replies=" $ MoveReplies @ "strike_replies_estimate=" $ StrikeReplies
         @ "released_if_kill=" $ ReleasedAllies @ "linked_if_kill=" $ LinkedEnemies
         @ "refill=" $ RefillReason @ "reload_ap=" $ ReloadAP @ "move_then_reload=" $ string(bMoveThenReload)
-        @ "reload_then_move=" $ string(bReloadThenMove) @ "reload_first=" $ string(bReloadFirst);
+        @ "reload_then_move=" $ string(bReloadThenMove) @ "reload_first=" $ string(bReloadFirst) $ StandingDetail;
 }
 
 

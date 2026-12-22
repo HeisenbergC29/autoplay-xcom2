@@ -241,7 +241,8 @@ class RevivalTests(unittest.TestCase):
                       r"OrdinaryAction, OrdinaryTarget, OrdinaryScore = KeepOrdinaryAction(\1);", body, flags=re.S)
         body = body.replace("return bFound;",
                             "return (bFound, Action, TargetIndex, Score, OrdinaryAction, OrdinaryTarget, OrdinaryScore);")
-        return self.compile("Choose", "UnitState,bRoutineReloadPolicy=True,bRecentContact=False,bSquadOverwatchSafe=True,TargetReview=None",
+        return self.compile("Choose", "UnitState,bRoutineReloadPolicy=True,bRecentContact=False,bSquadOverwatchSafe=True,"
+                            "TargetReview=None,StandingShots=None",
                             body)(self.medic, TargetReview=review)
 
     def score(self):

@@ -142,6 +142,7 @@ static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComG
  * The controller may supply one shared contact assessment for a native melee path.
  * TargetReview observes completed attack and Revival checks without influencing the ranking.
  * StasisEvidence reports the best qualified native target or the first rejected target.
+ * StandingShots observes same-target alternatives independently of the recorder.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -160,7 +161,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles,
     optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
     optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
-    optional APX_RegenerationChoice RegenReview)
+    optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -207,6 +208,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     History = `XCOMHISTORY;
     if (!`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))
         return false;
+    if (StandingShots != none)
+        StandingShots.BeginScan(UnitState.ObjectID, UnitCache, ContactHistoryIndex);
 
     // Player visibility includes a squadmate spotting a valid squadsight target.
     // Do not enumerate all hostile units in history to find hidden targets.
@@ -354,16 +357,25 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         Detail = Detail @ "adjusted_score=" $ CandidateScore;
                         MeleeContactEvidence = Detail;
                     }
-                    // Observe the actual ranked shot once. Stasis may precede
-                    // or follow it in the cache. Neither ranking reads this trace.
-                    if (CandidateScore > -1000.0 && CandidateScore > BestDirectScore
+                    // Stasis needs the global best. The last soldier needs
+                    // the best shot on the eventual moving strike's target.
+                    if (StandingShots != none && MeleePath.Length > 1 && CandidateScore > Score
+                        && CandidateScore > 2.0 && !Ability.bRemoved
+                        && Candidate.AvailableTargets[Index].AdditionalTargets.Length == 0)
+                        StandingShots.NoteStrike(Ability.ObjectID, Index, TargetUnit.ObjectID);
+                    if (CandidateScore > -1000.0 && (CandidateScore > BestDirectScore || StandingShots != none)
                         && AttackTile == UnitState.TileLocation
                         && Candidate.AvailableTargets[Index].AdditionalTargets.Length == 0
                         && IsStasisComparisonShot(AbilityTemplate))
                     {
-                        BestDirectScore = CandidateScore;
-                        DirectTargetID = TargetUnit.ObjectID;
-                        DirectKillChance = KillChance;
+                        if (CandidateScore > BestDirectScore)
+                        {
+                            BestDirectScore = CandidateScore;
+                            DirectTargetID = TargetUnit.ObjectID;
+                            DirectKillChance = KillChance;
+                        }
+                        if (StandingShots != none && !Ability.bRemoved)
+                            StandingShots.NoteShot(UnitState, Candidate, Index, CandidateScore, KillChance);
                     }
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
@@ -557,6 +569,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     if (StasisEvidence != "")
         StasisEvidence = StasisEvidence @ DescribeStasisComparison(ControlTargetID, BestStasisEvidenceScore,
             DirectTargetID, BestDirectScore, DirectKillChance);
+    if (StandingShots != none)
+        StandingShots.EndScan(Action, TargetIndex);
     return bFound;
 }
 
