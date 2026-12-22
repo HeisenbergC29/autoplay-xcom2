@@ -4120,7 +4120,12 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
         bPreferMove = false;
     }
     if (MissionRecorder != none)
+    {
         MissionRecorder.QueueRoutineOverwatchMarker("last_soldier", Option.Describe(ShotScore, bPreferMove));
+        // Preserve the original row and use the same deferred decision for the ranges.
+        if (Option.bMelee && Option.ReplyForecast != none && !Option.bStaleMelee && Option.Reason != "recheck_failed")
+            MissionRecorder.QueueRoutineOverwatchMarker("last_soldier_melee", Option.ReplyForecast.Describe());
+    }
     return bPreferMove;
 }
 

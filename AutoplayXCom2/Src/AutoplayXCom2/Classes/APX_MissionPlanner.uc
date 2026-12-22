@@ -4024,9 +4024,10 @@ static function float PoisonMeleeHit(XComGameState_Ability Ability, float Armor)
 }
 
 /** Access only the native terrain-cost cache for a known full-intel contact
- * at its current position. The cache's maximum never supplies an AP budget.
+ * at its current position. Shared by poison and last-soldier forecasts.
+ * The cache's maximum never supplies an AP budget.
  */
-private static function X2ReachableTilesCache PoisonApproachCache(XComGameState_Unit Enemy)
+static function X2ReachableTilesCache PoisonApproachCache(XComGameState_Unit Enemy)
 {
     local XGUnit Visualizer;
     local TTile Origin;

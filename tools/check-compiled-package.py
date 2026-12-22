@@ -59,6 +59,7 @@ OPTIONAL_CLASSES = {
     "APX_FullIntel": "Object",
     "APX_HazardKnowledge": "Object",
     "APX_LastSoldier": "Object",
+    "APX_MeleeReplies": "Object",
     "APX_LegacyObservedV3": "Object",
     "APX_LegacyUpgradeListener": "UIScreenListener",
     "APX_MedicalApproach": "Object",
