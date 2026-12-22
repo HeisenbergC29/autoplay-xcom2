@@ -23,6 +23,7 @@ MISSION = CLASSES / 'APX_MissionPlanner.uc'
 
 def adapt(body):
     """Adapt UC casts, class constants and native out parameters without changing policy."""
+    body = body.replace("local string StandingDetail;", 'StandingDetail="";')
     body = body.replace("new(self) class'APX_MeleeReplies'", "NewReplyForecast()")
     body = body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)",
                         "foreach Members(Member)")
@@ -107,6 +108,7 @@ def controller_decision(instance, **changes):
             'BestMissionContactEvidence=""; bMove=false; bSelectedRoute=false; bSelectedFirstBlue=false;'
             + before + rank + capture + 'if (LaterWinner != none) BestUnit=LaterWinner;' + choose + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence);')
     values = dict(vars(instance), APX_LastSoldier=instance, Option=instance, bVisibleThreats=True, ExplosionSnapshot=None,
+                  UnitShots=None,
                   bCandidateMove=True, MissionMovePlanner='mission', MissionMoveDiagnostic='reason=no_legal_move',
                   TraceCandidateMove=lambda *_: True, DeferredBudgetPrefix=UCArray(), LaterWinner=None,
                   CandidateRouteGoal=0, bContactSearch=False, iCandidateFirstBlue=0, RangedTargetID=50,

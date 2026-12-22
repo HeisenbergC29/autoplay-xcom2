@@ -4282,6 +4282,7 @@ function MakeDecision(XComTacticalController PC)
     local APX_AidTiming AidTiming;
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
+    local APX_StandingShot UnitShots;
     local float LastShotScore;
     local APX_BindReload BindReload, UnitBindReload;
     local int BindChoice;
@@ -4760,6 +4761,12 @@ function MakeDecision(XComTacticalController PC)
         if (bCombatThreats || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging())
             RoutineOverwatch.ExcludeFromStreak();
         UnitBindReload = none;
+        // Fresh per actor, even without recording. A rejected combat scan
+        // cannot supply another actor's alternative to the route comparison.
+        UnitShots = none;
+        if (bVisibleThreats && LastSoldier == none && DelayedThreatEnemies.Length > 0
+            && DelayedThreatEnemies.Length <= 8 && class'APX_LastSoldier'.static.IsAlone(UnitState))
+            UnitShots = new(self) class'APX_StandingShot';
         // Do not change reload timing in actual/recent combat, an active
         // preparation, or an emergency. All action candidates remain native.
         bRoutineReloadPolicy = !bCombatThreats && !bPatrolActive
@@ -4783,7 +4790,8 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, MeleeObservedUnits, FocusHistoryIndex,
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
-            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview)
+            RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview,
+            UnitShots)
             && iConditionalPaidReload == 0)
         {
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
@@ -5320,6 +5328,8 @@ function MakeDecision(XComTacticalController PC)
             LastSoldier.ShotID = BestAction.AbilityObjectRef.ObjectID;
             LastSoldier.ShotIndex = BestTargetIndex;
             LastSoldier.ShotScoreBefore = LastShotScore;
+            if (UnitShots != none)
+                UnitShots.BindToStrike(LastSoldier, FocusHistoryIndex);
             LastSoldier.bMoveWon = bMissionMoveAccepted;
             if (bRangedFocusGoal)
                 LastSoldier.FocusID = RangedTargetID;

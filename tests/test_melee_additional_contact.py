@@ -545,7 +545,9 @@ class MeleeContactSelectionTests(unittest.TestCase):
             "AdditionalMeleeGroupID",
         ], parameters[start:start + 10])
         self.assertEqual(["RescueCivilianTiles", "MeleeContactEvidence", "AmbushPatrolRef.ObjectID", "StasisEvidence",
-                          "TargetReview", "RegenReview"], arguments[-6:])
+                          "TargetReview", "RegenReview", "UnitShots"], arguments[-7:])
+        self.assertEqual(["TargetReview", "RegenReview", "StandingShots"], parameters[-3:])
+        self.assertEqual(len(arguments), len(parameters))
         self.assertLess(make_decision.index("BuildSnapshot("), make_decision.index("MeleeContactChecks = 1;"))
         self.assertLess(make_decision.index("MeleeContactChecks = 1;"), make_decision.index(".ChooseAction("))
         self.assertIn('MissionRecorder.Marker("melee_route_contact"', make_decision)

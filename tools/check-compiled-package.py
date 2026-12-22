@@ -77,6 +77,7 @@ OPTIONAL_CLASSES = {
     "APX_RevealedFocus": "Object",
     "APX_RouteTempo": "Object",
     "APX_RoutineOverwatchEvidence": "Object",
+    "APX_StandingShot": "Object",
     "APX_SquadPlanner": "Object",
     "APX_UnitStats": "Object",
 }
