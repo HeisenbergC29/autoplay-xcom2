@@ -4107,7 +4107,9 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
         bUrgent || DetonationDecisionHistory != INDEX_NONE || HasAmbushStationaryHazard(Soldier));
     Option.bStaleMelee = Option.bMelee && (World != `XWORLD || World.NumRebuilds != Rebuilds
         || !IsCurrentAidDecision(HistoryIndex));
-    bCheckReload = Option.bReloadFirst || (Option.bMelee && bPreferMove && !Option.bMoveWon);
+    // A standalone escape can win with a loaded weapon and no reload offer.
+    bCheckReload = Option.bReloadFirst
+        || (Option.bMelee && bPreferMove && !Option.bMoveWon && Option.bMoveThenReload);
     if (Option.bStaleMelee || ((bPreferMove || Option.bRestoreShot || Option.bReloadFirst)
         && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
         || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)

@@ -877,16 +877,17 @@ function bool ReadMeleeReplies(XComGameState_Unit Soldier, int HistoryIndex,
     return Ranged.Length == 0 || !class'APX_AidTiming'.static.SawArm(Soldier.GetAssociatedPlayerID(), HistoryIndex, Ranged);
 }
 
-/** Resolve a close contest without adding another kill, source or group
- * bonus to either original score. Preserve the existing choice if both
- * destinations are exposed and elimination does not improve the outlook.
+/** Compare the original scores and both verified routes. An escape from
+ * several surviving attackers can justify a move even with a loaded weapon.
+ * Preserve existing single-reply choices and return only the first order.
  */
 function bool RankMelee()
 {
-    local bool bControl, bEscape;
+    local bool bControl, bSaferRoute, bIndividualEscape;
+    local int GroupRisk;
 
     bControl = FinishChance >= 0.5 && (ReleasedAllies > 0 || LinkedEnemies > 0);
-    bEscape = Escaped > 0 && MoveReplies == 0 && PeakRisk <= OriginRisk
+    bSaferRoute = MoveReplies == 0 && PeakRisk <= OriginRisk
         && EndRisk + 8.0 <= OriginRisk && EndRisk < ExpectedRisk;
     Reason = "keep_ranking";
     if (bMoveWon && MoveReplies > 0 && FinishChance >= 0.5
@@ -900,21 +901,34 @@ function bool RankMelee()
         bRestoreShot = true;
         return false;
     }
-    if (!bEscape || bControl || StrikeReplies <= 0.0)
+    if (!bSaferRoute || bControl || (!bMoveWon && ShotScoreBefore - MoveScore > 12.0))
         return false;
-    if (!bMoveWon && (ShotScoreBefore - MoveScore > 12.0 || FinishChance >= 0.5
-        || (!bMoveThenReload && !bReloadThenMove)))
-        return false;
-    Reason = "escape_before_reload";
-    if (!bMoveThenReload && !bReloadThenMove)
-        Reason = "escape_only";
-    if (bReloadThenMove && (!bMoveThenReload || ReloadAP == 0))
+
+    bIndividualEscape = Escaped > 0 && StrikeReplies > 0.0
+        && (bMoveWon || (FinishChance < 0.5 && (bMoveThenReload || bReloadThenMove)));
+    if (bIndividualEscape)
     {
-        Reason = "reload_before_escape";
-        bReloadFirst = true;
-        return false;
+        Reason = "escape_before_reload";
+        if (!bMoveThenReload && !bReloadThenMove)
+            Reason = "escape_only";
     }
-    return true;
+    else
+    {
+        // A successful finisher removes only its own contribution.
+        if (bMoveWon || ReplyForecast == none)
+            return false;
+        GroupRisk = ReplyForecast.RetreatAdvantage();
+        if (GroupRisk <= 0)
+            return false;
+        Reason = "escape_melee_sum";
+        if (GroupRisk == 1)
+            Reason = "escape_melee_risk";
+    }
+
+    bReloadFirst = bReloadThenMove && (!bMoveThenReload || ReloadAP == 0);
+    if (bReloadFirst && bIndividualEscape)
+        Reason = "reload_before_escape";
+    return !bReloadFirst;
 }
 
 /** Reconsider only the retained melee and its own ordinary blue.

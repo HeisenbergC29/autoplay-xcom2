@@ -492,6 +492,20 @@ private function int Threat(const out ReplyBand Band)
     return 2;
 }
 
+/** Return the surviving attackers' threshold status only when retreat
+ * strictly improves on every evidenced total and stays below HP plus shield.
+ * 1 means only part of the range is lethal, 2 includes its lower bound.
+ * Zero withholds the recommendation, including when evidence is incomplete.
+ * The owner has already evaluated both tiles for this decision.
+ */
+function int RetreatAdvantage()
+{
+    if (OtherBand.Hits < 2 || StrikeBand.Missing > 0 || Threat(MoveBand) != 0
+        || MoveBand.High >= OtherBand.Low)
+        return 0;
+    return Max(0, Threat(OtherBand));
+}
+
 /** Low, high, distinct hitters, unresolved attackers and threshold status. */
 private function string DescribeBand(const out ReplyBand Band)
 {
