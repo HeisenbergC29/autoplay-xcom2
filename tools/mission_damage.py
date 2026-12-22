@@ -12,6 +12,7 @@ BLEEDOUT_EVENT = 'bleedout_death'
 ENVIRONMENT_PROOF = {'event_ref', 'object_ref', 'target_ref'}
 ENVIRONMENT_TRIGGER_FIELDS = ('environment_trigger_history', 'environment_trigger_event',
                               'environment_trigger_ability', 'environment_trigger_ability_id')
+RADIAL_TRACE_FIELDS = ('radial_trace', 'radial_event', 'radial_object', 'radial_object_name')
 ENVIRONMENT_UNRESOLVED = {
     'no_radial_event': 'missing_radial_event', 'no_unit_event': 'no_unit_affecting_blast',
     'object_missing': 'missing_environment_object', 'reference_mismatch': 'environment_reference_mismatch',
@@ -59,11 +60,29 @@ def resolved_targets(records, friendly_ids):
     return grouped
 
 
+def reconcile_radial_trace(previous, row):
+    """Keep optional evidence only when duplicate hits agree on presence, type and value.
+
+    The first disagreement replaces the indexed trace with an identity-free
+    marker. Later copies can only retain that marker. Raw records stay intact.
+    """
+    missing = object()
+    for field in RADIAL_TRACE_FIELDS:
+        left, right = previous.get(field, missing), row.get(field, missing)
+        if type(left) is not type(right) or left != right:
+            hit = {k: v for k, v in previous.items() if k not in RADIAL_TRACE_FIELDS}
+            hit['radial_trace'] = 'conflicting_copies'
+            return hit
+    return previous
+
+
 def native_damage_frames(records):
     """Index native hits by their exact target/frame and discard conflicting copies.
 
     Multiple distinct indices at the same target/frame are independent hits.
     Keep the affected frame even when its only native record is unusable.
+    A disagreement confined to the optional no_unit_event trace preserves
+    the single verified damage result and its measured health transition.
     """
     frames = defaultdict(dict)
     conflicts = defaultdict(set)
@@ -99,6 +118,8 @@ def native_damage_frames(records):
             del entries[key]
             conflicts[target, history].add(key)
             invalid += 1
+        elif row.get('damage_context') == 'area_damage' and row.get('environment_link') == 'no_unit_event':
+            entries[key] = reconcile_radial_trace(previous, row)
     return frames, {frame for frame, keys in conflicts.items() if keys}, invalid
 
 
