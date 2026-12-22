@@ -148,11 +148,83 @@ class StandingAimTests(unittest.TestCase):
                 self.assertEqual(-1, v.t.StandingFinish)
 
 
+class ArmoredFinisherTests(unittest.TestCase):
+    """Run both native preview consumers and the controller, leaving both kill estimates to the mod."""
+
+    def compare(self, strike, shot, raw=110, route=True, recording=True, armor=4,
+                pierce=0, ignore=False, hp=3, shield=0, allows=1):
+        """Supply (minimum, maximum, crit percent) for each attack against one armored target."""
+        v = finish.StandingFinisherTests()
+        v.prepare(reverse=True, recording=recording)
+        v.f.stats.update(hp=hp, shield=shield)
+        v.f.enemy.GetArmorMitigationForUnitFlag = lambda: armor
+        for actor, aim, (low, high, crit) in ((v.f, 103, strike), (v.r, raw, shot)):
+            preview(actor, aim, 100 - crit, crit)
+            actor.hit.bIgnoreArmor = ignore
+            actor.shot.GetDamagePreview = Mock(return_value=(
+                NS(Damage=low, Pierce=pierce), NS(Damage=high, Pierce=pierce), allows))
+        order = v.choose(bCandidateMove=route)
+        for actor in (v.f, v.r):
+            actor.shot.GetShotBreakdown.assert_called_once()
+            actor.shot.GetDamagePreview.assert_called_once_with(actor.target.PrimaryTarget)
+        self.assertEqual((103, raw), (v.t.RawAim, v.t.StandingRawAim))
+        self.assertEqual(recording, bool(v.f.markers))
+        self.assertFalse(order[0])
+        self.assertEqual(50, order[5].AvailableTargets[order[6]].PrimaryTarget.ObjectID)
+        return v, order
+
+    def test_critical_bonus_precedes_armor(self):
+        """A critical bonus cannot restore damage already lost to the one-point floor."""
+        cases = (
+            ((7, 7, 10), (4, 4, 100), 1, 0, False),
+            ((6, 8, 10), (3, 5, 75), 0.70, 0.25, False),
+            ((4, 4, 100), (5, 5, 75), 0, 0.75, True),
+            ((7, 7, 10), (7, 7, 10), 1, 1, True),
+        )
+        for (strike, shot, melee_chance, shot_chance, shoot), raw, route in product(
+                cases, (100, 110), (False, True)):
+            with self.subTest(strike=strike, shot=shot, raw=raw, route=route):
+                v, order = self.compare(strike, shot, raw, route, recording=(raw == 110) == route)
+                self.assertAlmostEqual(melee_chance, v.t.FinishChance)
+                self.assertAlmostEqual(shot_chance, v.t.StandingFinish)
+                self.assertIs(order[5], v.r.action if shoot else v.f.action)
+                self.assertEqual(1 if shoot else 0, order[6])
+                if shoot:
+                    v.verify_submission(order)
+
+    def test_rolls_at_damage_floor(self):
+        """Only one of five equally likely rolls kills, even when three all deal one damage."""
+        v, order = self.compare((4, 8, 0), (2, 6, 100), armor=5)
+        self.assertAlmostEqual(0.20, v.t.FinishChance)
+        self.assertAlmostEqual(0.20, v.t.StandingFinish)
+        self.assertIs(order[5], v.f.action)
+
+    def test_mitigation_and_shields(self):
+        """One point of pierce lets the 4+2 critical reach 3 HP, unless a shield absorbs it."""
+        for options, chance in (
+                (dict(armor=0), 1), (dict(pierce=4), 1), (dict(ignore=True), 1),
+                (dict(pierce=1), 1), (dict(pierce=1, shield=1), 0),
+                (dict(pierce=1, shield=1, allows=0), 1), (dict(hp=1, armor=8), 1)):
+            with self.subTest(options=options):
+                v, order = self.compare((10, 10, 10), (4, 4, 100), **options)
+                self.assertEqual((1, chance), (v.t.FinishChance, v.t.StandingFinish))
+                self.assertIs(v.r.action if chance else v.f.action, order[5])
+
+
 @unittest.skipUnless(os.environ.get('APX_SDK_SOURCE_ROOT'), 'requires the WOTC SDK')
 class StandingAimSDK(unittest.TestCase):
     """Check how the stock ability exposes raw aim alongside its finalized result table."""
 
     source = melee.LastMeleeSDK.source
+
+    def test_damage_order(self):
+        """Check the SDK order of spread, crit, piercing, mitigation cap and final damage."""
+        damage = function_body(self.source('X2Effect_ApplyWeaponDamage'), 'CalculateDamageAmount')
+        steps = ('WeaponDamage += DamageSpread', 'WeaponDamage += CritDamage',
+                 'ArmorMitigation -= ArmorPiercing', 'ArmorMitigation = WeaponDamage - 1',
+                 'TotalDamage = WeaponDamage - ArmorMitigation')
+        offsets = [damage.index(step) for step in steps]
+        self.assertEqual(sorted(offsets), offsets)
 
     def test_standard_aim_breakdown(self):
         """The ability forwards the calculation and returns the raw value after table finalization."""

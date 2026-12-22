@@ -7,6 +7,8 @@ class APX_LastSoldier extends Object
 
 var int UnitID, TargetID, HitChance, FullHit, CritChance, FreeKill, FreeFire, Escaped;
 var float MoveScore, Health, TargetHealth, Low, High, CritBonus, MissFloor;
+// Unfloored endpoints for the two attacks in a moving melee comparison.
+var float RollMin, RollMax, ReductionAtMin, ReductionAtMax;
 var float OriginRisk, EndRisk, PeakRisk, RequiredReduction;
 var array<TTile> Path;
 var string RouteEvidence, Reason, RouteStatus, ScanEvidence, Priority;
@@ -246,20 +248,40 @@ function bool ReadImpact(XComGameState_Ability Ability, AvailableTarget Target,
         TargetHealth += Enemy.GetCurrentStat(eStat_ShieldHP);
     Low = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Minimum.Damage, Armor, Minimum.Pierce, 1);
     High = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Maximum.Damage, Armor, Maximum.Pierce, 1);
+    if (bMovingAttack || bStandingPreview)
+    {
+        RollMin = Minimum.Damage;
+        RollMax = Maximum.Damage;
+        ReductionAtMin = FMax(0.0, Armor - Minimum.Pierce);
+        ReductionAtMax = FMax(0.0, Armor - Maximum.Pierce);
+    }
     if (!bMovingAttack)
         MissFloor = class'APX_RepositionPlanner'.static.ReadNominalMissDamage(
             Ability.GetMyTemplate(), Ability.GetSourceWeapon(), Enemy);
     return Low > 0.0 && High >= Low && TargetHealth > 0.0;
 }
 
-/** Estimate nominal elimination with mutually exclusive ordinary and critical
- * hit shares. The declared miss floor and upgrade chances stay separate.
+/** Estimate nominal elimination with disjoint ordinary and critical shares.
+ * WOTC adds the critical bonus before armor caps mitigation at damage minus
+ * one. Above 1 HP the floor cannot kill, so keep low rolls distinct even
+ * when several would deal one damage. At 1 HP any supported full hit kills.
+ * Ordinary shot versus movement retains its existing preview.
  */
 function float EstimateFinish()
 {
     local int Critical;
 
     Critical = Min(CritChance, FullHit);
+    if (bMelee || bStandingPreview)
+    {
+        if (TargetHealth <= 1.0)
+            return float(FullHit) / 100.0;
+        return FClamp(class'APX_CombatPlanner'.static.EstimatedKillChance(
+            RollMin - ReductionAtMin, RollMax - ReductionAtMax, TargetHealth, float(FullHit - Critical))
+            + class'APX_CombatPlanner'.static.EstimatedKillChance(
+                RollMin + CritBonus - ReductionAtMin, RollMax + CritBonus - ReductionAtMax,
+                TargetHealth, float(Critical)), 0.0, 1.0);
+    }
     return class'APX_CombatPlanner'.static.EstimatedKillChance(Low, High, TargetHealth, float(FullHit - Critical))
         + class'APX_CombatPlanner'.static.EstimatedKillChance(
             Low + CritBonus, High + CritBonus, TargetHealth, float(Critical));

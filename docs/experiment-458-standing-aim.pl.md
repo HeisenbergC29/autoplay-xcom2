@@ -48,6 +48,39 @@ i `standing_raw_aim` strzału. Pole `standing_finish` podaje szansę dobicia
 strzałem w zakresie 0–1. Wartość −1 w polach strzału oznacza brak pełnego
 podglądu. Analizator wyposażenia nadal przyjmuje rewizje v125–v132.
 
+## Krytyk przeciwko pancerzowi
+
+W [pierwszej implementacji v133](https://github.com/HeisenbergC29/autoplay-xcom2/pull/459#issuecomment-7963921335)
+premia krytyczna powiększała obrażenia już ograniczone od dołu do 1.
+Przy 4 obrażeniach, premii 2 i 4 pancerza podgląd dawał 3 obrażenia.
+W SDK WOTC `X2Effect_ApplyWeaponDamage.CalculateDamageAmount` ustala
+rozrzut, dodaje premię krytyczną i dopiero potem odejmuje pancerz
+pozostały po przebiciu. W tym przykładzie krytyk zadaje 2 obrażenia.
+
+Oba ataki korzystają z własnego, pojedynczego podglądu. Do obliczenia
+szansy dobicia powyżej 1 HP pozostają oddzielne wyniki rozrzutu,
+nawet gdy kilka z nich po redukcji zadaje po 1 obrażeniu. Przy 1 HP
+każde pełne trafienie z dodatnimi obrażeniami wystarcza. Próg uwzględnia
+tarczę, jeśli dany atak jej nie omija. To oszacowanie przy równomiernym
+rozrzucie bez dodatkowych efektów warunkowych.
+
+[Próba kontrolera](../tests/test_standing_aim_v133.py) obejmuje cel 50
+z 3 HP i 4 punktami pancerza, bez przebicia i tarczy. Oba ataki zyskują
+2 obrażenia za krytyk. Surowa celność ciosu wynosi 103, strzału 100 lub 110.
+Procent w opisie ataku to udział krytyków. Pozostałe wyniki są zwykłymi
+trafieniami. Porównano rozkazy z propozycją ruchu i bez niej.
+
+| Cios | Strzał | Szansa dobicia ciosem | Szansa dobicia strzałem | Wybór po korekcie |
+| --- | --- | --- | --- | --- |
+| 7, 10% | 4, 100% | 100% | 0% | Cios |
+| 6–8, 10% | 3–5, 75% | 70% | 25% | Cios |
+| 4, 100% | 5, 75% | 0% | 75% | Strzał |
+| 7, 10% | 7, 10% | 100% | 100% | Strzał |
+
+W drugim wierszu tylko jeden z trzech wyników krytyka strzału dobija cel.
+W pierwszych trzech wierszach zmienił się rozkaz. W ostatnim pozostał
+strzał z bezpieczniejszego pola.
+
 ## Próba zbiorcza
 
 Na Dowódcy w Blast from the Past sprawdzić ostatniego żołnierza, który może
@@ -55,5 +88,9 @@ strzelić z wysoką celnością lub dojść do tego samego celu i wykonać cios.
 Przy co najmniej dwóch pozostałych napastnikach wręcz porównać obie pozycje,
 surową celność, szansę eliminacji, indeks celu, wpis `chosen` i ewentualny
 odwrót. Sprawdzić również przypadek, w którym tylko trafienie krytyczne
-wystarczy do dobicia.
+wystarczy do dobicia. Dla opancerzonego wroga porównać też sytuację,
+w której nawet krytyk z broni o wysokiej celności nie dobija celu.
+Sprawdzić `finish_estimate` ciosu i `standing_finish` strzału względem
+HP, tarczy, pancerza oraz przebicia każdej broni.
+
 Kompilacja w Windows WOTC SDK i misje pozostają do wykonania.
