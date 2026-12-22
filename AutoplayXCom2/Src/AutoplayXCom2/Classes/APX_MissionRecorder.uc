@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v133|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v134|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -2586,14 +2586,60 @@ private function string EnvironmentMatchFields(XComGameState Blast, XComGameStat
         $ CauseFields;
 }
 
+/** Describe an unflagged radial event separately from proof of unit damage.
+ * Count ties before checking visibility. Never infer an actor from this trace. */
+private function string RadialTraceFields(const out DamageResult Damage, XComGameState_EnvironmentDamage Candidate,
+    int TraceCount, int TargetID, int HistoryIndex, bool bSingleHit)
+{
+    local XComGameState PreviousFrame;
+    local XComGameState_Destructible ObjectState;
+    local int SourceID, ObjectID;
+    local string Evidence;
+
+    if (TraceCount == 0)
+        return "|radial_trace=reference_mismatch";
+    if (TraceCount > 1 || !bSingleHit)
+        return "|radial_trace=ambiguous";
+    if (HistoryIndex <= 0 || HistoryIndex <= RecordingStartHistory)
+        return "|radial_trace=history_gap";
+    PreviousFrame = RecordedHistory.GetGameStateFromHistory(HistoryIndex - 1);
+    if (PreviousFrame == none || PreviousFrame.HistoryIndex != HistoryIndex - 1
+        || !IsOwnUnitAt(TargetID, HistoryIndex - 1))
+        return "|radial_trace=history_gap";
+    if (Candidate == none || Candidate.ObjectID <= 0 || Candidate.DamageSource.ObjectID <= 0
+        || Candidate.DamageTypeTemplateName == '' || Damage.DamageTypes.Length == 0)
+        return "|radial_trace=incomplete";
+    SourceID = Damage.SourceEffect.SourceStateObjectRef.ObjectID;
+    ObjectID = Candidate.DamageSource.ObjectID;
+    if (Candidate.ObjectID == TargetID || ObjectID == TargetID || ObjectID == Candidate.ObjectID
+        || Damage.SourceEffect.TargetStateObjectRef.ObjectID < 0
+        || (Candidate.DamageTarget.ObjectID != 0 && Candidate.DamageTarget.ObjectID != TargetID)
+        || Damage.DamageTypes.Find(Candidate.DamageTypeTemplateName) == INDEX_NONE)
+        return "|radial_trace=reference_mismatch";
+    ObjectState = XComGameState_Destructible(RecordedHistory.GetGameStateForObjectID(
+        ObjectID, eReturnType_Reference, HistoryIndex));
+    if (ObjectState == none || ObjectState.ObjectID != ObjectID || ObjectState.ActorId.ActorName == '')
+        return "|radial_trace=object_missing";
+    if (!ObservedEnvironmentObject(ObjectID, HistoryIndex))
+        return "|radial_trace=hidden_object";
+
+    Evidence = "same_frame";
+    if (SourceID == Candidate.ObjectID)
+        Evidence = "event_ref";
+    else if (SourceID == ObjectID)
+        Evidence = "object_ref";
+    else if (Candidate.DamageTarget.ObjectID == TargetID)
+        Evidence = "target_type";
+    return "|radial_trace=" $ Evidence $ "|radial_event=" $ Candidate.ObjectID
+        $ "|radial_object=" $ ObjectID $ "|radial_object_name=" $ Safe(string(ObjectState.ActorId.ActorName));
+}
+
 /** Distinguish missing evidence from conflicts without disclosing any IDs. */
-private static function string UnresolvedEnvironmentFields(int Radial, int UnitEvents,
+private static function string UnresolvedEnvironmentFields(int Radial,
     int CompatibleTargets, int PotentialObjects, int Conflicts)
 {
     if (Radial == 0)
         return "|environment_link=no_radial_event";
-    if (UnitEvents == 0)
-        return "|environment_link=no_unit_event";
     if (CompatibleTargets == 0 || Conflicts == CompatibleTargets)
         return "|environment_link=reference_mismatch";
     if (PotentialObjects == 0)
@@ -2609,10 +2655,10 @@ private static function string UnresolvedEnvironmentFields(int Radial, int UnitE
 private function string EnvironmentDamageFields(const out DamageResult Damage, int TargetID,
     int HistoryIndex, bool bSingleHit, const out array<StateObjectReference> VisibleEnemies)
 {
-    local XComGameState_EnvironmentDamage EventState, Match;
+    local XComGameState_EnvironmentDamage EventState, Match, TraceEvent;
     local XComGameState_Destructible ObjectState, MatchObject;
     local int Visited, Potential, PotentialObjects, Strength, BestStrength, BestCount;
-    local int Radial, UnitEvents, Conflicts, SourceID;
+    local int Radial, UnitEvents, Conflicts, SourceID, TraceCount;
 
     if (Damage.Context == none || Damage.Context.AssociatedState == none
         || Damage.Context.AssociatedState.HistoryIndex != HistoryIndex || HistoryIndex <= RecordingStartHistory
@@ -2632,7 +2678,16 @@ private function string EnvironmentDamageFields(const out DamageResult Damage, i
             continue;
         ++Radial;
         if (!EventState.bDamagesUnits)
+        {
+            // Without a source every radial event competes, including hidden ones.
+            if (SourceID == 0 || (SourceID > 0 && (SourceID == EventState.ObjectID
+                || SourceID == EventState.DamageSource.ObjectID)))
+            {
+                ++TraceCount;
+                TraceEvent = EventState;
+            }
             continue;
+        }
         ++UnitEvents;
         if (EventState.DamageTarget.ObjectID > 0 && EventState.DamageTarget.ObjectID != TargetID)
             continue;
@@ -2656,10 +2711,13 @@ private function string EnvironmentDamageFields(const out DamageResult Damage, i
         else if (Strength > 0 && Strength == BestStrength)
             ++BestCount;
     }
+    if (Radial > 0 && UnitEvents == 0)
+        return "|environment_link=no_unit_event" $ RadialTraceFields(Damage, TraceEvent, TraceCount,
+            TargetID, HistoryIndex, bSingleHit);
     if (BestCount > 1 || (Potential > 1 && BestStrength == 1))
         return "|environment_link=ambiguous";
     if (Match == none)
-        return UnresolvedEnvironmentFields(Radial, UnitEvents, Potential, PotentialObjects, Conflicts);
+        return UnresolvedEnvironmentFields(Radial, Potential, PotentialObjects, Conflicts);
     return EnvironmentMatchFields(Damage.Context.AssociatedState, Match, MatchObject, BestStrength, VisibleEnemies);
 }
 

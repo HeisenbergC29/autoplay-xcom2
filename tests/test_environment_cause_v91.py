@@ -130,6 +130,27 @@ class EnvironmentRecorderTests(unittest.TestCase):
         self.assertIn("action=TestCone@11, destruction event=310", text)
         self.assertEqual(1, text.count("Environmental damage ("))
 
+    def test_unflagged_blast_keeps_the_parent_out_of_the_loss(self):
+        """A committed parent may explain its own damage only, even when the object is public."""
+        self.fx.logs[0] = self.fx.logs[0].replace("mission-report-v91", "mission-report-v134")
+        self.radial.bDamagesUnits = False
+        frame = self.detonate(self.destroy())
+        self.fx.callback(frame)
+        run, text = self.report()
+        self.assertEqual({"friendly": 3}, run["observed_hp_loss"])
+        self.assertEqual(2, len(run["committed_unit_losses"]))
+        direct, = run["unattributed_damage"]["observed_attack_damage"]
+        hit, = run["unattributed_damage"]["environmental_damage"]
+        self.assertEqual((2, 1, 6), (direct["hp_loss"], hit["hp_loss"], hit["native_hp_damage"]))
+        self.assertEqual("no_unit_event", hit["environment_link"])
+        self.assertIsNone(hit["environment_cause"])
+        self.assertIsNone(hit["environment_object"])
+        self.assertNotIn("action=TestCone@", text)
+        raw, = [line for line in self.fx.logs if "damage_context=area_damage" in line]
+        self.assertIn("|radial_trace=target_type|radial_event=311|radial_object=51|", raw)
+        for secret in ("TestCone", "environment_trigger_", "environment_cause=", "environment_object="):
+            self.assertNotIn(secret, raw)
+
     def test_nearby_action_without_parent_is_not_evidence(self):
         """Even identical timing, action, object and event-chain index cannot substitute for parenthood."""
         self.destroy()
@@ -288,7 +309,8 @@ class EnvironmentRecorderTests(unittest.TestCase):
         for events, source, expected in (
                 ([], 0, "no_radial_event"),
                 ([native.explosion(1, 51, radial=False)], 0, "no_radial_event"),
-                ([native.explosion(1, 51, damages_units=False)], 0, "no_unit_event"),
+                ([native.explosion(1, 51, damages_units=False)], 0,
+                 "no_unit_event|radial_trace=same_frame|radial_event=1|radial_object=51|radial_object_name=Prop"),
                 ([native.explosion(1, 55)], 1, "object_missing"),
                 ([native.explosion(1, 55), native.explosion(2, 51, target=3, cause=1)], 1, "object_missing"),
                 ([self.radial], 99, "reference_mismatch"),

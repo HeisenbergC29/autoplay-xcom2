@@ -256,10 +256,11 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("MatchesDestructionAction", "Context,TriggerEvent", ""),
             ("EnvironmentTriggerFields", "Blast,ObjectState,BlastEvent,VisibleEnemies", ""),
             ("EnvironmentMatchFields", "Blast,Match,MatchObject,Strength,VisibleEnemies", ""),
-            ("UnresolvedEnvironmentFields", "Radial,UnitEvents,CompatibleTargets,PotentialObjects,Conflicts", ""),
+            ("RadialTraceFields", "Damage,Candidate,TraceCount,TargetID,HistoryIndex,bSingleHit", ""),
+            ("UnresolvedEnvironmentFields", "Radial,CompatibleTargets,PotentialObjects,Conflicts", ""),
             ("EnvironmentDamageFields", "Damage,TargetID,HistoryIndex,bSingleHit,VisibleEnemies",
              "Visited = 0; Potential = 0; PotentialObjects = 0; BestStrength = 0; BestCount = 0; Match = none;"
-             "Radial = 0; UnitEvents = 0; Conflicts = 0;"),
+             "Radial = 0; UnitEvents = 0; Conflicts = 0; TraceCount = 0; TraceEvent = none;"),
             ("PreviousVisibleActor", "Context,HistoryIndex,BeforeHistoryIndex,VisibleEnemies", ""),
             ("MatchesDamageAction", "Damage,TargetID", ""),
             ("EmitNativeDamage", "Damage,TargetID,HistoryIndex,ResultIndex,ContextKind,HealthFields,bSingleHit,VisibleEnemies,PreviousActorID",
