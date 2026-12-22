@@ -651,6 +651,23 @@ w klatce zgodnie z #362.
 | `entry_budget` | Przekroczono limit zdarzeń w klatce wybuchu. |
 | `unmatched` | Brak wiarygodnego kontekstu lub starszy zapis bez dokładniejszej diagnozy. |
 
+### Wybuch bez flagi obrażeń jednostek (#460)
+
+Do v133 wpis `environment_link=no_unit_event` pomijał szczegóły wszystkich
+zdarzeń radialnych bez `bDamagesUnits`. Taki zapis nie wyklucza wybuchu.
+W Gas Station v125 dwa wyniki `Explosion` z historii 210 i 351 pozostają
+bez ustalonego obiektu i wykonawcy. Oba wskazywały po 6 punktów obrażeń
+nominalnych, a obserwowane zmiany HP wyniosły 3 → 0 i 2 → 1.
+
+W SDK `XComGameState_Unit.TakeDamage` zapisuje w wyniku dane efektu
+i kontekst stanu gry. Zdarzenie środowiskowe ma osobne pola celu
+(`DamageTarget`), bezpośredniego źródła (`DamageSource`) i inicjatora
+(`DamageCause`). Flagi `bRadialDamage` i `bDamagesUnits` są odrębne.
+Kod UnrealScript nie pokazuje, kiedy natywne `NativePreActivateResponse`
+ustawia flagi. Pierwsze źródło wybrane do wizualizacji w
+`XComGameStateContext_AreaDamage` ani sąsiednia akcja nie dowodzą,
+kto spowodował utratę HP.
+
 ### Próba w Windows WOTC po integracji
 
 1. Po kompilacji sprawdź wersję rejestratora i włącz F8 w misji Legacy.
