@@ -28,11 +28,13 @@ var bool bMelee, bMoveThenReload, bReloadThenMove, bReloadFirst, bStaleMelee;
 
 // Optional shot on UnitID's same TargetID. Zero ability ID means absent.
 // The planner score precedes the controller's opening penalty.
-var int StandingShotID, StandingShotIndex, StandingHistory;
+var int StandingShotID, StandingShotIndex, StandingHistory, StandingRawAim;
 var float StandingPlannerScore, StandingKillChance;
 var AvailableAction StandingAction;
 var float StandingScore, StandingFinish;
 var bool bStandingOffer, bCompareStanding, bStandingChosen, bNoRetreat;
+// Set only on the separate preview created for a shot competing with a strike.
+var bool bStandingPreview;
 
 /** A teammate who has spent all AP is still a combatant. Never infer the
  * roster from the available-action list or count an incapacitated observer.
@@ -217,9 +219,9 @@ function bool ReadShot(XComGameState_Unit Soldier, AvailableAction Action, int T
     return ReadImpact(Ability, Target, Enemy, Hit, false);
 }
 
-/** Read one native hit table. Moving melee can have a raw aim above 100.
- * Full hit and crit use the capped disjoint result entries, excluding grazes.
- * Preserve the ranged branch's existing unsupported-aim boundary.
+/** WOTC returns raw aim before capping the result table. Both attacks in
+ * the melee comparison use the disjoint success and crit entries without
+ * grazes. Preserve the existing cutoff for an ordinary shot versus a move.
  */
 function bool ReadImpact(XComGameState_Ability Ability, AvailableTarget Target,
     XComGameState_Unit Enemy, X2Effect_ApplyWeaponDamage Hit, bool bMovingAttack)
@@ -230,7 +232,7 @@ function bool ReadImpact(XComGameState_Ability Ability, AvailableTarget Target,
     local float Armor;
 
     RawAim = Ability.GetShotBreakdown(Target, Breakdown);
-    if (RawAim <= 0 || (!bMovingAttack && RawAim > 100))
+    if (RawAim <= 0 || (RawAim > 100 && !bMovingAttack && !bStandingPreview))
         return false;
     HitChance = Min(100, RawAim);
     CritChance = Clamp(Breakdown.ResultTable[eHit_Crit], 0, HitChance);
@@ -707,6 +709,7 @@ function bool ReadStandingShot(XComGameState_Unit Soldier, const out array<State
     if (Item == none || Item.bRemoved || Item.ObjectID != Shot.SourceWeapon.ObjectID)
         return false;
     Preview = new(self) class'APX_LastSoldier';
+    Preview.bStandingPreview = true;
     if (!Preview.ReadShot(Soldier, StandingAction, StandingShotIndex, VisibleEnemies) || Preview.TargetID != TargetID)
         return false;
     foreach Shot.GetMyTemplate().AbilityCosts(Cost)
@@ -714,7 +717,8 @@ function bool ReadStandingShot(XComGameState_Unit Soldier, const out array<State
         if (X2AbilityCost_Ammo(Cost) != none && Cost.CanAfford(Shot, Soldier) != 'AA_Success')
             return false;
     }
-    StandingFinish = Preview.EstimateFinish();
+    StandingRawAim = Preview.RawAim;
+    StandingFinish = FClamp(Preview.EstimateFinish(), 0.0, 1.0);
     if (StandingFinish < 0.5 || StandingFinish < FinishChance)
         return false;
     StandingScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(StandingPlannerScore,
@@ -1066,7 +1070,8 @@ function string DescribeMelee()
         StandingDetail = " standing_ability=" $ StandingShotID @ "standing_index=" $ StandingShotIndex
             @ "standing_history=" $ StandingHistory @ "standing_score_before_opening=" $ StandingPlannerScore
             @ "standing_kill_estimate=" $ StandingKillChance @ "standing_finish=" $ StandingFinish
-            @ "standing_score=" $ StandingScore @ "standing_chosen=" $ string(bStandingChosen);
+            @ "standing_score=" $ StandingScore @ "standing_chosen=" $ string(bStandingChosen)
+            @ "standing_raw_aim=" $ StandingRawAim;
     return "attack_kind=melee" @ "raw_aim=" $ RawAim @ "strike_tiles=" $ StrikePath.Length
         @ "strike_peak=" $ StrikePeak @ "strike_end=" $ StrikeRisk @ "strike_expected=" $ ExpectedRisk
         @ "move_replies=" $ MoveReplies @ "strike_replies_estimate=" $ StrikeReplies
@@ -1087,6 +1092,7 @@ function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int
 
     bRestoreShot = false;
     bStandingChosen = false;
+    StandingRawAim = -1;
     StandingFinish = -1.0;
     RemainingAP = -1;
     Lane = -1;
