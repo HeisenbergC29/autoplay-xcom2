@@ -1,5 +1,5 @@
-/** Compare one already qualified mission route with the last combatant's
- * leading attack. The controller owns this observation for one decision only.
+/** Compare the last combatant's leading attack with a qualified route
+ * or a same-target shot. The controller owns this for one decision only.
  * No orders, point expenditure or inferred enemy readiness are stored here.
  */
 class APX_LastSoldier extends Object
@@ -30,6 +30,9 @@ var bool bMelee, bMoveThenReload, bReloadThenMove, bReloadFirst, bStaleMelee;
 // The planner score precedes the controller's opening penalty.
 var int StandingShotID, StandingShotIndex, StandingHistory;
 var float StandingPlannerScore, StandingKillChance;
+var AvailableAction StandingAction;
+var float StandingScore, StandingFinish;
+var bool bStandingOffer, bCompareStanding, bStandingChosen, bNoRetreat;
 
 /** A teammate who has spent all AP is still a combatant. Never infer the
  * roster from the available-action list or count an incapacitated observer.
@@ -614,8 +617,8 @@ static function bool IsMovingMeleeAction(AvailableAction Action)
         && Ability.GetMyTemplate().AbilityTargetStyle.Class == class'X2AbilityTarget_MovingMelee';
 }
 
-/** Recheck the exact attack slot. Retain at most one successful self reload
- * of the empty equipped primary. It is an alternative, never a queued order.
+/** Recheck the exact attack slot. Use the same cache for a unique standing
+ * shot and at most one successful self reload of the empty primary.
  */
 function bool ReadMeleeOffers(XComGameState_Unit Soldier, int HistoryIndex)
 {
@@ -624,7 +627,10 @@ function bool ReadMeleeOffers(XComGameState_Unit Soldier, int HistoryIndex)
     local XComGameState_Ability Ability;
     local XComGameState_Item Primary;
     local int Found, Refills;
+    local int ShotOffers;
 
+    ShotOffers = 0;
+    bStandingOffer = false;
     ReloadIndex = INDEX_NONE;
     ReloadAP = -1;
     RefillReason = "no_offer";
@@ -635,6 +641,12 @@ function bool ReadMeleeOffers(XComGameState_Unit Soldier, int HistoryIndex)
     Primary = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
     foreach Cache.AvailableActions(Candidate)
     {
+        // A duplicated ability is ambiguous even if one row is disabled.
+        if (StandingShotID > 0 && Candidate.AbilityObjectRef.ObjectID == StandingShotID)
+        {
+            ++ShotOffers;
+            StandingAction = Candidate;
+        }
         if (!Candidate.bInputTriggered || Candidate.bFreeAim || Candidate.AvailableCode != 'AA_Success')
             continue;
         if (Candidate.AbilityObjectRef.ObjectID == ShotID)
@@ -667,7 +679,47 @@ function bool ReadMeleeOffers(XComGameState_Unit Soldier, int HistoryIndex)
         RefillReason = "available";
     else if (Refills > 1)
         RefillReason = "ambiguous";
+    bStandingOffer = ShotOffers == 1 && StandingShotID != ShotID && StandingHistory == HistoryIndex
+        && StandingShotIndex >= 0 && StandingShotIndex < StandingAction.AvailableTargets.Length
+        && StandingAction.AvailableTargets[StandingShotIndex].PrimaryTarget.ObjectID == TargetID;
     return Found == 1;
+}
+
+/** Reuse the terminal AP projection and ordinary damage preview on a
+ * separate object. Only the exact stock ammo cost may check affordability.
+ * The scan's planner score already includes all pre-controller adjustments.
+ */
+function bool ReadStandingShot(XComGameState_Unit Soldier, const out array<StateObjectReference> VisibleEnemies)
+{
+    local APX_LastSoldier Preview;
+    local XComGameState_Ability Shot;
+    local XComGameState_Item Item;
+    local X2AbilityCost Cost;
+
+    if (!bStandingOffer || bMoveWon || StrikePath.Length < 2 || StrikeTile == Soldier.TileLocation
+        || VisibleEnemies.Length < 3 || ReleasedAllies > 0 || LinkedEnemies > 0)
+        return false;
+    Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(StandingShotID));
+    if (Shot == none || Shot.ObjectID != StandingShotID || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != UnitID
+        || Shot.GetMyTemplate() == none || Shot.SourceWeapon.ObjectID <= 0)
+        return false;
+    Item = Shot.GetSourceWeapon();
+    if (Item == none || Item.bRemoved || Item.ObjectID != Shot.SourceWeapon.ObjectID)
+        return false;
+    Preview = new(self) class'APX_LastSoldier';
+    if (!Preview.ReadShot(Soldier, StandingAction, StandingShotIndex, VisibleEnemies) || Preview.TargetID != TargetID)
+        return false;
+    foreach Shot.GetMyTemplate().AbilityCosts(Cost)
+    {
+        if (X2AbilityCost_Ammo(Cost) != none && Cost.CanAfford(Shot, Soldier) != 'AA_Success')
+            return false;
+    }
+    StandingFinish = Preview.EstimateFinish();
+    if (StandingFinish < 0.5 || StandingFinish < FinishChance)
+        return false;
+    StandingScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(StandingPlannerScore,
+        class'APX_SquadPlanner'.static.UnsupportedOpeningPenaltyForAction(Soldier, StandingAction, StandingShotIndex));
+    return StandingScore > 2.0 && Abs(ShotScoreBefore - StandingScore) <= 12.0;
 }
 
 /** Project both orders on separate copies. The route has already passed
@@ -794,15 +846,21 @@ function bool ReadMeleeRoutes(XComGameState_Unit Soldier)
     local TTile Destination;
     local float WithoutTarget;
 
-    Reason = "retreat_unverified";
-    if (Path.Length < 2 || Path.Length > 32 || Path[0] != Soldier.TileLocation
-        || !class'APX_AidTiming'.static.IsBlue(Soldier, Path) || !ReadMeleeOrders(Soldier))
-        return false;
-    Destination = Path[Path.Length - 1];
+    if (!bNoRetreat)
+    {
+        Reason = "retreat_unverified";
+        if (Path.Length < 2 || Path.Length > 32 || Path[0] != Soldier.TileLocation
+            || !class'APX_AidTiming'.static.IsBlue(Soldier, Path) || !ReadMeleeOrders(Soldier))
+            return false;
+        Destination = Path[Path.Length - 1];
+    }
     class'APX_ExplosiveCoverKnowledge'.static.ReadDecisionExplosionBounds(Soldier, Ready, ExplosionSnapshot);
+    if (bCompareStanding && (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Soldier.TileLocation, Ready)
+        || class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation)))
+        bCompareStanding = false;
     Reason = "pending_blast";
     if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(StrikeTile, Ready)
-        || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Destination, Ready))
+        || (!bNoRetreat && class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Destination, Ready)))
         return false;
     Reason = "contacts_unverified";
     class'APX_MissionPlanner'.static.GetVisibleThreats(Soldier, Known);
@@ -817,15 +875,22 @@ function bool ReadMeleeRoutes(XComGameState_Unit Soldier)
     class'APX_MissionPlanner'.static.GetMeleeThreatReaches(Soldier, Known, Reaches);
     class'APX_MissionPlanner'.static.GetThreatWeights(Soldier, Known, Weights);
     OriginRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Soldier.TileLocation, Known, Reaches, Weights);
-    PeakRisk = RoutePeak(Soldier, Path, Known, Reaches, Weights);
+    PeakRisk = -1.0;
+    EndRisk = -1.0;
+    if (!bNoRetreat)
+    {
+        PeakRisk = RoutePeak(Soldier, Path, Known, Reaches, Weights);
+        EndRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Destination, Known, Reaches, Weights);
+    }
     StrikePeak = RoutePeak(Soldier, StrikePath, Known, Reaches, Weights);
     Reason = "route_hazard";
-    if (PeakRisk < 0.0 || StrikePeak < 0.0)
+    if ((!bNoRetreat && PeakRisk < 0.0) || StrikePeak < 0.0)
         return false;
-    EndRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, Destination, Known, Reaches, Weights);
     StrikeRisk = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, StrikeTile, Known, Reaches, Weights);
     WithoutTarget = class'APX_MissionPlanner'.static.ExposureRisk(Soldier, StrikeTile, Others);
     ExpectedRisk = StrikeRisk + FinishChance * (WithoutTarget - StrikeRisk);
+    if (OriginRisk < 0.0 || StrikeRisk < 0.0 || WithoutTarget < 0.0 || OriginRisk > ExpectedRisk)
+        bCompareStanding = false;
     return true;
 }
 
@@ -841,14 +906,18 @@ function bool ReadMeleeReplies(XComGameState_Unit Soldier, int HistoryIndex,
     local array<int> Ranged;
     local int AtMove, AtStrike, AtMoveCount;
     local float AtStrikeCount;
+    local TTile MoveTile;
 
     AtMoveCount = 0;
     AtStrikeCount = 0.0;
     Reason = "unknown_reply";
-    // Independent evidence for the same two endpoints. Keep the existing
-    // individual lethal-reply counters and ranking unchanged.
+    // No retreat means no destination query, movement credit or route ranking.
+    if (!bNoRetreat)
+        MoveTile = Path[Path.Length - 1];
     ReplyForecast = new(self) class'APX_MeleeReplies';
-    if (!ReplyForecast.Evaluate(Soldier, HistoryIndex, VisibleEnemies, Path[Path.Length - 1],
+    ReplyForecast.bReadOrigin = bCompareStanding;
+    ReplyForecast.bNoRetreat = bNoRetreat;
+    if (!ReplyForecast.Evaluate(Soldier, HistoryIndex, VisibleEnemies, MoveTile,
         StrikeTile, TargetID, Health))
         ReplyForecast = none;
     foreach VisibleEnemies(Ref)
@@ -859,8 +928,14 @@ function bool ReadMeleeReplies(XComGameState_Unit Soldier, int HistoryIndex,
         if (Enemy.bRemovedFromPlay || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, VisibleEnemies))
             continue;
         if (!Enemy.IsMeleeOnly())
+        {
+            // The melee subtotal cannot certify safety against a mixed kit.
+            bCompareStanding = false;
             Ranged.AddItem(Ref.ObjectID);
-        AtMove = ReplyChange(Soldier, Enemy, Path[Path.Length - 1], HistoryIndex, VisibleEnemies);
+        }
+        AtMove = 0;
+        if (!bNoRetreat)
+            AtMove = ReplyChange(Soldier, Enemy, MoveTile, HistoryIndex, VisibleEnemies);
         AtStrike = ReplyChange(Soldier, Enemy, StrikeTile, HistoryIndex, VisibleEnemies);
         if (AtMove == -1 || AtStrike == -1)
             return false;
@@ -876,7 +951,8 @@ function bool ReadMeleeReplies(XComGameState_Unit Soldier, int HistoryIndex,
                 AtStrikeCount += 1.0;
         }
     }
-    MoveReplies = AtMoveCount;
+    if (!bNoRetreat)
+        MoveReplies = AtMoveCount;
     StrikeReplies = AtStrikeCount;
     Reason = "observed_reaction";
     return Ranged.Length == 0 || !class'APX_AidTiming'.static.SawArm(Soldier.GetAssociatedPlayerID(), HistoryIndex, Ranged);
@@ -936,7 +1012,7 @@ function bool RankMelee()
     return !bReloadFirst;
 }
 
-/** Reconsider only the retained melee and its own ordinary blue.
+/** Compare the retained melee, its optional shot and its own ordinary blue.
  * Every outcome returns at most one recommendation for the controller.
  */
 function bool CompareMelee(XComGameState_Unit Soldier, AvailableAction Action, int HistoryIndex,
@@ -960,10 +1036,23 @@ function bool CompareMelee(XComGameState_Unit Soldier, AvailableAction Action, i
     if (!ReadMeleeOffers(Soldier, HistoryIndex))
         return false;
     Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
-    if (!ReadMeleeAttack(Soldier, Action, Enemy, VisibleEnemies)
-        || !ReadMeleeRoutes(Soldier) || !ReadMeleeReplies(Soldier, HistoryIndex, VisibleEnemies))
+    if (!ReadMeleeAttack(Soldier, Action, Enemy, VisibleEnemies))
         return false;
-    return RankMelee();
+    bCompareStanding = ReadStandingShot(Soldier, VisibleEnemies);
+    Reason = RouteStatus;
+    if ((bNoRetreat && !bCompareStanding) || !ReadMeleeRoutes(Soldier)
+        || !ReadMeleeReplies(Soldier, HistoryIndex, VisibleEnemies))
+        return false;
+    Reason = RouteStatus;
+    if (!bNoRetreat && RankMelee())
+        return true;
+    if (bCompareStanding && !bReloadFirst && !bRestoreShot && ReplyForecast != none
+        && ReplyForecast.StandingAdvantage(StandingFinish))
+    {
+        bStandingChosen = true;
+        Reason = "safer_standing_finish";
+    }
+    return false;
 }
 
 /** Extra evidence for the moving-melee branch of the last_soldier marker. */
@@ -976,7 +1065,8 @@ function string DescribeMelee()
     if (StandingShotID > 0 && !bStaleMelee)
         StandingDetail = " standing_ability=" $ StandingShotID @ "standing_index=" $ StandingShotIndex
             @ "standing_history=" $ StandingHistory @ "standing_score_before_opening=" $ StandingPlannerScore
-            @ "standing_kill_estimate=" $ StandingKillChance;
+            @ "standing_kill_estimate=" $ StandingKillChance @ "standing_finish=" $ StandingFinish
+            @ "standing_score=" $ StandingScore @ "standing_chosen=" $ string(bStandingChosen);
     return "attack_kind=melee" @ "raw_aim=" $ RawAim @ "strike_tiles=" $ StrikePath.Length
         @ "strike_peak=" $ StrikePeak @ "strike_end=" $ StrikeRisk @ "strike_expected=" $ ExpectedRisk
         @ "move_replies=" $ MoveReplies @ "strike_replies_estimate=" $ StrikeReplies
@@ -987,8 +1077,8 @@ function string DescribeMelee()
 
 
 /** Classify the route and budget independently. A true result recommends
- * movement. A false result leaves the winner unchanged unless bRestoreShot
- * explicitly identifies a proven lost finisher. The caller rechecks the epoch.
+ * movement. Other changes require an explicit action flag. The caller
+ * rechecks the selected order and epoch.
  */
 function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int TargetIndex, int HistoryIndex,
     const out array<StateObjectReference> VisibleEnemies, bool bUrgent)
@@ -996,6 +1086,8 @@ function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int
     local bool bBudget;
 
     bRestoreShot = false;
+    bStandingChosen = false;
+    StandingFinish = -1.0;
     RemainingAP = -1;
     Lane = -1;
     FinishChance = -1.0;
@@ -1006,7 +1098,9 @@ function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int
         Reason = "ap_gate";
         return false;
     }
-    if (RouteStatus != "qualified")
+    bNoRetreat = (RouteStatus == "no_candidate" || RouteStatus == "planner_rejected")
+        && !bMoveWon && StandingShotID > 0 && IsMovingMeleeAction(Action);
+    if (RouteStatus != "qualified" && !bNoRetreat)
     {
         Reason = RouteStatus;
         return false;

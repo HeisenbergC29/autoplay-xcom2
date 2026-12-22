@@ -20,6 +20,38 @@ Wszystkie cztery układy sprawdzono przy indeksie celu 0 i 1 oraz z rejestratore
 włączonym i wyłączonym (16 wariantów). Oferty, trasy i oceny są danymi testowymi.
 Prognoza sumuje zwykłe trafienia. Nie przewiduje wyboru przeciwnika ani wyniku losowania.
 
+## Wynik kontrolera w v132
+
+W [teście kontrolera](../tests/test_standing_finisher_v132.py) w pierwszych
+trzech układach wygrywa strzał 120 za 64 pkt (12 wariantów). W układzie #452
+pozostaje odwrót za 60 (4 warianty). Adapter sprawdza końcową akcję, indeks
+i pojedyncze wywołanie przekazania strzału na atrapie gry. Nie uruchamia silnika.
+
+Zmiana dotyczy zwycięskiego ciosu z dojściem. Obie akcje muszą zużywać
+pozostałe AP. Strzał w ten sam cel musi mieć co najmniej taką samą szansę
+dobicia i minimum 50% według wspólnego podglądu obrażeń. Zachowujemy wynik
+planera z jedną korektą otwarcia. Dopuszczalna różnica wynosi do 12 pkt.
+Priorytety misji, aktywne powiązania i wcześniej uzasadniony odwrót zachowują
+pierwszeństwo. Brak propozycji ruchu dopuszcza porównanie ataków. Odrzucona
+przez kontroler trasa go nie otwiera.
+
+Po usunięciu celu na końcu dojścia muszą zagrażać co najmniej dwaj inni
+napastnicy, a górna granica sumy musi sięgać HP z tarczą. Na starcie górna
+granica musi być niższa od obu progów, czyli HP z tarczą i dolnej granicy
+po dojściu. Przy szansie poniżej 100% uwzględniamy także odpowiedź celu
+na polu startowym. Niepełna prognoza, przeciwnik z możliwością strzału,
+większa ekspozycja na starcie, wybuch lub szkodliwe pole blokują zamianę.
+Prognoza obejmuje zwykłe ataki wręcz widocznych wrogów. Nie potwierdza ich
+gotowości ani dostępności wszystkich specjalnych zdolności.
+
+W `mission-report-v132` znacznik `last_soldier` podaje powód
+`safer_standing_finish`, szansę po ponownym odczycie `standing_finish`
+i ocenę `standing_score`. W `last_soldier_melee` pola `origin` i
+`origin_after_kill` zawierają zakres przed i po eliminacji celu w kolejności
+minimum, maksimum, liczba napastników, braki, poziom zagrożenia.
+`move=unavailable` oznacza brak drogi. Wysłanie rozkazu potwierdza dopiero
+wpis `chosen`. Analizator wyposażenia nadal przyjmuje również v125–v131.
+
 ## Wspólna próba w grze
 
 W Blast from the Past na Dowódcy sprawdzić ostatniego żołnierza z załadowaną
