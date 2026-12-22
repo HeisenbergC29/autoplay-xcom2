@@ -143,6 +143,13 @@ class ReplyTests(unittest.TestCase):
             env[name] = FunctionType(code, env)
         return t
 
+    def for_controller(self):
+        """Convert the controller fixture's one-dimensional positions to grid tiles."""
+        t = self.bind()
+        return NS(Describe=t.Describe, RetreatAdvantage=t.RetreatAdvantage,
+                  Evaluate=lambda unit,h,refs,move,hit,key,hp:
+                  t.Evaluate(unit,h,refs,tile(move),tile(hit),key,hp))
+
     def foe(self, key, x=6, damage=4, mobility=4):
         """One distinct visible enemy with a stock move and an effect-only cone attack."""
         origin = tile(x)
@@ -387,9 +394,7 @@ class ReplyTests(unittest.TestCase):
             f.own.GetCurrentStat = {'hp':5, 'shield':2}.__getitem__
             f.planner.PoisonMeleeHit = lambda *_:4
             if with_forecast:
-                t = self.bind()
-                f.t.NewReplyForecast = lambda:NS(Describe=t.Describe, Evaluate=lambda unit,h,refs,move,hit,key,hp:
-                    t.Evaluate(unit,h,refs,tile(move),tile(hit),key,hp))
+                f.t.NewReplyForecast = self.for_controller
             return case.choose(), f.markers
         self.foe(50, x=9)
         self.foe(55)

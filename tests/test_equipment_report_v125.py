@@ -74,10 +74,10 @@ class EquipmentReportTests(unittest.TestCase):
     """Verify strict instance attribution and conservative interpretation of missing data."""
 
     def test_sweep_revisions_preserve_equipment_evidence(self):
-        """The Sweep revisions still resolve the same item, offer and result."""
+        """The subsequent revisions still resolve the same item, offer and result."""
         original = grenade_log()
         _, legacy = cli(original)
-        for version in (126, 127, 128, 129):
+        for version in (126, 127, 128, 129, 130):
             with self.subTest(version=version):
                 current = original.replace("mission-report-v125", f"mission-report-v{version}")
                 self.assertNotEqual(original, current)
