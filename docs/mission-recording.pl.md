@@ -651,6 +651,52 @@ w klatce zgodnie z #362.
 | `entry_budget` | Przekroczono limit zdarzeń w klatce wybuchu. |
 | `unmatched` | Brak wiarygodnego kontekstu lub starszy zapis bez dokładniejszej diagnozy. |
 
+### Wybuch bez flagi obrażeń jednostek (#460)
+
+Do v133 wpis `environment_link=no_unit_event` pomijał szczegóły wszystkich
+zdarzeń radialnych bez `bDamagesUnits`. Taki zapis nie wyklucza wybuchu.
+W Gas Station v125 dwa wyniki `Explosion` z historii 210 i 351 pozostają
+bez ustalonego obiektu i wykonawcy. Oba wskazywały po 6 punktów obrażeń
+nominalnych, a obserwowane zmiany HP wyniosły 3 → 0 i 2 → 1.
+
+W SDK `XComGameState_Unit.TakeDamage` zapisuje w wyniku dane efektu
+i kontekst stanu gry. Zdarzenie środowiskowe ma osobne pola celu
+(`DamageTarget`), bezpośredniego źródła (`DamageSource`) i inicjatora
+(`DamageCause`). Flagi `bRadialDamage` i `bDamagesUnits` są odrębne.
+Kod UnrealScript nie pokazuje, kiedy natywne `NativePreActivateResponse`
+ustawia flagi. Pierwsze źródło wybrane do wizualizacji w
+`XComGameStateContext_AreaDamage` ani sąsiednia akcja nie dowodzą,
+kto spowodował utratę HP.
+
+Od `mission-report-v134` przy `environment_link=no_unit_event` dodatkowe
+pole `radial_trace` opisuje dane z zatwierdzonej klatki wyniku. Wszystkie
+pola trafiają do tego samego `damage_result`. Nadal występuje jeden
+`damage_key` na wynik. Analizator zachowuje dotychczasową kategorię braku
+ustalonego źródła. Ślad można odczytać w surowym wpisie raportu.
+
+| `radial_trace` | Co ustalił rejestrator |
+|---|---|
+| `event_ref` | Źródło efektu wskazuje dokładnie zdarzenie radialne. |
+| `object_ref` | Źródło efektu wskazuje obiekt z pola `DamageSource` jednego zdarzenia. |
+| `target_type` | Brak źródła efektu. Zgadzają się jawny cel zdarzenia i typ obrażeń. |
+| `same_frame` | Brak źródła efektu i jawnego celu zdarzenia. Zgadza się typ obrażeń w tej samej klatce. |
+| `ambiguous` | Kilka zdarzeń pasuje do wskazania albo brak pojedynczego, kompletnego wyniku dla celu. |
+| `reference_mismatch` | Dane źródła, celu, identyfikatorów lub typu są sprzeczne. |
+| `history_gap` | Brakuje wiarygodnej poprzedniej klatki lub własnej jednostki w tej klatce. |
+| `incomplete` | Brakuje identyfikatora zdarzenia, jego źródła lub danych typu obrażeń. |
+| `object_missing` | Nie potwierdzono tożsamości i nazwy zniszczalnego obiektu w historii. |
+| `hidden_object` | Nie potwierdzono widoczności obiektu przez własną jednostkę. |
+
+Tylko pierwsze cztery warianty zawierają `radial_event`, `radial_object`
+i `radial_object_name`. Wymagają pojedynczego wyniku, zgodnego typu
+i widoczności obiektu w klatce trafienia albo bezpośrednio przed nią.
+Jeśli źródło efektu jest zerowe, każde dodatkowe zdarzenie radialne
+powoduje niejednoznaczność, nawet gdy drugi obiekt był niewidoczny.
+Po przekroczeniu 64 zdarzeń środowiskowych pozostaje samo
+`environment_link=entry_budget`. Zdarzenia z `bDamagesUnits` nadal
+podlegają dotychczasowym regułom. Nowy ślad nie potwierdza przyczyny
+utraty HP, inicjatora ani zdolności i nie wpływa na wybór akcji.
+
 ### Próba w Windows WOTC po integracji
 
 1. Po kompilacji sprawdź wersję rejestratora i włącz F8 w misji Legacy.
@@ -662,6 +708,11 @@ w klatce zgodnie z #362.
 3. Przy sąsiadujących eksplozjach, utracie widoczności lub wczytaniu
    sprawdź brak przypisania na podstawie samego czasu. Jeżeli gra pominęła
    referencję, zachowaj dokładną przyczynę braku ustalenia.
+4. W Blast from the Past na Dowódcy sprawdź wybuch obiektu obok żołnierza,
+   również po chybionym ataku. Przy braku flagi odczytaj `radial_trace`
+   w tym samym wierszu co `damage_key`. Porównaj widoczność obiektu i zmianę
+   HP z klatką trafienia. Sprawdź, czy atak i wybuch nie dublują straty
+   oraz czy sama kolejność akcji nie przypisała wykonawcy wybuchu.
 
 `XComDestructibleActor_Action_RadialDamage` wykonuje część pracy natywnie.
 SDK nie gwarantuje obecności kompletu referencji dla każdego wybuchu.
