@@ -17,6 +17,7 @@ var array<float> InitialExposure;
 
 // Per-decision evidence for moving melee. Never retain a follow-up order.
 var APX_ExplosiveCoverKnowledge ExplosionSnapshot;
+var APX_MeleeReplies ReplyForecast;
 var array<TTile> StrikePath;
 var TTile StrikeTile;
 var AvailableAction ReloadAction;
@@ -839,6 +840,12 @@ function bool ReadMeleeReplies(XComGameState_Unit Soldier, int HistoryIndex,
     AtMoveCount = 0;
     AtStrikeCount = 0.0;
     Reason = "unknown_reply";
+    // Independent evidence for the same two endpoints. Keep the existing
+    // individual lethal-reply counters and ranking unchanged.
+    ReplyForecast = new(self) class'APX_MeleeReplies';
+    if (!ReplyForecast.Evaluate(Soldier, HistoryIndex, VisibleEnemies, Path[Path.Length - 1],
+        StrikeTile, TargetID, Health))
+        ReplyForecast = none;
     foreach VisibleEnemies(Ref)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
@@ -918,6 +925,7 @@ function bool CompareMelee(XComGameState_Unit Soldier, AvailableAction Action, i
 {
     local XComGameState_Unit Enemy;
 
+    ReplyForecast = none;
     bMelee = true;
     MoveReplies = -1;
     StrikeReplies = -1.0;

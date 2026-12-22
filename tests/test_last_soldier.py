@@ -23,6 +23,7 @@ MISSION = CLASSES / 'APX_MissionPlanner.uc'
 
 def adapt(body):
     """Adapt UC casts, class constants and native out parameters without changing policy."""
+    body = body.replace("new(self) class'APX_MeleeReplies'", "NewReplyForecast()")
     body = body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)",
                         "foreach Members(Member)")
     body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
@@ -204,7 +205,8 @@ class LastSoldierTests(unittest.TestCase):
             (CLASSES / 'APX_AidTiming.uc').read_text(), 'IsBlue')).replace(
             'Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);', 'Origin,MaxCost = Cache.GetCacheOriginAndMaxCost();'),
             dict(XGUnit=identity, APX_MissionPlanner=self.planner))
-        self.t = NS(NS=NS, Max=max, Min=min, FMax=max, Left=lambda value, n: value[:n],
+        self.t = NS(NS=NS, NewReplyForecast=lambda: NS(Evaluate=lambda *_: False),
+                    Max=max, Min=min, FMax=max, Left=lambda value, n: value[:n],
                     Mid=lambda text, start, n: text[start:start+n],
                     InStr=lambda text, needle: text.find(needle), Repl=lambda text, old, new: text.replace(old, new),
                     Clamp=lambda n, lo, hi: max(lo, min(n, hi)),
