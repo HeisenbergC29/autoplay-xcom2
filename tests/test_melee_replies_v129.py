@@ -39,7 +39,9 @@ def adapt(body):
     body = body.replace("local int StandardAP, MovePoints, Step;", "MovePoints=NS(value=0);")
     body = re.sub(r'\bMovePoints (?=[<+>])', 'MovePoints.value ', body)
     body = body.replace("local ReplySource Source;", "Source=NS(Walk=None,Cache=None,Strikes=UCArray(),bIncomplete=False);")
-    body = body.replace("local ReplyBand AtMove, AtStrike;", "AtMove=Band(); AtStrike=Band();")
+    body = body.replace("local ReplyBand AtMove, AtStrike, AtOrigin;",
+                        "AtMove=Band(); AtStrike=Band(); AtOrigin=Band();")
+    body = body.replace("local string MoveDetail, OriginDetail;", 'OriginDetail="";')
     body = body.replace("local ReplyOffer Offer;", "Offer=NS();")
     body = body.replace("local GameRulesCache_VisibilityInfo Visibility;", "Visibility=NS();")
     body = body.replace("Anchor = Destination;", "Anchor=Copy(Destination);")
@@ -110,7 +112,8 @@ class ReplyTests(unittest.TestCase):
         self.methods = {}
         for name, args in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\(([^)]*)\)", SOURCE, re.S):
             params = ','.join(arg.split()[-1] for arg in args.split(',') if arg.strip())
-            body = ('global MoveBand,StrikeBand,TargetBand,OtherBand,EffectiveHealth,SoldierID,TargetID,Frame;'
+            body = ('global MoveBand,StrikeBand,TargetBand,OtherBand,OriginBand,OriginOthers,'
+                    'bReadOrigin,bNoRetreat,EffectiveHealth,SoldierID,TargetID,Frame;'
                     + adapt(function_body(SOURCE, name)))
             self.methods[name] = compile_fragment(name, params, body, {}).__code__
 
@@ -130,6 +133,7 @@ class ReplyTests(unittest.TestCase):
         env = vars(t)
         env.update(NS=NS, Copy=copy, Band=band, UCArray=UCArray, Min=min, FMin=min,
                    MoveBand=band(), StrikeBand=band(), OtherBand=band(), TargetBand=band(), SoldierID=0,
+                   OriginBand=band(), OriginOthers=band(), bReadOrigin=False, bNoRetreat=False,
                    XComGameState_Unit=lambda e:e, XWORLD=self.world, eStat_ArmorPiercing="pierce",
                    APX_CombatPlanner=self.combat, APX_MissionPlanner=self.plan, APX_FullIntel=self.intel,
                    APX_EnemyKnowledge=NS(HasPlayerInputTrigger=lambda t:bool(t.AbilityTriggers)),
@@ -146,9 +150,16 @@ class ReplyTests(unittest.TestCase):
     def for_controller(self):
         """Convert the controller fixture's one-dimensional positions to grid tiles."""
         t = self.bind()
-        return NS(Describe=t.Describe, RetreatAdvantage=t.RetreatAdvantage,
-                  Evaluate=lambda unit,h,refs,move,hit,key,hp:
-                  t.Evaluate(unit,h,refs,tile(move),tile(hit),key,hp))
+        evaluate = t.Evaluate
+
+        def grid(unit, h, refs, move, hit, key, hp):
+            """Adapt the actor's current tile as well as both optional endpoints."""
+            actor = copy(unit)
+            actor.TileLocation = tile(unit.TileLocation)
+            return evaluate(actor, h, refs, tile(move), tile(hit), key, hp)
+
+        t.Evaluate = grid
+        return t
 
     def foe(self, key, x=6, damage=4, mobility=4):
         """One distinct visible enemy with a stock move and an effect-only cone attack."""

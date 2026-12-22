@@ -25,6 +25,8 @@ def adapt(body):
     """Adapt UC casts, class constants and native out parameters without changing policy."""
     body = body.replace("local string StandingDetail;", 'StandingDetail="";')
     body = body.replace("new(self) class'APX_MeleeReplies'", "NewReplyForecast()")
+    body = body.replace("new(self) class'APX_LastSoldier'", "NewStandingPreview()")
+    body = body.replace("local TTile MoveTile;", "MoveTile=None;")
     body = body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)",
                         "foreach Members(Member)")
     body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
@@ -92,7 +94,7 @@ def bind(instance):
         env[method] = FunctionType(code.__code__, env)
 
 
-def controller_decision(instance, **changes):
+def controller_decision(instance, with_order=False, **changes):
     """Run the actual capture and final selection blocks before native dispatch."""
     start = DECISION.index('LastShotScore = 0.0;')
     before = DECISION[start:DECISION.index('iCandidateRoutine = 0;', start)]
@@ -106,7 +108,8 @@ def controller_decision(instance, **changes):
     body = ('global iCandidateRoutine,iCandidateEmergencyRoute,CandidatePath,CandidateContactEvidence,Score,BestAction,BestTargetIndex;'
             'BestUnit=UnitState; bHavePlan=true; bArea=false; LastSoldier=none; BestPath=UCArray(); BestMovePlanner=""; BestScore=ShotScore;'
             'BestMissionContactEvidence=""; bMove=false; bSelectedRoute=false; bSelectedFirstBlue=false;'
-            + before + rank + capture + 'if (LaterWinner != none) BestUnit=LaterWinner;' + choose + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence);')
+            + before + rank + capture + 'if (LaterWinner != none) BestUnit=LaterWinner;' + choose
+            + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence,BestAction,BestTargetIndex);')
     values = dict(vars(instance), APX_LastSoldier=instance, Option=instance, bVisibleThreats=True, ExplosionSnapshot=None,
                   UnitShots=None,
                   bCandidateMove=True, MissionMovePlanner='mission', MissionMoveDiagnostic='reason=no_legal_move',
@@ -120,7 +123,8 @@ def controller_decision(instance, **changes):
                   CivilianMargin=-1, PatrolAmbushPlanner=NS(HasActiveStaging=lambda: False), bFocusedGoal=False,
                   bNativeStrikeOnly=False, bRangedFocusGoal=False, BestLocations=UCArray())
     values.update(changes)
-    return compile_fragment('Controller', '', adapt(body), values)()
+    result = compile_fragment('Controller', '', adapt(body), values)()
+    return result if with_order or result is None else result[:5]
 
 
 class LastSoldierTests(unittest.TestCase):

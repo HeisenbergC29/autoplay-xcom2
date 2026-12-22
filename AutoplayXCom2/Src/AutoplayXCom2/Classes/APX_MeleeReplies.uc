@@ -34,6 +34,8 @@ struct ReplySource
 };
 
 var private ReplyBand MoveBand, StrikeBand, OtherBand, TargetBand;
+var private ReplyBand OriginBand, OriginOthers;
+var bool bReadOrigin, bNoRetreat;
 var private float EffectiveHealth;
 var private int SoldierID, TargetID, Frame;
 
@@ -421,20 +423,31 @@ private function ObserveEnemy(XComGameState_Unit Soldier, XComGameState_Unit Ene
     TTile MoveTile, TTile StrikeTile, float Armor)
 {
     local ReplySource Source;
-    local ReplyBand AtMove, AtStrike;
+    local ReplyBand AtMove, AtStrike, AtOrigin;
 
     if (Enemy == none || Enemy.GetMyTemplate() == none || Enemy.UnitSize != 1)
     {
         AtMove.Missing = 1;
         AtStrike.Missing = 1;
+        AtOrigin.Missing = 1;
     }
     else
     {
         Gather(Enemy, Frame, Source);
-        AssessTile(Soldier, Source, Frame, MoveTile, Armor, AtMove);
+        if (!bNoRetreat)
+            AssessTile(Soldier, Source, Frame, MoveTile, Armor, AtMove);
         AssessTile(Soldier, Source, Frame, StrikeTile, Armor, AtStrike);
+        if (bReadOrigin)
+            AssessTile(Soldier, Source, Frame, Soldier.TileLocation, Armor, AtOrigin);
     }
-    AddBand(MoveBand, AtMove);
+    if (!bNoRetreat)
+        AddBand(MoveBand, AtMove);
+    if (bReadOrigin)
+    {
+        AddBand(OriginBand, AtOrigin);
+        if (EnemyID != TargetID)
+            AddBand(OriginOthers, AtOrigin);
+    }
     AddBand(StrikeBand, AtStrike);
     if (EnemyID == TargetID)
         AddBand(TargetBand, AtStrike);
@@ -500,10 +513,24 @@ private function int Threat(const out ReplyBand Band)
  */
 function int RetreatAdvantage()
 {
-    if (OtherBand.Hits < 2 || StrikeBand.Missing > 0 || Threat(MoveBand) != 0
+    if (bNoRetreat || OtherBand.Hits < 2 || StrikeBand.Missing > 0 || Threat(MoveBand) != 0
         || MoveBand.High >= OtherBand.Low)
         return 0;
     return Max(0, Threat(OtherBand));
+}
+
+/** Require separated ranges even against the best case for the strike.
+ * A shot below nominal certainty must survive the target's reply too.
+ * Incomplete evidence at either attack tile cannot justify a switch.
+ */
+function bool StandingAdvantage(float Finish)
+{
+    if (!bReadOrigin || OriginBand.Missing > 0 || StrikeBand.Missing > 0
+        || OtherBand.Hits < 2 || Threat(OtherBand) <= 0)
+        return false;
+    if (Finish < 1.0)
+        return Threat(OriginBand) == 0 && OriginBand.High < OtherBand.Low;
+    return Threat(OriginOthers) == 0 && OriginOthers.High < OtherBand.Low;
 }
 
 /** Low, high, distinct hitters, unresolved attackers and threshold status. */
@@ -517,8 +544,15 @@ private function string DescribeBand(const out ReplyBand Band)
  */
 function string Describe()
 {
+    local string MoveDetail, OriginDetail;
+
+    MoveDetail = "unavailable";
+    if (!bNoRetreat)
+        MoveDetail = DescribeBand(MoveBand);
+    if (bReadOrigin)
+        OriginDetail = " origin=" $ DescribeBand(OriginBand) @ "origin_after_kill=" $ DescribeBand(OriginOthers);
     return "unit=" $ SoldierID @ "target=" $ TargetID @ "history=" $ Frame
-        @ "health=" $ EffectiveHealth @ "move=" $ DescribeBand(MoveBand)
+        @ "health=" $ EffectiveHealth @ "move=" $ MoveDetail
         @ "strike=" $ DescribeBand(StrikeBand) @ "after_kill=" $ DescribeBand(OtherBand)
-        @ "target_only=" $ DescribeBand(TargetBand) @ "enemy_readiness=unknown";
+        @ "target_only=" $ DescribeBand(TargetBand) $ OriginDetail @ "enemy_readiness=unknown";
 }

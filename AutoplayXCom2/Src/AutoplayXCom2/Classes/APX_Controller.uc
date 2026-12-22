@@ -4085,14 +4085,14 @@ function int CompareBindReload(APX_BindReload Option, XComGameState_Unit Soldier
     return Choice;
 }
 
-/** Validate the one retained route against the final native action and the
- * same history frame. A stale comparison never permits an automatic order.
+/** Recheck the retained route or standing shot against the original native
+ * action. Return true only for movement. Discard stale comparisons.
  */
 function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit Soldier,
     AvailableAction Action, int TargetIndex, float ShotScore, int HistoryIndex,
     const out array<StateObjectReference> VisibleEnemies, bool bUrgent)
 {
-    local bool bPreferMove, bCheckReload;
+    local bool bPreferMove, bCheckReload, bInvalidShot, bLostStrike;
     local int Rebuilds;
     local XComWorldData World;
 
@@ -4105,18 +4105,25 @@ function bool ChooseLastSoldierMove(APX_LastSoldier Option, XComGameState_Unit S
     Rebuilds = World.NumRebuilds;
     bPreferMove = Option.PreferMove(Soldier, Action, TargetIndex, HistoryIndex, VisibleEnemies,
         bUrgent || DetonationDecisionHistory != INDEX_NONE || HasAmbushStationaryHazard(Soldier));
-    Option.bStaleMelee = Option.bMelee && (World != `XWORLD || World.NumRebuilds != Rebuilds
+    // A stationary replacement needs its own native action check, never a move.
+    bLostStrike = Option.bStandingChosen && (!IsCurrentAidDecision(HistoryIndex)
+        || World != `XWORLD || World.NumRebuilds != Rebuilds
+        || !CanUseAction(Soldier, Action, TargetIndex));
+    bInvalidShot = Option.bStandingChosen && !bLostStrike
+        && !CanUseAction(Soldier, Option.StandingAction, Option.StandingShotIndex);
+    Option.bStaleMelee = Option.bMelee && (bLostStrike || World != `XWORLD || World.NumRebuilds != Rebuilds
         || !IsCurrentAidDecision(HistoryIndex));
     // A standalone escape can win with a loaded weapon and no reload offer.
     bCheckReload = Option.bReloadFirst
         || (Option.bMelee && bPreferMove && !Option.bMoveWon && Option.bMoveThenReload);
-    if (Option.bStaleMelee || ((bPreferMove || Option.bRestoreShot || Option.bReloadFirst)
+    if (bInvalidShot || Option.bStaleMelee || ((bPreferMove || Option.bRestoreShot || Option.bReloadFirst)
         && (!IsCurrentAidDecision(HistoryIndex) || `XWORLD == none
         || `XWORLD.NumRebuilds != Rebuilds || !CanUseMove(Soldier, Option.Path)
         || !CanUseAction(Soldier, Action, TargetIndex)
         || (bCheckReload && !CanUseAction(Soldier, Option.ReloadAction, Option.ReloadIndex)))))
     {
         Option.Reason = "recheck_failed";
+        Option.bStandingChosen = false;
         Option.bRestoreShot = false;
         Option.bReloadFirst = false;
         bPreferMove = false;
@@ -5693,6 +5700,18 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             bSelectedFirstBlue = false;
             BestLocations.Length = 0;
+        }
+        else if (LastSoldier.bStandingChosen)
+        {
+            BestAction = LastSoldier.StandingAction;
+            BestTargetIndex = LastSoldier.StandingShotIndex;
+            BestScore = LastSoldier.StandingScore;
+            BestPath.Length = 0;
+            BestMovePlanner = "";
+            BestMissionContactEvidence = "";
+            bMove = false;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
         }
         else if (LastSoldier.bReloadFirst)
         {
