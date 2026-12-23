@@ -110,6 +110,8 @@ class BlastChoiceTests(unittest.TestCase):
         self.enemy.enemy.TileLocation = native.Tile(0, 0, 0)
         self.enemy.enemy.GetVisibilityRadius = lambda:15.0
         self.enemy.ranged_damage.EnvironmentalDamageAmount = 8
+        self.enemy.ranged_damage.bApplyToWorldOnHit = True
+        self.enemy.ranged_damage.bApplyToWorldOnMiss = True
         self.enemy.weapon.iEnvironmentDamage = 0
         self.enemy.weapon.iRange = -1
         self.route = NS(Read=Mock(return_value=(1, 6.0)))
@@ -164,11 +166,32 @@ class BlastChoiceTests(unittest.TestCase):
         self.enemy.ranged_damage.bIgnoreBaseDamage = True
         self.assertFalse(read(effects, self.enemy.weapon))
         direction = NS(Class="X2Effect_ApplyDirectionalWorldDamage", EnvironmentalDamageAmount=3,
+                       bApplyToWorldOnHit=True, bApplyToWorldOnMiss=True,
                        bHitSourceTile=True, bUseWeaponEnvironmentalDamage=False)
         self.assertFalse(read(UCArray([direction]), None))
         direction.bHitSourceTile = False
         self.assertTrue(read(UCArray([direction]), None))
         self.assertFalse(read(UCArray([direction]*17), None))
+
+    def test_world_flags_and_damage_must_belong_to_the_same_effect(self):
+        """A missing entry or disabled weapon effect must not mask or enable a neighbour."""
+        read = self.uc.DamagesScenery
+        disabled = self.enemy.ranged_damage
+        disabled.bApplyToWorldOnHit = disabled.bApplyToWorldOnMiss = False
+        other = NS(Class="X2Effect_ApplyDirectionalWorldDamage", EnvironmentalDamageAmount=0,
+                   bApplyToWorldOnHit=False, bApplyToWorldOnMiss=True, bHitSourceTile=False,
+                   bHitTargetTile=True, bUseWeaponEnvironmentalDamage=False)
+        weapon = self.enemy.weapon
+        weapon.iEnvironmentDamage = 5
+        self.assertFalse(read(UCArray([None]), weapon))
+        for entries in ([None, disabled, other], [other, disabled, None]):
+            with self.subTest(disabled_first=entries[0] is None):
+                effects = UCArray(entries)
+                other.bUseWeaponEnvironmentalDamage = False
+                self.assertFalse(read(effects, weapon))
+                other.bUseWeaponEnvironmentalDamage = True
+                self.assertTrue(read(effects, weapon))
+                self.assertFalse(read(effects, None))
 
     def test_range_uses_declared_cone_length_and_direct_sight(self):
         """Check template shape, player input and world distance including height."""

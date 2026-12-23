@@ -313,7 +313,8 @@ static function float ExplosiveCoverPenalty(float NativeUnitDamage,
         + (1.0 - FClamp(HealthFraction, 0.0, 1.0)) * 12.0);
 }
 
-/** Only count world damage declared by the effect or its owned equipment.
+/** Count declared damage only if this effect can affect the world on hit
+ * or miss. The result is unknown and unit application flags are independent.
  * Ammo bonuses and directional hits on the attacker are outside this model.
  */
 static function bool DamagesScenery(const out array<X2Effect> Effects, X2WeaponTemplate Weapon)
@@ -327,6 +328,8 @@ static function bool DamagesScenery(const out array<X2Effect> Effects, X2WeaponT
         return false;
     foreach Effects(Effect)
     {
+        if (Effect == none || (!Effect.bApplyToWorldOnHit && !Effect.bApplyToWorldOnMiss))
+            continue;
         Hit = X2Effect_ApplyWeaponDamage(Effect);
         if (Hit != none)
         {
