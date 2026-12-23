@@ -4,6 +4,13 @@
 class APX_ExplosiveCoverKnowledge extends Object
     dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase);
 
+/** One queried destination within EnemyOpportunity. Zero means no supported move. */
+struct ApproachRoute
+{
+    var TTile Destination;
+    var int MoveAP;
+};
+
 // Owned by one synchronous controller decision; empty results also spend the scan.
 // Only the controller initializes tactical offers. Recorder-only calls cannot enable them.
 var APX_EnvironmentTarget Environment;
@@ -419,23 +426,26 @@ static function TTile ApproachTile(TTile Start, TTile Origin, float Reach)
     return Destination;
 }
 
-/** Check one firing tile. Reach is in world units, MaxTravel in tiles.
- * Spend one path query only after the cheap checks. Return 1 for an
- * affordable follow-up, 0 to try another tile, -1 if we must stop.
+/** One enemy, object and standard turn share the same move and AP pool.
+ * Remember failed queries too. Return -1 on interruption, never store it.
  */
-private static function int ReadApproachFrom(XComGameState_Unit Observer, XComGameState_Unit Enemy,
-    XComGameState_Ability Move, TTile Origin, TTile Destination, float Reach, float MaxTravel,
-    int Points, int Required, APX_ExplosiveCoverKnowledge Snapshot)
+private static function int ApproachMovePoints(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+    XComGameState_Ability Move, TTile Destination, int Points, APX_ExplosiveCoverKnowledge Snapshot,
+    out array<ApproachRoute> Routes)
 {
+    local ApproachRoute Previous, Sample;
     local array<TTile> Path;
     local float PathCost;
     local int MovePoints, Status;
 
-    if (Destination == Origin || Destination == Enemy.TileLocation
-        || FMax(Abs(Destination.X - Enemy.TileLocation.X), Abs(Destination.Y - Enemy.TileLocation.Y)) > MaxTravel
-        || !class'APX_FullIntel'.static.CanPlanAtTile(Observer, Destination)
-        || !InSceneryReach(Destination, Origin, Reach))
-        return 0;
+    if (Snapshot.SnapshotHistory != `XCOMHISTORY
+        || Snapshot.SnapshotIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
+        return -1;
+    foreach Routes(Previous)
+    {
+        if (Previous.Destination == Destination)
+            return Previous.MoveAP;
+    }
     if (Snapshot.RemainingPaths <= 0)
         return -1;
     --Snapshot.RemainingPaths;
@@ -444,11 +454,36 @@ private static function int ReadApproachFrom(XComGameState_Unit Observer, XComGa
     if (Snapshot.SnapshotHistory != `XCOMHISTORY
         || Snapshot.SnapshotIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
         return -1;
-    if (Status != class'APX_FlankForecast'.const.Supported)
+    Sample.Destination = Destination;
+    Sample.MoveAP = 0;
+    if (Status == class'APX_FlankForecast'.const.Supported)
+    {
+        Status = class'APX_FlankForecast'.static.ReadMovementCost(Enemy, Move, PathCost, Points, MovePoints);
+        if (Status == class'APX_FlankForecast'.const.Supported && MovePoints > 0)
+            Sample.MoveAP = MovePoints;
+    }
+    Routes.AddItem(Sample);
+    return Sample.MoveAP;
+}
+
+/** Recheck reach and follow-up cost for each action. Reach is in world units,
+ * MaxTravel in tiles. Return 1 if affordable, 0 to continue, -1 to stop.
+ */
+private static function int ReadApproachFrom(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+    XComGameState_Ability Move, TTile Origin, TTile Destination, float Reach, float MaxTravel,
+    int Points, int Required, APX_ExplosiveCoverKnowledge Snapshot, out array<ApproachRoute> Routes)
+{
+    local int MovePoints;
+
+    if (Destination == Origin || Destination == Enemy.TileLocation
+        || FMax(Abs(Destination.X - Enemy.TileLocation.X), Abs(Destination.Y - Enemy.TileLocation.Y)) > MaxTravel
+        || !class'APX_FullIntel'.static.CanPlanAtTile(Observer, Destination)
+        || !InSceneryReach(Destination, Origin, Reach))
         return 0;
-    Status = class'APX_FlankForecast'.static.ReadMovementCost(Enemy, Move, PathCost, Points, MovePoints);
-    if (Status == class'APX_FlankForecast'.const.Supported && MovePoints > 0
-        && MovePoints < Points && Required <= Points - MovePoints)
+    MovePoints = ApproachMovePoints(Observer, Enemy, Move, Destination, Points, Snapshot, Routes);
+    if (MovePoints < 0)
+        return -1;
+    if (MovePoints > 0 && MovePoints < Points && Required <= Points - MovePoints)
         return 1;
     return 0;
 }
@@ -457,9 +492,9 @@ private static function int ReadApproachFrom(XComGameState_Unit Observer, XComGa
  * Stop at the first opportunity (1) or interruption (-1). Zero means
  * none of these samples supports the action on a fresh standard turn.
  */
-static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+private static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameState_Unit Enemy,
     XComGameState_Ability Move, TTile Origin, float Reach, int Points, int Required,
-    APX_ExplosiveCoverKnowledge Snapshot)
+    APX_ExplosiveCoverKnowledge Snapshot, out array<ApproachRoute> Routes)
 {
     local TTile Anchor, Candidate;
     local float MaxTravel;
@@ -470,7 +505,8 @@ static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameSta
     // Plain edges cost at least one per tile along the longest axis.
     MaxTravel = Enemy.GetCurrentStat(eStat_Mobility) * (Points - Max(1, Required));
     Anchor = ApproachTile(Enemy.TileLocation, Origin, Reach);
-    Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Anchor, Reach, MaxTravel, Points, Required, Snapshot);
+    Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Anchor, Reach, MaxTravel,
+        Points, Required, Snapshot, Routes);
     if (Status != 0)
         return Status;
     for (Index = 0; Index < 9; ++Index)
@@ -480,7 +516,8 @@ static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameSta
         Candidate = Anchor;
         Candidate.X += int(Index % 3) - 1;
         Candidate.Y += (Index / 3) - 1;
-        Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Candidate, Reach, MaxTravel, Points, Required, Snapshot);
+        Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Candidate, Reach, MaxTravel,
+            Points, Required, Snapshot, Routes);
         if (Status != 0)
             return Status;
     }
@@ -499,6 +536,7 @@ static function int EnemyOpportunity(XComGameState_Unit Observer, XComGameState_
     local X2WeaponTemplate Weapon;
     local array<float> Ranges;
     local array<int> Costs;
+    local array<ApproachRoute> Routes;
     local int Points, Required, Status, Index;
     local float Reach;
 
@@ -537,7 +575,8 @@ static function int EnemyOpportunity(XComGameState_Unit Observer, XComGameState_
     }
     for (Index = 0; Index < Ranges.Length; ++Index)
     {
-        Status = ApproachOpportunity(Observer, Enemy, Move, Origin, Ranges[Index], Points, Costs[Index], Snapshot);
+        Status = ApproachOpportunity(Observer, Enemy, Move, Origin, Ranges[Index], Points, Costs[Index],
+            Snapshot, Routes);
         if (Status != 0)
             return Status;
     }

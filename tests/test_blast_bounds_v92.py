@@ -30,7 +30,7 @@ def bind_risks(fixture, enemy, route):
                FullIntel=env["Intel"], Full=NS(EnableFullIntel=True), Route=route,
                Forecast=NS(**enemy.env), FMin=min, FMax=max, Abs=abs, Square=lambda n:n*n,
                CopyTile=lambda t:NS(X=t.X, Y=t.Y, Z=t.Z), Sqrt=math.sqrt,
-               NewSnapshot=new_snapshot, NewIssue=NS, eStat_HP="hp",
+               NewSnapshot=new_snapshot, NewIssue=NS, NewRoute=NS, eStat_HP="hp",
                ExplosiveCoverPenalty=load_uc_function(native.COVER, "ExplosiveCoverPenalty"),
                RemainingInspectionBudget=load_uc_function(native.COVER, "RemainingInspectionBudget"),
                BlastExtentsContain=load_uc_function(native.COVER, "BlastExtentsContain"))
@@ -39,7 +39,8 @@ def bind_risks(fixture, enemy, route):
         env[kind] = lambda obj, kind=kind: obj if getattr(obj, "Class", "") == kind else None
 
     for name in ("DamagesScenery", "SceneryReach", "InSceneryReach", "ApproachTile",
-                 "ReadApproachFrom", "ApproachOpportunity", "EnemyOpportunity", "ObjectOpportunity", "FutureRisk",
+                 "ApproachMovePoints", "ReadApproachFrom", "ApproachOpportunity",
+                 "EnemyOpportunity", "ObjectOpportunity", "FutureRisk",
                  "RiskAtTile", "StandingRisk", "InspectRiskAtTile"):
         signature = re.search(r"function \w+ " + name + r"\(([^)]*)\)", source)[1]
         args = ",".join(part.split()[-1] for part in signature.split(","))
@@ -61,6 +62,9 @@ def bind_risks(fixture, enemy, route):
             body = body.replace("class'XComWorldData'.const." + const, str(value))
         body = body.replace("Destination = Origin;", "Destination = CopyTile(Origin);")
         body = body.replace("Candidate = Anchor;", "Candidate = CopyTile(Anchor);")
+        body = body.replace("local ApproachRoute Previous, Sample;", "Sample = NewRoute();")
+        body = body.replace("Previous.Destination == Destination",
+                            "CopyTile(Previous.Destination) == CopyTile(Destination)")
         body = body.replace("(Index / 3)", "int(Index / 3)")
         # Compare stock tile values across the 1D, 3D and mutable struct fixtures.
         for tile in ("Origin", "Enemy.TileLocation"):

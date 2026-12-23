@@ -31,10 +31,21 @@ po pierwszym potwierdzeniu. Jedna decyzja nadal ma limit 12 odczytów trasy.
 Jeżeli brakuje odczytu, wynik dla obiektu pozostaje nierozstrzygnięty.
 Kolejne pola korzystają z wyniku tego samego obiektu w obrębie decyzji.
 
+Przy ocenie jednego wroga i jednego obiektu każdą trasę sprawdzamy raz.
+Zapamiętujemy jej koszt ruchu w AP albo brak potwierdzonej drogi. Dla każdej
+zdolności osobno sprawdzamy zasięg, widoczność i koszt ataku. Przy 3 AP
+i ruchu za 2 AP wróg nadal może użyć zdolności za 1 AP. Wynik trasy traci
+ważność po zmianie historii gry.
+
+W próbie z dwoma strzałami i ośmioma zablokowanymi polami wystarcza 8 odczytów
+zamiast 12. Koszt pola X=5 spada z 42 do 0. W dwóch zestawach po cztery
+stożki tylko najdłuższy sięga obiektu z (9,2). Po poprawce wszystkie 48
+kolejności potwierdzają koszt 22, przed poprawką potwierdzało go 36.
+
 ## Próba Windows WOTC po integracji
 
 W Blast from the Past na Dowódcy porównać pole obok widocznego pojazdu
 z podobnym polem poza zasięgiem wybuchu, gdy proste dojście jest zablokowane.
-Odnotować boczne dojście, widoczność, koszt ruchu, możliwość ataku i wybór
+Odnotować boczne dojście, widoczność, koszt ruchu, dostępne po nim ataki i wybór
 pozycji. W razie chybienia sprawdzić w grze i raporcie osobno uszkodzenie
 obiektu oraz ubytek HP żołnierza.
