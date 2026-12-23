@@ -45,6 +45,54 @@ static function float ExpectedRecovery(float Health, float Maximum, float Shield
         + ExtraHealing(Health, Maximum, Shield, High, Heal)) * 0.5 * float(Success) / 100.0;
 }
 
+/** Estimate one target's elimination probability (0..1) and expected shield
+ * plus HP loss, discounting only healing caused by these shots. Use fixed
+ * post-armor damage and independent ordinary-hit percentages, with harmless
+ * misses and at most one known heal after both attacks. Pass 0,0 for an
+ * absent second shot and zero Heal only for confirmed absence of healing.
+ * Negative inputs denote missing evidence. Failure clears both outputs.
+ */
+static function bool EstimateShotPair(float Health, float Maximum, float Shield, float Heal,
+    float FirstDamage, int FirstSuccess, float SecondDamage, int SecondSuccess,
+    out float KillChance, out float ExpectedLoss)
+{
+    local int FirstOnly, SecondOnly, Both, KillWeight;
+    local float Capacity, CombinedDamage;
+
+    KillChance = 0.0;
+    ExpectedLoss = 0.0;
+    if (Health <= 0.0 || Health > Maximum || Shield < 0.0 || Heal < 0.0
+        || FirstDamage < 0.0 || FirstSuccess < 0 || FirstSuccess > 100
+        || SecondDamage < 0.0 || SecondSuccess < 0 || SecondSuccess > 100)
+        return false;
+
+    // Weights out of 10000. Two misses contribute zero. A lethal first hit
+    // ends that branch regardless of the second shooter's chance.
+    Capacity = Health + Shield;
+    Both = 0;
+    if (FirstDamage < Capacity)
+        Both = FirstSuccess * SecondSuccess;
+    FirstOnly = FirstSuccess * 100 - Both;
+    SecondOnly = (100 - FirstSuccess) * SecondSuccess;
+
+    FirstDamage = FMin(FirstDamage, Capacity);
+    SecondDamage = FMin(SecondDamage, Capacity);
+    CombinedDamage = FMin(FirstDamage + SecondDamage, Capacity);
+    KillWeight = 0;
+    if (FirstDamage >= Capacity)
+        KillWeight += FirstOnly;
+    if (SecondDamage >= Capacity)
+        KillWeight += SecondOnly;
+    if (CombinedDamage >= Capacity)
+        KillWeight += Both;
+    KillChance = float(KillWeight) / 10000.0;
+
+    ExpectedLoss = (float(FirstOnly) * (FirstDamage - ExtraHealing(Health, Maximum, Shield, FirstDamage, Heal))
+        + float(SecondOnly) * (SecondDamage - ExtraHealing(Health, Maximum, Shield, SecondDamage, Heal))
+        + float(Both) * (CombinedDamage - ExtraHealing(Health, Maximum, Shield, CombinedDamage, Heal))) / 10000.0;
+    return true;
+}
+
 /** Confirm one normal point and its full consumption by this equipped shot.
  * The native candidate must already be legal. No changes to the live AP list.
  */

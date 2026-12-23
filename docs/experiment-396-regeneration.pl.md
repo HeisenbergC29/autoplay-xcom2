@@ -62,6 +62,37 @@ przy wyłączonym nagrywaniu. Test podstawia delegaty. Jeśli w grze wystąpi
 wyłącznie `mismatch`, trzeba sprawdzić powiązanie funkcji z obiektem w silniku.
 Sama deklaracja domyślnej metody w SDK tego nie rozstrzyga.
 
+## Dwa strzały przed jednym leczeniem · #472
+
+`EstimateShotPair` szacuje dla jednego celu szansę eliminacji oraz łączną utratę
+tarczy i HP po odjęciu dodatkowego leczenia. Każdy strzał ma stałą szansę
+zwykłego trafienia i stałe obrażenia po pancerzu. Pudło nie zadaje obrażeń.
+Po eliminacji pierwszym strzałem drugi nie zwiększa straty. Dla jednego
+strzału druga para liczb wynosi (0, 0). Ujemna wartość oznacza brak danych
+i wyklucza oszacowanie. Leczenie równe zero wymaga potwierdzenia.
+
+Przykład zakłada 10/10 HP, brak tarczy i regenerację 2 HP. Pierwszy żołnierz
+zadaje 5 obrażeń z szansą 80%, drugi 3 z szansą 60%. Szanse są niezależne.
+
+| Trafienia | Prawdopodobieństwo | Strata przy wspólnym celu | Suma strat przy dwóch takich celach |
+|---|---:|---:|---:|
+| Żadne | 8% | 0 | 0 |
+| Tylko pierwsze | 32% | 3 | 3 |
+| Tylko drugie | 12% | 1 | 1 |
+| Oba | 48% | 6 | 4 |
+| **Średnia strata** | | **3,96** | **3,00** |
+
+Przy obu trafieniach jeden cel odzyskuje 2 HP, a dwa cele po 2 HP każdy.
+Gdy wspólny cel ma 8/8 HP, oba trafienia go eliminują. Wtedy szansa
+eliminacji wynosi 48%, a średnia strata 4,92 HP. To dane przykładowe.
+W Gas Station v125 brakuje szansy trafienia odrzuconego celu.
+
+W części 9A funkcja działa tylko w testach. Wybór akcji i zapis v137 pozostają
+bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
+na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
+Po pierwszym strzale porównać dostępne cele z nową decyzją. Odnotować HP
+i tarczę przed strzałami, po nich i na początku tury przeciwnika.
+
 ## Odtworzenie i kontrola w grze
 
 1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji wymagają lokalnych ścieżek `APX_SDK_SOURCE_ROOT` oraz `APX_GAME_CONFIG_ROOT`.
