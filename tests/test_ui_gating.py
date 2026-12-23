@@ -5,6 +5,7 @@ SrcOrig directory to also check the stock UI construction that triggered it.
 The SDK itself is not redistributed with these tests.
 """
 
+from functools import lru_cache
 import importlib.util
 import os
 from pathlib import Path
@@ -19,8 +20,13 @@ CHECKS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKS)
 
 
+@lru_cache(maxsize=256)
 def function_body(source, name):
-    """Extract one real function body while ignoring braces in strings/comments."""
+    """Extract a UC body, ignoring braces in strings and comments.
+
+    Cache immutable excerpts by complete source text and function name.
+    Missing or unterminated bodies raise AssertionError and are never cached.
+    """
     clean = CHECKS.without_comments(source)
     match = re.search(r'\b(?:function|event)\s+(?:\w+\s+)?' + re.escape(name)
                       + r'\s*\([^)]*\)\s*\{', clean, re.I)
@@ -42,6 +48,26 @@ def braced_body(source, opening_index):
             if depth == 0:
                 return source[opening_index + 1:index]
     raise AssertionError('Unterminated braced block')
+
+
+class FunctionBodyTests(unittest.TestCase):
+    """Check that cached excerpts always describe the requested source and name."""
+
+    def test_bounded_cache_tracks_source_and_name(self):
+        """Reuse matching text without hiding edits, missing names or malformed blocks."""
+        function_body.cache_clear()
+        self.addCleanup(function_body.cache_clear)
+        source = 'function int A(){return 1;} function int B(){return 2;}'
+        self.assertEqual(function_body(source, 'A'), 'return 1;')
+        self.assertEqual(function_body(source, 'A'), 'return 1;')
+        self.assertEqual(function_body.cache_info().hits, 1)
+        self.assertEqual(function_body.cache_info().maxsize, 256)
+        self.assertEqual(function_body(source, 'B'), 'return 2;')
+        self.assertEqual(function_body(source.replace('1', '3'), 'A'), 'return 3;')
+        with self.assertRaisesRegex(AssertionError, 'Missing function/event A'):
+            function_body(source.replace('A()', 'C()'), 'A')
+        with self.assertRaisesRegex(AssertionError, 'Unterminated braced block'):
+            function_body('function int A(){', 'A')
 
 
 class TacticalUIGatingTests(unittest.TestCase):
