@@ -722,6 +722,11 @@ również chybiony, nie wskazuje wykonawcy wybuchu.
   Dwie wersje tego samego `seq` z różnymi typami identyfikatora, np. `51`
   i `51.0`, trafiają do `malformed_records` jako konflikt. Analizator
   wyłącza ten numer z rozliczenia obrażeń niezależnie od kolejności plików.
+  Jeśli pod innym numerem w tej samej sesji pozostał poprawny wpis
+  z tym samym `damage_key`, sprzeczny ślad z odrzuconych kopii nadal
+  blokuje wskazanie obiektu. Wynik zachowuje `conflicting_copies`
+  i pomiar HP z poprawnego wpisu. Same odrzucone kopie nie tworzą wyniku
+  ani nie wpływają na inne trafienia lub sesje.
 
 W tekście wiersz `Environmental damage` odróżnia możliwy obiekt
 (`possible object`) od potwierdzonego (`object`). Przy obu rodzajach

@@ -36,6 +36,8 @@ RADIAL_INCOMPATIBLE = (
     'effect_index', 'effect_tick_index', 'environment_event', 'environment_object',
     'environment_object_name', 'environment_cause', 'environment_cause_scope', *ENVIRONMENT_TRIGGER_FIELDS,
 )
+RADIAL_COMPARISON_FIELDS = (*RADIAL_TRACE_FIELDS, 'target', 'source', 'source_scope', 'source_evidence',
+                            *RADIAL_INCOMPATIBLE)
 ENVIRONMENT_UNRESOLVED = {
     'no_radial_event': 'missing_radial_event', 'no_unit_event': 'no_unit_affecting_blast',
     'object_missing': 'missing_environment_object', 'reference_mismatch': 'environment_reference_mismatch',
@@ -88,7 +90,7 @@ def same_radial_trace(previous, row):
     missing = object()
     fields = RADIAL_TRACE_FIELDS
     if 'radial_trace' in previous or 'radial_trace' in row:
-        fields += ('target', 'source', *RADIAL_INCOMPATIBLE)
+        fields = RADIAL_COMPARISON_FIELDS
     for field in fields:
         left, right = previous.get(field, missing), row.get(field, missing)
         if type(left) is not type(right) or left != right:
@@ -109,13 +111,31 @@ def reconcile_radial_trace(previous, row):
     return hit
 
 
-def native_damage_frames(records):
+def note_rejected_radial(rejected, row):
+    """Keep only comparison fields from a disputed sequence, once per session-local hit.
+
+    Two rejected rows can agree with each other but contradict a surviving
+    observation. Keep their common trace or the irreversible conflict marker.
+    """
+    key = row.get('damage_key')
+    if (row.get('event') != NATIVE_DAMAGE_EVENT or row.get('target_scope') != 'friendly'
+            or row.get('damage_context') != 'area_damage' or row.get('environment_link') != 'no_unit_event'
+            or not isinstance(key, str) or not key):
+        return
+    if key in rejected:
+        rejected[key] = reconcile_radial_trace(rejected[key], row)
+    else:
+        rejected[key] = {field: row[field] for field in RADIAL_COMPARISON_FIELDS if field in row}
+
+
+def native_damage_frames(records, rejected_radial=None):
     """Index native hits by their exact target/frame and discard conflicting copies.
 
     Multiple distinct indices at the same target/frame are independent hits.
     Keep the affected frame even when its only native record is unusable.
     A disagreement confined to the optional no_unit_event trace preserves
     the single verified damage result and its measured health transition.
+    Rejected sequences can only suppress a surviving trace, never supply a hit.
     """
     frames = defaultdict(dict)
     conflicts = defaultdict(set)
@@ -139,7 +159,11 @@ def native_damage_frames(records):
             continue
         previous = entries.get(key)
         if previous is None:
-            entries[key] = row
+            if (rejected_radial and key in rejected_radial and row.get('damage_context') == 'area_damage'
+                    and row.get('environment_link') == 'no_unit_event'):
+                entries[key] = reconcile_radial_trace(row, rejected_radial[key])
+            else:
+                entries[key] = row
         elif any(previous.get(field) != row.get(field) for field in (
             'native_hp_damage', 'native_shield_absorbed', 'damage_context', 'source_scope', 'source', 'ability',
             'source_evidence', 'direct_result',
@@ -795,7 +819,8 @@ def attach_periodic_origins(periodic, records, native, conflicts, through, dispu
         previous[effect] = identity, history, proof
 
 
-def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0, disputed_gaps=()):
+def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0, disputed_gaps=(),
+                     rejected_radial=None):
     """Separate resolved, unattributed friendly loss from an unexplained sample interval."""
     results = defaultdict(list)
     losses = committed_losses(records, invalid_sequences)
@@ -805,7 +830,7 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
                     and row.get('scope') == 'friendly' and index(row.get('id'))}
     friendly_ids.update(unit for unit, _ in losses)
     legacy = resolved_targets(records, friendly_ids)
-    native, conflicted_native, invalid = native_damage_frames(records)
+    native, conflicted_native, invalid = native_damage_frames(records, rejected_radial)
     periodic, environment, observed, unattributed, unmatched, conflicts, incomplete = reconcile_native_damage(
         records, native, conflicted_native, legacy, results, losses)
     if invalid_sequences:
