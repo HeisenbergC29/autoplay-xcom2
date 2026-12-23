@@ -113,9 +113,12 @@ class ExplosiveCoverContracts(unittest.TestCase):
         for forbidden in ('Enemy.NumActionPoints(', 'Enemy.ActionPoints', 'GetAvailableActions(',
                           'GetItemEnvironmentDamage(', 'GetSourceAmmo(', 'IsMeleeOnly('):
             self.assertNotIn(forbidden,self.source)
-        forecast=function_body(self.source,'ApproachOpportunity')
-        self.assertIn("class'APX_FlankRoute'.static.Read(",forecast)
-        self.assertIn("class'APX_FlankForecast'.static.ReadMovementCost(",forecast)
+        self.assertIn('ReadApproachFrom(',function_body(self.source,'ApproachOpportunity'))
+        forecast=function_body(self.source,'ReadApproachFrom')
+        self.assertIn('ApproachMovePoints(',forecast)
+        reader=function_body(self.source,'ApproachMovePoints')
+        self.assertIn("class'APX_FlankRoute'.static.Read(",reader)
+        self.assertIn("class'APX_FlankForecast'.static.ReadMovementCost(",reader)
         self.assertIn('Required <= Points - MovePoints',forecast)
 
     def test_routine_move_reassesses_early_route_and_bounded_local_endpoints(self):

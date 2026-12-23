@@ -30,7 +30,7 @@ def bind_risks(fixture, enemy, route):
                FullIntel=env["Intel"], Full=NS(EnableFullIntel=True), Route=route,
                Forecast=NS(**enemy.env), FMin=min, FMax=max, Abs=abs, Square=lambda n:n*n,
                CopyTile=lambda t:NS(X=t.X, Y=t.Y, Z=t.Z), Sqrt=math.sqrt,
-               NewSnapshot=new_snapshot, NewIssue=NS, eStat_HP="hp",
+               NewSnapshot=new_snapshot, NewIssue=NS, NewRoute=NS, eStat_HP="hp",
                ExplosiveCoverPenalty=load_uc_function(native.COVER, "ExplosiveCoverPenalty"),
                RemainingInspectionBudget=load_uc_function(native.COVER, "RemainingInspectionBudget"),
                BlastExtentsContain=load_uc_function(native.COVER, "BlastExtentsContain"))
@@ -39,7 +39,8 @@ def bind_risks(fixture, enemy, route):
         env[kind] = lambda obj, kind=kind: obj if getattr(obj, "Class", "") == kind else None
 
     for name in ("DamagesScenery", "SceneryReach", "InSceneryReach", "ApproachTile",
-                 "ApproachOpportunity", "EnemyOpportunity", "ObjectOpportunity", "FutureRisk",
+                 "ApproachMovePoints", "ReadApproachFrom", "ApproachOpportunity",
+                 "EnemyOpportunity", "ObjectOpportunity", "FutureRisk",
                  "RiskAtTile", "StandingRisk", "InspectRiskAtTile"):
         signature = re.search(r"function \w+ " + name + r"\(([^)]*)\)", source)[1]
         args = ",".join(part.split()[-1] for part in signature.split(","))
@@ -60,6 +61,14 @@ def bind_risks(fixture, enemy, route):
                              ("WORLD_FloorHeight", 64), ("WORLD_METERS_TO_UNITS_MULTIPLIER", 64)):
             body = body.replace("class'XComWorldData'.const." + const, str(value))
         body = body.replace("Destination = Origin;", "Destination = CopyTile(Origin);")
+        body = body.replace("Candidate = Anchor;", "Candidate = CopyTile(Anchor);")
+        body = body.replace("local ApproachRoute Previous, Sample;", "Sample = NewRoute();")
+        body = body.replace("Previous.Destination == Destination",
+                            "CopyTile(Previous.Destination) == CopyTile(Destination)")
+        body = body.replace("(Index / 3)", "int(Index / 3)")
+        # Compare stock tile values across the 1D, 3D and mutable struct fixtures.
+        for tile in ("Origin", "Enemy.TileLocation"):
+            body = body.replace(f"Destination == {tile}", f"CopyTile(Destination) == CopyTile({tile})")
         body = re.sub(r"local (?:int|float) ([^;]+);",
                       lambda m:"".join(f"{key.strip()} = 0;" for key in m[1].split(",")), body)
         body = body.replace("local XComGameState_Ability Ability, Move;", "Move = none;")
@@ -224,13 +233,20 @@ class BlastChoiceTests(unittest.TestCase):
         dest = self.uc.ApproachTile(Tile(0), self.origin, 288)
         self.assertEqual((4, 0, 0), (dest.X, dest.Y, dest.Z))
         self.install(Tile(5), Tile(9))
-        for status, cost, required, expected in ((1,6,1,22), (1,6.01,1,0), (1,6,2,0), (0,5,1,0), (-1,5,1,0)):
+        # Only the anchor and three neighbors are within 288 world units of the prop.
+        probes = [(4, 0), (5, -1), (5, 0), (5, 1)]
+        for status, cost, required, expected, tiles in (
+                (1,6,1,22,probes[:1]), (1,6.01,1,0,probes), (1,6,2,0,[]),
+                (0,5,1,0,probes), (-1,5,1,0,probes)):
             with self.subTest(cost=cost, status=status, ap=required):
                 self.snapshot = new_snapshot()
+                self.route.Read.reset_mock()
                 self.route.Read.return_value = status, cost
                 self.enemy.action_cost.iNumPoints = required
                 self.assertEqual(expected, self.risk(Tile(5)))
-        self.assertEqual(4, self.route.Read.call_count)
+                self.assertEqual(tiles, [(call.args[4].X, call.args[4].Y)
+                                         for call in self.route.Read.call_args_list])
+                self.assertEqual(12 - len(tiles), self.snapshot.RemainingPaths)
         self.enemy.enemy.Abilities.reverse()
         self.snapshot = new_snapshot()
         self.route.Read.return_value = 1, 6
