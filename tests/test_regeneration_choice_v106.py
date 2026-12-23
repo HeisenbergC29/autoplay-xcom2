@@ -1,4 +1,4 @@
-"""#396, #470. Compare last-point choices and the evidence for one regeneration tick."""
+"""#396, #470, #472. Test shot choices, tick evidence and one-cycle damage estimates."""
 from itertools import product
 from types import SimpleNamespace as NS
 import os
@@ -30,6 +30,8 @@ def install_reader(f):
         body = body.replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
+        if name == "EstimateShotPair":
+            body = re.sub(r"return ([^;]+);", r"return (\1, KillChance, ExpectedLoss);", body)
         if name == "TickGate":
             body = re.sub(r"return ([^;]+);", r"return (\1, TickDetail);", body)
         if name == "ReadTick":
@@ -269,6 +271,41 @@ class RegenerationTests(unittest.TestCase):
         self.assertAlmostEqual(0.7, self.reader.ExpectedRecovery(10, 10, 0, 8, 11, 2, 70))
         for chance in (-1, 0, 101):
             self.assertEqual(0, self.reader.ExpectedRecovery(10, 10, 0, 3, 3, 2, chance))
+
+    def test_shot_pair_before_one_tick(self):
+        """Exercise the UC estimator in both orders, including separate and shared targets."""
+        estimate = self.reader.EstimateShotPair
+        full = (10, 10, 0, 2)
+        for target, first, second, kill, loss in (
+                (full, (5, 80), (3, 60), 0, 3.96),
+                ((8, 8, 0, 2), (5, 80), (3, 60), .48, 4.92),
+                ((4, 4, 0, 2), (5, 80), (3, 60), .80, 3.32),
+                ((4, 4, 0, 2), (5, 80), (6, 60), .92, 3.68),
+                ((9, 10, 2, 2), (2, 100), (3, 100), 0, 4),
+                ((4, 4, 2, 2), (3, 100), (3, 100), 1, 6),
+                ((10, 10, 5, 2), (2, 100), (3, 100), 0, 5),
+                ((10, 10, 0, 0), (5, 80), (3, 60), 0, 5.8),
+                (full, (10, 0), (2, 100), 0, 0)):
+            for a, b in ((first, second), (second, first)):
+                with self.subTest(target=target, first=a, second=b):
+                    known, chance, expected = estimate(*target, *a, *b, -1, -1)
+                    self.assertTrue(known)
+                    self.assertAlmostEqual(kill, chance)
+                    self.assertAlmostEqual(loss, expected)
+        separate = [estimate(*full, *shot, 0, 0, -1, -1) for shot in ((5, 80), (3, 60))]
+        self.assertTrue(all(known and chance == 0 for known, chance, _ in separate))
+        self.assertAlmostEqual(3, sum(loss for _, _, loss in separate))
+
+    def test_shot_pair_requires_known_inputs(self):
+        """Reject unknown or invalid inputs, clearing both outputs even for a certain kill."""
+        estimate = self.reader.EstimateShotPair
+        self.assertEqual((True, 0, 0), estimate(10, 10, 0, 0, 0, 100, 0, 0, 1, 99))
+        for index, value in ((0, 0), (1, 9), (2, -1), (3, -1), (4, -1), (5, -1),
+                             (5, 101), (6, -1), (7, -1), (7, 101)):
+            args = [10, 10, 0, 2, 10, 100, 3, 60]
+            args[index] = value
+            with self.subTest(args=args):
+                self.assertEqual((False, 0, 0), estimate(*args, 1, 99))
 
     def test_unverified_or_custom_tick_does_not_change_the_winner(self):
         """Unknown mechanics, timing, tracking or ownership cannot be priced as a stock heal."""
