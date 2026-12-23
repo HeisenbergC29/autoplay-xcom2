@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import unittest
+from itertools import product
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
@@ -112,6 +113,9 @@ class BlastChoiceTests(unittest.TestCase):
         self.enemy.ranged_damage.EnvironmentalDamageAmount = 8
         self.enemy.ranged_damage.bApplyToWorldOnHit = True
         self.enemy.ranged_damage.bApplyToWorldOnMiss = True
+        self.directional = NS(Class="X2Effect_ApplyDirectionalWorldDamage", EnvironmentalDamageAmount=3,
+                              bApplyToWorldOnHit=True, bApplyToWorldOnMiss=True, bHitSourceTile=False,
+                              bHitTargetTile=True, bUseWeaponEnvironmentalDamage=False)
         self.enemy.weapon.iEnvironmentDamage = 0
         self.enemy.weapon.iRange = -1
         self.route = NS(Read=Mock(return_value=(1, 6.0)))
@@ -165,9 +169,8 @@ class BlastChoiceTests(unittest.TestCase):
         self.assertTrue(read(effects, self.enemy.weapon))
         self.enemy.ranged_damage.bIgnoreBaseDamage = True
         self.assertFalse(read(effects, self.enemy.weapon))
-        direction = NS(Class="X2Effect_ApplyDirectionalWorldDamage", EnvironmentalDamageAmount=3,
-                       bApplyToWorldOnHit=True, bApplyToWorldOnMiss=True,
-                       bHitSourceTile=True, bUseWeaponEnvironmentalDamage=False)
+        direction = self.directional
+        direction.bHitSourceTile = True
         self.assertFalse(read(UCArray([direction]), None))
         direction.bHitSourceTile = False
         self.assertTrue(read(UCArray([direction]), None))
@@ -178,9 +181,9 @@ class BlastChoiceTests(unittest.TestCase):
         read = self.uc.DamagesScenery
         disabled = self.enemy.ranged_damage
         disabled.bApplyToWorldOnHit = disabled.bApplyToWorldOnMiss = False
-        other = NS(Class="X2Effect_ApplyDirectionalWorldDamage", EnvironmentalDamageAmount=0,
-                   bApplyToWorldOnHit=False, bApplyToWorldOnMiss=True, bHitSourceTile=False,
-                   bHitTargetTile=True, bUseWeaponEnvironmentalDamage=False)
+        other = self.directional
+        other.EnvironmentalDamageAmount = 0
+        other.bApplyToWorldOnHit = False
         weapon = self.enemy.weapon
         weapon.iEnvironmentDamage = 5
         self.assertFalse(read(UCArray([None]), weapon))
@@ -203,6 +206,11 @@ class BlastChoiceTests(unittest.TestCase):
         self.template.AbilityTargetStyle = NS(Class="X2AbilityTarget_Single")
         self.assertEqual(960, reach())
         self.enemy.weapon.iRange = 4
+        self.assertEqual(384, reach())
+        self.enemy.ranged_damage.bApplyToWorldOnHit = False
+        self.enemy.ranged_damage.bApplyToWorldOnMiss = False
+        self.assertEqual(0, reach())
+        self.enemy.ranged_damage.bApplyToWorldOnMiss = True
         self.assertEqual(384, reach())
         self.template.AbilityToHitCalc.bReactionFire = True
         self.assertEqual(0, reach())
@@ -333,6 +341,60 @@ class BlastChoiceTests(unittest.TestCase):
             [1024, 128, 512], [], gains=gains, ready_bounds=bounds, single=False,
             explosion=self.uc, snapshot=self.snapshot, diagnostic=self.diagnostic)[:2]
 
+    def test_e2e_world_flags_control_cone_risk_independently_of_unit_flags(self):
+        """#466. Compare the same two routes under all 32 effect/flag combinations."""
+        self.origin = Tile(4)
+        self.enemy.enemy.TileLocation = Tile(11)
+        self.template.DataName = "RenamedAreaAction"
+        self.template.AbilityToHitCalc.bMeleeAttack = True
+        self.template.AbilityMultiTargetStyle.ConeEndDiameter = 480
+        self.template.AbilityTargetEffects = UCArray()
+        self.install(Tile(2), Tile(6))
+        self.route.Read.return_value = (1, 4.0)
+        self.enemy.ranged_damage.EnvironmentalDamageAmount = 0
+        self.assertEqual((True, [0, 5]), self.choose({5:18, -4:9}))
+        self.assertEqual(0, self.risk(Tile(5)))
+        self.route.Read.assert_not_called()
+        for effect in (self.enemy.ranged_damage, self.directional):
+            effect.EnvironmentalDamageAmount = 15
+            self.template.AbilityMultiTargetEffects = UCArray([effect])
+            for hit, miss, unit_hit, unit_miss in product((False, True), repeat=4):
+                with self.subTest(effect=effect.Class, world=(hit, miss), unit=(unit_hit, unit_miss)):
+                    effect.bApplyToWorldOnHit, effect.bApplyToWorldOnMiss = hit, miss
+                    effect.bApplyOnHit, effect.bApplyOnMiss = unit_hit, unit_miss
+                    self.snapshot = new_snapshot()
+                    self.route.Read.reset_mock()
+                    possible = hit or miss
+                    self.assertEqual((True, [0, -4 if possible else 5]), self.choose({5:18, -4:9}))
+                    self.assertEqual(22 if possible else 0, self.risk(Tile(5)))
+                    self.assertEqual(0, self.risk(Tile(-4)))
+                    self.assertEqual(int(possible), self.route.Read.call_count)
+                    self.assertEqual(12 - int(possible), self.snapshot.RemainingPaths)
+
+    def test_e2e_miss_only_needs_sight_and_an_affordable_follow_up(self):
+        """Two eligible effects still cost once and disabling them cannot cancel a fuse."""
+        effects = (self.enemy.ranged_damage, self.directional)
+        self.template.AbilityMultiTargetEffects = UCArray(effects)
+        for effect in effects:
+            effect.bApplyToWorldOnHit = effect.bApplyOnMiss = False
+            effect.bApplyToWorldOnMiss = True
+        _, actor = self.install(Tile(5), Tile(9))
+        for sight, travel, expected in ((True, 6, 22), (False, 6, 0), (True, 6.01, 0)):
+            with self.subTest(sight=sight, travel=travel):
+                self.snapshot = new_snapshot()
+                self.enemy.sight.return_value = sight
+                self.route.Read.return_value = (1, travel)
+                self.assertEqual((True, [0, -4 if expected else 5]), self.choose({5:18, -4:9}))
+                self.assertEqual(expected, self.risk(Tile(5)))
+        for effect in effects:
+            effect.bApplyToWorldOnMiss = False
+        self.snapshot = new_snapshot()
+        self.route.Read.return_value = (1, 6)
+        self.route.Read.reset_mock()
+        actor.IsReadyToExplode.return_value = True
+        self.assertFalse(self.choose({5:18})[0])
+        self.route.Read.assert_not_called()
+
     def test_e2e_safe_alternative_wins_and_only_progress_remains_available(self):
         """A forecast demotes the endpoint while an active fuse excludes it entirely."""
         _, actor = self.install(Tile(5), Tile(9))
@@ -377,6 +439,20 @@ class BlastChoiceTests(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
 class BlastSDKTests(unittest.TestCase):
     """Check stock shape and units behind the synthetic scenario."""
+
+    def test_world_effect_gates_and_defaults(self):
+        """Check the separate stock world dispatch and default miss behaviour."""
+        sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame/Classes"
+        effect = (sdk / "X2Effect.uc").read_text(encoding="utf-8-sig")
+        defaults = CHECKS.without_comments(effect).split("defaultproperties")[-1]
+        for field, value in (("bApplyToWorldOnHit", "true"), ("bApplyToWorldOnMiss", "true"),
+                             ("bApplyOnHit", "true"), ("bApplyOnMiss", "false")):
+            self.assertRegex(defaults, rf"\b{field}\s*=\s*{value}\b")
+        ability = (sdk / "X2Ability.uc").read_text(encoding="utf-8-sig")
+        dispatch = function_body(CHECKS.without_comments(ability), "ApplyEffectsToWorld")
+        self.assertRegex(dispatch, r"bApplyToWorldOnHit\s*&&\s*bHit\s*\)\s*\|\|\s*"
+                         r"\(\s*Effects\[EffectIndex\]\.bApplyToWorldOnMiss\s*&&\s*bMiss")
+        self.assertIn("Effects[EffectIndex].ApplyEffectToWorld(", dispatch)
 
     def test_actor_and_action_source_contract(self):
         """Validate native XYZ loops, deployed action cost and effect metadata."""
