@@ -113,7 +113,8 @@ class ExplosiveCoverContracts(unittest.TestCase):
         for forbidden in ('Enemy.NumActionPoints(', 'Enemy.ActionPoints', 'GetAvailableActions(',
                           'GetItemEnvironmentDamage(', 'GetSourceAmmo(', 'IsMeleeOnly('):
             self.assertNotIn(forbidden,self.source)
-        forecast=function_body(self.source,'ApproachOpportunity')
+        self.assertIn('ReadApproachFrom(',function_body(self.source,'ApproachOpportunity'))
+        forecast=function_body(self.source,'ReadApproachFrom')
         self.assertIn("class'APX_FlankRoute'.static.Read(",forecast)
         self.assertIn("class'APX_FlankForecast'.static.ReadMovementCost(",forecast)
         self.assertIn('Required <= Points - MovePoints',forecast)

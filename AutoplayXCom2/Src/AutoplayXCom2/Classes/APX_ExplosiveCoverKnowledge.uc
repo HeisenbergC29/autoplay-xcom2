@@ -419,24 +419,18 @@ static function TTile ApproachTile(TTile Start, TTile Origin, float Reach)
     return Destination;
 }
 
-/** Verify a plain path and a separate affordable action in a fresh turn.
- * Return -1 for exhausted native work, zero for no supported sample, one
- * for a nominal opportunity. Never inspect current enemy readiness.
+/** Check one firing tile. Reach is in world units, MaxTravel in tiles.
+ * Spend one path query only after the cheap checks. Return 1 for an
+ * affordable follow-up, 0 to try another tile, -1 if we must stop.
  */
-static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameState_Unit Enemy,
-    XComGameState_Ability Move, TTile Origin, float Reach, int Points, int Required,
-    APX_ExplosiveCoverKnowledge Snapshot)
+private static function int ReadApproachFrom(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+    XComGameState_Ability Move, TTile Origin, TTile Destination, float Reach, float MaxTravel,
+    int Points, int Required, APX_ExplosiveCoverKnowledge Snapshot)
 {
-    local TTile Destination;
     local array<TTile> Path;
-    local float PathCost, MaxTravel;
+    local float PathCost;
     local int MovePoints, Status;
 
-    if (Move == none || Points <= 1 || Required >= Points || Enemy.TileLocation.Z != Origin.Z)
-        return 0;
-    Destination = ApproachTile(Enemy.TileLocation, Origin, Reach);
-    // Plain edges cost at least one per tile along the longest axis.
-    MaxTravel = Enemy.GetCurrentStat(eStat_Mobility) * (Points - Max(1, Required));
     if (Destination == Origin || Destination == Enemy.TileLocation
         || FMax(Abs(Destination.X - Enemy.TileLocation.X), Abs(Destination.Y - Enemy.TileLocation.Y)) > MaxTravel
         || !class'APX_FullIntel'.static.CanPlanAtTile(Observer, Destination)
@@ -447,12 +441,49 @@ static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameSta
     --Snapshot.RemainingPaths;
     Status = class'APX_FlankRoute'.static.Read(Observer, Enemy, Snapshot.SnapshotIndex,
         Enemy.TileLocation, Destination, Path, PathCost, Snapshot.Contacts);
+    if (Snapshot.SnapshotHistory != `XCOMHISTORY
+        || Snapshot.SnapshotIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
+        return -1;
     if (Status != class'APX_FlankForecast'.const.Supported)
         return 0;
     Status = class'APX_FlankForecast'.static.ReadMovementCost(Enemy, Move, PathCost, Points, MovePoints);
     if (Status == class'APX_FlankForecast'.const.Supported && MovePoints > 0
         && MovePoints < Points && Required <= Points - MovePoints)
         return 1;
+    return 0;
+}
+
+/** Try the original approach first, then its eight same-level neighbors.
+ * Stop at the first opportunity (1) or interruption (-1). Zero means
+ * none of these samples supports the action on a fresh standard turn.
+ */
+static function int ApproachOpportunity(XComGameState_Unit Observer, XComGameState_Unit Enemy,
+    XComGameState_Ability Move, TTile Origin, float Reach, int Points, int Required,
+    APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local TTile Anchor, Candidate;
+    local float MaxTravel;
+    local int Index, Status;
+
+    if (Move == none || Points <= 1 || Required >= Points || Enemy.TileLocation.Z != Origin.Z)
+        return 0;
+    // Plain edges cost at least one per tile along the longest axis.
+    MaxTravel = Enemy.GetCurrentStat(eStat_Mobility) * (Points - Max(1, Required));
+    Anchor = ApproachTile(Enemy.TileLocation, Origin, Reach);
+    Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Anchor, Reach, MaxTravel, Points, Required, Snapshot);
+    if (Status != 0)
+        return Status;
+    for (Index = 0; Index < 9; ++Index)
+    {
+        if (Index == 4)
+            continue;
+        Candidate = Anchor;
+        Candidate.X += int(Index % 3) - 1;
+        Candidate.Y += (Index / 3) - 1;
+        Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Candidate, Reach, MaxTravel, Points, Required, Snapshot);
+        if (Status != 0)
+            return Status;
+    }
     return 0;
 }
 
