@@ -13,6 +13,13 @@ struct ShotObservation
     var string Detail;
 };
 
+/** One post-armor outcome, weighted conditional on an ordinary hit. */
+struct DamageWeight
+{
+    var float Damage;
+    var int Weight;
+};
+
 var private array<ShotObservation> Rows;
 var private XComGameStateHistory ObservedHistory;
 var private XComGameState ObservedFrame;
@@ -90,6 +97,96 @@ static function bool EstimateShotPair(float Health, float Maximum, float Shield,
     ExpectedLoss = (float(FirstOnly) * (FirstDamage - ExtraHealing(Health, Maximum, Shield, FirstDamage, Heal))
         + float(SecondOnly) * (SecondDamage - ExtraHealing(Health, Maximum, Shield, SecondDamage, Heal))
         + float(Both) * (CombinedDamage - ExtraHealing(Health, Maximum, Shield, CombinedDamage, Heal))) / 10000.0;
+    return true;
+}
+
+/** Spread 3 gives seven equally likely rolls, at most eight values with +1.
+ * Spread 4 already needs nine. Also require the raw range to fit a nonnegative int.
+ */
+private static function bool ValidSpreadShot(WeaponDamageValue Part, int Success)
+{
+    if (Part.Spread < 0 || Part.Spread > 3 || Part.Damage < Part.Spread || Part.Pierce < 0
+        || Part.PlusOne < 0 || Part.PlusOne > 100 || Success < 0 || Success > 100)
+        return false;
+    if (Part.PlusOne > 0)
+        return Part.Damage < MaxInt - Part.Spread;
+    return Part.Damage <= MaxInt - Part.Spread;
+}
+
+/** Replace Outcomes for one validated component. Each base roll contributes
+ * 100 - PlusOne to its own value and PlusOne to the next. Armor preserves
+ * order, so equal results are adjacent. Total weight is 100 * (2 * Spread + 1).
+ */
+private static function BuildHitOutcomes(WeaponDamageValue Part, float Armor, out array<DamageWeight> Outcomes)
+{
+    local int Index, Last, Previous;
+    local DamageWeight Roll;
+
+    Outcomes.Length = 0;
+    Last = 2 * Part.Spread + 1;
+    for (Index = 0; Index <= Last; ++Index)
+    {
+        Roll.Weight = 0;
+        if (Index < Last)
+            Roll.Weight += 100 - Part.PlusOne;
+        if (Index > 0)
+            Roll.Weight += Part.PlusOne;
+        if (Roll.Weight == 0)
+            continue;
+
+        Roll.Damage = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(
+            float(Part.Damage - Part.Spread + Index), Armor, float(Part.Pierce), 1);
+        Previous = Outcomes.Length - 1;
+        if (Previous >= 0 && Outcomes[Previous].Damage == Roll.Damage)
+            Outcomes[Previous].Weight += Roll.Weight;
+        else
+            Outcomes.AddItem(Roll);
+    }
+}
+
+/** EstimateShotPair's contract with one known component per shot and fixed
+ * armor. Supply Damage, Spread, PlusOne and total Pierce, or a zero component
+ * and 0% for no second shot. Use negative values for unknowns. Only
+ * EstimateShotPair applies hit chances. Reject either oversized range
+ * before building the pair. Failure clears both outputs.
+ */
+static function bool EstimateSpreadPair(float Health, float Maximum, float Shield, float Heal, float Armor,
+    WeaponDamageValue First, int FirstSuccess, WeaponDamageValue Second, int SecondSuccess,
+    out float KillChance, out float ExpectedLoss)
+{
+    local array<DamageWeight> FirstOutcomes;
+    local array<DamageWeight> SecondOutcomes;
+    local DamageWeight FirstRoll, SecondRoll;
+    local int Weight, TotalWeight;
+    local float PairKill, PairLoss, WeightedKills, WeightedLoss;
+    local bool bKnown;
+
+    KillChance = 0.0;
+    ExpectedLoss = 0.0;
+    if (Armor < 0.0 || !ValidSpreadShot(First, FirstSuccess) || !ValidSpreadShot(Second, SecondSuccess))
+        return false;
+
+    BuildHitOutcomes(First, Armor, FirstOutcomes);
+    BuildHitOutcomes(Second, Armor, SecondOutcomes);
+    TotalWeight = 0;
+    WeightedKills = 0.0;
+    WeightedLoss = 0.0;
+    foreach FirstOutcomes(FirstRoll)
+    {
+        foreach SecondOutcomes(SecondRoll)
+        {
+            bKnown = EstimateShotPair(Health, Maximum, Shield, Heal, FirstRoll.Damage, FirstSuccess,
+                SecondRoll.Damage, SecondSuccess, PairKill, PairLoss);
+            if (!bKnown)
+                return false;
+            Weight = FirstRoll.Weight * SecondRoll.Weight;
+            TotalWeight += Weight;
+            WeightedKills += float(Weight) * PairKill;
+            WeightedLoss += float(Weight) * PairLoss;
+        }
+    }
+    KillChance = WeightedKills / float(TotalWeight);
+    ExpectedLoss = WeightedLoss / float(TotalWeight);
     return true;
 }
 

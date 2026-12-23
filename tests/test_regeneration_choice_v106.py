@@ -1,4 +1,4 @@
-"""#396, #470, #472. Test shot choices, tick evidence and one-cycle damage estimates."""
+"""#396, #470, #472, #476. Test shot choices, tick evidence and one-cycle damage estimates."""
 from itertools import product
 from types import SimpleNamespace as NS
 import os
@@ -19,7 +19,7 @@ def install_reader(f):
     source = (attacks.CLASSES/"APX_RegenerationChoice.uc").read_text()
     review = NS(ObservedHistory=None, ObservedFrame=None, Rows=UCArray())
     priority = NS(PriorityReason=Mock(return_value="clear"))
-    env = dict(f.env, Capture=review, Priority=priority, MakeRow=NS, eTeam_Alien="Alien",
+    env = dict(f.env, Capture=review, Priority=priority, MakeRow=NS, MaxInt=2**31 - 1, eTeam_Alien="Alien",
                eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="begin",
                X2AbilityCost_ActionPoints=lambda c: c,
                X2Effect_Regeneration=lambda e: e if getattr(e, "is_regen", False) else None)
@@ -30,7 +30,14 @@ def install_reader(f):
         body = body.replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
-        if name == "EstimateShotPair":
+        if name == "BuildHitOutcomes":
+            body = body.replace("for (Index = 0; Index <= Last; ++Index)", "for Index in range(Last + 1)")
+            # UC adds a copy of the struct. Give each iteration its own Python object.
+            body = body.replace("Roll.Weight = 0;", "Roll = MakeRow(); Roll.Weight = 0;")
+        if name == "EstimateSpreadPair":
+            body = "PairKill = 0; PairLoss = 0;" + body.replace(
+                "bKnown = EstimateShotPair(", "bKnown, PairKill, PairLoss = EstimateShotPair(")
+        if name in ("EstimateShotPair", "EstimateSpreadPair"):
             body = re.sub(r"return ([^;]+);", r"return (\1, KillChance, ExpectedLoss);", body)
         if name == "TickGate":
             body = re.sub(r"return ([^;]+);", r"return (\1, TickDetail);", body)
@@ -148,6 +155,11 @@ def movement_score(f, current, endpoint, gain=24):
     reposition = load_uc_function(mission, "ScoreCombatReposition")
     penalty = load_uc_function(mission, "MoveOpportunityPenalty")
     return reposition(gain, current, endpoint, 1, 1) - penalty(now, after, 1, current-endpoint)
+
+
+def component(damage=0, spread=0, plus=0, pierce=0):
+    """Supply the four known weapon fields for an ordinary hit."""
+    return NS(Damage=damage, Spread=spread, PlusOne=plus, Pierce=pierce)
 
 
 class RegenerationTests(unittest.TestCase):
@@ -306,6 +318,54 @@ class RegenerationTests(unittest.TestCase):
             args[index] = value
             with self.subTest(args=args):
                 self.assertEqual((False, 0, 0), estimate(*args, 1, 99))
+
+    def test_hit_weights_before_and_after_armor(self):
+        """Check bonus endpoints, overlap and merged damage using the real armor preview."""
+        rolls = UCArray(["stale"])
+        for plus, armor, expected in (
+                (0, 0, [(2, 100), (3, 100), (4, 100)]),
+                (100, 0, [(3, 100), (4, 100), (5, 100)]),
+                (25, 0, [(2, 75), (3, 100), (4, 100), (5, 25)]),
+                (25, 2, [(1, 175), (2, 100), (3, 25)])):
+            self.reader.BuildHitOutcomes(component(3, 1, plus), armor, rolls)
+            self.assertEqual(expected, [(r.Damage, r.Weight) for r in rolls])
+
+    def test_spread_pair_before_one_tick(self):
+        """Run both orders through the UC entry point, including one shot and 8 x 8 rolls."""
+        full = (10, 10, 0, 2, 0)
+        armored = (2, 2, 0, 0, 2)
+        absent = (component(), 0)
+        estimate = self.reader.EstimateSpreadPair
+        for target, first, second, kill, loss in (
+                (full, (component(4, 1), 80), (component(5, 1), 60), .16, 347/75),
+                (full, (component(4, 1, 25), 80), (component(5), 60), .20, 4.92),
+                (armored, (component(3, 1), 100), absent, 1/3, 4/3),
+                (armored, (component(3, 1, 0, 1), 100), absent, 2/3, 5/3),
+                ((6, 6, 2, 1, 0), (component(4, 3, 50), 75), (component(5, 3, 50), 80), 207/392, 237/40)):
+            for a, b in ((first, second), (second, first)):
+                with self.subTest(target=target, first=a, second=b):
+                    known, chance, expected = estimate(*target, *a, *b, -1, -1)
+                    self.assertTrue(known)
+                    self.assertAlmostEqual(kill, chance)
+                    self.assertAlmostEqual(loss, expected)
+        wounded = (9, 10, 2, 2)
+        self.assertEqual(self.reader.EstimateShotPair(*wounded, 4, 75, 3, 50, -1, -1),
+                         estimate(*wounded, 2, component(6), 75, component(4, pierce=1), 50, -1, -1))
+
+    def test_spread_pair_rejects_bad_data_and_excess_work(self):
+        """Reject either malformed shot before enumeration, even if armor would merge rolls."""
+        estimate = self.reader.EstimateSpreadPair
+        good = (component(5, 3, 50), 80)
+        with patch.dict(estimate.__globals__, BuildHitOutcomes=Mock()) as env:
+            for bad in ((component(-1), 100), (component(1, 2), 80), (component(4, -1), 80),
+                        (component(5, 4), 80), (component(3, 1, -1), 80), (component(3, 1, 101), 80),
+                        (component(4, pierce=-1), 80), (component(2**31 - 1, 0, 1), 80),
+                        (component(4), -1), (component(4), 101)):
+                for a, b in ((bad, good), (good, bad)):
+                    self.assertEqual((False, 0, 0), estimate(10, 10, 0, 2, 20, *a, *b, 1, 99))
+            env["BuildHitOutcomes"].assert_not_called()
+        for heal, armor in ((-1, 0), (0, -1)):
+            self.assertEqual((False, 0, 0), estimate(10, 10, 0, heal, armor, *good, *good, 1, 99))
 
     def test_unverified_or_custom_tick_does_not_change_the_winner(self):
         """Unknown mechanics, timing, tracking or ownership cannot be priced as a stock heal."""
