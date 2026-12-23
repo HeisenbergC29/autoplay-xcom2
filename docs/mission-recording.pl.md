@@ -672,7 +672,8 @@ Od `mission-report-v134` przy `environment_link=no_unit_event` dodatkowe
 pole `radial_trace` opisuje dane z zatwierdzonej klatki wyniku. Wszystkie
 pola trafiają do tego samego `damage_result`. Nadal występuje jeden
 `damage_key` na wynik. Analizator zachowuje dotychczasową kategorię braku
-ustalonego źródła. Ślad można odczytać w surowym wpisie raportu.
+ustalonego źródła. Ślad można odczytać w surowym wpisie raportu oraz
+w podsumowaniu obrażeń środowiskowych.
 
 | `radial_trace` | Co ustalił rejestrator |
 |---|---|
@@ -697,6 +698,38 @@ Po przekroczeniu 64 zdarzeń środowiskowych pozostaje samo
 podlegają dotychczasowym regułom. Nowy ślad nie potwierdza przyczyny
 utraty HP, inicjatora ani zdolności i nie wpływa na wybór akcji.
 
+### Możliwy związek z obiektem w raporcie (#462, #464)
+
+W JSON każdy wynik w `unattributed_damage.environmental_damage` pochodzi
+z uzgodnionego wpisu dla jednego `damage_key`. Przy `no_unit_event`
+analizator pozostawia przyczynę `no_unit_affecting_blast` i nadal liczy
+źródło jako nieustalone. Pola `environment_object`, `environment_event`,
+`environment_cause`, `source` i `ability` pozostają puste. Sąsiedni atak,
+również chybiony, nie wskazuje wykonawcy wybuchu.
+
+* `radial_trace` podaje rodzaj dowodu z tabeli albo przyczynę braku
+  ustalenia. W starym wpisie bez śladu analizator pomija to pole.
+* `possible_environment` może wystąpić tylko przy pierwszych czterech
+  wariantach z tabeli. Zawiera `event`, `object` i `object_name`.
+  Cel, zdarzenie i obiekt muszą mieć różne dodatnie identyfikatory
+  całkowite. Wymagane są nazwa, pojedynczy wynik i spójne dane źródła.
+  Przy `source=0` obie referencje wymagają pary `unseen_other` i `masked`,
+  a pozostałe dwa warianty pary `unattributed` i `missing`.
+* `conflicting_copies` oznacza spór o ślad w kopiach jednego wyniku
+  o różnych numerach `seq`. Analizator zachowuje zgodny pomiar raz.
+  `invalid` oznacza nieznany status lub niespójny dowód. W obu przypadkach
+  pomija `possible_environment`. Surowe wpisy w `records` pozostają bez zmian.
+  Dwie wersje tego samego `seq` z różnymi typami identyfikatora, np. `51`
+  i `51.0`, trafiają do `malformed_records` jako konflikt. Analizator
+  wyłącza ten numer z rozliczenia obrażeń niezależnie od kolejności plików.
+
+W tekście wiersz `Environmental damage` odróżnia możliwy obiekt
+(`possible object`) od potwierdzonego (`object`). Przy obu rodzajach
+wybuchu obok wartości nominalnej `native_hp_damage` można odczytać
+zmierzony ubytek `hp_loss` jako `measured HP loss`. Przy braku pomiaru
+JSON zwraca `null`, a wiersz tekstowy pomija ubytek. Zmierzona zmiana
+z 3 do 3 HP daje zero. Późniejsze wykrwawienie jest osobnym zdarzeniem.
+
 ### Próba w Windows WOTC po integracji
 
 1. Po kompilacji sprawdź wersję rejestratora i włącz F8 w misji Legacy.
@@ -710,8 +743,9 @@ utraty HP, inicjatora ani zdolności i nie wpływa na wybór akcji.
    referencję, zachowaj dokładną przyczynę braku ustalenia.
 4. W Blast from the Past na Dowódcy sprawdź wybuch obiektu obok żołnierza,
    również po chybionym ataku. Przy braku flagi odczytaj `radial_trace`
-   w tym samym wierszu co `damage_key`. Porównaj widoczność obiektu i zmianę
-   HP z klatką trafienia. Sprawdź, czy atak i wybuch nie dublują straty
+   przy tym samym `damage_key` w JSON i porównaj z opisem `radial evidence`
+   w tekście. Porównaj widoczność obiektu i zmianę HP z klatką trafienia.
+   Sprawdź, czy atak i wybuch nie dublują straty
    oraz czy sama kolejność akcji nie przypisała wykonawcy wybuchu.
 
 `XComDestructibleActor_Action_RadialDamage` wykonuje część pracy natywnie.

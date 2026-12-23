@@ -13,6 +13,29 @@ ENVIRONMENT_PROOF = {'event_ref', 'object_ref', 'target_ref'}
 ENVIRONMENT_TRIGGER_FIELDS = ('environment_trigger_history', 'environment_trigger_event',
                               'environment_trigger_ability', 'environment_trigger_ability_id')
 RADIAL_TRACE_FIELDS = ('radial_trace', 'radial_event', 'radial_object', 'radial_object_name')
+RADIAL_SOURCES = {
+    'event_ref': ('unseen_other', 'masked'), 'object_ref': ('unseen_other', 'masked'),
+    'target_type': ('unattributed', 'missing'), 'same_frame': ('unattributed', 'missing'),
+}
+RADIAL_LABELS = {
+    'event_ref': 'source references the radial event',
+    'object_ref': 'source references the object',
+    'target_type': 'target and damage type match',
+    'same_frame': 'damage type matches in the same frame only',
+    'hidden_object': 'object visibility unverified',
+    'history_gap': 'previous frame unavailable',
+    'ambiguous': 'no unique event or hit',
+    'reference_mismatch': 'inconsistent references or damage type',
+    'incomplete': 'incomplete radial evidence',
+    'object_missing': 'object identity unavailable',
+    'conflicting_copies': 'conflicting copies of the hit',
+    'invalid': 'invalid radial evidence',
+}
+RADIAL_INCOMPATIBLE = (
+    'ability', 'ability_id', 'item_id', 'direct_result', 'effect_template', 'effect_lookup',
+    'effect_index', 'effect_tick_index', 'environment_event', 'environment_object',
+    'environment_object_name', 'environment_cause', 'environment_cause_scope', *ENVIRONMENT_TRIGGER_FIELDS,
+)
 ENVIRONMENT_UNRESOLVED = {
     'no_radial_event': 'missing_radial_event', 'no_unit_event': 'no_unit_affecting_blast',
     'object_missing': 'missing_environment_object', 'reference_mismatch': 'environment_reference_mismatch',
@@ -60,20 +83,30 @@ def resolved_targets(records, friendly_ids):
     return grouped
 
 
+def same_radial_trace(previous, row):
+    """Compare optional evidence strictly, including scalar types before sequence deduplication."""
+    missing = object()
+    fields = RADIAL_TRACE_FIELDS
+    if 'radial_trace' in previous or 'radial_trace' in row:
+        fields += ('target', 'source', *RADIAL_INCOMPATIBLE)
+    for field in fields:
+        left, right = previous.get(field, missing), row.get(field, missing)
+        if type(left) is not type(right) or left != right:
+            return False
+    return True
+
+
 def reconcile_radial_trace(previous, row):
     """Keep optional evidence only when duplicate hits agree on presence, type and value.
 
     The first disagreement replaces the indexed trace with an identity-free
     marker. Later copies can only retain that marker. Raw records stay intact.
     """
-    missing = object()
-    for field in RADIAL_TRACE_FIELDS:
-        left, right = previous.get(field, missing), row.get(field, missing)
-        if type(left) is not type(right) or left != right:
-            hit = {k: v for k, v in previous.items() if k not in RADIAL_TRACE_FIELDS}
-            hit['radial_trace'] = 'conflicting_copies'
-            return hit
-    return previous
+    if same_radial_trace(previous, row):
+        return previous
+    hit = {k: v for k, v in previous.items() if k not in RADIAL_TRACE_FIELDS}
+    hit['radial_trace'] = 'conflicting_copies'
+    return hit
 
 
 def native_damage_frames(records):
@@ -208,7 +241,27 @@ def environment_initiator(row, start_history, after_gap):
     return {'environment_cause': cause, 'environment_cause_scope': scope, 'reasons': [], **trigger}
 
 
-def environmental_loss(row, start_history=None, after_gap=()):
+def radial_evidence(row, single_result=True):
+    """Describe an indexed unflagged event, disclosing only a coherent possible association."""
+    if ('radial_trace' not in row or row.get('damage_context') != 'area_damage'
+            or row.get('environment_link') != 'no_unit_event'):
+        return {}
+    trace = row['radial_trace']
+    if not isinstance(trace, str) or trace not in RADIAL_LABELS:
+        return {'radial_trace': 'invalid'}
+    if trace not in RADIAL_SOURCES:
+        return {'radial_trace': trace}
+    target, event, obj = (index(row.get(k)) for k in ('target', 'radial_event', 'radial_object'))
+    name = row.get('radial_object_name')
+    if (not single_result or not target or not event or not obj or len({target, event, obj}) != 3
+            or not isinstance(name, str) or name.strip().casefold() in ('', 'none') or not name.isprintable()
+            or index(row.get('source')) != 0 or any(k in row for k in RADIAL_INCOMPATIBLE)
+            or (row.get('source_scope'), row.get('source_evidence')) != RADIAL_SOURCES[trace]):
+        return {'radial_trace': 'invalid'}
+    return {'radial_trace': trace, 'possible_environment': {'event': event, 'object': obj, 'object_name': name}}
+
+
+def environmental_loss(row, start_history=None, after_gap=(), single_result=True):
     """Return guarded, independent object and initiator evidence for an area damage result."""
     link = row.get('environment_link')
     object_id = index(row.get('environment_object'))
@@ -216,17 +269,21 @@ def environmental_loss(row, start_history=None, after_gap=()):
     if link not in ENVIRONMENT_PROOF or not object_id or not event_id:
         if link not in ENVIRONMENT_UNRESOLVED:
             link = 'unmatched'
+        history = index(row.get('history'))
+        eligible = (single_result and history is not None and history > 0 and history not in after_gap
+                    and (start_history is None or history > start_history))
         return {'environment_link': link, 'environment_object': None, 'environment_event': None,
                 'environment_cause': None, 'environment_cause_scope': 'unresolved',
                 'reasons': [ENVIRONMENT_UNRESOLVED[link]],
-                'hypotheses': ['environment_explosion'] if link in {'ambiguous', 'candidate'} else []}
+                'hypotheses': ['environment_explosion'] if link in {'ambiguous', 'candidate'} else [],
+                **radial_evidence(row, eligible)}
     name = row.get('environment_object_name')
     return {'environment_link': link, 'environment_object': object_id, 'environment_event': event_id,
             'environment_object_name': name if isinstance(name, str) else None,
             'hypotheses': [], **environment_initiator(row, start_history, after_gap)}
 
 
-def native_loss(row, transition, start_history=None, after_gap=()):
+def native_loss(row, transition, start_history=None, after_gap=(), single_result=True):
     """Describe one native loss, keeping original source visibility and measured HP separate."""
     periodic = has_periodic_proof(row)
     source_is_public = row.get('source_scope') in PUBLIC_UNIT_SCOPES
@@ -254,7 +311,9 @@ def native_loss(row, transition, start_history=None, after_gap=()):
         'source': source, 'ability': ability, 'reasons': reasons,
     }
     if row.get('damage_context') == 'area_damage':
-        result |= environmental_loss(row, start_history, after_gap)
+        result |= environmental_loss(row, start_history, after_gap, single_result)
+        if result['hp_before'] is None or result['hp_after'] is None:
+            result['hp_loss'] = None
         result['source'] = None
         result['ability'] = None
     return result
@@ -615,9 +674,9 @@ def reconcile_native_damage(records, frames, conflicted_frames, legacy_frames, r
         hits = [row for row in native if row['native_hp_damage'] or row['native_shield_absorbed']]
         observations = attack_result_evidence(legacy, f'{history}:{target}')
         incomplete |= bool(hits and (not transition or transition['hp_before'] is None))
+        single_result = complete and len(native) == 1
         for row in hits:
-            hit = native_loss(row, transition if complete and len(native) == 1 else None,
-                              start_history, after_gap)
+            hit = native_loss(row, transition if single_result else None, start_history, after_gap, single_result)
             if 'environment_link' in hit:
                 environment.append(hit)
             elif hit['tick_status'] is not None:
@@ -873,6 +932,8 @@ def native_amounts(row):
 def environment_summary_line(row):
     """Render a blast loss with separate object, initiator and uncertainty fields."""
     parts = [f"unit={row['unit']}", f"key={row['damage_key']}", native_amounts(row)]
+    if row.get('hp_loss') is not None:
+        parts.append(f"measured HP loss={row['hp_loss']}")
     if row['environment_object'] is not None:
         parts.append(f"object={row['environment_object']}")
         if row['environment_object_name']:
@@ -882,6 +943,11 @@ def environment_summary_line(row):
         if 'environment_trigger_history' in row:
             parts.append(f"action={row['environment_trigger_ability']}@{row['environment_trigger_history']}")
             parts.append(f"destruction event={row['environment_trigger_event']}")
+    elif 'radial_trace' in row:
+        parts.append('radial evidence=' + RADIAL_LABELS[row['radial_trace']])
+        if possible := row.get('possible_environment'):
+            parts.append(f"possible object={possible['object']} ({possible['object_name']})")
+            parts.append(f"possible event={possible['event']}")
     if row['hypotheses']:
         parts.append('possible explosion of an object')
     parts.extend(row['reasons'])

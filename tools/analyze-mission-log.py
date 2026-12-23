@@ -690,7 +690,11 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             key = (record['session'], record['seq'])
             if key in seen:
                 duplicate_count += 1
-                if seen[key] != record:
+                # Numeric equality alone would let the first file decide whether an ID is an integer.
+                if seen[key] != record or (record['event'] == DAMAGE.NATIVE_DAMAGE_EVENT
+                                           and record.get('damage_context') == 'area_damage'
+                                           and record.get('environment_link') == 'no_unit_event'
+                                           and not DAMAGE.same_radial_trace(seen[key], record)):
                     # A late gap may refer to a frame before this conflicting sequence.
                     # Keep both versions solely as possible reasons to withhold an inference.
                     for candidate in (seen[key], record):
