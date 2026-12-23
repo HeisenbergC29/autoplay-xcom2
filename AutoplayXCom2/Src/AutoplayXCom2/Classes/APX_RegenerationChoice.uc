@@ -92,15 +92,43 @@ private static function bool EndsOrdinaryTurn(XComGameState_Unit Soldier, XComGa
     return bSpends;
 }
 
-/** Restrict estimates to a self-owned active stock tick at its player's
- * next turn begin. A named cumulative cap depends on private expenditure.
- * Do not assume it is unused or read arbitrary unit values from a mod.
+/** Inspect one exact stock-class instance without executing its delegate.
+ * Empty means the ordinary callback with a positive HP amount and no
+ * additional actions. Otherwise report every check, including simultaneous
+ * vetoes. A binding mismatch alone does not identify a custom function.
  */
-private static function string TickGate(XComGameState_Unit Enemy, XComGameState_Effect EffectState,
-    X2Effect_Regeneration Regen)
+private static function string TickRejection(X2Effect_Regeneration Regen)
 {
     local delegate<X2Effect_Persistent.EffectTicked> ExpectedTick;
+    local string Binding;
+    local int HasEvent;
 
+    ExpectedTick = Regen.RegenerationTicked;
+    if (Regen.EffectTickedFn == none)
+        Binding = "missing";
+    else if (Regen.EffectTickedFn != ExpectedTick)
+        Binding = "mismatch";
+    else
+        Binding = "match";
+    HasEvent = 0;
+    if (Regen.EventToTriggerOnHeal != '')
+        HasEvent = 1;
+    if (Binding == "match" && Regen.ApplyOnTick.Length == 0
+        && Regen.TickTriggers.Length == 0 && HasEvent == 0 && Regen.HealAmount > 0)
+        return "";
+    return "tick_fn=" $ Binding @ "tick_apply=" $ Regen.ApplyOnTick.Length
+        @ "tick_triggers=" $ Regen.TickTriggers.Length @ "tick_event=" $ HasEvent
+        @ "tick_heal=" $ Regen.HealAmount;
+}
+
+/** Restrict estimates to a self-owned active stock tick at its player's
+ * next turn begin. A named cumulative cap depends on private expenditure.
+ * Only custom_tick supplies TickDetail. Never assume a counter is unused.
+ */
+private static function string TickGate(XComGameState_Unit Enemy, XComGameState_Effect EffectState,
+    X2Effect_Regeneration Regen, out string TickDetail)
+{
+    TickDetail = "";
     if (Regen == none || Regen.Class != class'X2Effect_Regeneration')
         return "custom_effect";
     if (EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID
@@ -113,9 +141,8 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
         || Regen.bCanTickEveryAction || Regen.bTickWhenApplied || Regen.bRemoveWhenSourceDamaged
         || (!Regen.bInfiniteDuration && EffectState.iTurnsRemaining <= 0))
         return "timing_unknown";
-    ExpectedTick = Regen.RegenerationTicked;
-    if (Regen.EffectTickedFn != ExpectedTick || Regen.ApplyOnTick.Length != 0
-        || Regen.TickTriggers.Length != 0 || Regen.EventToTriggerOnHeal != '' || Regen.HealAmount <= 0)
+    TickDetail = TickRejection(Regen);
+    if (TickDetail != "")
         return "custom_tick";
     if (Regen.HealthRegeneratedName != '' && Regen.MaxHealAmount > 0)
         return "tracked_limit";
@@ -123,9 +150,11 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
 }
 
 /** Resolve live target references once. Empty means no observed regeneration.
- * A missing reference or overlapping regeneration leaves the old score intact.
+ * Only turn_begin authorizes Heal in HP. Keep any rejection detail local
+ * to this candidate. Missing or overlapping effects preserve the old score.
  */
-private static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy, out int Heal)
+private static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy,
+    out int Heal, out string TickDetail)
 {
     local StateObjectReference Ref;
     local XComGameState_Effect EffectState;
@@ -135,6 +164,7 @@ private static function string ReadTick(XComGameStateHistory History, XComGameSt
     local array<int> Seen;
 
     Heal = 0;
+    TickDetail = "";
     if (Enemy.AffectedByEffects.Length > 64)
         return "effect_limit";
     foreach Enemy.AffectedByEffects(Ref)
@@ -153,7 +183,7 @@ private static function string ReadTick(XComGameStateHistory History, XComGameSt
             continue;
         if (Heal > 0)
             return "multiple_effects";
-        Gate = TickGate(Enemy, EffectState, Regen);
+        Gate = TickGate(Enemy, EffectState, Regen, TickDetail);
         if (Gate != "turn_begin")
             return Gate;
         Heal = Regen.HealAmount;
@@ -167,7 +197,7 @@ private static function string ReadTick(XComGameStateHistory History, XComGameSt
  * The row describes a candidate, even when another option eventually wins.
  */
 private function Remember(XComGameStateHistory History, XComGameState Frame, int SoldierID, int AbilityID,
-    int TargetID, string Gate, int Heal, float Recovery, float Before, float After)
+    int TargetID, string Gate, string TickDetail, int Heal, float Recovery, float Before, float After)
 {
     local ShotObservation Row;
     local int Index;
@@ -190,6 +220,8 @@ private function Remember(XComGameStateHistory History, XComGameState Frame, int
         @ "base=" $ Before @ "adjusted=" $ After;
     if (Gate == "turn_begin")
         Row.Detail = Row.Detail @ "heal=" $ Heal @ "expected_recovered_hp=" $ Recovery;
+    if (Gate == "custom_tick")
+        Row.Detail = Row.Detail @ TickDetail;
     if (Index == INDEX_NONE)
         Rows.AddItem(Row);
     else
@@ -208,7 +240,7 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
     local XComGameState Frame;
     local int HistoryIndex, Heal;
     local float Health, Maximum, Recovery, Adjusted;
-    local string Gate;
+    local string Gate, TickDetail;
 
     History = `XCOMHISTORY;
     if (History == none || Soldier == none || Soldier.ActionPoints.Length != 1
@@ -222,7 +254,7 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
         || History.GetGameStateForObjectID(Enemy.ObjectID) != Enemy
         || History.GetGameStateForObjectID(Ability.ObjectID) != Ability)
         return Base;
-    Gate = ReadTick(History, Enemy, Heal);
+    Gate = ReadTick(History, Enemy, Heal, TickDetail);
     if (Gate == "")
         return Base;
     Health = Enemy.GetCurrentStat(eStat_HP);
@@ -241,7 +273,7 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
     Adjusted = Base - Recovery * 8.0;
     if (Review != none)
         Review.Remember(History, Frame, Soldier.ObjectID, Ability.ObjectID, Enemy.ObjectID,
-            Gate, Heal, Recovery, Base, Adjusted);
+            Gate, TickDetail, Heal, Recovery, Base, Adjusted);
     return Adjusted;
 }
 

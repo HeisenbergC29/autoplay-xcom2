@@ -1,4 +1,5 @@
-"""#396. Compare legal last-point choices on the same WOTC preview, with and without a heal."""
+"""#396, #470. Compare last-point choices and the evidence for one regeneration tick."""
+from itertools import product
 from types import SimpleNamespace as NS
 import os
 from pathlib import Path
@@ -29,10 +30,14 @@ def install_reader(f):
         body = body.replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
+        if name == "TickGate":
+            body = re.sub(r"return ([^;]+);", r"return (\1, TickDetail);", body)
         if name == "ReadTick":
-            body = re.sub(r"return ([^;]+);", r"return (\1, Heal);", body)
+            body = body.replace("Gate = TickGate(", "Gate, TickDetail = TickGate(")
+            body = re.sub(r"return ([^;]+);", r"return (\1, Heal, TickDetail);", body)
         if name == "AdjustShot":
-            body = "Heal = 0;" + body.replace("Gate = ReadTick(", "Gate, Heal = ReadTick(")
+            body = 'Heal = 0; TickDetail = "";' + body.replace(
+                "Gate = ReadTick(", "Gate, Heal, TickDetail = ReadTick(")
         if name == "Remember":
             body = "Row = MakeRow();" + body
         env[name] = compile_fragment(name, params, body, env)
@@ -283,7 +288,9 @@ class RegenerationTests(unittest.TestCase):
                 (self.effect, "EventToTriggerOnHeal", "Chain", "custom_tick"),
                 (self.effect, "HealAmount", 0, "custom_tick")):
             with self.subTest(field=key), patch.object(obj, key, wrong):
-                self.assertEqual(gate, self.reader.TickGate(f.enemy, self.state, self.effect))
+                result, detail = self.reader.TickGate(f.enemy, self.state, self.effect, "stale")
+                self.assertEqual(gate, result)
+                self.assertEqual(gate == "custom_tick", bool(detail))
                 self.assertEqual(reference, f.choose())
         self.effect.HealthRegeneratedName = "Counter"
         self.effect.MaxHealAmount = 6
@@ -294,23 +301,76 @@ class RegenerationTests(unittest.TestCase):
         self.assertIn("gate=tracked_limit", marker.call_args.args[1])
         self.assertNotIn("expected_recovered_hp", marker.call_args.args[1])
 
+    def test_tick_rejection_distinguishes_all_five_checks(self):
+        """One fixture covers the stock case and simultaneous vetoes without executing a tick."""
+        effect = self.effect
+        other = Mock(side_effect=AssertionError("foreign callback ran"))
+        bindings = (("match", effect.RegenerationTicked), ("missing", None), ("mismatch", other))
+        for (binding, fn), apply, triggers, event, amount in product(
+                bindings, (0, 2), (0, 1), (0, 1), (0, 4)):
+            with self.subTest(binding=binding, apply=apply, triggers=triggers, event=event, amount=amount):
+                effect.EffectTickedFn = fn
+                effect.ApplyOnTick = UCArray([1] * apply)
+                effect.TickTriggers = UCArray([1] * triggers)
+                effect.EventToTriggerOnHeal = "Chained" if event else ""
+                effect.HealAmount = amount
+                stock = binding == "match" and (apply, triggers, event, amount) == (0, 0, 0, 4)
+                expected = "" if stock else (
+                    f"tick_fn={binding} tick_apply={apply} tick_triggers={triggers} "
+                    f"tick_event={event} tick_heal={amount}")
+                self.assertEqual(expected, self.reader.TickRejection(effect))
+                gate, detail = self.reader.TickGate(self.f.enemy, self.state, effect, "stale")
+                self.assertEqual(("turn_begin" if stock else "custom_tick", expected), (gate, detail))
+        other.assert_not_called()
+        effect.RegenerationTicked.assert_not_called()
+
+    def test_tick_marker_keeps_all_causes_and_the_same_unrecorded_choice(self):
+        """A missing callback and several simultaneous vetoes survive controller selection."""
+        f = self.f
+        f.targets.pop()
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        install_defense(f, "AidProtocol")
+        for callback, label in ((None, "missing"), (Mock(), "mismatch")):
+            with self.subTest(binding=label):
+                self.effect.EffectTickedFn = callback
+                self.effect.ApplyOnTick = UCArray([1, 2])
+                self.effect.TickTriggers = UCArray([1])
+                self.effect.EventToTriggerOnHeal = "OtherEvent"
+                self.effect.HealAmount = -1
+                _, action, _, score = f.choose(include_defense=True)
+                choice, marker = decide(f, self.review)
+                self.assertEqual((action.AbilityObjectRef.ObjectID, False, score), choice)
+                marker.assert_called_once()
+                kind, detail = marker.call_args.args
+                self.assertEqual("regeneration_choice", kind)
+                fields = dict(part.split("=") for part in detail.split())
+                self.assertEqual(("custom_tick", "shot"), (fields["gate"], fields["selected"]))
+                self.assertEqual(fields["base"], fields["adjusted"])
+                self.assertNotIn("expected_recovered_hp", fields)
+                self.assertEqual((label, "2", "1", "1", "-1"), tuple(fields[key] for key in
+                    ("tick_fn", "tick_apply", "tick_triggers", "tick_event", "tick_heal")))
+                if callback is not None:
+                    callback.assert_not_called()
+        self.effect.RegenerationTicked.assert_not_called()
+
     def test_effect_identity_bounded_scan_and_multiple_sources(self):
         """No duplicate healing, including when a valid entry precedes an unresolved entry."""
         f = self.f
         read = self.reader.ReadTick
-        self.assertEqual(("", 0), read(f.history, f.enemy, 0))
+        self.assertEqual(("", 0, ""), read(f.history, f.enemy, 0, "stale"))
         f.objects[223] = attacks.effect_state(223, self.effect, source=10, target=10)
         for ids, expected in (([222], "turn_begin"), ([222, 222], "invalid_link"),
                               ([222, 404], "invalid_link"), ([222, 223], "multiple_effects"),
                               ([222]*65, "effect_limit")):
             f.enemy.AffectedByEffects[:] = [attacks.ref(i) for i in ids]
-            self.assertEqual(expected, read(f.history, f.enemy, 0)[0])
+            gate, _, detail = read(f.history, f.enemy, 0, "stale")
+            self.assertEqual((expected, ""), (gate, detail))
         f.enemy.AffectedByEffects[:] = [attacks.ref(222)]
         with patch.object(self.state, "bRemoved", True):
-            self.assertEqual(("invalid_link", 0), read(f.history, f.enemy, 0))
+            self.assertEqual(("invalid_link", 0, ""), read(f.history, f.enemy, 0, "stale"))
         self.effect.bInfiniteDuration = False
         self.state.iTurnsRemaining = 0
-        self.assertEqual(("timing_unknown", 0), read(f.history, f.enemy, 0))
+        self.assertEqual(("timing_unknown", 0, ""), read(f.history, f.enemy, 0, "stale"))
 
     def test_action_and_priority_gates_do_not_change_unrelated_decisions(self):
         """No adjustment to free, multiple-AP, unsupported, urgent or unrelated previews."""
@@ -380,6 +440,7 @@ class RegenerationTests(unittest.TestCase):
                 self.assertEqual((winner, False), actual[:2])
                 self.assertEqual((action.AbilityObjectRef.ObjectID, False, score), actual)
                 details = dict(pair.split("=") for pair in marker.call_args.args[1].split())
+                self.assertFalse(any(key.startswith("tick_") for key in details))
                 self.assertAlmostEqual(recovered, float(details["expected_recovered_hp"]))
                 self.assertAlmostEqual(float(details["base"]) - 8*recovered, float(details["adjusted"]))
                 if hp == 9:
@@ -404,6 +465,7 @@ class NativeContracts(unittest.TestCase):
                       " ".join(create.split()))
         self.assertIn("RegenerationEffect.HealAmount = default.REGENERATION_HEAL_VALUE", create)
         self.assertIn("Template.AddTargetEffect(RegenerationEffect)", create)
+        self.assertNotRegex(create, r"RegenerationEffect\.(EffectTickedFn|ApplyOnTick|TickTriggers|EventToTriggerOnHeal)\b")
         init = function_body(self.sdk("XComGameState_Effect"), "PostCreateInit")
         self.assertRegex(init, r"WatchRule == eGameRule_PlayerTurnBegin\s*\)\s*\{\s*"
                                r"EventMgr.RegisterForEvent\(\s*ThisObj,\s*'PlayerTurnBegun', OnPlayerTurnTicked")
@@ -412,6 +474,8 @@ class NativeContracts(unittest.TestCase):
                       function_body(persistent, "FullTurnComplete"))
         tick = function_body(persistent, "OnEffectTicked")
         self.assertIn("FullTurnComplete(kNewEffectState, Player)", tick)
+        self.assertIn("foreach ApplyOnTick(TickEffect)", tick)
+        self.assertIn("EffectTickedFn != none", tick)
         self.assertIn("EffectTickedFn(self,", tick)
         self.assertRegex(self.sdk("XComGameState_Unit"),
                          r"event int GetAssociatedPlayerID\(\)\s*\{\s*return ControllingPlayer.ObjectID;")
@@ -425,6 +489,8 @@ class NativeContracts(unittest.TestCase):
         self.assertIn("min(HealAmount, (MaxHealAmount - HealthRegenerated.fValue))", tick)
         self.assertIn("AmountToHeal = HealAmount;", tick)
         self.assertIn("NewTargetState.ModifyCurrentStat(estat_HP, AmountToHeal)", tick)
+        self.assertIn("TriggerEvent(EventToTriggerOnHeal,", tick)
+        self.assertNotRegex(src.split("defaultproperties")[-1], r"\b(ApplyOnTick|TickTriggers|EventToTriggerOnHeal)\b")
 
     @unittest.skipUnless(os.environ.get("APX_GAME_CONFIG_ROOT"), "requires private game config")
     def test_example_config(self):

@@ -27,6 +27,41 @@ Korekta dotyczy zwykłego strzału do jednego celu za ostatni standardowy AP dan
 
 W kontrolowanych próbach ze stałym ryzykiem Aid Protocol (22,72) i osobno Hunker Down (20,07) wygrywają z wynikiem 15,20. Gdy dostępna jest bezpieczniejsza pozycja, porównujemy jej wartość po uwzględnieniu utraconego strzału. Dla trafienia za 2 HP przy 10/10 HP w próbie ruch uzyskuje 17,60 wobec 8,40 za strzał. Niedozwolone pole lub zbyt mały spadek ryzyka pozostawia strzał. Ochrona i ruch nie dostają nowej premii.
 
+## Dlaczego pominięto regenerację · #470 · v137
+
+W Gas Station v125 na Dowódcy dwie oceny tego samego celu pozostały bez zmian
+(33,44 i 41,064). Po trzech trafieniach kolejne obserwacje pokazały wzrosty
+7 → 9, 5 → 7 i 1 → 3 HP. Zgadza się to z wartością 2 HP z konfiguracji tej
+próby. Sam wzrost HP nie identyfikuje funkcji ani chwili leczenia.
+Starsze wpisy z `gate=custom_tick` nie pozwalają odtworzyć powodu odmowy.
+
+Od v137 przy `custom_tick` ten sam wpis `regeneration_choice` zawiera komplet
+pięciu pomiarów. Kilka warunków może jednocześnie wykluczać wycenę.
+
+| Pole | Znaczenie | Warunek zwykłego leczenia |
+|---|---|---|
+| `tick_fn` | Porównanie delegata z metodą bieżącej instancji | `match`. `missing` oznacza brak funkcji, `mismatch` oznacza nierówne delegaty |
+| `tick_apply` | Liczba dodatkowych efektów w `ApplyOnTick` | 0 |
+| `tick_triggers` | Liczba wpisów w `TickTriggers` | 0 |
+| `tick_event` | Obecność zdarzenia po leczeniu | 0 |
+| `tick_heal` | Zadeklarowane HP na cykl przed ograniczeniami | Wartość dodatnia |
+
+W SDK WOTC `X2Ability_Faceless.uc` (38–64) tworzy efekt na właścicielu
+i ustawia moment oraz kwotę leczenia. `XComGameState_Effect.uc` (41–53, 314)
+wiąże początek tury z odczytem szablonu. `X2Effect_Persistent.uc`
+(127–140, 159–225) sprawdza właściciela, stosuje dodatkowe efekty i wywołuje
+obecny delegat. `X2Effect_Regeneration.uc` (13–61, 84–87) deklaruje domyślną
+metodę, limit łączny, zmianę HP i opcjonalne zdarzenie. Sprawdzenie pustej
+listy `TickTriggers` pozostaje ostrożnym warunkiem planisty.
+
+W [teście](../tests/test_regeneration_choice_v106.py) sprawdzamy trzy stany
+delegata i 16 kombinacji pozostałych danych na jednym przygotowanym efekcie.
+Tylko zgodna funkcja bez dodatkowych zachowań i z dodatnią kwotą przechodzi
+do kontroli limitu. Dodatkowe pola nie zmieniają wyniku strzału ani decyzji
+przy wyłączonym nagrywaniu. Test podstawia delegaty. Jeśli w grze wystąpi
+wyłącznie `mismatch`, trzeba sprawdzić powiązanie funkcji z obiektem w silniku.
+Sama deklaracja domyślnej metody w SDK tego nie rozstrzyga.
+
 ## Odtworzenie i kontrola w grze
 
 1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji wymagają lokalnych ścieżek `APX_SDK_SOURCE_ROOT` oraz `APX_GAME_CONFIG_ROOT`.
