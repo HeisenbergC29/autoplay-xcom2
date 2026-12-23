@@ -87,11 +87,38 @@ Gdy wspólny cel ma 8/8 HP, oba trafienia go eliminują. Wtedy szansa
 eliminacji wynosi 48%, a średnia strata 4,92 HP. To dane przykładowe.
 W Gas Station v125 brakuje szansy trafienia odrzuconego celu.
 
-W części 9A funkcja działa tylko w testach. Wybór akcji i zapis v137 pozostają
+## Rozrzut, dodatkowy punkt i pancerz · #476
+
+`EstimateSpreadPair` przyjmuje dla każdego strzału jeden potwierdzony składnik.
+Zgodnie z `X2Effect_ApplyWeaponDamage.CalculateDamageAmount` i `PlusOneDamage`
+wszystkie liczby całkowite od `Damage − Spread` do `Damage + Spread` mają równą
+szansę. Parametr `PlusOne` określa procentową szansę na dodatkowy punkt. Następnie
+`PreviewDamageAfterArmor` uwzględnia stały pancerz i przebicie danego strzału.
+Sumujemy wagi jednakowych wyników. Dla każdej pary tylko `EstimateShotPair`
+rozlicza trafienia, tarczę i jedno leczenie.
+
+W obu przykładach cel ma 10/10 HP, brak tarczy i pancerza oraz leczenie 2 HP.
+Szanse trafienia wynoszą kolejno 80% i 60%.
+
+| Pierwszy strzał | Drugi strzał | Szansa eliminacji | Średnia strata HP |
+|---|---|---:|---:|
+| 4 ± 1 | 5 ± 1 | 16% | 4,626667 |
+| 4 ± 1 i 25% na +1 | 5 | 20% | 4,92 |
+
+W drugim przykładzie pierwszy strzał po trafieniu zadaje 3, 4, 5 lub 6 obrażeń
+z wagami 75, 100, 100 i 25. Premia 75% dałaby ten sam zakres 3–6, ale wagi
+25, 100, 100 i 75. Same granice podglądu nie pozwalają odtworzyć rozkładu.
+
+Przy `Spread` do 3 mamy najwyżej 8 wartości na strzał i 64 pary przed redukcją.
+Większy rozrzut lub nieznane dane wykluczają wycenę. Kilka niezależnych
+premii +1 wymaga osobnego modelu.
+
+W częściach 9A i 9B funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
-Po pierwszym strzale porównać dostępne cele z nową decyzją. Odnotować HP
-i tarczę przed strzałami, po nich i na początku tury przeciwnika.
+Zapisać podglądy przed strzałem i porównać dostępne cele po wyniku z nową
+decyzją. Odnotować HP i tarczę przed strzałami, po nich i na początku tury
+przeciwnika.
 
 ## Odtworzenie i kontrola w grze
 
