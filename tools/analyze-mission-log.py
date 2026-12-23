@@ -428,7 +428,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
                       invalid_damage_sequences: set | None = None,
                       native_loss: dict | None = None, console: dict | None = None,
                       squad_count: dict | None = None, periodic_through: int = 0,
-                      disputed_gaps: tuple | list = ()) -> dict:
+                      disputed_gaps: tuple | list = (), rejected_radial: dict | None = None) -> dict:
     """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
@@ -612,7 +612,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         **({'committed_unit_losses': list(losses.values())} if losses else {}),
         'unattributed_damage': DAMAGE.summarize_damage(
             records, sequence_gaps, details_truncated, invalid_damage_sequences or set(),
-            periodic_through, disputed_gaps),
+            periodic_through, disputed_gaps, rejected_radial),
         'psi_bomb': PSI_BOMB.summarize_marks(records, DAMAGE.native_damage_frames,
                                              invalid_damage_sequences or set(), psi_coverage),
         'observed_deaths': dict(sorted(Counter(scope for scope, _ in deaths).items())),
@@ -645,6 +645,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     squad_counts = {}
     periodic_through = defaultdict(int)
     disputed_gaps = defaultdict(list)
+    rejected_radial = defaultdict(dict)
     for filename, content in logs:
         preceding = {}
         cursor = None
@@ -690,12 +691,18 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             key = (record['session'], record['seq'])
             if key in seen:
                 duplicate_count += 1
-                if seen[key] != record:
+                # Numeric equality alone would let the first file decide whether an ID is an integer.
+                if seen[key] != record or (record['event'] == DAMAGE.NATIVE_DAMAGE_EVENT
+                                           and record.get('damage_context') == 'area_damage'
+                                           and record.get('environment_link') == 'no_unit_event'
+                                           and not DAMAGE.same_radial_trace(seen[key], record)):
                     # A late gap may refer to a frame before this conflicting sequence.
                     # Keep both versions solely as possible reasons to withhold an inference.
                     for candidate in (seen[key], record):
                         if candidate['event'] in ('patrol_history_gap', 'damage_history_gap'):
                             disputed_gaps[record['session']].append(candidate)
+                        elif candidate['event'] == DAMAGE.NATIVE_DAMAGE_EVENT:
+                            DAMAGE.note_rejected_radial(rejected_radial[record['session']], candidate)
                     conflicting_sessions.add(record['session'])
                     invalid_damage_sequences.setdefault(record['session'], set()).add(record['seq'])
                     malformed.append({'file': filename, 'line': number,
@@ -719,7 +726,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             continue
         summary = summarize_session(name, records, name in conflicting_sessions,
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name),
-                                    squad_counts.get(name), periodic_through[name], disputed_gaps.get(name, ()))
+                                    squad_counts.get(name), periodic_through[name], disputed_gaps.get(name, ()),
+                                    rejected_radial.get(name))
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:
