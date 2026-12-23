@@ -63,8 +63,8 @@ def bind_risks(fixture, enemy, route):
         body = body.replace("Candidate = Anchor;", "Candidate = CopyTile(Anchor);")
         body = body.replace("(Index / 3)", "int(Index / 3)")
         # Compare stock tile values across the 1D, 3D and mutable struct fixtures.
-        body = body.replace("Destination == Origin", "Destination == CopyTile(Origin)")
-        body = body.replace("Destination == Enemy.TileLocation", "Destination == CopyTile(Enemy.TileLocation)")
+        for tile in ("Origin", "Enemy.TileLocation"):
+            body = body.replace(f"Destination == {tile}", f"CopyTile(Destination) == CopyTile({tile})")
         body = re.sub(r"local (?:int|float) ([^;]+);",
                       lambda m:"".join(f"{key.strip()} = 0;" for key in m[1].split(",")), body)
         body = body.replace("local XComGameState_Ability Ability, Move;", "Move = none;")
