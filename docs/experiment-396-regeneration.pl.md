@@ -152,10 +152,35 @@ Przed użyciem 9C trzeba osobno potwierdzić legalność strzału, składnik obr
 brak obrażeń po pudle (np. z ulepszenia broni) i brak późniejszych zmian wyniku
 przez efekty strzelca lub celu. Sam brak rozpoznanego efektu tego nie dowodzi.
 
-W częściach 9A–9D funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
+## Szanse A zależne od wyniku B · #482
+
+`EstimateConditionalFollowUp` dostaje dwa zestawy danych dla A. Każdy zawiera
+procent trafienia X i wynik `EstimateSpreadPair` dla Y. Trafienie za zero korzysta
+z tego samego zestawu co pozostałe trafienia. Po zabiciu X przez B zostaje Y
+z tego zestawu. Oba zestawy są wymagane. Wariant 9C podaje dwukrotnie te same
+dane. Rozkład obrażeń A na X budujemy raz dla maksymalnie 64 par trafień
+i 8 odpowiedzi po pudle.
+
+Oba cele mają po 4 HP, bez tarczy, pancerza i leczenia. Zagrożenia wynoszą 1.
+B trafia X z szansą 80%, każde trafienie zadaje 4. Po trafieniu B szanse A
+wynoszą 80% na X i 85% na Y. Zmieniamy wyłącznie wariant po pudle B.
+
+| Szanse A na X i Y po pudle B | Wybór po pudle | P(eliminacji X) | P(eliminacji Y) | Średnia łączna strata |
+|---|---|---:|---:|---:|
+| 80% i 85% (stałe) | Y | 80% | 85% | 6,60 |
+| 95% i 95% | X (remis) | 99% | 68% | 6,68 |
+| 90% i 95% | Y | 80% | 87% | 6,68 |
+
+To dane kontrolne. W SDK `XComGameStateContext_Ability` aktualizuje serię
+pudeł gracza według wyniku ataku, a `X2AbilityToHitCalc_StandardAim` korzysta
+z niej przy korekcie szans. Wyznaczenie obu zestawów z danych gry pozostaje
+osobnym krokiem.
+
+W częściach 9A–9E funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
-Zapisać podglądy przed strzałem i porównać dostępne cele po wyniku z nową
+Oddzielić podgląd od możliwej korekty szans i faktycznego wyniku strzału B.
+Porównać dostępne cele po wyniku z nową
 decyzją. Odnotować HP i tarczę przed strzałami, po nich i na początku tury
 przeciwnika.
 

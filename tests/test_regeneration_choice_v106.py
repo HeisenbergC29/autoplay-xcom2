@@ -1,4 +1,4 @@
-"""#396, #470, #472, #476, #478, #480. Test shot choices, tick evidence and one-cycle damage estimates."""
+"""#396, #470, #472, #476, #478, #480, #482. Test shot choices, tick evidence and one-cycle damage estimates."""
 from itertools import product
 from types import SimpleNamespace as NS
 import os
@@ -39,7 +39,7 @@ def install_reader(f):
         if name == "BuildOpeningOutcomes":
             body = "Miss = MakeRow();" + body.replace(
                 "for (Index = 0; Index < Outcomes.Length; ++Index)", "for Index in range(Outcomes.Length)")
-        if name == "EstimateFollowUpChoice":
+        if name == "EstimateConditionalFollowUp":
             body = "Choice = MakeRow(); Weighted = MakeRow();" + body
             body = re.sub(r"return ([^;]+);", r"return (\1, KillX, KillY, ExpectedLoss);", body)
         if name in ("EstimateSpreadPair", "ChooseAfterDamage"):
@@ -629,6 +629,16 @@ class FollowUpTests(unittest.TestCase):
                                   (100, [(1, 175), (2, 100), (3, 25)]), (0, [(0, 100)])):
             self.reader.BuildOpeningOutcomes(component(3, 1, 25), success, 2, rolls)
             self.assertEqual(expected, [(r.Damage, r.Weight) for r in rolls])
+        self.reader.BuildOpeningOutcomes(component(), 80, 0, rolls)
+        self.assertEqual([(0, False), (0, True)], [(r.Damage, r.bMiss) for r in rolls])
+
+    def test_valid_follow_up(self):
+        """Check endpoints for the X percentage and Y probability independently."""
+        valid = self.reader.ValidFollowUp
+        self.assertTrue(valid(component(), 0, 1, 4))
+        self.assertTrue(valid(component(4), 100, 0, 0))
+        self.assertFalse(valid(component(4), 1, 100, 4))
+        self.assertFalse(valid(component(4, 4), 1, 1, 4))
 
     def test_follow_up_score(self):
         """Clamp only the threat factor in the elimination term."""
@@ -663,6 +673,7 @@ class FollowUpTests(unittest.TestCase):
     def test_follow_up_choice_before_one_tick(self):
         """Run Y's single shot and B then A through both UC entry points, including a shield."""
         for target, first, second, y_hp, y_chance, expected in (
+                ((4, 4, 0, 0, 0), (component(4), 80), (component(4), 80), 4, 85, (.8, .85, 6.6)),
                 ((4, 4, 0, 0, 0), (component(4), 90), (component(4), 95), 4, 85, (.995, .765, 7.04)),
                 ((10, 10, 0, 2, 0), (component(4, 1), 75), (component(5, 1), 60), 10, 80, (.15, 0, 4.85)),
                 ((4, 4, 2, 2, 2), (component(6), 100), (component(3, pierce=1), 100), 4, 85, (1, 0, 6))):
@@ -676,27 +687,50 @@ class FollowUpTests(unittest.TestCase):
                 for wanted, value in zip(expected, actual, strict=True):
                     self.assertAlmostEqual(wanted, value)
 
+    def test_conditional_follow_up(self):
+        """Price Y through 9B. After a miss A either ties on X or prefers the improved Y shot."""
+        alternatives = []
+        for chance in (85, 95):
+            known, kill, loss = self.reader.EstimateSpreadPair(
+                4, 4, 0, 0, 0, component(4), chance, component(), 0, -1, -1)
+            self.assertTrue(known)
+            alternatives.append((kill, loss))
+        after_hit, after_miss = alternatives
+        for damage, x_after_miss, expected in ((4, 95, (.99, .68, 6.68)),
+                                               (4, 90, (.80, .87, 6.68)),
+                                               (0, 95, (.19, .68, 3.48))):
+            with self.subTest(damage=damage, x_after_miss=x_after_miss):
+                known, *actual = self.reader.EstimateConditionalFollowUp(
+                    4, 4, 0, 0, 0, component(damage), 80, component(4),
+                    80, *after_hit, x_after_miss, *after_miss, 1, 1, -1, -1, -1)
+                self.assertTrue(known)
+                for wanted, value in zip(expected, actual, strict=True):
+                    self.assertAlmostEqual(wanted, value)
+
     def test_follow_up_choice_work_limit(self):
         """Count paired previews for eight distinct opening hits, a miss and eight replies."""
         pair = Mock(wraps=self.reader.EstimateShotPair)
         with patch.dict(self.reader.ChooseAfterDamage.__globals__, EstimateShotPair=pair):
-            known, x, y, loss = self.reader.EstimateFollowUpChoice(
+            known, x, y, loss = self.reader.EstimateConditionalFollowUp(
                 100, 100, 0, 0, 1, component(5, 3, 25), 75, component(6, 3, 50, 1), 80,
-                0, 0, 1, 1, -1, -1, -1)
+                0, 0, 60, 0, 0, 1, 1, -1, -1, -1)
         self.assertEqual((True, 0, 0), (known, x, y))
-        self.assertAlmostEqual(4.25 * .75 + 6.5 * .80, loss)
+        self.assertAlmostEqual(4.25 * .75 + 6.5 * (.75 * .80 + .25 * .60), loss)
         # Exclude B alone (no second shot) from the pair budget.
-        self.assertEqual(8 * 8 + 8, sum(call.args[7] == 80 for call in pair.call_args_list))
+        replies = [call.args[7] for call in pair.call_args_list if call.args[7]]
+        self.assertCountEqual([80] * 64 + [60] * 8, replies)
 
     def test_follow_up_choice_rejects_bad_data(self):
-        """Clear all stale outputs before preview, even if the opening shot would kill X."""
-        estimate = self.reader.EstimateFollowUpChoice
-        good = [4, 4, 0, 0, 0, component(4), 100, component(4), 95, .85, 3.4, 1, 1]
+        """Reject unknown data before preview, including the unreachable hit or miss variant."""
+        estimate = self.reader.EstimateConditionalFollowUp
+        good = [4, 4, 0, 0, 0, component(4), 100, component(4), 80, .85, 3.4, 95, .95, 3.8, 1, 1]
         with patch.dict(estimate.__globals__, BuildOpeningOutcomes=Mock(), BuildHitOutcomes=Mock()) as env:
             for index, value in ((0, 0), (1, 3), (2, -1), (3, -1), (4, -1), (5, component(5, 4)),
                                  (6, -1), (7, component(5, 4)), (8, 101), (9, -.1), (9, 1.01),
-                                 (10, -1), (11, -1), (12, -1)):
+                                 (10, -1), (11, -1), (12, -.1), (12, 1.01), (13, -1), (14, -1), (15, -1)):
                 args = good.copy()
+                if 8 <= index <= 10:
+                    args[6] = 0
                 args[index] = value
                 with self.subTest(index=index, value=value):
                     self.assertEqual((False, 0, 0, 0), estimate(*args, 1, 1, 99))
