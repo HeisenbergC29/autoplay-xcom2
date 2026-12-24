@@ -240,7 +240,7 @@ private static function bool ChooseAfterDamage(float Health, float Maximum, floa
 {
     local DamageWeight Roll;
     local int TotalWeight;
-    local float PairKill, PairLoss, FocusKill, FocusLoss, SplitScore;
+    local float PairKill, PairLoss, FocusKill, FocusLoss, SplitScore, Share;
     local bool bKnown;
 
     bKnown = EstimateShotPair(Health, Maximum, Shield, Heal, OpeningDamage, 100, 0.0, 0, PairKill, PairLoss);
@@ -251,7 +251,9 @@ private static function bool ChooseAfterDamage(float Health, float Maximum, floa
     Choice.Loss = PairLoss + AlternativeLoss;
     if (PairKill == 1.0)
         return true;
-    SplitScore = FollowUpScore(PairLoss, PairKill, ThreatX) + FollowUpScore(AlternativeLoss, AlternativeKill, ThreatY);
+    // X is alive, so only Y can earn a kill in the split. Sum losses
+    // first on both sides to keep equivalent scores tied after rounding.
+    SplitScore = FollowUpScore(Choice.Loss, Choice.KillY, ThreatY);
 
     TotalWeight = 0;
     FocusKill = 0.0;
@@ -263,11 +265,12 @@ private static function bool ChooseAfterDamage(float Health, float Maximum, floa
         if (!bKnown)
             return false;
         TotalWeight += Roll.Weight;
-        FocusKill += float(Roll.Weight) * PairKill;
-        FocusLoss += float(Roll.Weight) * PairLoss;
+        // Update the weighted mean directly. Identical capped results then
+        // stay identical regardless of how many damage rolls produced them.
+        Share = float(Roll.Weight) / float(TotalWeight);
+        FocusKill += Share * (PairKill - FocusKill);
+        FocusLoss += Share * (PairLoss - FocusLoss);
     }
-    FocusKill /= float(TotalWeight);
-    FocusLoss /= float(TotalWeight);
     if (FollowUpScore(FocusLoss, FocusKill, ThreatX) >= SplitScore)
     {
         Choice.KillX = FocusKill;

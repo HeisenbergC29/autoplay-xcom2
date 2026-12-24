@@ -584,6 +584,20 @@ class FollowUpTests(unittest.TestCase):
                 4, 4, 0, 0, 0, rolls, 100, .5, 3.5, threat_x, threat_y, choice))
             self.assertEqual(expected, (choice.KillX, choice.KillY, choice.Loss))
 
+        # Either target has 1 HP left. Different grouping of the loss and
+        # kill terms or repeated weighting of capped hits can break these ties.
+        rolls = UCArray()
+        self.reader.BuildHitOutcomes(component(3, 2, 50, 3), 3, rolls)
+        for opening, success, threat in ((11, 95, .6), (4, 60, 1)):
+            with self.subTest(opening=opening):
+                chance = success / 100
+                hp = opening + 1
+                self.assertTrue(self.reader.ChooseAfterDamage(
+                    hp, hp, 0, 0, opening, rolls, success, chance, chance, threat, threat, choice))
+                self.assertAlmostEqual(chance, choice.KillX)
+                self.assertEqual(0, choice.KillY)
+                self.assertAlmostEqual(opening + chance, choice.Loss)
+
     def test_follow_up_choice_before_one_tick(self):
         """Run Y's single shot and B then A through both UC entry points, including a shield."""
         for target, first, second, y_hp, y_chance, expected in (
