@@ -58,6 +58,31 @@ static function float ExpectedRecovery(float Health, float Maximum, float Shield
         + ExtraHealing(Health, Maximum, Shield, High, Heal)) * 0.5 * float(Success) / 100.0;
 }
 
+/** Return the ordinary hit percentage (including 0) or -1 if this existing
+ * preview cannot be represented by success and miss alone. Pass the raw
+ * GetShotBreakdown result before clamping. The caller must separately rule
+ * out damage on a miss and effects that change the rolled result.
+ */
+static function int OrdinaryHitChance(const out ShotBreakdown Breakdown, int RawChance)
+{
+    local int Index;
+
+    if (Breakdown.HideShotBreakdown || Breakdown.bIsMultiShot || Breakdown.MultiShotHitChance != 0
+        || Breakdown.SpecialGuaranteedHit != '' || Breakdown.SpecialCritLabel != "")
+        return -1;
+    if (RawChance < 0 || RawChance > 100 || Breakdown.FinalHitChance != RawChance
+        || Breakdown.ResultTable[eHit_Success] != RawChance
+        || Breakdown.ResultTable[eHit_Miss] != 100 - RawChance)
+        return -1;
+
+    for (Index = 0; Index < eHit_MAX; ++Index)
+    {
+        if (Index != eHit_Success && Index != eHit_Miss && Breakdown.ResultTable[Index] != 0)
+            return -1;
+    }
+    return RawChance;
+}
+
 /** Estimate one target's elimination probability (0..1) and expected shield
  * plus HP loss, discounting only healing caused by these shots. Use fixed
  * post-armor damage and independent ordinary-hit percentages, with harmless
