@@ -1,0 +1,591 @@
+"""#486. Execute current native-offer readers through the conditional two-shot estimate."""
+from copy import copy
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace as NS
+import os
+import re
+import unittest
+from unittest.mock import Mock, patch
+
+import test_bind_miss_v96 as miss
+import test_bind_release_attack as attacks
+import test_regeneration_choice_v106 as regen
+import test_reload_reserve_v58 as reload
+from test_live_unit_stats import UCArray, UnitFixture
+from test_routine_contact_budget_v55 import compile_fragment
+from test_ui_gating import CLASSES, function_body
+from uc_math import load_uc_function
+
+SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
+FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB"
+ref = attacks.ref
+
+
+def adapt(name, body):
+    """Translate instance fields, array loops and UC out parameters, preserving branch conditions."""
+    body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
+    body = body.replace("class'X2AbilityCost_ActionPoints'", "'ActionPointsCost'")
+    body = body.replace("class'X2AbilityCost_QuickdrawActionPoints'", "'QuickdrawCost'")
+    body = re.sub(r"class'(\w+)'", r"'\1'", body)
+    body = re.sub(r"(?<!\.)\b(" + FIELDS + r")\b", r"Store.\1", body)
+    body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
+                        "for Cost in Ability.GetMyTemplate().AbilityCosts")
+    body = re.sub(r"for \(Index = 0; Index < ([\w.]+).Length; \+\+Index\)", r"for Index in range(\1.Length)", body)
+    body = body.replace("local GameRulesCache_Unit Cache;", "Cache = New();")
+    body = body.replace("local DirectShotOffer Row;", "Row = New(Heal=0);")
+    body = body.replace("local WeaponDamageValue Empty;", "Empty = EmptyPartValue();")
+    body = body.replace("Gate = APX_RegenerationChoice.ReadTick(Store.History, Enemy, Row.Heal, Detail);",
+                        'Gate, Row.Heal, Detail = APX_RegenerationChoice.ReadTick(Store.History, Enemy, 0, "");')
+    body = body.replace("Row.RawChance = Row.Ability.GetShotBreakdown(Target, Row.Preview);",
+                        "Row.RawChance, Row.Preview = Row.Ability.GetShotBreakdown(Target);")
+    body = body.replace("Row.Ability.GetDamagePreview(Target.PrimaryTarget, Low, High, AllowsShield);",
+                        "Low, High, AllowsShield = Row.Ability.GetDamagePreview(Target.PrimaryTarget);")
+    body = body.replace("Row.Part = Weapon.BaseDamage;", "Row.Part = Copy(Weapon.BaseDamage);")
+    if name == "PriceChoice":
+        body = "Opening=0; HitX=0; HitY=0; MissX=0; MissY=0; KillHit=0; LossHit=0; KillMiss=0; LossMiss=0;" + body
+        body = re.sub(r"if \(!APX_RegenerationChoice.ReadFollowUpChances\((.*?)\)\)",
+                      r"ok,Opening,HitX,HitY,MissX,MissY=APX_RegenerationChoice.ReadFollowUpChances(\1); if (!ok)",
+                      body, flags=re.S)
+        body = body.replace("if (!PriceAlternative(Y, HitY, KillHit, LossHit))",
+                            "ok,KillHit,LossHit=PriceAlternative(Y,HitY,KillHit,LossHit); if (!ok)")
+        body = body.replace("else if (!PriceAlternative(Y, MissY, KillMiss, LossMiss))\n        return false;",
+                            "else { ok,KillMiss,LossMiss=PriceAlternative(Y,MissY,KillMiss,LossMiss);"
+                            "if (!ok) return false; }")
+        body = body.replace("return false;", "return (False,0,0,0);")
+    if name == "EstimateChoice":
+        body = re.sub(r"if \(!PriceChoice\((.*?)\) \|\| !Current\(\)\)",
+                      r"ok,LocalX,LocalY,LocalLoss=PriceChoice(\1); if (!ok || !Current())", body, flags=re.S)
+        body = "LocalX=0; LocalY=0; LocalLoss=0;" + body
+        body = re.sub(r"return (\w+);", r"return (\1,KillX,KillY,Loss);", body)
+    return body
+
+
+def bind_offers(world, reader):
+    """Compile real scan, visibility, spending, upgrade and 9B–9F methods once per suite."""
+    f = attacks.BindReleaseTests()
+    f.setUp()
+    squad = function_body((CLASSES / "APX_SquadPlanner.uc").read_text(), "IsLocalSoldier")
+    env = dict(f.env, XCOMHISTORY=world.history, TACTICALRULES=world.rules,
+               New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
+               XComGameState_Player=lambda obj: obj,
+               APX_RegenerationChoice=reader, APX_RepositionPlanner=reader,
+               APX_CombatPlanner=NS(**f.env), APX_BindMiss=NS(**f.env),
+               APX_SquadPlanner=NS(IsLocalSoldier=compile_fragment("IsLocalSoldier", "UnitState,PlayerID", squad, f.env)),
+               X2TacticalGameRulesetDataStructures=NS(InventorySlotIsEquipped=lambda slot: slot == "primary"),
+               X2ItemTemplateManager=NS(GetItemTemplateManager=lambda: world.manager),
+               X2StatusEffects=NS(BleedingName="Bleeding"), X2TacticalVisibilityHelpers=world.visibility,
+               eTeam_Alien="Alien", eHostility_Offensive="offensive",
+               X2AbilityCost_ActionPoints=lambda obj: obj if getattr(obj, "kind", "") == "AP" else None,
+               MakePoints=reload.previous.RouteCandidateArray,
+               MeetsPointRequirement=load_uc_function(reload.ECONOMY, "MeetsPointRequirement"))
+    for cls in ("X2Condition_UnitEffectsOnSource", "X2Condition_AbilityProperty", "X2Effect_Persistent",
+                "X2Effect_Knockback", "X2WeaponUpgradeTemplate"):
+        env[cls] = lambda obj: obj
+    projection = function_body(reload.ECONOMY.read_text(), "ProjectAfterAction")
+    projection = re.sub(r"return (true|false);", r"return (\1,RemainingPoints);", projection)
+    project = reload.compile_actual("ProjectAfterAction", "Ability,UnitState,RemainingPoints,bFromRemaining=False",
+                                    projection, env)
+
+    def spend(ability, soldier, points, carried, quickdraw):
+        """Forward the production projection's output into the caller's private array."""
+        ok, remaining = project(ability, soldier, UCArray(), carried, quickdraw)
+        points[:] = remaining
+        return ok
+
+    ruler = function_body(reload.ECONOMY.read_text(), "HasVisibleRulerReaction").replace(
+        "local int Count;", "Count = 0;")
+    env["APX_ActionEconomy"] = NS(ProjectAfterAction=spend, HasVisibleRulerReaction=compile_fragment(
+        "HasVisibleRulerReaction", "UnitState,VisibleEnemies", adapt("HasVisibleRulerReaction", ruler), env))
+    for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
+        params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
+        env[name] = compile_fragment(name, params, adapt(name, function_body(SOURCE, name)), env)
+    return NS(**env)
+
+
+def rifle_effects():
+    """Model the six ordinary WOTC StandardShot effects, including inactive prerequisites."""
+    effect = attacks.effect_template
+    riders = [effect("X2Effect_HoloTarget", bApplyOnMiss=True, TargetConditions=UCArray([
+        NS(Class="X2Condition_AbilityProperty", OwnerHasSoldierAbilities=UCArray([perk]))]))
+        for perk in ("ChosenHoloTargeting", "HoloTargeting")]
+    hit = effect("X2Effect_Shredder", bAppliesDamage=True, TargetConditions=UCArray(), DamageTypes=UCArray(),
+                 bIgnoreBaseDamage=False, bBypassShields=False, DamageTag="", EffectDamageValue=miss.damage(0, ""))
+    stock = effect("X2Effect_ApplyWeaponDamage", bApplyOnHit=False, bApplyOnMiss=True, bAppliesDamage=True,
+                   bIgnoreBaseDamage=True, bAllowWeaponUpgrade=True, bAllowFreeKill=False, DamageTag="Miss",
+                   TargetConditions=UCArray(), DamageTypes=UCArray(), EffectDamageValue=miss.damage(0, ""))
+    condition = NS(Class="X2Condition_UnitEffectsOnSource", RequireEffects=UCArray([
+        NS(EffectName="AdventStilettoRoundsEffect")]))
+    bleed = effect("X2Effect_Persistent", "Bleeding", TargetConditions=UCArray([NS(), condition]))
+    return UCArray(riders + [hit, stock, effect("X2Effect_Knockback", OnlyOnDeath=True), bleed])
+
+
+def weapon_damage():
+    """Conventional rifle component, retaining a critical bonus unused on ordinary hits."""
+    part = miss.damage(4, "")
+    part.Spread, part.Crit, part.DamageType = 1, 2, "Projectile_Conventional"
+    return part
+
+
+def bounds(low=3, high=5, pierce=0):
+    """Return independent raw native endpoints and shield allowance."""
+    return tuple(NS(Damage=d, Shred=0, Pierce=pierce, BonusDamageInfo=UCArray()) for d in (low, high)) + (high,)
+
+
+def actor(scene, ability, targets):
+    """Supply one equipped rifle and an exact cache for one local soldier."""
+    owner = ability.OwnerStateObject.ObjectID
+    unit = UnitFixture(owner, "Soldier", 9, "XCom")
+    unit.stats["eStat_ArmorPiercing"] = 0
+    unit.IsConcealed = unit.IsMindControlled = unit.IsUnitAffectedByEffectName = lambda *_: False
+    unit.IsAbleToAct = lambda: True
+    unit.perks = set()
+    unit.HasSoldierAbility = unit.perks.__contains__
+    unit.ActionPoints = UCArray(["standard", "standard"])
+    unit.GetReference = lambda: ref(owner)
+    unit.Abilities = UCArray([ref(ability.ObjectID)])
+    weapon = NS(BaseDamage=weapon_damage(), ExtraDamage=UCArray(), BonusWeaponEffects=UCArray())
+    item = NS(ObjectID=owner+30, bRemoved=False, OwnerStateObject=ref(owner), InventorySlot="primary",
+              GetMyTemplate=lambda: weapon, HasLoadedAmmo=lambda: False, upgrades=UCArray())
+    item.GetMyWeaponUpgradeTemplateNames = lambda: item.upgrades
+    unit.InventoryItems = UCArray([ref(item.ObjectID)])
+    ability.GetSourceWeapon = lambda: item
+    ability.SourceAmmo, ability.SourceWeapon = ref(0), ref(item.ObjectID)
+    ability.CanActivateAbility = Mock(return_value="AA_Success")
+    template = ability.GetMyTemplate()
+    aim = template.AbilityToHitCalc
+    vars(template).update(vars(attacks.ability_template(rifle_effects())))
+    template.AbilityToHitCalc = aim
+    template.AbilityCosts = UCArray([reload.ReloadReserveTests.cost(consume_all=True), NS(Class="X2AbilityCost_Ammo")])
+    template.AbilityShooterEffects = UCArray()
+    template.CheckTargetConditions = Mock(return_value="AA_Success")
+    tables = {oid: regen.shot_table(85 if oid == 22 else 80) for oid in (21, 22)}
+    ability.tables = tables
+    ability.GetShotBreakdown = Mock(side_effect=lambda target: (tables[target.PrimaryTarget.ObjectID].FinalHitChance,
+                                                               tables[target.PrimaryTarget.ObjectID]))
+    ability.GetDamagePreview = Mock(return_value=bounds())
+    links = UCArray(NS(PrimaryTarget=ref(target), AdditionalTargets=UCArray()) for target in targets)
+    action = NS(AbilityObjectRef=ref(ability.ObjectID), AvailableTargets=links,
+                AvailableCode="AA_Success", bInputTriggered=True, bFreeAim=False)
+    scene.caches[owner] = NS(UnitObjectRef=ref(owner), LastUpdateHistoryIndex=7, AvailableActions=UCArray([action]))
+    scene.objects.update({owner: unit, item.ObjectID: item})
+    return unit
+
+
+def enemy(oid):
+    """Model a visible, living, unarmored target with no active effects."""
+    unit = UnitFixture(oid, "Trooper", 8, "Alien")
+    unit.stats["eStat_HP"] = 3
+    unit.GetMaxStat.return_value = 3
+    unit.IsMindControlled = unit.IsImmuneToDamage = lambda *_: False
+    unit.GetMyTemplateName = lambda: "Trooper"
+    unit.FindAbility = lambda _: ref(0)
+    unit.GetRupturedValue = lambda: 0
+    unit.GetArmorMitigationForUnitFlag.return_value = 0
+    return unit
+
+
+class ShotOffersTests(unittest.TestCase):
+    """Run each case against fresh data with one shared translation of the actual UC methods."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Reuse the 9F suite's actual estimators and bind mutable engine interfaces once."""
+        regen.FollowUpTests.setUpClass()
+        cls.reader = regen.FollowUpTests.reader
+        cls.world = NS(history=NS(), rules=NS(), store=NS(Offers=UCArray()), visibility=NS(), manager=NS())
+        cls.offers = bind_offers(cls.world, cls.reader)
+
+    def setUp(self):
+        """Bind A to X and Y, B to X. Never use a saved cache from another test."""
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        s = self.s = stack.enter_context(regen.aim_scene(self.reader))
+        stack.enter_context(patch.dict(self.reader.ReadTick.__globals__, INDEX_NONE=-1, XComGameState_Effect=lambda obj: obj))
+        self.offers.ClearOffers()
+        s.caches = {}
+        self.a, self.b = actor(s, s.first, (21, 22)), actor(s, s.second, (21,))
+        self.x, self.y = enemy(21), enemy(22)
+        s.objects.update({21: self.x, 22: self.y})
+        s.history.Units = [self.a, self.b, self.x, self.y]
+        self.visible = [ref(21), ref(22)]
+        self.world.visibility.GetAllVisibleEnemiesForPlayer = lambda player, output: output.extend(self.visible)
+        self.world.manager.FindItemTemplate = Mock(return_value=None)
+        self.world.history.__dict__.update(vars(s.history))
+        self.world.rules.GetLocalClientPlayerObjectID = s.rules.GetLocalClientPlayerObjectID
+        self.world.rules.GetCachedUnitActionPlayerRef = lambda: ref(9)
+        self.world.rules.GetGameRulesCache_Unit = Mock(side_effect=self.cache)
+
+    def cache(self, owner, out):
+        """Return the cache only for its owner and preserve native output behavior."""
+        if owner.ObjectID not in self.s.caches:
+            return False
+        vars(out).update(vars(self.s.caches[owner.ObjectID]))
+        return True
+
+    def scan(self):
+        """Use the public frame-bound entry point."""
+        return self.offers.Scan(self.s.frame, self.a, self.b)
+
+    def estimate(self):
+        """Price the constrained actor first and supply stale outputs on purpose."""
+        return self.offers.EstimateChoice(2, 1, 21, 22, 1, 1, 9, 9, 9)
+
+    def test_from_native_offers_to_conditional_choice(self):
+        """Use a real cache scan, spending projection, both previews and all estimators through 9E."""
+        self.assertTrue(self.scan())
+        self.assertEqual("missing", self.offers.OfferStatus(2, 22))
+        self.assertEqual("ready", self.offers.OfferStatus(1, 22))
+        ok, x, y, loss = self.estimate()
+        self.assertTrue(ok)
+        for expected, value in zip((.99, .68, 5.01), (x, y, loss), strict=True):
+            self.assertAlmostEqual(expected, value)
+
+        self.assertEqual((ok, x, y, loss), self.estimate())
+        self.assertEqual(2, self.world.rules.GetGameRulesCache_Unit.call_count)
+        for ability, ids in ((self.s.first, [21, 22]), (self.s.second, [21])):
+            ability.CanActivateAbility.assert_called_once()
+            self.assertEqual(ids, [c.args[0].PrimaryTarget.ObjectID for c in ability.GetShotBreakdown.call_args_list])
+            self.assertEqual(ids, [c.args[0].ObjectID for c in ability.GetDamagePreview.call_args_list])
+        self.assertEqual(["standard", "standard"], self.a.ActionPoints)
+        self.assertEqual(0, self.s.player.MissStreak)
+
+    def test_order_and_exclusivity(self):
+        """Swap actors, actions and target arrays. Preserve an alternative even if it cannot be priced."""
+        a, b = self.s.caches[1], self.s.caches[2]
+        a.AvailableActions[0].AvailableTargets.reverse()
+        self.a.Abilities.append(ref(55))
+        self.s.objects[55] = regen.aim_shot(55, 1)
+        a.AvailableActions.insert(0, NS(AbilityObjectRef=ref(55), AvailableCode="AA_CannotAfford_Ammo"))
+        self.assertTrue(self.offers.Scan(self.s.frame, self.b, self.a))
+        ids = UCArray([99])
+        self.assertTrue(self.offers.ListTargets(1, ids))
+        self.assertCountEqual([21, 22], ids)
+        self.assertTrue(self.offers.ListTargets(2, ids))
+        self.assertEqual([21], ids)
+        self.assertAlmostEqual(.99, self.estimate()[1])
+        self.assertEqual("missing", self.offers.OfferStatus(2, 22))
+        b.AvailableActions[0].AvailableTargets.append(a.AvailableActions[1].AvailableTargets[0])
+        self.assertTrue(self.scan())
+        self.assertEqual("ready", self.offers.OfferStatus(2, 22))
+        self.s.second.tables[22].ResultTable[:4] = [75, 10, 0, 15]
+        self.assertTrue(self.scan())
+        self.assertEqual("unpriced", self.offers.OfferStatus(2, 22))
+        self.assertTrue(self.offers.ListTargets(2, ids))
+        self.assertCountEqual([21, 22], ids)
+        self.assertEqual((False, 0, 0, 0), self.estimate())
+
+    def test_clear_and_missing_offer(self):
+        """A missing Y or an empty native cache never reuses a previous price."""
+        self.assertTrue(self.scan())
+        self.s.caches[1].AvailableActions[0].AvailableTargets.pop()
+        self.assertTrue(self.scan())
+        self.assertEqual(-1, self.offers.FindOffer(1, 22))
+        self.assertEqual((False, 0, 0, 0), self.estimate())
+        del self.s.caches[2]
+        self.assertFalse(self.scan())
+        self.assertEqual("unknown", self.offers.OfferStatus(2, 22))
+        self.assertFalse(self.world.store.Offers)
+        ids = UCArray([22])
+        self.assertFalse(self.offers.ListTargets(2, ids))
+        self.assertEqual([], ids)
+
+    def test_current(self):
+        """A changed frame at the same index discards the snapshot, even after rollback."""
+        self.assertTrue(self.scan())
+        self.assertTrue(self.offers.Current())
+        with patch.object(self.world.history, "GetGameStateFromHistory", return_value=Mock(HistoryIndex=7)):
+            self.assertFalse(self.offers.Current())
+        self.assertEqual("unknown", self.offers.OfferStatus(1, 21))
+        self.assertEqual((False, 0, 0, 0), self.estimate())
+        with patch.object(self.world.rules, "GetCachedUnitActionPlayerRef", return_value=ref(8)):
+            self.assertFalse(self.scan())
+
+    def test_partial_scan(self):
+        """Reject wrong owner, missing links, wrong epoch, duplicates and over-budget lists."""
+        cache = self.s.caches[2]
+        action = cache.AvailableActions[0]
+        for obj, field, value in (
+                (cache, "UnitObjectRef", ref(1)), (cache, "LastUpdateHistoryIndex", 6),
+                (cache, "AvailableActions", UCArray()), (self.s.second, "OwnerStateObject", ref(1)),
+                (self.b, "GetAssociatedPlayerID", lambda: 5), (self.b, "Abilities", UCArray([ref(77)])),
+                (self.b, "Abilities", UCArray([ref(12)]*129)), (action, "AvailableCode", "AA_UnknownError"),
+                (action, "bFreeAim", True), (action, "bInputTriggered", False),
+                (action, "AvailableTargets", UCArray()), (action, "AvailableTargets", UCArray(action.AvailableTargets*17))):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                self.assertFalse(self.scan())
+                self.assertEqual("unknown", self.offers.OfferStatus(2, 22))
+        self.b.Abilities.append(ref(12))
+        cache.AvailableActions.append(action)
+        self.assertFalse(self.scan())
+
+    def test_target_legality(self):
+        """No full-intel or stale availability shortcut to an attack on a target."""
+        with patch.object(self, "visible", [ref(21)]):
+            self.assertFalse(self.scan())
+        for obj, field, value in (
+                (self.x, "IsMindControlled", lambda: True), (self.x, "IsCivilian", lambda: True),
+                (self.b, "IsEnemyUnit", lambda _: False), (self.x, "FindAbility", lambda _: ref(85)),
+                (self.s.second, "CanActivateAbility", lambda _: "AA_CannotAfford_Ammo"),
+                (self.s.second.GetMyTemplate(), "CheckTargetConditions", lambda *_: "AA_NotVisible")):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                self.assertFalse(self.scan())
+        self.s.caches[2].AvailableActions[0].AvailableTargets[0].AdditionalTargets.append(ref(22))
+        self.assertTrue(self.scan())
+        self.assertEqual("unpriced", self.offers.OfferStatus(2, 21))
+
+    def test_duplicate_link(self):
+        """A duplicated link invalidates the cache without a second preview of the same shot."""
+        action = self.s.caches[1].AvailableActions[0]
+        action.AvailableTargets.append(action.AvailableTargets[0])
+        self.assertFalse(self.scan())
+        self.assertEqual(2, self.s.first.GetShotBreakdown.call_count)
+        self.assertEqual("unknown", self.offers.OfferStatus(1, 21))
+        self.assertEqual((False, 0, 0, 0), self.estimate())
+
+    def test_readers_and_ambiguous_offers(self):
+        """Check individual readers and preserve two distinct abilities aimed at one target."""
+        api, rows = self.offers, self.world.store.Offers
+        self.assertTrue(self.scan())
+        visible = UCArray(self.visible)
+        action = self.s.caches[2].AvailableActions[0]
+        rows.clear()
+        with patch.object(action, "AvailableCode", "AA_NoTargets"):
+            self.assertTrue(api.ReadAction(self.b, action, visible, True))
+            self.assertFalse(rows)
+            with patch.object(self.s.second, "OwnerStateObject", ref(1)):
+                self.assertFalse(api.ReadAction(self.b, action, visible, True))
+        self.assertTrue(api.ReadSoldier(self.b, visible))
+        self.assertEqual(0, api.FindOffer(2, 21))
+        other = regen.aim_shot(56, 2)
+        other.GetMyTemplate().CheckTargetConditions = self.s.second.GetMyTemplate().CheckTargetConditions
+        other_action = copy(action)
+        other_action.AbilityObjectRef = ref(56)
+        self.assertTrue(api.AddOffer(self.b, other, None, other_action, 0, visible))
+        self.assertEqual(-2, api.FindOffer(2, 21))
+        self.assertEqual("unpriced", api.OfferStatus(2, 21))
+        api.ClearOffers()
+        self.assertFalse(rows)
+        self.assertIsNone(self.world.store.Frame)
+        self.assertEqual(-1, self.world.store.HistoryIndex)
+
+    def test_price_read_and_reuse(self):
+        """Reject immunity before preview and price Y once if both follow-up chances coincide."""
+        self.s.level = 3
+        self.assertTrue(self.scan())
+        api = self.offers
+        x, y, b = self.world.store.Offers
+        target = self.s.caches[2].AvailableActions[0].AvailableTargets[0]
+        weapon = self.s.second.GetSourceWeapon().GetMyTemplate()
+        with patch.object(self.x, "IsImmuneToDamage", return_value=True):
+            self.assertFalse(api.ReadPrice(self.b, self.x, weapon, target, NS(Heal=0)))
+        self.s.second.GetShotBreakdown.assert_called_once()
+        ok, kill, loss = api.PriceAlternative(y, 85, 9, 9)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(.85, kill)
+        self.assertAlmostEqual(2.55, loss)
+        price = Mock(wraps=api.PriceAlternative)
+        with patch.dict(api.PriceChoice.__globals__, PriceAlternative=price):
+            ok, kx, ky, loss = api.PriceChoice(b, x, y, 1, 1, 9, 9, 9)
+            self.assertTrue(ok)
+            price.assert_called_once()
+            for expected, value in zip((.8, .85, 4.95), (kx, ky, loss), strict=True):
+                self.assertAlmostEqual(expected, value)
+            with patch.object(x, "Shield", 1):
+                self.assertFalse(api.PriceChoice(b, x, y, 1, 1, 9, 9, 9)[0])
+            with patch.object(y, "Ability", b.Ability):
+                self.assertFalse(api.PriceChoice(b, x, y, 1, 1, 9, 9, 9)[0])
+            price.assert_called_once()
+
+    def test_ends_action(self):
+        """Require a paid final shot and preserve all current points."""
+        check = self.offers.EndsAction
+        cost = self.s.first.GetMyTemplate().AbilityCosts[0]
+        self.assertTrue(check(self.a, self.s.first))
+        for field, value in (("bFreeCost", True), ("ConsumeAllPoints", lambda *_: False),
+                             ("GetPointCost", lambda *_: 3), ("Class", "Other")):
+            with patch.object(cost, field, value):
+                self.assertFalse(check(self.a, self.s.first))
+        self.a.perks.add("DeathFromAbove")
+        self.assertFalse(check(self.a, self.s.first))
+        self.assertEqual(["standard", "standard"], self.a.ActionPoints)
+
+    def test_ordinary_effects(self):
+        """Require inactive prerequisites for both Holo effects, Shredder and Stiletto rounds."""
+        template = self.s.first.GetMyTemplate()
+        check = self.offers.OrdinaryEffects
+        self.assertTrue(check(self.a, template))
+        for perk in ("HoloTargeting", "ChosenHoloTargeting", "Shredder"):
+            self.a.perks.add(perk)
+            self.assertFalse(check(self.a, template))
+            self.a.perks.clear()
+        with patch.object(self.a, "IsUnitAffectedByEffectName", return_value=True):
+            self.assertFalse(check(self.a, template))
+        holo, _, hit, stock, knock, bleed = template.AbilityTargetEffects
+        for rider in (holo, knock, bleed):
+            self.assertTrue(self.offers.InactiveRider(self.a, rider))
+        self.assertFalse(self.offers.InactiveRider(self.a, hit))
+        for obj, field, value in ((holo, "TargetConditions", UCArray()), (knock, "OnlyOnDeath", False),
+                                  (bleed, "EffectName", "Other"), (hit, "bIgnoreArmor", True),
+                                  (hit, "bBypassShields", True), (hit, "bApplyOnMiss", True),
+                                  (hit.EffectDamageValue, "PlusOne", 20), (stock.EffectDamageValue, "Shred", 1)):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                self.assertFalse(check(self.a, template))
+        template.AbilityTargetEffects.append(hit)
+        self.assertFalse(check(self.a, template))
+
+    def test_upgrade_contract(self):
+        """A scope is harmless. Reject a stock, unknown name, bonus damage, free kill or free action."""
+        item = self.s.second.GetSourceWeapon()
+        item.upgrades.append("AimUpgrade_Bsc")
+        self.assertFalse(self.offers.SafeUpgrades(item))
+        upgrade = NS(DataName="AimUpgrade_Bsc", BonusDamage=miss.damage(0, ""), BonusAbilities=UCArray(),
+                     FreeKillFn=None, FreeFireCostFn=None)
+        self.world.manager.FindItemTemplate.return_value = upgrade
+        self.assertTrue(self.offers.SafeUpgrades(item))
+        self.assertTrue(self.scan())
+        self.assertTrue(self.estimate()[0])
+        callback = Mock(side_effect=AssertionError("upgrade must not run"))
+        for field, value in (("FreeKillFn", callback), ("FreeFireCostFn", callback),
+                             ("BonusAbilities", UCArray(["Unknown"])), ("DataName", "Wrong")):
+            with patch.object(upgrade, field, value):
+                self.assertFalse(self.offers.SafeUpgrades(item))
+        item.upgrades[0] = upgrade.DataName = "MissDamageUpgrade_Bsc"
+        upgrade.BonusDamage = miss.damage(1)
+        self.assertTrue(self.scan())
+        self.assertEqual("unpriced", self.offers.OfferStatus(2, 21))
+        self.assertEqual((False, 0, 0, 0), self.estimate())
+        callback.assert_not_called()
+
+    def test_weapon_binding_and_empty_part(self):
+        """Resolve the actual carried weapon without hiding a second independent damage source."""
+        item = self.s.first.GetSourceWeapon()
+        weapon = item.GetMyTemplate()
+        self.assertTrue(self.scan())
+        self.assertIs(weapon, self.offers.CarriedWeapon(self.a, self.s.first))
+        for obj, field, value in ((self.s.first, "SourceAmmo", ref(70)), (item, "HasLoadedAmmo", lambda: True),
+                                  (item, "OwnerStateObject", ref(2)), (item, "InventorySlot", "backpack"),
+                                  (self.a, "InventoryItems", UCArray()), (weapon, "ExtraDamage", UCArray([miss.damage(1)])),
+                                  (weapon, "BonusWeaponEffects", UCArray([NS()])), (weapon.BaseDamage, "Shred", 1)):
+            with self.subTest(field=field), patch.object(obj, field, value):
+                self.assertIsNone(self.offers.CarriedWeapon(self.a, self.s.first))
+        part = miss.damage(0, "")
+        self.assertTrue(self.offers.EmptyPart(part))
+        for field in ("Damage", "Spread", "PlusOne", "Shred", "Rupture", "Pierce", "Crit"):
+            with patch.object(part, field, 1):
+                self.assertFalse(self.offers.EmptyPart(part))
+
+    def test_preview_and_pierce(self):
+        """Compare pre-armor endpoints, combine piercing once and preserve the template."""
+        check = self.offers.MatchesPreview
+        part = self.s.second.GetSourceWeapon().GetMyTemplate().BaseDamage
+        part.PlusOne, part.Pierce = 25, 1
+        self.assertFalse(check(part, *bounds(3, 5, 1)))
+        self.assertFalse(check(part, *bounds(3, 6, 2)))
+        self.assertTrue(check(part, *bounds(3, 6, 1)))
+        self.s.second.GetDamagePreview.return_value = bounds(3, 6, 1)
+        self.b.stats["eStat_ArmorPiercing"] = 2
+        self.x.GetArmorMitigationForUnitFlag.return_value = 3
+        self.x.stats["eStat_ShieldHP"] = 1
+        self.assertTrue(self.scan())
+        row = self.world.store.Offers[self.offers.FindOffer(2, 21)]
+        self.assertEqual((3, 25, 3, 1), (row.Part.Pierce, row.Part.PlusOne, row.Armor, row.Shield))
+        self.assertEqual(1, part.Pierce)
+        self.assertTrue(self.estimate()[0])
+        self.s.second.GetDamagePreview.return_value = bounds(3, 5, 1)
+        self.assertTrue(self.scan())
+        self.assertEqual("unpriced", self.offers.OfferStatus(2, 21))
+
+    def test_active_effect(self):
+        """Never call a result-changing effect on either side or interpret a broken link as safe."""
+        change = Mock(side_effect=AssertionError("no speculative callback"))
+        for unit in (self.b, self.x):
+            effect = NS(Class="X2Effect_Untouchable", ChangeHitResultForTarget=change)
+            unit.AffectedByEffects.append(ref(55))
+            self.s.objects[55] = attacks.effect_state(55, effect, target=unit.ObjectID)
+            self.assertTrue(self.scan())
+            self.assertFalse(self.offers.StableEffects(unit, unit is self.x))
+            self.assertEqual((False, 0, 0, 0), self.estimate())
+            del self.s.objects[55]
+            self.assertFalse(self.offers.StableEffects(unit, unit is self.x))
+            unit.AffectedByEffects.clear()
+        change.assert_not_called()
+
+    def test_regeneration_and_defense(self):
+        """Only a certified self-owned tick may enter the projected loss."""
+        tick = Mock(side_effect=AssertionError("no speculative tick"))
+        effect = NS(Class="X2Effect_Regeneration", is_regen=True, HealAmount=2, WatchRule="begin",
+                    bInfiniteDuration=True, bTickWhenApplied=False, bIgnorePlayerCheckOnTick=False,
+                    bCanTickEveryAction=False, bRemoveWhenSourceDamaged=False, RegenerationTicked=tick,
+                    EffectTickedFn=tick, EventToTriggerOnHeal="", ApplyOnTick=UCArray(), TickTriggers=UCArray(),
+                    HealthRegeneratedName="", MaxHealAmount=0)
+        state = attacks.effect_state(55, effect, source=21, target=21)
+        state.ApplyEffectParameters.PlayerStateObjectRef = ref(8)
+        self.s.objects[55] = state
+        self.x.AffectedByEffects.append(ref(55))
+        self.x.stats["eStat_HP"] = self.x.GetMaxStat.return_value = 10
+        self.assertTrue(self.scan())
+        row = NS(Heal=99)
+        self.assertTrue(self.offers.ReadDefense(self.x, row))
+        self.assertEqual((10, 2), (row.Health, row.Heal))
+        self.assertTrue(self.estimate()[0])
+        state.ApplyEffectParameters.SourceStateObjectRef = ref(22)
+        self.assertTrue(self.scan())
+        self.assertEqual((False, 0, 0, 0), self.estimate())
+        tick.assert_not_called()
+
+    def test_stale_preview_and_recheck(self):
+        """A history change while reading the last target or during the estimate invalidates the result."""
+        self.assertTrue(self.scan())
+        self.assertEqual((False, 0, 0, 0), self.offers.EstimateChoice(1, 1, 21, 22, 1, 1, 1, 1, 1))
+        with patch.object(self.world.history, "GetCurrentHistoryIndex", side_effect=[7, 8]):
+            self.assertEqual((False, 0, 0, 0), self.estimate())
+        self.assertFalse(self.world.store.Offers)
+        with patch.object(self.world.history, "GetCurrentHistoryIndex", side_effect=[7, 8]):
+            self.assertFalse(self.scan())
+        self.assertFalse(self.world.store.Offers)
+
+    @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
+    def test_stock_shot_contract(self):
+        """Check why each stock effect in the positive fixture can leave the reply unchanged."""
+        def sdk(name):
+            """Use the stock UTF-8 encoding, including non-ASCII comments in the Chosen class."""
+            root = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame/Classes"
+            return (root / (name + ".uc")).read_text(encoding="utf-8-sig")
+
+        shot = function_body(sdk("X2Ability_WeaponCommon"), "Add_StandardShot")
+        self.assertEqual(len(rifle_effects()) - 1, shot.count("Template.AddTargetEffect("))
+        self.assertIn("AddStilettoRoundsEffect(Template)", shot)
+        self.assertIn("default.WeaponUpgradeMissDamage", shot)
+        for source, perk in (("X2Ability_Chosen", "ChosenHoloTargeting"),
+                             ("X2Ability_GrenadierAbilitySet", "HoloTargeting")):
+            holo = function_body(sdk(source), "HoloTargetEffect")
+            self.assertIn(f"OwnerHasSoldierAbilities.AddItem('{perk}')", holo)
+            self.assertEqual(1, holo.count("TargetConditions.AddItem("))
+        bleed = function_body(sdk("X2StrategyElement_XpackDarkEvents"), "AddStilettoRoundsEffect")
+        self.assertIn("AddRequireEffect('AdventStilettoRoundsEffect'", bleed)
+        self.assertIn("OnlyOnDeath=true", sdk("X2Effect_Knockback"))
+        shred = function_body(sdk("X2Effect_Shredder"), "GetBonusEffectDamageValue")
+        self.assertIn("SourceUnit.HasSoldierAbility('Shredder')", shred)
+        preview = function_body(sdk("X2Effect_ApplyWeaponDamage"), "GetDamagePreview")
+        self.assertIn("AllowsShield += MaxDamagePreview.Damage", preview)
+
+    @unittest.skipUnless(all(os.environ.get(key) for key in
+                             ("APX_SDK_SOURCE_ROOT", "APX_GAME_CONFIG_ROOT", "APX_GAME_DLC_ROOT")),
+                         "requires private SDK, weapon config and TLE")
+    def test_rifle_config(self):
+        """Derive the tested rifle and distinguish its installed upgrade from the TLE cannon's."""
+        from test_unit_config import CONFIG
+        path = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "TLE/Classes/X2Item_TLE_Weapons.uc"
+        upgrades = Path(os.environ["APX_GAME_DLC_ROOT"]) / "TLE/Config/XComGameData_WeaponData.ini"
+        if not path.is_file() or not upgrades.is_file():
+            self.skipTest("TLE sources and loadouts are optional private inputs")
+        rifle = function_body(path.read_text(encoding="utf-8-sig"), "CreateTLE1AssaultRifle")
+        self.assertIn("class'X2Item_DefaultWeapons'.default.ASSAULTRIFLE_CONVENTIONAL_BASEDAMAGE", rifle)
+        self.assertIn("Template.Abilities.AddItem('StandardShot')", rifle)
+        data = CONFIG.IniDocument.read(Path(os.environ["APX_GAME_CONFIG_ROOT"]) / "DefaultGameData_WeaponData.ini")
+        base, = data.entries("XComGame.X2Item_DefaultWeapons", "AssaultRifle_Conventional_BaseDamage")
+        self.assertEqual(vars(weapon_damage()), {"Rupture": 0, **base["value"]})
+        tle = CONFIG.IniDocument.read(upgrades)
+        for key, name in (("TLE1AssaultRifleUpgrades", "AimUpgrade_Bsc"), ("TLE1CannonUpgrades", "MissDamageUpgrade_Bsc")):
+            self.assertEqual([name], [row["value"] for row in tle.entries("TLE.X2Item_TLE_Weapons", key)])
