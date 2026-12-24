@@ -331,7 +331,7 @@ static function bool EstimateShotPair(float Health, float Maximum, float Shield,
 /** Spread 3 gives seven equally likely rolls, at most eight values with +1.
  * Spread 4 already needs nine. Also require the raw range to fit a nonnegative int.
  */
-private static function bool ValidSpreadShot(WeaponDamageValue Part, int Success)
+static function bool ValidSpreadShot(WeaponDamageValue Part, int Success)
 {
     if (Part.Spread < 0 || Part.Spread > 3 || Part.Damage < Part.Spread || Part.Pierce < 0
         || Part.PlusOne < 0 || Part.PlusOne > 100 || Success < 0 || Success > 100)
@@ -696,7 +696,7 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
  * Only turn_begin authorizes Heal in HP. Keep any rejection detail local
  * to this candidate. Missing or overlapping effects preserve the old score.
  */
-private static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy,
+static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy,
     out int Heal, out string TickDetail)
 {
     local StateObjectReference Ref;
