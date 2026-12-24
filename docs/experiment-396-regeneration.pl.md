@@ -134,7 +134,25 @@ W pierwszej próbie oczekiwana liczba eliminacji to 0,995 + 0,765 = 1,76.
 W drugiej A kontynuuje ostrzał X po 4 lub 5 obrażeniach. Stałe skupienie
 ognia daje średnią stratę 4,45 HP, a stały podział 4,70 HP.
 
-W częściach 9A–9C funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
+## Kiedy można użyć szansy zwykłego trafienia · #480
+
+`OrdinaryHitChance` sprawdza pobraną już tabelę `ShotBreakdown` i surowy wynik
+`GetShotBreakdown` przed ograniczeniem do 0–100. Obie poniższe tabele pokazują
+80% w podglądzie. W drugiej `X2AbilityToHitCalc.FinalizeHitChance` uwzględnia
+10% szansy na krytyk oraz 20% na draśnięcie (25% z 80).
+
+| Zwykłe trafienie | Krytyk | Draśnięcie | Pudło | Wynik kontroli |
+|---:|---:|---:|---:|---|
+| 80% | 0% | 0% | 20% | 80 |
+| 50% | 10% | 20% | 20% | −1 (brak wyceny) |
+
+Wynik 0 oznacza 100% pudeł w tabeli. Ukryty, wielostrzałowy, specjalny lub
+niespójny podgląd oraz każdy inny wynik w tabeli wykluczają wycenę.
+Przed użyciem 9C trzeba osobno potwierdzić legalność strzału, składnik obrażeń,
+brak obrażeń po pudle (np. z ulepszenia broni) i brak późniejszych zmian wyniku
+przez efekty strzelca lub celu. Sam brak rozpoznanego efektu tego nie dowodzi.
+
+W częściach 9A–9D funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
 Zapisać podglądy przed strzałem i porównać dostępne cele po wyniku z nową

@@ -1,4 +1,4 @@
-"""#396, #470, #472, #476, #478. Test shot choices, tick evidence and one-cycle damage estimates."""
+"""#396, #470, #472, #476, #478, #480. Test shot choices, tick evidence and one-cycle damage estimates."""
 from itertools import product
 from types import SimpleNamespace as NS
 import os
@@ -23,13 +23,15 @@ def install_reader(f):
                eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="begin",
                X2AbilityCost_ActionPoints=lambda c: c,
                X2Effect_Regeneration=lambda e: e if getattr(e, "is_regen", False) else None)
-    for name, args in re.findall(r"\bfunction\s+(?:float |bool |string )?(\w+)\(([^)]*)\)\s*\{", source):
+    for name, args in re.findall(r"\bfunction\s+(?:float |bool |int |string )?(\w+)\(([^)]*)\)\s*\{", source):
         params = ",".join(arg.split()[-1] for arg in args.split(","))
         body = function_body(source, name)
         body = re.sub(r"class'([\w]+)'(?!\.static)", r'"\1"', body)
         body = body.replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
+        if name == "OrdinaryHitChance":
+            body = body.replace("for (Index = 0; Index < eHit_MAX; ++Index)", "for Index in range(eHit_MAX)")
         if name == "BuildHitOutcomes":
             body = body.replace("for (Index = 0; Index <= Last; ++Index)", "for Index in range(Last + 1)")
             # UC adds a copy of the struct. Give each iteration its own Python object.
@@ -550,15 +552,75 @@ class RegenerationTests(unittest.TestCase):
                     self.assertAlmostEqual(0.04, actual[2] - float(details["adjusted"]))
 
 
+# Static WOTC result slots. NativeContracts checks the order against the private SDK.
+HIT_RESULTS = ("Success", "Crit", "Graze", "Miss", "LightningReflexes", "Untouchable",
+               "CounterAttack", "Parry", "Deflect", "Reflect")
+
+
+def shot_table(chance):
+    """Provide a visible single-shot preview with only ordinary hits and misses."""
+    slots = [0] * len(HIT_RESULTS)
+    slots[HIT_RESULTS.index("Success")] = chance
+    slots[HIT_RESULTS.index("Miss")] = 100 - chance
+    return NS(ResultTable=slots, FinalHitChance=chance, HideShotBreakdown=False,
+              bIsMultiShot=False, MultiShotHitChance=0, SpecialGuaranteedHit="", SpecialCritLabel="")
+
+
 class FollowUpTests(unittest.TestCase):
     """Reuse the pure UC estimators without building a live combat fixture per test."""
 
     @classmethod
     def setUpClass(cls):
-        """Bind only the native math and the planner's actual armor calculation once."""
+        """Bind the native math, hit slots and actual armor calculation once."""
         env = dict(Regeneration=NS(), FMin=min, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                    PreviewDamageAfterArmor=load_uc_function(attacks.COMBAT, "PreviewDamageAfterArmor"))
+        env.update({"eHit_" + name: index for index, name in enumerate(HIT_RESULTS)})
+        env["eHit_MAX"] = len(HIT_RESULTS)
         _, cls.reader = install_reader(NS(env=env))
+
+    def test_ordinary_hit_chance(self):
+        """Accept both endpoints. Reject inconsistent, hidden, multi-shot and special previews."""
+        read = self.reader.OrdinaryHitChance
+        for chance in (0, 100):
+            self.assertEqual(chance, read(shot_table(chance), chance))
+        for chance in (-2, 101):
+            self.assertEqual(-1, read(shot_table(chance), chance))
+        self.assertEqual(-1, read(shot_table(100), 101))
+        self.assertEqual(-1, read(shot_table(80), 79))
+        for field, value in (("FinalHitChance", 79), ("HideShotBreakdown", True), ("bIsMultiShot", True),
+                             ("MultiShotHitChance", 55), ("SpecialGuaranteedHit", "Guaranteed"),
+                             ("SpecialCritLabel", "Special")):
+            with self.subTest(field=field):
+                table = shot_table(80)
+                setattr(table, field, value)
+                self.assertEqual(-1, read(table, 80))
+        for (index, name), delta in product(enumerate(HIT_RESULTS), (-1, 1)):
+            with self.subTest(slot=name, delta=delta):
+                table = shot_table(80)
+                table.ResultTable[index] += delta
+                self.assertEqual(-1, read(table, 80))
+        # Invalid entries must not cancel even when the total still equals 100.
+        table = shot_table(80)
+        table.ResultTable[1:3] = [-1, 1]
+        self.assertEqual(-1, read(table, 80))
+
+    def test_table_to_follow_up_choice(self):
+        """Feed two displayed 80% shots into 9C. Only the ordinary table permits an estimate."""
+        mixed = shot_table(80)
+        mixed.ResultTable[:4] = [50, 10, 20, 20]
+        for table, expected in ((shot_table(80), 80), (mixed, -1)):
+            with self.subTest(slots=table.ResultTable):
+                chance = self.reader.OrdinaryHitChance(table, 80)
+                self.assertEqual(expected, chance)
+                result = self.reader.EstimateFollowUpChoice(
+                    4, 4, 0, 0, 0, component(4), chance, component(4), 95, .85, 3.4, 1, 1, -1, -1, -1)
+                if expected == -1:
+                    self.assertEqual((False, 0, 0, 0), result)
+                else:
+                    self.assertTrue(result[0])
+                    self.assertAlmostEqual(.99, result[1])
+                    self.assertAlmostEqual(.68, result[2])
+                    self.assertAlmostEqual(6.68, result[3])
 
     def test_opening_weights(self):
         """Check that the miss and merged armored hits share a single probability scale."""
@@ -650,6 +712,14 @@ class NativeContracts(unittest.TestCase):
         """Read a local SDK class without distributing its source."""
         root = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
         return (root / (name + ".uc")).read_text(encoding="cp1252")
+
+    def test_shot_table_layout(self):
+        """Keep the public preview fixture in sync with all fixed result slots in WOTC."""
+        source = self.sdk("X2TacticalGameRulesetDataStructures")
+        enum = re.search(r"enum\s+EAbilityHitResult\s*\{([^}]*)\}", source)
+        self.assertIsNotNone(enum)
+        self.assertEqual(HIT_RESULTS, tuple(re.findall(r"^\s*eHit_(\w+)", enum[1], re.M)))
+        self.assertIn("ResultTable[EAbilityHitResult.EnumCount]", source)
 
     def test_self_owned_player_turn_begin(self):
         """Follow one stock template through event registration and owner gating."""
