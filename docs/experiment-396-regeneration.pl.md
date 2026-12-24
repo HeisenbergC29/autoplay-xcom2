@@ -247,13 +247,85 @@ Stąd 0,80 + 0,20 × 0,95 = 0,99 dla X oraz 0,80 × 0,85 = 0,68 dla Y.
 Razem to 1,67 oczekiwanej eliminacji i 5,01 HP. Model przyjmuje niezmienione
 pozycje i osłony. Nie symuluje zniszczeń terenu ani zdarzeń pobocznych.
 
-W częściach 9A–9G funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
+W częściach 9A–9H funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
 Oddzielić podgląd od możliwej korekty szans i faktycznego wyniku strzału B.
 Porównać dostępne cele po wyniku z nową decyzją. Odnotować serię pudeł gracza,
 HP i tarczę przed strzałami, po nich i na początku tury
 przeciwnika.
+
+## Kolejność strzałów i ryzyko odpowiedzi · #488
+
+Przy dwóch żołnierzach i dokładnie dwóch bezpośrednich celach porównujemy
+trzy otwarcia, jeśli Y jest wyłącznie celem A, albo cztery, jeśli obaj
+mogą strzelać do X i Y. Każde otwarcie rozpatrujemy w trzech wariantach.
+
+- **Skupienie** pozwala drugiemu żołnierzowi jedynie dobić pierwszy cel.
+  Po jego eliminacji drugi strzał przepada.
+- **Podział** kieruje drugi strzał na innego przeciwnika, niezależnie od
+  wyniku pierwszego strzału. Szansa nadal zależy od serii pudeł.
+- **Wybór po wyniku** porównuje dostępne odpowiedzi dla każdego możliwego
+  wyniku pierwszego strzału. Najpierw uśredniamy wszystkie wyniki drugiego
+  strzału. Przy jednej możliwości wariant ten przejmuje jej wycenę.
+
+W próbie 9G bez różnic w zagrożeniu otwarcie A → X daje 0,99 oczekiwanej
+eliminacji. Dla B → X z wyborem po wyniku jest to 1,67. Otwarcie A → Y
+daje 0,85 dla Y oraz 0,85 × 0,80 + 0,15 × 0,95 = 0,8225 dla X, łącznie
+1,6725. To przykład z korektą celności na Dowódcy. Wybór kolejności
+na podstawie samej liczby dostępnych celów mógłby przeoczyć tę różnicę.
+
+### Wycena odpowiedzi wroga
+
+Po jednym skanie 9G wywołujemy `ComparePair(X, Y)`. Skan musi obejmować
+dokładnie te dwa cele. Każda para żołnierz–cel wymaga jednej wycenionej
+oferty albo potwierdzonego braku strzału. Brak danych, dodatkowy cel,
+niejednoznaczność lub zmiana historii wykluczają rekomendację. Dla każdej
+kolejności korzystamy z tych samych podglądów. 9F wylicza korektę raz na
+otwarcie. Łącznie wykonujemy do 4 odczytów ekspozycji i 12 wycen z 9E.
+
+1. Dla każdego z dwóch przeciwników pobieramy raz `TargetThreat` na podstawie
+   broni i publicznych zdolności. Obowiązują zasady `APX_EnemyKnowledge`,
+   w tym neutralna waga broni przy braku parametrów. Przy ponad 128
+   zdolnościach odrzucamy porównanie. Dla wroga walczącego tylko wręcz
+   wymagamy znanego zasięgu z `GetMeleeThreatReach`.
+2. `ThreatRiskAtTile` uwzględnia położenie, kierunek osłony, widoczność,
+   odległość, stan żołnierza i wagę przeciwnika. `Exposure` zwraca osobne
+   wartości dla A i B. Jako ekspozycję E przyjmujemy większą z nich.
+   Zakładamy jedną możliwą odpowiedź na wroga. Nie przewidujemy wyboru AI,
+   wielokrotnego ataku ani łącznych obrażeń obszarowych.
+3. Przeliczamy E na wagę 9E według `W = FClamp(0.6 + 0.4 × E / 30, 0.6, 1.5)`.
+   Przy E = 30 (otwarty kierunek, zwykła broń i brak modyfikatorów)
+   otrzymujemy W = 1. Podstawowa wartość eliminacji to 65 × 0,6 = 39.
+   Koszt odpowiedzi ocalałego to `R = 65 × (W − 0.6)`. Są to umowne punkty
+   planisty. Nie zmieniają celności ani wyniku misji.
+4. Dla prawdopodobieństw eliminacji pX i pY oraz łącznej trwałej straty L
+   liczymy `ryzyko = (1 − pX) × RX + (1 − pY) × RY` i
+   `ocena = 8 × L + 39 × (pX + pY) − ryzyko`. To ocena z 9E pomniejszona
+   o stałą RX + RY wspólną dla wszystkich otwarć. Każdego ocalałego liczymy
+   raz. L uwzględnia tarczę i jeden cykl leczenia po obu strzałach.
+
+| Osłona A i B od strony X oraz Y w próbie 9G | Ekspozycja od X (A, B) | Ekspozycja od Y (A, B) | Wskazanie | Przewaga w punktach planisty |
+|---|---|---|---|---:|
+| Oba kierunki otwarte | 30, 30 | 30, 30 | A → Y | 0,2225 |
+| Od X tylko B ma półosłonę, od Y obaj mają pełną osłonę | 30, 10 | 3, 3 | B → X | 3,7555 |
+
+W drugiej próbie po B → X i wyborze A ryzyko wynosi
+0,01 × 26 + 0,32 × 2,6 = 1,092. Ten sam rozkład eliminacji daje w pierwszej
+próbie ryzyko 8,58. W osobnej próbie X ma 9 HP i leczy 2 HP, Y ma 3 HP.
+Oba strzały do X są pewne i zadają 3–5, a A ma 40% na Y. Po 3 obrażeniach
+B korzystniej strzelać do Y, po 4 lub 5 do X. Wybór po wyniku daje szanse
+eliminacji 1/3 dla X i 0,4/3 dla Y, wyprzedzając stałe skupienie o 1,2 punktu.
+
+`ReadPlan` udostępnia warianty `focus`, `split` i `flexible` dla danej
+pierwszej oferty. Zwraca pX, pY w kolejności z `ComparePair`, L, ryzyko
+i ocenę. Niedostępny wariant zwraca fałsz i zera. W ramach jednego otwarcia
+remis odpowiedzi wygrywa dobicie żywego pierwszego celu według 9E.
+`Recommend` porównuje dwa najlepsze otwarcia z wyborem po wyniku.
+Różnicę do 0,001 punktu włącznie uznajemy za remis ze względu na
+zaokrąglenia. Przy remisie brak rekomendacji. W pozostałych przypadkach
+zwracamy identyfikatory żołnierza, zdolności i pierwszego celu oraz przewagę.
+Ostateczny próg zmiany decyzji i ponowna ocena po strzale należą do 9I.
 
 ## Odtworzenie i kontrola w grze
 

@@ -1,5 +1,6 @@
 /** Read two soldiers' current direct shots once. Only complete, same-frame
- * scans can establish that a target is missing. Never select or submit an action.
+ * scans can establish that a target is missing. Compare hypothetical openings
+ * on request, without submitting actions or reserving the second shot.
  */
 class APX_ShotOffers extends Object
     dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures);
@@ -17,14 +18,64 @@ struct DirectShotOffer
     var bool bPriced;
 };
 
+/** A single opponent can threaten either soldier. The larger exposure
+ * determines one penalty for survival, in the same units as FollowUpScore.
+ */
+struct ReplyRisk
+{
+    var int TargetID;
+    var float AgainstA, AgainstB, Penalty, Weight;
+};
+
+/** Projected hit percentages and the other target's conditional mean
+ * losses. Absent replies keep zero damage, chance and elimination odds.
+ */
+struct ReplyInputs
+{
+    var int Opening, HitSame, MissSame;
+    var WeaponDamageValue SamePart;
+    var float KillHit, LossHit, KillMiss, LossMiss;
+};
+
+/** Kill probabilities follow the caller's X,Y order even when Y opens.
+ * Loss is total HP and shield loss net of one tick. Risk and score are points.
+ */
+struct FireOutcome
+{
+    var bool bAvailable;
+    var float KillX, KillY, Loss, Risk, Score;
+};
+
+/** One legal first shot with up to two fixed plans and the best response
+ * conditional on the observed opening result. Never queue a second action.
+ */
+struct FirePlan
+{
+    var int SoldierID, AbilityID, TargetID;
+    var FireOutcome Focus, Split, Flexible;
+};
+
 var private XComGameStateHistory History;
 var private XComGameState Frame;
 var private int HistoryIndex, PlayerID, SoldierA, SoldierB;
 var private array<DirectShotOffer> Offers;
+var private ReplyRisk RiskX, RiskY;
+var private array<FirePlan> Plans;
+
+/** Discard a failed comparison while allowing another query on a valid scan. */
+private function ClearComparison()
+{
+    local ReplyRisk Empty;
+
+    Plans.Length = 0;
+    RiskX = Empty;
+    RiskY = Empty;
+}
 
 /** Discard partial scans and all references from the previous observation. */
 private function ClearOffers()
 {
+    ClearComparison();
     Offers.Length = 0;
     History = none;
     Frame = none;
@@ -498,33 +549,67 @@ private static function bool PriceAlternative(const out DirectShotOffer Row, int
         float(Row.Heal), Row.Armor, Row.Part, Chance, Empty, 0, Kill, Loss);
 }
 
-/** Combine three verified links from the snapshot with the 9F probabilities.
- * Both replies must be from the same ability. Ignore local outputs on failure.
+/** Read 9F once per opening. If only one reply exists, pass that same
+ * real preview in both slots and use only its own output. Inputs must
+ * be fresh. Do not use partial values on failure.
+ */
+private function bool ReadReplies(const out DirectShotOffer B, const out DirectShotOffer X, const out DirectShotOffer Y,
+    bool bFocus, bool bSplit, out ReplyInputs Inputs)
+{
+    local int HitX, HitY, MissX, MissY;
+
+    if ((!bFocus && !bSplit) || X.Ability != Y.Ability)
+        return false;
+    if (bFocus && (B.TargetID != X.TargetID || B.Health != X.Health || B.Maximum != X.Maximum
+        || B.Shield != X.Shield || B.Heal != X.Heal || B.Armor != X.Armor))
+        return false;
+    if (bSplit && B.TargetID == Y.TargetID)
+        return false;
+    if (!class'APX_RegenerationChoice'.static.ReadFollowUpChances(Frame, B.Ability, X.Ability, true,
+        B.Preview, B.RawChance, X.Preview, X.RawChance, Y.Preview, Y.RawChance, Inputs.Opening, HitX, HitY, MissX, MissY))
+        return false;
+    if (bFocus)
+    {
+        Inputs.SamePart = X.Part;
+        Inputs.HitSame = HitX;
+        Inputs.MissSame = MissX;
+    }
+    if (!bSplit)
+        return true;
+    if (!PriceAlternative(Y, HitY, Inputs.KillHit, Inputs.LossHit))
+        return false;
+    if (HitY == MissY)
+    {
+        Inputs.KillMiss = Inputs.KillHit;
+        Inputs.LossMiss = Inputs.LossHit;
+        return true;
+    }
+    return PriceAlternative(Y, MissY, Inputs.KillMiss, Inputs.LossMiss);
+}
+
+/** Reuse the conditional damage model, with the opening target first.
+ * The model gives an unavailable reply with zero benefit no advantage.
+ */
+private static function bool EvaluateReplies(const out DirectShotOffer B, const out ReplyInputs Inputs,
+    float ThreatX, float ThreatY, out float KillX, out float KillY, out float Loss)
+{
+    return class'APX_RegenerationChoice'.static.EstimateConditionalFollowUp(B.Health, B.Maximum, B.Shield,
+        float(B.Heal), B.Armor, B.Part, Inputs.Opening, Inputs.SamePart, Inputs.HitSame, Inputs.KillHit,
+        Inputs.LossHit, Inputs.MissSame, Inputs.KillMiss, Inputs.LossMiss,
+        ThreatX, ThreatY, KillX, KillY, Loss);
+}
+
+/** Combine three verified links from the snapshot. Both replies must be
+ * from the same ability. Ignore local outputs on failure.
  */
 private function bool PriceChoice(const out DirectShotOffer B, const out DirectShotOffer X, const out DirectShotOffer Y,
     float ThreatX, float ThreatY, out float KillX, out float KillY, out float Loss)
 {
-    local int Opening, HitX, HitY, MissX, MissY;
-    local float KillHit, LossHit, KillMiss, LossMiss;
+    local ReplyInputs Inputs;
 
-    if (X.Ability != Y.Ability || B.Health != X.Health || B.Maximum != X.Maximum
-        || B.Shield != X.Shield || B.Heal != X.Heal || B.Armor != X.Armor)
+    if (!ReadReplies(B, X, Y, true, true, Inputs))
         return false;
-    if (!class'APX_RegenerationChoice'.static.ReadFollowUpChances(Frame, B.Ability, X.Ability, true,
-        B.Preview, B.RawChance, X.Preview, X.RawChance, Y.Preview, Y.RawChance, Opening, HitX, HitY, MissX, MissY))
-        return false;
-    if (!PriceAlternative(Y, HitY, KillHit, LossHit))
-        return false;
-    if (HitY == MissY)
-    {
-        KillMiss = KillHit;
-        LossMiss = LossHit;
-    }
-    else if (!PriceAlternative(Y, MissY, KillMiss, LossMiss))
-        return false;
-    return class'APX_RegenerationChoice'.static.EstimateConditionalFollowUp(B.Health, B.Maximum, B.Shield,
-        float(B.Heal), B.Armor, B.Part, Opening, X.Part, HitX, KillHit, LossHit, MissX, KillMiss, LossMiss,
-        ThreatX, ThreatY, KillX, KillY, Loss);
+    return EvaluateReplies(B, Inputs, ThreatX, ThreatY, KillX, KillY, Loss);
 }
 
 /** Price B on X, then A on X or Y. Check OfferStatus separately for B on Y.
@@ -552,5 +637,287 @@ function bool EstimateChoice(int FirstID, int SecondID, int SharedID, int Altern
     KillX = LocalX;
     KillY = LocalY;
     Loss = LocalLoss;
+    return true;
+}
+
+/** Reject any extra target, duplicate or unpriced alternative, even if a
+ * different first shot would still have a numerical estimate. Three distinct
+ * links imply one shared target, four imply two, in this two-actor scan.
+ */
+private function bool ReadyPair(int XID, int YID)
+{
+    local DirectShotOffer Row;
+
+    if (XID <= 0 || YID <= 0 || XID == YID || Offers.Length < 3 || Offers.Length > 4)
+        return false;
+    foreach Offers(Row)
+    {
+        if ((Row.TargetID != XID && Row.TargetID != YID) || FindOffer(Row.SoldierID, Row.TargetID) < 0)
+            return false;
+    }
+    return true;
+}
+
+/** One public capability weight and at most one melee reach lookup per
+ * enemy. Do not equate missing geometry or unknown melee reach with safety.
+ * At 30 exposure points (open, ordinary threat), the kill weight is 1.
+ */
+private function bool ReadRisk(int TargetID, XComGameState_Unit A, XComGameState_Unit B, out ReplyRisk Risk)
+{
+    local XComGameState_Unit Enemy;
+    local float Weight, Reach;
+
+    Enemy = XComGameState_Unit(History.GetGameStateForObjectID(TargetID));
+    if (Enemy == none || Enemy.ObjectID != TargetID || Enemy.bRemoved || Enemy.bRemovedFromPlay
+        || Enemy.Abilities.Length > 128 || !Enemy.IsAlive() || Enemy.IsIncapacitated()
+        || !A.IsEnemyUnit(Enemy) || !B.IsEnemyUnit(Enemy)
+        || `XWORLD.IsTileOutOfRange(Enemy.TileLocation))
+        return false;
+    Reach = -1.0;
+    if (Enemy.IsMeleeOnly())
+    {
+        Reach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy);
+        if (Reach < 0.0)
+            return false;
+    }
+    Weight = class'APX_EnemyKnowledge'.static.TargetThreat(Enemy);
+    if (Weight <= 0.0)
+        return false;
+    Risk.TargetID = TargetID;
+    Risk.AgainstA = class'APX_MissionPlanner'.static.ThreatRiskAtTile(A, Enemy, A.TileLocation, Reach, Weight);
+    Risk.AgainstB = class'APX_MissionPlanner'.static.ThreatRiskAtTile(B, Enemy, B.TileLocation, Reach, Weight);
+    if (Risk.AgainstA < 0.0 || Risk.AgainstB < 0.0)
+        return false;
+    Risk.Weight = FClamp(0.6 + 0.4 * FMax(Risk.AgainstA, Risk.AgainstB) / 30.0, 0.6, 1.5);
+    Risk.Penalty = 65.0 * (Risk.Weight - 0.6);
+    return true;
+}
+
+/** Bind both unit positions once, before considering any opening. */
+private function bool CaptureRisks(int XID, int YID)
+{
+    local XComGameState_Unit A, B;
+
+    A = XComGameState_Unit(History.GetGameStateForObjectID(SoldierA));
+    B = XComGameState_Unit(History.GetGameStateForObjectID(SoldierB));
+    if (`XWORLD == none || A == none || B == none || A.ObjectID != SoldierA || B.ObjectID != SoldierB
+        || `XWORLD.IsTileOutOfRange(A.TileLocation) || `XWORLD.IsTileOutOfRange(B.TileLocation))
+        return false;
+    return ReadRisk(XID, A, B, RiskX) && ReadRisk(YID, A, B, RiskY);
+}
+
+/** Translate the conditional comparison into net points. Subtract the risk
+ * of each survivor once. This equals 9E's weighted kill score minus the same
+ * two pre-shot penalties for every opening. Never add a second risk bonus.
+ */
+private function ScoreOutcome(out FireOutcome Result)
+{
+    Result.Risk = (1.0 - Result.KillX) * RiskX.Penalty + (1.0 - Result.KillY) * RiskY.Penalty;
+    Result.Score = 8.0 * Result.Loss + 39.0 * (Result.KillX + Result.KillY) - Result.Risk;
+    Result.bAvailable = true;
+}
+
+/** Disable only the excluded continuation on a private copy. Zero benefit
+ * cannot beat a legal shot with positive value. A lethal opener still
+ * contributes its full loss when the other soldier cannot shoot.
+ */
+private function bool PricePolicy(const out DirectShotOffer First, ReplyInputs Inputs,
+    bool bFocus, bool bSplit, out FireOutcome Result)
+{
+    local WeaponDamageValue Empty;
+    local bool bKnown;
+
+    if (!bFocus && !bSplit)
+        return false;
+    if (!bFocus)
+    {
+        Inputs.SamePart = Empty;
+        Inputs.HitSame = 0;
+        Inputs.MissSame = 0;
+    }
+    if (!bSplit)
+    {
+        Inputs.KillHit = 0.0;
+        Inputs.LossHit = 0.0;
+        Inputs.KillMiss = 0.0;
+        Inputs.LossMiss = 0.0;
+    }
+    if (First.TargetID == RiskX.TargetID)
+        bKnown = EvaluateReplies(First, Inputs, RiskX.Weight, RiskY.Weight, Result.KillX, Result.KillY, Result.Loss);
+    else
+        bKnown = EvaluateReplies(First, Inputs, RiskY.Weight, RiskX.Weight, Result.KillY, Result.KillX, Result.Loss);
+    if (!bKnown)
+        return false;
+    ScoreOutcome(Result);
+    return true;
+}
+
+/** Reuse the single possible plan if only one reply is legal. The placeholder
+ * index only fills 9F's second preview slot and never grants another shot.
+ */
+private function bool PriceOpening(const out DirectShotOffer First, int Same, int Other)
+{
+    local ReplyInputs Inputs;
+    local FirePlan Plan;
+    local bool bFocus, bSplit;
+
+    bFocus = Same >= 0;
+    bSplit = Other >= 0;
+    if ((!bFocus && !bSplit) || Same < -1 || Other < -1)
+        return false;
+    if (!bFocus)
+        Same = Other;
+    if (!bSplit)
+        Other = Same;
+    if (!ReadReplies(First, Offers[Same], Offers[Other], bFocus, bSplit, Inputs))
+        return false;
+
+    Plan.SoldierID = First.SoldierID;
+    Plan.AbilityID = First.Ability.ObjectID;
+    Plan.TargetID = First.TargetID;
+    if (bFocus && !PricePolicy(First, Inputs, true, false, Plan.Focus))
+        return false;
+    if (bSplit && !PricePolicy(First, Inputs, false, true, Plan.Split))
+        return false;
+    if (!bFocus)
+        Plan.Flexible = Plan.Split;
+    else if (!bSplit)
+        Plan.Flexible = Plan.Focus;
+    else if (!PricePolicy(First, Inputs, true, true, Plan.Flexible))
+        return false;
+    Plans.AddItem(Plan);
+    return true;
+}
+
+/** Compare each opening once, at most four openings and twelve policies.
+ * The other soldier is chosen by identity, independent of scan order.
+ */
+private function bool PriceOpenings()
+{
+    local DirectShotOffer First;
+    local int SecondID, OtherID;
+
+    foreach Offers(First)
+    {
+        SecondID = SoldierA;
+        if (First.SoldierID == SoldierA)
+            SecondID = SoldierB;
+        OtherID = RiskX.TargetID;
+        if (First.TargetID == RiskX.TargetID)
+            OtherID = RiskY.TargetID;
+        if (!PriceOpening(First, FindOffer(SecondID, First.TargetID), FindOffer(SecondID, OtherID)))
+            return false;
+    }
+    return true;
+}
+
+/** Compare exactly the two direct targets of the current Scan. Return true
+ * even on a tie. Never publish partial results or refresh native previews.
+ */
+function bool ComparePair(int XID, int YID)
+{
+    ClearComparison();
+    if (!Current() || !ReadyPair(XID, YID) || !CaptureRisks(XID, YID)
+        || !PriceOpenings() || !Current())
+    {
+        ClearComparison();
+        return false;
+    }
+    return true;
+}
+
+/** Get the raw exposure for one soldier from one enemy before either
+ * shot. A negative value means no current comparison for these IDs.
+ */
+function float Exposure(int SoldierID, int TargetID)
+{
+    if (!Current() || Plans.Length == 0 || (SoldierID != SoldierA && SoldierID != SoldierB))
+        return -1.0;
+    if (TargetID == RiskX.TargetID)
+    {
+        if (SoldierID == SoldierA)
+            return RiskX.AgainstA;
+        return RiskX.AgainstB;
+    }
+    if (TargetID == RiskY.TargetID)
+    {
+        if (SoldierID == SoldierA)
+            return RiskY.AgainstA;
+        return RiskY.AgainstB;
+    }
+    return -1.0;
+}
+
+/** Read 'focus', 'split' or 'flexible' by opening soldier and target.
+ * Return X,Y elimination probabilities in ComparePair order, expected
+ * loss, residual risk and net score. Missing plans clear all outputs.
+ */
+function bool ReadPlan(int SoldierID, int TargetID, name Policy, out float KillX, out float KillY,
+    out float Loss, out float Risk, out float Score)
+{
+    local FirePlan Plan;
+    local FireOutcome Result;
+
+    KillX = 0.0;
+    KillY = 0.0;
+    Loss = 0.0;
+    Risk = 0.0;
+    Score = 0.0;
+    if (!Current())
+        return false;
+    foreach Plans(Plan)
+    {
+        if (Plan.SoldierID != SoldierID || Plan.TargetID != TargetID)
+            continue;
+        if (Policy == 'focus')
+            Result = Plan.Focus;
+        else if (Policy == 'split')
+            Result = Plan.Split;
+        else if (Policy == 'flexible')
+            Result = Plan.Flexible;
+        if (!Result.bAvailable)
+            return false;
+        KillX = Result.KillX;
+        KillY = Result.KillY;
+        Loss = Result.Loss;
+        Risk = Result.Risk;
+        Score = Result.Score;
+        return true;
+    }
+    return false;
+}
+
+/** Report only a unique best opening and its margin in planner points.
+ * Compare the two largest scores before applying the rounding tolerance,
+ * so a chain of close scores never depends on iteration order. No dispatch.
+ */
+function bool Recommend(out int SoldierID, out int AbilityID, out int TargetID, out float Margin)
+{
+    local int Index, Best, RunnerUp;
+
+    SoldierID = 0;
+    AbilityID = 0;
+    TargetID = 0;
+    Margin = 0.0;
+    if (!Current() || Plans.Length < 2)
+        return false;
+    Best = -1;
+    RunnerUp = -1;
+    for (Index = 0; Index < Plans.Length; ++Index)
+    {
+        if (Best < 0 || Plans[Index].Flexible.Score > Plans[Best].Flexible.Score)
+        {
+            RunnerUp = Best;
+            Best = Index;
+        }
+        else if (RunnerUp < 0 || Plans[Index].Flexible.Score > Plans[RunnerUp].Flexible.Score)
+            RunnerUp = Index;
+    }
+    if (Plans[Best].Flexible.Score - Plans[RunnerUp].Flexible.Score <= 0.001)
+        return false;
+    SoldierID = Plans[Best].SoldierID;
+    AbilityID = Plans[Best].AbilityID;
+    TargetID = Plans[Best].TargetID;
+    Margin = Plans[Best].Flexible.Score - Plans[RunnerUp].Flexible.Score;
     return true;
 }

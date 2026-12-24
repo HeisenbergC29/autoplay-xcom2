@@ -1,4 +1,4 @@
-"""#486. Execute current native-offer readers through the conditional two-shot estimate."""
+"""#486, #488. Execute the current shot readers, conditional damage and opening comparison."""
 from copy import copy
 from contextlib import ExitStack
 from pathlib import Path
@@ -18,8 +18,45 @@ from test_ui_gating import CLASSES, function_body
 from uc_math import load_uc_function
 
 SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
-FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB"
+FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 ref = attacks.ref
+
+
+def reply_inputs():
+    """Zero-initialize fresh conditional outcomes just like the UC struct."""
+    return NS(Opening=0, HitSame=0, MissSame=0, SamePart=regen.component(),
+              KillHit=0, LossHit=0, KillMiss=0, LossMiss=0)
+
+
+def adapt_comparison(name, body):
+    """Keep the caller's X,Y ordering in tuple outputs and UC value-copy semantics."""
+    body = body.replace("local ReplyInputs Inputs;", "Inputs = Replies();")
+    body = body.replace("local FireOutcome Result;", "Result = New(bAvailable=false);")
+    body = body.replace("local FirePlan Plan;", "Plan = New(Focus=New(bAvailable=false),"
+                        "Split=New(bAvailable=false),Flexible=New(bAvailable=false));")
+    if name == "ClearComparison":
+        body = body.replace("local ReplyRisk Empty;", "Empty = New(TargetID=0);")
+        body = body.replace("= Empty;", "= Copy(Empty);")
+    if name == "ReadReplies":
+        body = "HitX=0; HitY=0; MissX=0; MissY=0;" + body
+        body = re.sub(r"if \(!APX_RegenerationChoice.ReadFollowUpChances\((.*?)\)\)",
+                      r"ok,Inputs.Opening,HitX,HitY,MissX,MissY=APX_RegenerationChoice.ReadFollowUpChances(\1); if (!ok)",
+                      body, flags=re.S)
+        body = body.replace("if (!PriceAlternative(Y, HitY, Inputs.KillHit, Inputs.LossHit))",
+                            "ok,Inputs.KillHit,Inputs.LossHit=PriceAlternative(Y,HitY,Inputs.KillHit,Inputs.LossHit);"
+                            "if (!ok)")
+        body = body.replace("return PriceAlternative(Y, MissY, Inputs.KillMiss, Inputs.LossMiss);",
+                            "ok,Inputs.KillMiss,Inputs.LossMiss=PriceAlternative(Y,MissY,Inputs.KillMiss,Inputs.LossMiss);"
+                            "return ok;")
+    if name == "PricePolicy":
+        body = "Inputs=Copy(Inputs); Result.KillX=0; Result.KillY=0; Result.Loss=0;" + body
+        body = re.sub(r"bKnown = EvaluateReplies\((.*?), (Result.Kill[XY]), (Result.Kill[XY]), Result.Loss\);",
+                      r"bKnown,\2,\3,Result.Loss=EvaluateReplies(\1,\2,\3,Result.Loss);", body)
+    if name == "ReadPlan":
+        body = re.sub(r"return (\w+);", r"return (\1,KillX,KillY,Loss,Risk,Score);", body)
+    if name == "Recommend":
+        body = re.sub(r"return (\w+);", r"return (\1,SoldierID,AbilityID,TargetID,Margin);", body)
+    return body
 
 
 def adapt(name, body):
@@ -43,22 +80,30 @@ def adapt(name, body):
                         "Low, High, AllowsShield = Row.Ability.GetDamagePreview(Target.PrimaryTarget);")
     body = body.replace("Row.Part = Weapon.BaseDamage;", "Row.Part = Copy(Weapon.BaseDamage);")
     if name == "PriceChoice":
-        body = "Opening=0; HitX=0; HitY=0; MissX=0; MissY=0; KillHit=0; LossHit=0; KillMiss=0; LossMiss=0;" + body
-        body = re.sub(r"if \(!APX_RegenerationChoice.ReadFollowUpChances\((.*?)\)\)",
-                      r"ok,Opening,HitX,HitY,MissX,MissY=APX_RegenerationChoice.ReadFollowUpChances(\1); if (!ok)",
-                      body, flags=re.S)
-        body = body.replace("if (!PriceAlternative(Y, HitY, KillHit, LossHit))",
-                            "ok,KillHit,LossHit=PriceAlternative(Y,HitY,KillHit,LossHit); if (!ok)")
-        body = body.replace("else if (!PriceAlternative(Y, MissY, KillMiss, LossMiss))\n        return false;",
-                            "else { ok,KillMiss,LossMiss=PriceAlternative(Y,MissY,KillMiss,LossMiss);"
-                            "if (!ok) return false; }")
         body = body.replace("return false;", "return (False,0,0,0);")
     if name == "EstimateChoice":
         body = re.sub(r"if \(!PriceChoice\((.*?)\) \|\| !Current\(\)\)",
                       r"ok,LocalX,LocalY,LocalLoss=PriceChoice(\1); if (!ok || !Current())", body, flags=re.S)
         body = "LocalX=0; LocalY=0; LocalLoss=0;" + body
         body = re.sub(r"return (\w+);", r"return (\1,KillX,KillY,Loss);", body)
-    return body
+    return adapt_comparison(name, body)
+
+
+def bind_risk(world):
+    """Execute the actual risk projection against controlled tiles, visibility and capabilities."""
+    mission = CLASSES / "APX_MissionPlanner.uc"
+    env = dict(XWORLD=world.geometry, EnemyKnowledge=world.knowledge, FMax=max, CT_Standing=2, CT_MidLevel=1,
+               TileDistance=lambda a, b: abs(a - b), FClamp=attacks.BindReleaseTests.clamp)
+    source = mission.read_text()
+    methods = dict(KnownThreatRisk="Risk,bClearLOS,bMeleeOnly",
+                   DirectionalRisk="CoverLevel,Distance,bCanTakeCover,bMeleeOnly",
+                   MeleeReachRisk="Distance,Reach", ThreatRiskAtTile="UnitState,Enemy,Tile,KnownMeleeReach,KnownThreatWeight")
+    for name, params in methods.items():
+        body = function_body(source, name)
+        if name == "ThreatRiskAtTile":
+            body = "Angle=0; Visibility=New();" + body
+        env[name] = compile_fragment(name, params, body, dict(env, New=NS))
+    return env["ThreatRiskAtTile"]
 
 
 def bind_offers(world, reader):
@@ -66,7 +111,9 @@ def bind_offers(world, reader):
     f = attacks.BindReleaseTests()
     f.setUp()
     squad = function_body((CLASSES / "APX_SquadPlanner.uc").read_text(), "IsLocalSoldier")
-    env = dict(f.env, XCOMHISTORY=world.history, TACTICALRULES=world.rules,
+    env = dict(f.env, XCOMHISTORY=world.history, TACTICALRULES=world.rules, XWORLD=world.geometry,
+               Replies=reply_inputs, APX_EnemyKnowledge=world.knowledge, APX_MissionPlanner=world.mission,
+               FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
                XComGameState_Player=lambda obj: obj,
                APX_RegenerationChoice=reader, APX_RepositionPlanner=reader,
@@ -175,6 +222,7 @@ def actor(scene, ability, targets):
 def enemy(oid):
     """Model a visible, living, unarmored target with no active effects."""
     unit = UnitFixture(oid, "Trooper", 8, "Alien")
+    unit.Abilities = UCArray()
     unit.stats["eStat_HP"] = 3
     unit.GetMaxStat.return_value = 3
     unit.IsMindControlled = unit.IsImmuneToDamage = lambda *_: False
@@ -193,7 +241,9 @@ class ShotOffersTests(unittest.TestCase):
         """Reuse the 9F suite's actual estimators and bind mutable engine interfaces once."""
         regen.FollowUpTests.setUpClass()
         cls.reader = regen.FollowUpTests.reader
-        cls.world = NS(history=NS(), rules=NS(), store=NS(Offers=UCArray()), visibility=NS(), manager=NS())
+        cls.world = NS(history=NS(), rules=NS(), store=NS(Offers=UCArray(), Plans=UCArray()),
+                       visibility=NS(), manager=NS(), geometry=NS(), knowledge=NS(), mission=NS())
+        cls.tile_risk = staticmethod(bind_risk(cls.world))
         cls.offers = bind_offers(cls.world, cls.reader)
 
     def setUp(self):
@@ -215,6 +265,19 @@ class ShotOffersTests(unittest.TestCase):
         self.world.rules.GetLocalClientPlayerObjectID = s.rules.GetLocalClientPlayerObjectID
         self.world.rules.GetCachedUnitActionPlayerRef = lambda: ref(9)
         self.world.rules.GetGameRulesCache_Unit = Mock(side_effect=self.cache)
+        self.a.TileLocation, self.b.TileLocation = 1, 2
+        self.a.GetMyTemplate().bCanTakeCover = self.b.GetMyTemplate().bCanTakeCover = True
+        self.x.TileLocation, self.y.TileLocation = 11, 12
+        self.x.IsMeleeOnly = self.y.IsMeleeOnly = lambda: False
+        self.cover = {}
+        self.world.geometry.GetPositionFromTileCoordinates = lambda tile: tile
+        self.world.geometry.IsTileOutOfRange = lambda tile: tile < 0
+        self.world.geometry.GetCoverTypeForTarget = lambda source, tile, angle: self.cover.get((source, tile), 0)
+        self.world.geometry.CanSeeTileToTile = lambda *_: True
+        self.world.knowledge.TargetThreat = Mock(return_value=1)
+        self.world.knowledge.TargetStatusWeight = lambda unit: 1
+        self.world.mission.GetMeleeThreatReach = Mock(return_value=12)
+        self.world.mission.ThreatRiskAtTile = Mock(side_effect=self.tile_risk)
 
     def cache(self, owner, out):
         """Return the cache only for its owner and preserve native output behavior."""
@@ -230,6 +293,234 @@ class ShotOffersTests(unittest.TestCase):
     def estimate(self):
         """Price the constrained actor first and supply stale outputs on purpose."""
         return self.offers.EstimateChoice(2, 1, 21, 22, 1, 1, 9, 9, 9)
+
+    def plan(self, soldier, enemy_id, policy="flexible"):
+        """Request the public output with nonzero stale values for all five fields."""
+        return self.offers.ReadPlan(soldier, enemy_id, policy, 9, 9, 9, 9, 9)
+
+    def recommend(self):
+        """Read only the proposed opening and its margin in planner points."""
+        return self.offers.Recommend(99, 99, 99, 99)
+
+    def test_commander_fire_order(self):
+        """E2E from one exclusive native target to all three orders and the first offer ID."""
+        self.assertTrue(self.scan())
+        with patch.object(self.reader, "ReadFollowUpChances", wraps=self.reader.ReadFollowUpChances) as chances:
+            self.assertTrue(self.offers.ComparePair(21, 22))
+            self.assertEqual(3, chances.call_count)
+        for soldier, target, kill_x, kill_y in ((2, 21, .99, .68), (1, 21, .99, 0), (1, 22, .8225, .85)):
+            ok, x, y, loss, risk, score = self.plan(soldier, target)
+            self.assertTrue(ok)
+            self.assertAlmostEqual(kill_x, x)
+            self.assertAlmostEqual(kill_y, y)
+            self.assertAlmostEqual(3 * (kill_x + kill_y), loss)
+            self.assertAlmostEqual(26 * (2 - kill_x - kill_y), risk)
+            self.assertAlmostEqual(89 * (kill_x + kill_y) - 52, score)
+        self.assertEqual(self.plan(1, 21), self.plan(1, 21, "focus"))
+        self.assertEqual(self.plan(1, 22), self.plan(1, 22, "split"))
+        for args in ((1, 21, "split"), (1, 22, "focus"), (2, 22), (2, 21, "unknown")):
+            self.assertEqual((False, 0, 0, 0, 0, 0), self.plan(*args))
+        self.assertAlmostEqual(.87, self.plan(2, 21, "split")[2])
+        self.assertEqual((True, 1, 11, 22), self.recommend()[:4])
+        self.assertAlmostEqual(.2225, self.recommend()[4])
+        self.assertEqual(2, self.world.rules.GetGameRulesCache_Unit.call_count)
+        self.assertEqual(2, self.world.knowledge.TargetThreat.call_count)
+        self.assertEqual(4, self.world.mission.ThreatRiskAtTile.call_count)
+        for ability, count in ((self.s.first, 2), (self.s.second, 1)):
+            self.assertEqual(count, ability.GetShotBreakdown.call_count)
+            self.assertEqual(count, ability.GetDamagePreview.call_count)
+        self.assertEqual(0, self.s.player.MissStreak)
+        self.assertEqual(["standard", "standard"], self.b.ActionPoints)
+
+    def test_two_shared_targets_and_permutations(self):
+        """Price four openings, preserving target orientation and exact ties when both can shoot Y."""
+        a = self.s.caches[1].AvailableActions[0].AvailableTargets
+        b = self.s.caches[2].AvailableActions[0].AvailableTargets
+        b.append(a[1])
+        self.assertTrue(self.scan())
+        self.assertTrue(self.offers.ComparePair(21, 22))
+        self.assertEqual((False, 0, 0, 0, 0), self.recommend())
+        self.s.second.tables[22] = regen.shot_table(60)
+        self.assertTrue(self.scan())
+        with patch.object(self.reader, "EstimateConditionalFollowUp",
+                          wraps=self.reader.EstimateConditionalFollowUp) as estimates:
+            self.assertTrue(self.offers.ComparePair(21, 22))
+            self.assertEqual(12, estimates.call_count)
+        keys = [(actor_id, target, mode) for actor_id in (1, 2) for target in (21, 22)
+                for mode in ("focus", "split", "flexible")]
+        prices = {key: self.plan(*key) for key in keys}
+        self.assertTrue(all(v[0] for v in prices.values()))
+        self.assertAlmostEqual(.98, prices[2, 22, "flexible"][2])
+        self.assertAlmostEqual(.48, prices[2, 22, "flexible"][1])
+        winner = self.recommend()
+        self.assertEqual((True, 1, 11, 22), winner[:4])
+        a.reverse()
+        b.reverse()
+        self.assertTrue(self.offers.Scan(self.s.frame, self.b, self.a))
+        self.assertTrue(self.offers.ComparePair(22, 21))
+        self.assertEqual(winner[:4], self.recommend()[:4])
+        self.assertAlmostEqual(winner[4], self.recommend()[4])
+        for key, (ok, x, y, loss, risk, score) in prices.items():
+            reverse = self.plan(*key)
+            self.assertEqual(ok, reverse[0])
+            for expected, value in zip((y, x, loss, risk, score), reverse[1:], strict=True):
+                self.assertAlmostEqual(expected, value)
+
+    def test_regeneration_changes_reply_with_observed_damage(self):
+        """At 9 HP and heal 2, switch after 3 damage but focus after 4 or 5 before seeing A's roll."""
+        _, tick = self.install_regeneration(9)
+        self.s.first.tables[21] = self.s.second.tables[21] = regen.shot_table(100)
+        self.s.first.tables[22] = regen.shot_table(40)
+        self.assertTrue(self.scan())
+        self.assertTrue(self.offers.ComparePair(21, 22))
+        focus, split, flexible = (self.plan(2, 21, mode) for mode in ("focus", "split", "flexible"))
+        self.assertAlmostEqual(59 / 9, focus[3])
+        self.assertAlmostEqual(3.2, split[3])
+        self.assertAlmostEqual(1 / 3, flexible[1])
+        self.assertAlmostEqual(.4 / 3, flexible[2])
+        self.assertAlmostEqual((2.2 + 20 / 3 + 8) / 3, flexible[3])
+        self.assertGreater(flexible[5], max(focus[5], split[5]))
+        self.assertEqual((True, 2, 12, 21), self.recommend()[:4])
+        self.assertAlmostEqual(1.2, self.recommend()[4])
+        tick.assert_not_called()
+
+    def test_cover_changes_order_without_changing_accuracy(self):
+        """X sees A in the open. B opens on X, leaving A a choice after B's outcome."""
+        self.cover.update({(12, 1): 2, (12, 2): 2, (11, 2): 1})
+        self.assertTrue(self.scan())
+        self.assertTrue(self.offers.ComparePair(21, 22))
+        self.assertEqual([30, 10, 3, 3], [self.offers.Exposure(a, e) for e in (21, 22) for a in (1, 2)])
+        self.assertEqual(-1, self.offers.Exposure(1, 99))
+        self.assertEqual(-1, self.offers.Exposure(99, 21))
+        self.assertEqual((True, 2, 12, 21), self.recommend()[:4])
+        self.assertAlmostEqual(3.7555, self.recommend()[4])
+        _, x, y, _, risk, _ = self.plan(2, 21)
+        self.assertAlmostEqual(.99, x)
+        self.assertAlmostEqual(.68, y)
+        self.assertAlmostEqual(.01 * 26 + .32 * 2.6, risk)
+        self.assertAlmostEqual(.8225, self.plan(1, 22)[1])
+        self.assertAlmostEqual(.85, self.plan(1, 22)[2])
+
+    def test_risk_sources_and_score(self):
+        """Reuse reach and capability weights, bound risk, and never sum two shots from one enemy."""
+        api = self.offers
+        self.assertTrue(self.scan())
+        self.x.IsMeleeOnly = lambda: True
+        self.assertTrue(api.CaptureRisks(21, 22))
+        self.world.mission.GetMeleeThreatReach.assert_called_once_with(self.x)
+        self.world.mission.GetMeleeThreatReach.return_value = -1
+        self.assertFalse(api.ReadRisk(21, self.a, self.b, NS()))
+        with patch.object(self.y, "Abilities", UCArray([ref(77)] * 129)):
+            self.assertFalse(api.ReadRisk(22, self.a, self.b, NS()))
+        self.world.knowledge.TargetThreat.return_value = 1.5
+        self.y.TileLocation = 3
+        with patch.object(self.world.knowledge, "TargetStatusWeight", return_value=1.5):
+            self.assertTrue(api.ReadRisk(22, self.a, self.b, self.world.store.RiskY))
+        self.assertEqual(1.5, self.world.store.RiskY.Weight)
+        result = NS(KillX=1, KillY=0, Loss=3)
+        api.ScoreOutcome(result)
+        self.assertAlmostEqual(58.5, result.Risk)
+        self.assertAlmostEqual(4.5, result.Score)
+        self.assertTrue(result.bAvailable)
+        self.y.TileLocation = -1
+        self.assertFalse(api.CaptureRisks(22, 21))
+        self.a.TileLocation = -1
+        self.assertFalse(api.CaptureRisks(21, 22))
+
+    def test_one_reply_and_private_policy_copy(self):
+        """Unavailable alternatives never enter an order, even after evaluating both fixed policies."""
+        api = self.offers
+        self.assertTrue(self.scan())
+        self.assertTrue(api.CaptureRisks(21, 22))
+        x, y, b = self.world.store.Offers
+        inputs = reply_inputs()
+        self.assertFalse(api.ReadReplies(b, x, y, False, False, inputs))
+        self.assertFalse(api.ReadReplies(b, y, x, True, True, inputs))
+        self.assertTrue(api.ReadReplies(b, x, y, True, True, inputs))
+        self.assertEqual((80, 80, 95), (inputs.Opening, inputs.HitSame, inputs.MissSame))
+        self.assertAlmostEqual(.85, inputs.KillHit)
+        self.assertAlmostEqual(.95, inputs.KillMiss)
+        original = vars(inputs).copy()
+        self.assertFalse(api.PricePolicy(b, inputs, False, False, NS()))
+        for focus, split in ((True, False), (False, True)):
+            self.assertTrue(api.PricePolicy(b, inputs, focus, split, NS()))
+            self.assertEqual(original, vars(inputs))
+        ok, kx, ky, loss = api.EvaluateReplies(b, inputs, 1, 1, 9, 9, 9)
+        self.assertEqual((ok, kx, ky, loss), self.estimate())
+        self.assertFalse(api.PriceOpening(b, -2, 1))
+        self.assertFalse(api.PriceOpening(b, -1, -1))
+        self.assertTrue(api.PriceOpening(x, 2, -1))
+        self.assertFalse(self.plan(1, 21, "split")[0])
+        api.ClearComparison()
+        self.assertFalse(self.world.store.Plans)
+        self.assertEqual(0, self.world.store.RiskX.TargetID)
+        self.assertTrue(api.CaptureRisks(21, 22))
+        self.assertTrue(api.PriceOpenings())
+        self.assertEqual(3, len(self.world.store.Plans))
+
+    def test_completeness_and_rejected_comparison(self):
+        """Reject a third target, unpriced or insufficient links and a failed final price."""
+        api = self.offers
+        self.assertTrue(self.scan())
+        self.assertTrue(api.ReadyPair(21, 22))
+        self.assertFalse(api.ReadyPair(21, 21))
+        self.assertFalse(api.ReadyPair(21, 23))
+        self.assertTrue(api.ComparePair(21, 22))
+        original = api.PriceOpening
+
+        def fail_third(*args):
+            """Let the first two plans reach storage before the last opening fails."""
+            if len(self.world.store.Plans) == 2:
+                return False
+            return original(*args)
+
+        with patch.dict(api.PriceOpenings.__globals__, PriceOpening=fail_third):
+            self.assertFalse(api.ComparePair(21, 22))
+        self.assertFalse(self.world.store.Plans)
+        self.assertEqual((False, 0, 0, 0, 0), self.recommend())
+        self.assertEqual(-1, api.Exposure(1, 21))
+        self.assertEqual((False, 0, 0, 0, 0, 0), self.plan(1, 22))
+        self.s.first.tables[22].ResultTable[:4] = [75, 10, 0, 15]
+        self.assertTrue(self.scan())
+        self.assertEqual("unpriced", api.OfferStatus(1, 22))
+        self.assertFalse(api.ComparePair(21, 22))
+        a = self.s.caches[1].AvailableActions[0].AvailableTargets
+        a.pop()
+        self.assertTrue(self.scan())
+        self.assertFalse(api.ComparePair(21, 22))
+        self.s.objects[23] = enemy(23)
+        self.visible.append(ref(23))
+        self.s.first.tables[22] = self.s.first.tables[23] = regen.shot_table(70)
+        a.extend([NS(PrimaryTarget=ref(i), AdditionalTargets=UCArray()) for i in (22, 23)])
+        self.assertTrue(self.scan())
+        self.assertFalse(api.ComparePair(21, 22))
+        del self.s.caches[1]
+        self.assertFalse(self.scan())
+        self.assertEqual("unknown", api.OfferStatus(1, 22))
+        self.assertFalse(api.ComparePair(21, 22))
+
+    def test_comparison_epoch_and_close_scores(self):
+        """Invalidate plans after a scan or rollback, and apply tolerance only to the actual top two."""
+        api = self.offers
+        self.assertTrue(self.scan())
+        self.assertTrue(api.ComparePair(21, 22))
+        plans = self.world.store.Plans
+        for plan, score in zip(plans, (1, 1.0008, 1.0016), strict=True):
+            plan.Flexible.Score = score
+        self.assertEqual((False, 0, 0, 0, 0), self.recommend())
+        plans.reverse()
+        self.assertEqual((False, 0, 0, 0, 0), self.recommend())
+        self.assertTrue(self.scan())
+        self.assertFalse(self.recommend()[0])
+        with patch.object(self.world.history, "GetCurrentHistoryIndex", side_effect=[7, 8]):
+            self.assertFalse(api.ComparePair(21, 22))
+        self.assertFalse(plans)
+        self.assertTrue(self.scan())
+        self.assertTrue(api.ComparePair(21, 22))
+        with patch.object(self.world.history, "GetGameStateFromHistory", return_value=Mock(HistoryIndex=7)):
+            self.assertFalse(self.recommend()[0])
+        self.assertFalse(plans)
+        self.assertFalse(self.plan(1, 22)[0])
 
     def test_from_native_offers_to_conditional_choice(self):
         """Use a real cache scan, spending projection, both previews and all estimators through 9E."""
@@ -385,7 +676,7 @@ class ShotOffersTests(unittest.TestCase):
         self.assertAlmostEqual(.85, kill)
         self.assertAlmostEqual(2.55, loss)
         price = Mock(wraps=api.PriceAlternative)
-        with patch.dict(api.PriceChoice.__globals__, PriceAlternative=price):
+        with patch.dict(api.ReadReplies.__globals__, PriceAlternative=price):
             ok, kx, ky, loss = api.PriceChoice(b, x, y, 1, 1, 9, 9, 9)
             self.assertTrue(ok)
             price.assert_called_once()
@@ -511,8 +802,8 @@ class ShotOffersTests(unittest.TestCase):
             unit.AffectedByEffects.clear()
         change.assert_not_called()
 
-    def test_regeneration_and_defense(self):
-        """Only a certified self-owned tick may enter the projected loss."""
+    def install_regeneration(self, health):
+        """Attach a known two-HP tick to X with no initial wounds."""
         tick = Mock(side_effect=AssertionError("no speculative tick"))
         effect = NS(Class="X2Effect_Regeneration", is_regen=True, HealAmount=2, WatchRule="begin",
                     bInfiniteDuration=True, bTickWhenApplied=False, bIgnorePlayerCheckOnTick=False,
@@ -523,7 +814,12 @@ class ShotOffersTests(unittest.TestCase):
         state.ApplyEffectParameters.PlayerStateObjectRef = ref(8)
         self.s.objects[55] = state
         self.x.AffectedByEffects.append(ref(55))
-        self.x.stats["eStat_HP"] = self.x.GetMaxStat.return_value = 10
+        self.x.stats["eStat_HP"] = self.x.GetMaxStat.return_value = health
+        return state, tick
+
+    def test_regeneration_and_defense(self):
+        """Only a certified self-owned tick may enter the projected loss."""
+        state, tick = self.install_regeneration(10)
         self.assertTrue(self.scan())
         row = NS(Heal=99)
         self.assertTrue(self.offers.ReadDefense(self.x, row))
