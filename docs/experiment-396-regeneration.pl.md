@@ -204,12 +204,50 @@ wyżej. Testy wykonują przetłumaczony kod UC. Natywne skalowanie parametrów
 trudności, odczyt historii oraz klasyfikację trafienia przez silnik trzeba
 potwierdzić w WOTC. W testach podajemy poziom trudności i rodzaj wyniku.
 
-W 9G trzeba powiązać podglądy z legalnymi ofertami i sprawdzić składnik obrażeń.
-`bEffectsConfirmed` wymaga potwierdzenia braku obrażeń po pudle, zmian rodzaju
-wyniku i innych skutków B, które unieważniłyby dane A, np. zmiany pancerza
-lub premii do celności. Po realnym strzale zebrane wcześniej oferty wygasają.
+## Dostępne strzały dwóch żołnierzy · #486
 
-W częściach 9A–9F funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
+`APX_ShotOffers.Scan` pobiera po jednej liście akcji A i B dla bieżącego gracza.
+Sprawdza właścicieli, kompletność list, dostępność akcji, widoczność i warunki
+celu. Obowiązują limity 128 widocznych wrogów, 128 zdolności na żołnierza
+i 16 bezpośrednich ofert łącznie. Przekroczenie limitu unieważnia cały skan.
+Tak samo działa zmiana gracza, historii, jej indeksu lub obiektu stanu.
+Pełny wywiad nie rozszerza listy celów. Skan dotyczy bezpośrednich ataków
+na pojedynczy cel, bez ruchu do walki wręcz i bez swobodnego celowania.
+
+| Wynik `OfferStatus` dla B → Y | Znaczenie |
+|---|---|
+| `missing` | Kompletny skan potwierdza brak takiego strzału. Tylko ten wynik przy dostępnym A → Y pozwala uznać Y za wyłączny cel A. |
+| `ready` | Jest jedna oferta z wyceną. |
+| `unpriced` | Istnieje oferta poza zakresem modelu lub kilka zdolności prowadzi do tego samego celu. |
+| `unknown` | Brakuje wiarygodnego skanu lub podano nieprawidłowe identyfikatory. |
+
+`ListTargets` zachowuje także cele bez wyceny. `EstimateChoice` rozpatruje
+B → X, a po jego wyniku A → X lub A → Y z tej samej zdolności A.
+Przy braku wymaganych danych lub niewycenionym B → Y zwraca fałsz i trzy
+zera. Powtórzenie wyceny korzysta z zapisanych podglądów. 9F ponownie
+sprawdza stan, gracza, serię pudeł i warunki korekty. Po realnym strzale
+potrzebny jest nowy skan.
+
+Wycena wymaga płatnego `StandardShot` lub `PistolStandardShot`, po którym
+na kopii punktów nie zostają AP. Sprawdzamy składnik obrażeń wyposażonej
+broni, rozrzut, szansę +1, oba końce podglądu i część podlegającą tarczy.
+Przebicie strzelca dodajemy raz. Cel musi mieć znane HP, tarczę i pancerz
+oraz potwierdzony brak regeneracji albo jedno obsługiwane leczenie.
+Przed przekazaniem `bEffectsConfirmed` odrzucamy m.in. mieszane wyniki,
+aktywne oznaczanie celu, niszczenie pancerza, dodatkowe źródła obrażeń,
+nieznane efekty i ulepszenia dające dodatkową akcję. Sam efekt pudła
+w szablonie broni nie dowodzi obrażeń po pudle. W danych TLE karabin
+pierwszego poziomu ma ulepszenie celności, a działko ma ulepszenie zadające
+obrażenia po pudle. W drugim przypadku skan zachowuje cel bez wyceny.
+
+W próbie z dwoma karabinami 3–5 i celami po 3 HP każde zwykłe trafienie
+zabija. Dla pierwszego wiersza tabeli Dowódcy trafienie B zostawia A strzał
+do Y z szansą 85%. Po pudle B obie szanse wynoszą 95% i remis wygrywa X.
+Stąd 0,80 + 0,20 × 0,95 = 0,99 dla X oraz 0,80 × 0,85 = 0,68 dla Y.
+Razem to 1,67 oczekiwanej eliminacji i 5,01 HP. Model przyjmuje niezmienione
+pozycje i osłony. Nie symuluje zniszczeń terenu ani zdarzeń pobocznych.
+
+W częściach 9A–9G funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
 Oddzielić podgląd od możliwej korekty szans i faktycznego wyniku strzału B.
@@ -219,7 +257,7 @@ przeciwnika.
 
 ## Odtworzenie i kontrola w grze
 
-1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji wymagają lokalnych ścieżek `APX_SDK_SOURCE_ROOT` oraz `APX_GAME_CONFIG_ROOT`.
+1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106 test_shot_offers`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji korzystają z lokalnych ścieżek `APX_SDK_SOURCE_ROOT`, `APX_GAME_CONFIG_ROOT` oraz `APX_GAME_DLC_ROOT`.
 2. Przy kolejnej zbiorczej próbie skompiluj mod dla WOTC. W Legacy Operations, Blast from the Past, w walce bez presji czasu porównaj decyzje żołnierza z jednym AP przy widocznym celu z regeneracją. Sprawdź najpierw cel z pełnym HP, potem ranny, możliwy do wyeliminowania i wariant bez legalnej obrony. Sprawdź pozostałych przy życiu sojuszników.
 3. Przy aktywnym nagrywaniu znajdź `regeneration_choice` w raporcie (od `mission-report-v106`). Dla wybranej jednostki zapis dotyczy jednego rozpatrywanego strzału z najwyższą oceną bazową wśród prób z informacją o efekcie. `base` i `adjusted` są sprzed późniejszych premii. `gate` podaje podstawę lub ograniczenie. `expected_recovered_hp` to oczekiwane dodatkowe leczenie, a `winner_score` i `selected` opisują końcowy wybór. Przy `other_action` sprawdź identyfikatory zdolności i celu.
 4. Porównaj z zapisem faktycznie przyjętej akcji i stanem celu na początku jego tury. Sam znacznik poprzedza wysłanie akcji. Brak znacznika nie przesądza o braku efektu. Zmiana historii w trakcie odczytu unieważnia wyliczenie. Wyłączenie nagrywania ma zachować ten sam wybór.

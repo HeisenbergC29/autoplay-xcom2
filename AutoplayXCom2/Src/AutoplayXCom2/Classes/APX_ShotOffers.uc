@@ -7,9 +7,9 @@ class APX_ShotOffers extends Object
 /** One native action/target link. Only a priced row carries usable previews.
  * Part includes the shooter's piercing. Armor is the target's remaining armor.
  */
-struct ShotOffer
+struct DirectShotOffer
 {
-    var int SoldierID, TargetID, TargetIndex, RawChance, Heal;
+    var int SoldierID, TargetID, RawChance, Heal;
     var XComGameState_Ability Ability;
     var ShotBreakdown Preview;
     var WeaponDamageValue Part;
@@ -20,7 +20,7 @@ struct ShotOffer
 var private XComGameStateHistory History;
 var private XComGameState Frame;
 var private int HistoryIndex, PlayerID, SoldierA, SoldierB;
-var private array<ShotOffer> Offers;
+var private array<DirectShotOffer> Offers;
 
 /** Discard partial scans and all references from the previous observation. */
 private function ClearOffers()
@@ -37,11 +37,14 @@ private function ClearOffers()
 /** Never reuse a snapshot across a new frame, history replacement or player change. */
 private function bool Current()
 {
-    return History != none && History == `XCOMHISTORY && Frame != none && HistoryIndex >= 0
+    if (History != none && History == `XCOMHISTORY && Frame != none && HistoryIndex >= 0
         && History.GetCurrentHistoryIndex() == HistoryIndex && Frame.HistoryIndex == HistoryIndex
         && History.GetGameStateFromHistory(HistoryIndex) == Frame && `TACTICALRULES != none
         && PlayerID > 0 && `TACTICALRULES.GetLocalClientPlayerObjectID() == PlayerID
-        && `TACTICALRULES.GetCachedUnitActionPlayerRef().ObjectID == PlayerID;
+        && `TACTICALRULES.GetCachedUnitActionPlayerRef().ObjectID == PlayerID)
+        return true;
+    ClearOffers();
+    return false;
 }
 
 /** Accept only known inert stock effects and the target's separately verified
@@ -52,13 +55,17 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget)
     local StateObjectReference Ref;
     local XComGameState_Effect Active;
     local X2Effect_Persistent Effect;
+    local array<int> Seen;
 
     if (UnitState.AffectedByEffects.Length > 64)
         return false;
     foreach UnitState.AffectedByEffects(Ref)
     {
+        if (Ref.ObjectID <= 0 || Seen.Find(Ref.ObjectID) != INDEX_NONE)
+            return false;
+        Seen.AddItem(Ref.ObjectID);
         Active = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
-        if (Ref.ObjectID <= 0 || Active == none || Active.bRemoved || Active.ObjectID != Ref.ObjectID
+        if (Active == none || Active.bRemoved || Active.ObjectID != Ref.ObjectID
             || Active.ApplyEffectParameters.TargetStateObjectRef.ObjectID != UnitState.ObjectID)
             return false;
         Effect = Active.GetX2Effect();
@@ -218,6 +225,7 @@ private function X2WeaponTemplate CarriedWeapon(XComGameState_Unit Soldier, XCom
         return none;
     Weapon = X2WeaponTemplate(Item.GetMyTemplate());
     if (Weapon == none || Weapon.BonusWeaponEffects.Length != 0 || Weapon.ExtraDamage.Length != 0
+        || Weapon.BaseDamage.Damage <= Weapon.BaseDamage.Spread
         || Weapon.BaseDamage.DamageType == '' || Weapon.BaseDamage.Shred != 0 || Weapon.BaseDamage.Rupture != 0
         || !class'APX_RegenerationChoice'.static.ValidSpreadShot(Weapon.BaseDamage, 100) || !SafeUpgrades(Item))
         return none;
@@ -243,7 +251,7 @@ private static function bool MatchesPreview(const out WeaponDamageValue Part,
 /** Resolve one visible target's current defenses and single known heal.
  * Only effects with a supported result and damage contract may reach preview.
  */
-private function bool ReadDefense(XComGameState_Unit Enemy, out ShotOffer Row)
+private function bool ReadDefense(XComGameState_Unit Enemy, out DirectShotOffer Row)
 {
     local string Gate, Detail;
 
@@ -264,7 +272,7 @@ private function bool ReadDefense(XComGameState_Unit Enemy, out ShotOffer Row)
  * still identify a real alternative but cannot supply numbers to a plan.
  */
 private function bool ReadPrice(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
-    X2WeaponTemplate Weapon, AvailableTarget Target, out ShotOffer Row)
+    X2WeaponTemplate Weapon, AvailableTarget Target, out DirectShotOffer Row)
 {
     local WeaponDamageValue Low, High;
     local int AllowsShield;
@@ -291,7 +299,7 @@ private function bool ReadPrice(XComGameState_Unit Soldier, XComGameState_Unit E
 private function bool AddOffer(XComGameState_Unit Soldier, XComGameState_Ability Ability, X2WeaponTemplate Weapon,
     const out AvailableAction Action, int Index, const out array<StateObjectReference> Visible)
 {
-    local ShotOffer Row;
+    local DirectShotOffer Row;
     local XComGameState_Unit Enemy;
     local AvailableTarget Target;
 
@@ -307,7 +315,6 @@ private function bool AddOffer(XComGameState_Unit Soldier, XComGameState_Ability
         return false;
     Row.SoldierID = Soldier.ObjectID;
     Row.Ability = Ability;
-    Row.TargetIndex = Index;
     Row.bPriced = Target.AdditionalTargets.Length == 0 && ReadPrice(Soldier, Enemy, Weapon, Target, Row);
     Offers.AddItem(Row);
     return true;
@@ -322,20 +329,22 @@ private function bool ReadAction(XComGameState_Unit Soldier, const out Available
     local XComGameState_Ability Ability;
     local X2AbilityTemplate Template;
     local X2WeaponTemplate Weapon;
-    local int Index;
+    local int Index, TargetID;
+    local array<int> SeenTargets;
 
     if (Action.AvailableCode == '' || Action.AvailableCode == 'AA_UnknownError')
         return false;
-    if (Action.AvailableCode != 'AA_Success' || !Action.bInputTriggered || Action.bFreeAim)
-        return true;
     Ability = XComGameState_Ability(History.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
     if (Ability == none || Ability.bRemoved || Ability.ObjectID != Action.AbilityObjectRef.ObjectID
         || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.GetMyTemplate() == none)
         return false;
-    Template = Ability.GetMyTemplate();
-    if (Template.Hostility != eHostility_Offensive || Template.AbilityTargetStyle == none
-        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+    if (Action.AvailableCode != 'AA_Success')
         return true;
+    Template = Ability.GetMyTemplate();
+    // The WOTC subclass MovingMelee requires a path and is not a direct shot.
+    if (!Action.bInputTriggered || Action.bFreeAim || Template.Hostility != eHostility_Offensive
+        || Template.AbilityTargetStyle == none || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+        return Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot';
     if (Action.AvailableTargets.Length == 0 || Offers.Length + Action.AvailableTargets.Length > 16
         || Ability.CanActivateAbility(Soldier) != 'AA_Success')
         return false;
@@ -347,8 +356,10 @@ private function bool ReadAction(XComGameState_Unit Soldier, const out Available
         Weapon = CarriedWeapon(Soldier, Ability);
     for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
     {
-        if (!AddOffer(Soldier, Ability, Weapon, Action, Index, Visible))
+        TargetID = Action.AvailableTargets[Index].PrimaryTarget.ObjectID;
+        if (SeenTargets.Find(TargetID) != INDEX_NONE || !AddOffer(Soldier, Ability, Weapon, Action, Index, Visible))
             return false;
+        SeenTargets.AddItem(TargetID);
     }
     return true;
 }
@@ -392,6 +403,7 @@ private function bool ReadSoldier(XComGameState_Unit Soldier, const out array<St
 function bool Scan(XComGameState SourceFrame, XComGameState_Unit First, XComGameState_Unit Second)
 {
     local array<StateObjectReference> Visible;
+    local XComGameState_Player PlayerState;
 
     ClearOffers();
     if (SourceFrame == none || `TACTICALRULES == none || First == none || Second == none
@@ -402,18 +414,40 @@ function bool Scan(XComGameState SourceFrame, XComGameState_Unit First, XComGame
     HistoryIndex = Frame.HistoryIndex;
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     if (!Current())
+        return false;
+    PlayerState = XComGameState_Player(History.GetGameStateForObjectID(PlayerID));
+    if (PlayerState == none || PlayerState.bRemoved || PlayerState.ObjectID != PlayerID || PlayerState.GetTeam() != eTeam_XCom)
     {
         ClearOffers();
         return false;
     }
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, Visible);
-    if (Visible.Length > 128 || !ReadSoldier(First, Visible) || !ReadSoldier(Second, Visible) || !Current())
+    if (Visible.Length > 128 || !ReadSoldier(First, Visible) || !ReadSoldier(Second, Visible)
+        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(First, Visible) || !Current())
     {
         ClearOffers();
         return false;
     }
     SoldierA = First.ObjectID;
     SoldierB = Second.ObjectID;
+    return true;
+}
+
+/** List distinct direct targets, including unpriced ones. A failed scan
+ * clears the caller's array. Cache order conveys no priority.
+ */
+function bool ListTargets(int SoldierID, out array<int> TargetIDs)
+{
+    local DirectShotOffer Row;
+
+    TargetIDs.Length = 0;
+    if (!Current() || (SoldierID != SoldierA && SoldierID != SoldierB))
+        return false;
+    foreach Offers(Row)
+    {
+        if (Row.SoldierID == SoldierID && TargetIDs.Find(Row.TargetID) == INDEX_NONE)
+            TargetIDs.AddItem(Row.TargetID);
+    }
     return true;
 }
 
@@ -456,7 +490,7 @@ function name OfferStatus(int SoldierID, int TargetID)
 /** Evaluate Y separately for each projected chance. No target lookup or
  * native preview occurs in this calculation.
  */
-private static function bool PriceAlternative(const out ShotOffer Row, int Chance, out float Kill, out float Loss)
+private static function bool PriceAlternative(const out DirectShotOffer Row, int Chance, out float Kill, out float Loss)
 {
     local WeaponDamageValue Empty;
 
@@ -467,7 +501,7 @@ private static function bool PriceAlternative(const out ShotOffer Row, int Chanc
 /** Combine three verified links from the snapshot with the 9F probabilities.
  * Both replies must be from the same ability. Ignore local outputs on failure.
  */
-private function bool PriceChoice(const out ShotOffer B, const out ShotOffer X, const out ShotOffer Y,
+private function bool PriceChoice(const out DirectShotOffer B, const out DirectShotOffer X, const out DirectShotOffer Y,
     float ThreatX, float ThreatY, out float KillX, out float KillY, out float Loss)
 {
     local int Opening, HitX, HitY, MissX, MissY;
@@ -479,7 +513,14 @@ private function bool PriceChoice(const out ShotOffer B, const out ShotOffer X, 
     if (!class'APX_RegenerationChoice'.static.ReadFollowUpChances(Frame, B.Ability, X.Ability, true,
         B.Preview, B.RawChance, X.Preview, X.RawChance, Y.Preview, Y.RawChance, Opening, HitX, HitY, MissX, MissY))
         return false;
-    if (!PriceAlternative(Y, HitY, KillHit, LossHit) || !PriceAlternative(Y, MissY, KillMiss, LossMiss))
+    if (!PriceAlternative(Y, HitY, KillHit, LossHit))
+        return false;
+    if (HitY == MissY)
+    {
+        KillMiss = KillHit;
+        LossMiss = LossHit;
+    }
+    else if (!PriceAlternative(Y, MissY, KillMiss, LossMiss))
         return false;
     return class'APX_RegenerationChoice'.static.EstimateConditionalFollowUp(B.Health, B.Maximum, B.Shield,
         float(B.Heal), B.Armor, B.Part, Opening, X.Part, HitX, KillHit, LossHit, MissX, KillMiss, LossMiss,
