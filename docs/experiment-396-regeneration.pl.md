@@ -113,7 +113,28 @@ Przy `Spread` do 3 mamy najwyżej 8 wartości na strzał i 64 pary przed redukcj
 Większy rozrzut lub nieznane dane wykluczają wycenę. Kilka niezależnych
 premii +1 wymaga osobnego modelu.
 
-W częściach 9A i 9B funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
+## Wybór celu po pierwszym strzale · #478
+
+W `EstimateFollowUpChoice` B strzela do X. Dla każdego wyniku B, w tym pudła,
+najpierw uśredniamy wszystkie możliwe wyniki A → X. Dopiero wtedy porównujemy
+skupienie ognia z przeniesieniem go na Y. Zakładamy niezależne cele i niezmienione
+możliwości A. Dla Y wystarcza wynik jednego strzału z `EstimateSpreadPair`.
+Dla X oba warianty liczymy od stanu początkowego z jednym leczeniem po strzałach.
+
+Sumujemy dla obu celów `8 × średnia strata + 65 × FClamp(zagrożenie, 0.6, 1.5) × P(eliminacji)`.
+Remis wygrywa żywy X. Po jego śmierci zostaje Y. Wyniki ważymy szansami wyników B.
+W przykładach zagrożenia wynoszą 1, bez tarczy i pancerza.
+
+| Stan i strzały | A wybiera Y po | P(eliminacji X) | P(eliminacji Y) | Średnia łączna strata |
+|---|---|---:|---:|---:|
+| Oba cele po 4 HP, bez leczenia. Trafienie za 4. B → X 90%, A → X 95%, A → Y 85% | trafieniu B | 99,5% | 76,5% | 7,04 |
+| Oba cele po 10 HP, tylko X odzyskuje 2. B → X 4 ± 1 (75%), A → X 5 ± 1 (60%), A → Y 4 (80%) | pudle B lub trafieniu za 3 | 15% | 0% | 4,85 |
+
+W pierwszej próbie oczekiwana liczba eliminacji to 0,995 + 0,765 = 1,76.
+W drugiej A kontynuuje ostrzał X po 4 lub 5 obrażeniach. Stałe skupienie
+ognia daje średnią stratę 4,45 HP, a stały podział 4,70 HP.
+
+W częściach 9A–9C funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
 Zapisać podglądy przed strzałem i porównać dostępne cele po wyniku z nową

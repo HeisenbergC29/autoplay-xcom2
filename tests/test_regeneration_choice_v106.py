@@ -1,4 +1,4 @@
-"""#396, #470, #472, #476. Test shot choices, tick evidence and one-cycle damage estimates."""
+"""#396, #470, #472, #476, #478. Test shot choices, tick evidence and one-cycle damage estimates."""
 from itertools import product
 from types import SimpleNamespace as NS
 import os
@@ -34,7 +34,13 @@ def install_reader(f):
             body = body.replace("for (Index = 0; Index <= Last; ++Index)", "for Index in range(Last + 1)")
             # UC adds a copy of the struct. Give each iteration its own Python object.
             body = body.replace("Roll.Weight = 0;", "Roll = MakeRow(); Roll.Weight = 0;")
-        if name == "EstimateSpreadPair":
+        if name == "BuildOpeningOutcomes":
+            body = "Miss = MakeRow();" + body.replace(
+                "for (Index = 0; Index < Outcomes.Length; ++Index)", "for Index in range(Outcomes.Length)")
+        if name == "EstimateFollowUpChoice":
+            body = "Choice = MakeRow(); Weighted = MakeRow();" + body
+            body = re.sub(r"return ([^;]+);", r"return (\1, KillX, KillY, ExpectedLoss);", body)
+        if name in ("EstimateSpreadPair", "ChooseAfterDamage"):
             body = "PairKill = 0; PairLoss = 0;" + body.replace(
                 "bKnown = EstimateShotPair(", "bKnown, PairKill, PairLoss = EstimateShotPair(")
         if name in ("EstimateShotPair", "EstimateSpreadPair"):
@@ -542,6 +548,84 @@ class RegenerationTests(unittest.TestCase):
                 self.assertAlmostEqual(float(details["base"]) - 8*recovered, float(details["adjusted"]))
                 if hp == 9:
                     self.assertAlmostEqual(0.04, actual[2] - float(details["adjusted"]))
+
+
+class FollowUpTests(unittest.TestCase):
+    """Reuse the pure UC estimators without building a live combat fixture per test."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Bind only the native math and the planner's actual armor calculation once."""
+        env = dict(Regeneration=NS(), FMin=min, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
+                   PreviewDamageAfterArmor=load_uc_function(attacks.COMBAT, "PreviewDamageAfterArmor"))
+        _, cls.reader = install_reader(NS(env=env))
+
+    def test_opening_weights(self):
+        """Check that the miss and merged armored hits share a single probability scale."""
+        rolls = UCArray(["stale"])
+        for success, expected in ((75, [(1, 175*75), (2, 100*75), (3, 25*75), (0, 300*25)]),
+                                  (100, [(1, 175), (2, 100), (3, 25)]), (0, [(0, 100)])):
+            self.reader.BuildOpeningOutcomes(component(3, 1, 25), success, 2, rolls)
+            self.assertEqual(expected, [(r.Damage, r.Weight) for r in rolls])
+
+    def test_follow_up_score(self):
+        """Clamp only the threat factor in the elimination term."""
+        for threat, factor in ((0, .6), (1.2, 1.2), (2, 1.5)):
+            self.assertAlmostEqual(24 + 65 * factor / 2, self.reader.FollowUpScore(3, .5, threat))
+
+    def test_choose_after_damage(self):
+        """Average A's 3 or 5 before deciding. Never pick Y only on A's future low roll."""
+        rolls = UCArray([NS(Damage=3, Weight=1), NS(Damage=5, Weight=1)])
+        choice = NS()
+        # On 4 HP the mean loss is 3.5, with a 50% kill. Ties stay on X.
+        for threat_x, threat_y, expected in ((1, 1, (.5, 0, 3.5)), (.6, 1, (0, .5, 3.5)),
+                                             (1, 1.5, (0, .5, 3.5))):
+            self.assertTrue(self.reader.ChooseAfterDamage(
+                4, 4, 0, 0, 0, rolls, 100, .5, 3.5, threat_x, threat_y, choice))
+            self.assertEqual(expected, (choice.KillX, choice.KillY, choice.Loss))
+
+    def test_follow_up_choice_before_one_tick(self):
+        """Run Y's single shot and B then A through both UC entry points, including a shield."""
+        for target, first, second, y_hp, y_chance, expected in (
+                ((4, 4, 0, 0, 0), (component(4), 90), (component(4), 95), 4, 85, (.995, .765, 7.04)),
+                ((10, 10, 0, 2, 0), (component(4, 1), 75), (component(5, 1), 60), 10, 80, (.15, 0, 4.85)),
+                ((4, 4, 2, 2, 2), (component(6), 100), (component(3, pierce=1), 100), 4, 85, (1, 0, 6))):
+            with self.subTest(target=target):
+                known, kill, loss = self.reader.EstimateSpreadPair(
+                    y_hp, y_hp, 0, 0, 0, component(4), y_chance, component(), 0, -1, -1)
+                self.assertTrue(known)
+                known, *actual = self.reader.EstimateFollowUpChoice(
+                    *target, *first, *second, kill, loss, 1, 1, -1, -1, -1)
+                self.assertTrue(known)
+                for wanted, value in zip(expected, actual, strict=True):
+                    self.assertAlmostEqual(wanted, value)
+
+    def test_follow_up_choice_work_limit(self):
+        """Count paired previews for eight distinct opening hits, a miss and eight replies."""
+        pair = Mock(wraps=self.reader.EstimateShotPair)
+        with patch.dict(self.reader.ChooseAfterDamage.__globals__, EstimateShotPair=pair):
+            known, x, y, loss = self.reader.EstimateFollowUpChoice(
+                100, 100, 0, 0, 1, component(5, 3, 25), 75, component(6, 3, 50, 1), 80,
+                0, 0, 1, 1, -1, -1, -1)
+        self.assertEqual((True, 0, 0), (known, x, y))
+        self.assertAlmostEqual(4.25 * .75 + 6.5 * .80, loss)
+        # Exclude B alone (no second shot) from the pair budget.
+        self.assertEqual(8 * 8 + 8, sum(call.args[7] == 80 for call in pair.call_args_list))
+
+    def test_follow_up_choice_rejects_bad_data(self):
+        """Clear all stale outputs before preview, even if the opening shot would kill X."""
+        estimate = self.reader.EstimateFollowUpChoice
+        good = [4, 4, 0, 0, 0, component(4), 100, component(4), 95, .85, 3.4, 1, 1]
+        with patch.dict(estimate.__globals__, BuildOpeningOutcomes=Mock(), BuildHitOutcomes=Mock()) as env:
+            for index, value in ((0, 0), (1, 3), (2, -1), (3, -1), (4, -1), (5, component(5, 4)),
+                                 (6, -1), (7, component(5, 4)), (8, 101), (9, -.1), (9, 1.01),
+                                 (10, -1), (11, -1), (12, -1)):
+                args = good.copy()
+                args[index] = value
+                with self.subTest(index=index, value=value):
+                    self.assertEqual((False, 0, 0, 0), estimate(*args, 1, 1, 99))
+            env["BuildOpeningOutcomes"].assert_not_called()
+            env["BuildHitOutcomes"].assert_not_called()
 
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")

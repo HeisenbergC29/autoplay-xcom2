@@ -20,6 +20,12 @@ struct DamageWeight
     var int Weight;
 };
 
+/** Mean result for one observed opening roll, before weighting its probability. */
+struct FollowUpOutcome
+{
+    var float KillX, KillY, Loss;
+};
+
 var private array<ShotObservation> Rows;
 var private XComGameStateHistory ObservedHistory;
 var private XComGameState ObservedFrame;
@@ -187,6 +193,135 @@ static function bool EstimateSpreadPair(float Health, float Maximum, float Shiel
     }
     KillChance = WeightedKills / float(TotalWeight);
     ExpectedLoss = WeightedLoss / float(TotalWeight);
+    return true;
+}
+
+/** Convert a validated opener's hit weights to relative weights including
+ * its harmless miss. A certain miss needs no damage preview.
+ */
+private static function BuildOpeningOutcomes(WeaponDamageValue Part, int Success, float Armor,
+    out array<DamageWeight> Outcomes)
+{
+    local int Index, HitWeight;
+    local DamageWeight Miss;
+
+    Outcomes.Length = 0;
+    HitWeight = 1;
+    if (Success > 0)
+    {
+        BuildHitOutcomes(Part, Armor, Outcomes);
+        if (Success == 100)
+            return;
+        HitWeight = 0;
+        for (Index = 0; Index < Outcomes.Length; ++Index)
+        {
+            HitWeight += Outcomes[Index].Weight;
+            Outcomes[Index].Weight *= Success;
+        }
+    }
+    Miss.Damage = 0.0;
+    Miss.Weight = HitWeight * (100 - Success);
+    Outcomes.AddItem(Miss);
+}
+
+/** Only the loss and elimination terms of ScoreDamage, for this comparison. */
+private static function float FollowUpScore(float Loss, float Kill, float Threat)
+{
+    return 8.0 * Loss + 65.0 * FClamp(Threat, 0.6, 1.5) * Kill;
+}
+
+/** Given B's observed damage to X (zero on miss), compare A's two options
+ * on their means. Both start from the original X and include just one tick.
+ * A dead X forces Y. Return false if the pair estimate is unavailable.
+ */
+private static function bool ChooseAfterDamage(float Health, float Maximum, float Shield, float Heal,
+    float OpeningDamage, const out array<DamageWeight> FollowUps, int Success,
+    float AlternativeKill, float AlternativeLoss, float ThreatX, float ThreatY, out FollowUpOutcome Choice)
+{
+    local DamageWeight Roll;
+    local int TotalWeight;
+    local float PairKill, PairLoss, FocusKill, FocusLoss, SplitScore;
+    local bool bKnown;
+
+    bKnown = EstimateShotPair(Health, Maximum, Shield, Heal, OpeningDamage, 100, 0.0, 0, PairKill, PairLoss);
+    if (!bKnown)
+        return false;
+    Choice.KillX = PairKill;
+    Choice.KillY = AlternativeKill;
+    Choice.Loss = PairLoss + AlternativeLoss;
+    if (PairKill == 1.0)
+        return true;
+    SplitScore = FollowUpScore(PairLoss, PairKill, ThreatX) + FollowUpScore(AlternativeLoss, AlternativeKill, ThreatY);
+
+    TotalWeight = 0;
+    FocusKill = 0.0;
+    FocusLoss = 0.0;
+    foreach FollowUps(Roll)
+    {
+        bKnown = EstimateShotPair(Health, Maximum, Shield, Heal, OpeningDamage, 100,
+            Roll.Damage, Success, PairKill, PairLoss);
+        if (!bKnown)
+            return false;
+        TotalWeight += Roll.Weight;
+        FocusKill += float(Roll.Weight) * PairKill;
+        FocusLoss += float(Roll.Weight) * PairLoss;
+    }
+    FocusKill /= float(TotalWeight);
+    FocusLoss /= float(TotalWeight);
+    if (FollowUpScore(FocusLoss, FocusKill, ThreatX) >= SplitScore)
+    {
+        Choice.KillX = FocusKill;
+        Choice.KillY = 0.0;
+        Choice.Loss = FocusLoss;
+    }
+    return true;
+}
+
+/** B shoots X first. A can still shoot X or independently attack Y using
+ * the supplied single-shot EstimateSpreadPair result (probability, loss).
+ * Both shots on X use ordinary hit percentages and fixed armor. Negative
+ * inputs mean unknown. Return the two elimination probabilities and total
+ * expected shield + HP loss after healing, or false and three zeros.
+ */
+static function bool EstimateFollowUpChoice(float Health, float Maximum, float Shield, float Heal, float Armor,
+    WeaponDamageValue First, int FirstSuccess, WeaponDamageValue Second, int SecondSuccess,
+    float AlternativeKill, float AlternativeLoss, float ThreatX, float ThreatY,
+    out float KillX, out float KillY, out float ExpectedLoss)
+{
+    local array<DamageWeight> Openings;
+    local array<DamageWeight> FollowUps;
+    local DamageWeight Opening;
+    local FollowUpOutcome Choice, Weighted;
+    local int TotalWeight;
+
+    KillX = 0.0;
+    KillY = 0.0;
+    ExpectedLoss = 0.0;
+    if (Health <= 0.0 || Health > Maximum || Shield < 0.0 || Heal < 0.0 || Armor < 0.0
+        || AlternativeKill < 0.0 || AlternativeKill > 1.0 || AlternativeLoss < 0.0
+        || ThreatX < 0.0 || ThreatY < 0.0
+        || !ValidSpreadShot(First, FirstSuccess) || !ValidSpreadShot(Second, SecondSuccess))
+        return false;
+
+    BuildOpeningOutcomes(First, FirstSuccess, Armor, Openings);
+    BuildHitOutcomes(Second, Armor, FollowUps);
+    TotalWeight = 0;
+    Weighted.KillX = 0.0;
+    Weighted.KillY = 0.0;
+    Weighted.Loss = 0.0;
+    foreach Openings(Opening)
+    {
+        if (!ChooseAfterDamage(Health, Maximum, Shield, Heal, Opening.Damage, FollowUps, SecondSuccess,
+            AlternativeKill, AlternativeLoss, ThreatX, ThreatY, Choice))
+            return false;
+        TotalWeight += Opening.Weight;
+        Weighted.KillX += float(Opening.Weight) * Choice.KillX;
+        Weighted.KillY += float(Opening.Weight) * Choice.KillY;
+        Weighted.Loss += float(Opening.Weight) * Choice.Loss;
+    }
+    KillX = Weighted.KillX / float(TotalWeight);
+    KillY = Weighted.KillY / float(TotalWeight);
+    ExpectedLoss = Weighted.Loss / float(TotalWeight);
     return true;
 }
 
