@@ -171,17 +171,50 @@ wynoszą 80% na X i 85% na Y. Zmieniamy wyłącznie wariant po pudle B.
 | 95% i 95% | X (remis) | 99% | 68% | 6,68 |
 | 90% i 95% | Y | 80% | 87% | 6,68 |
 
-To dane kontrolne. W SDK `XComGameStateContext_Ability` aktualizuje serię
-pudeł gracza według wyniku ataku, a `X2AbilityToHitCalc_StandardAim` korzysta
-z niej przy korekcie szans. Wyznaczenie obu zestawów z danych gry pozostaje
-osobnym krokiem.
+## Korekta szans według trudności i serii pudeł · #484
 
-W częściach 9A–9E funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
+`ReadFollowUpChances` sprawdza trzy podglądy z tej samej wersji historii
+przez `OrdinaryHitChance`. Wymaga dwóch różnych żywych strzelców lokalnego
+gracza XCOM. Korzysta z `SupportsForecast` dla zwykłego strzału lub strzału
+z pistoletu, a następnie sprawdza ofensywny charakter ataku i parametry
+kalkulatora. Brak potwierdzenia efektów, niepełne dane lub zmiana stanu
+podczas odczytu dają `false` i pięć zer. Przy `true` zero jest ważną szansą.
+
+W `X2AbilityToHitCalc_StandardAim` gra mnoży procent bazowy przez współczynnik
+trudności i odrzuca część ułamkową. Gdy **bazowy** procent osiąga próg,
+dolicza premię za serię pudeł i niedobór składu. Liczy wszystkie żywe jednostki
+XCOM poza kosmetycznymi i usuniętymi z rozgrywki. Dla XCOM korekta może zmienić
+pudło w trafienie przy tym samym losowaniu. Dlatego limit 95% na Dowódcy
+zachowuje np. bazowe 98%. Prognoza nie wywołuje losowania.
+
+`XComGameStateContext_Ability.AbilityPostActivationUpdates` aktualizuje serię
+gracza po ataku ofensywnym. Prognoza wylicza lokalnie dwa warianty. Trafienie
+zeruje serię, pudło od progu zwiększa ją o jeden, a poniżej progu ją zachowuje.
+Przykłady z ustawieniami Dowódcy w dostarczonym `DefaultGameCore.ini` przy
+progu 50% i premii 15 punktów procentowych za pudło dają następujące wyniki.
+
+| Początkowa seria | Podgląd B → X, A → X, A → Y | B po korekcie | A po trafieniu B (X, Y) | A po pudle B (X, Y) |
+|---:|---|---:|---|---|
+| 0 | 80%, 80%, 85% | 80% | 80%, 85% | 95%, 95% |
+| 1 | 49%, 50%, 49% | 49% | 50%, 49% | 65%, 49% |
+| 1 | 50%, 50%, 49% | 65% | 50%, 49% | 80%, 49% |
+
+Pierwszy wiersz po przekazaniu przez 9B do 9E daje 99%, 68% i 6,68 z przykładu
+wyżej. Testy wykonują przetłumaczony kod UC. Natywne skalowanie parametrów
+trudności, odczyt historii oraz klasyfikację trafienia przez silnik trzeba
+potwierdzić w WOTC. W testach podajemy poziom trudności i rodzaj wyniku.
+
+W 9G trzeba powiązać podglądy z legalnymi ofertami i sprawdzić składnik obrażeń.
+`bEffectsConfirmed` wymaga potwierdzenia braku obrażeń po pudle, zmian rodzaju
+wyniku i innych skutków B, które unieważniłyby dane A, np. zmiany pancerza
+lub premii do celności. Po realnym strzale zebrane wcześniej oferty wygasają.
+
+W częściach 9A–9F funkcje działają tylko w testach. Wybór akcji i zapis v137 pozostają
 bez zmian. Po podłączeniu do planisty w zbiorczej próbie Blast from the Past
 na Dowódcy sprawdzić wspólny cel i drugi dostępny tylko jednemu żołnierzowi.
 Oddzielić podgląd od możliwej korekty szans i faktycznego wyniku strzału B.
-Porównać dostępne cele po wyniku z nową
-decyzją. Odnotować HP i tarczę przed strzałami, po nich i na początku tury
+Porównać dostępne cele po wyniku z nową decyzją. Odnotować serię pudeł gracza,
+HP i tarczę przed strzałami, po nich i na początku tury
 przeciwnika.
 
 ## Odtworzenie i kontrola w grze

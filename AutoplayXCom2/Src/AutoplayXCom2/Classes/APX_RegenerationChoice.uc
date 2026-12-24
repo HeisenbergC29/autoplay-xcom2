@@ -100,6 +100,7 @@ static function int OrdinaryHitChance(const out ShotBreakdown Breakdown, int Raw
 private static function int CountAimSoldiers(XComGameStateHistory History, int PlayerID, int FirstID, int SecondID)
 {
     local XComGameState_Unit UnitState;
+    local X2CharacterTemplate Character;
     local int Living;
     local bool bFirst, bSecond;
 
@@ -112,9 +113,10 @@ private static function int CountAimSoldiers(XComGameStateHistory History, int P
     {
         if (UnitState.GetTeam() != eTeam_XCom || UnitState.bRemovedFromPlay || !UnitState.IsAlive())
             continue;
-        if (UnitState.GetMyTemplate() == none)
+        Character = UnitState.GetMyTemplate();
+        if (Character == none)
             return -1;
-        if (UnitState.GetMyTemplate().bIsCosmetic)
+        if (Character.bIsCosmetic)
             continue;
         ++Living;
         if (UnitState.ObjectID == FirstID || UnitState.ObjectID == SecondID)
@@ -176,12 +178,13 @@ private static function int ReadAimSnapshot(XComGameState Frame, XComGameState_A
 {
     local XComGameStateHistory History;
     local XComGameState_Player PlayerState;
-    local int PlayerID, Living, Difficulty, Levels;
+    local int PlayerID, Living, Difficulty, Levels, HistoryIndex;
 
     History = `XCOMHISTORY;
-    if (History == none || `TACTICALRULES == none || Frame == none || Frame.HistoryIndex < 0
-        || History.GetCurrentHistoryIndex() != Frame.HistoryIndex
-        || History.GetGameStateFromHistory(Frame.HistoryIndex) != Frame
+    if (History == none || `TACTICALRULES == none || Frame == none)
+        return -1;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (HistoryIndex < 0 || Frame.HistoryIndex != HistoryIndex || History.GetGameStateFromHistory(HistoryIndex) != Frame
         || First == none || Second == none || First.bRemoved || Second.bRemoved
         || First.ObjectID <= 0 || Second.ObjectID <= 0
         || History.GetGameStateForObjectID(First.ObjectID) != First
@@ -205,8 +208,8 @@ private static function int ReadAimSnapshot(XComGameState Frame, XComGameState_A
         || !ReadAimModifiers(Second, Living, Levels, Reply))
         return -1;
 
-    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != Frame.HistoryIndex
-        || History.GetGameStateFromHistory(Frame.HistoryIndex) != Frame
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
+        || History.GetGameStateFromHistory(HistoryIndex) != Frame
         || `TACTICALRULES == none || `TACTICALRULES.GetLocalClientPlayerObjectID() != PlayerID
         || Difficulty != `TacticalDifficultySetting)
         return -1;
@@ -220,10 +223,12 @@ private static function int ReadAimSnapshot(XComGameState Frame, XComGameState_A
 private static function int AssistedChance(int BaseChance, int Streak, const out AimModifiers Mods)
 {
     local int Adjusted;
+    local float Scaled;
 
-    if (float(BaseChance) * Mods.BaseFactor >= float(MaxInt))
+    Scaled = float(BaseChance) * Mods.BaseFactor;
+    if (Scaled >= float(MaxInt))
         return -1;
-    Adjusted = int(float(BaseChance) * Mods.BaseFactor);
+    Adjusted = int(Scaled);
     if (BaseChance >= Mods.Minimum)
     {
         if (float(Adjusted) + float(Streak) * float(Mods.PerMiss) + float(Mods.SquadBonus) >= float(MaxInt))

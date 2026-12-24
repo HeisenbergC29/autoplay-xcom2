@@ -606,11 +606,15 @@ def aim_scene(reader):
     player = NS(ObjectID=9, GetTeam=lambda: "XCom", bRemoved=False, MissStreak=0)
     first, second = aim_shot(11, 1), aim_shot(12, 2)
     objects = {row.ObjectID: row for row in (player, first, second)}
-    scene = NS(first=first, second=second, player=player, level=2, frame=NS(HistoryIndex=7), objects=objects)
+    # UC compares frame references even when two snapshots have the same index.
+    scene = NS(first=first, second=second, player=player, level=2, frame=Mock(HistoryIndex=7), objects=objects)
     scene.history = NS(GetGameStateForObjectID=objects.get, Units=[aim_unit(1), aim_unit(2)],
                        GetCurrentHistoryIndex=lambda: 7, GetGameStateFromHistory=lambda i: scene.frame if i == 7 else None)
     scene.rules = NS(GetLocalClientPlayerObjectID=lambda: 9)
-    scale = lambda values: values[scene.level]
+    def scale(values):
+        """Substitute the selected entry for the SDK's native tactical scaler."""
+        return values[scene.level]
+
     with patch.dict(reader.ReadAimSnapshot.__globals__, XCOMHISTORY=scene.history, TACTICALRULES=scene.rules,
                     DifficultyIndex=lambda: scene.level, UIDefaults=NS(TacticalIndexThresholds=UCArray(range(5)))), \
             patch.dict(reader.ReadAimModifiers.__globals__, ScaleTacticalArrayFloat=scale, ScaleTacticalArrayInt=scale,
@@ -625,7 +629,7 @@ def read_chances(reader, scene, b=80, x=80, y=85, confirmed=True):
 
 
 class FollowUpTests(unittest.TestCase):
-    """Reuse the pure UC estimators without building a live combat fixture per test."""
+    """Share compiled UC estimators and bind a local player only for the aim tests."""
 
     @classmethod
     def setUpClass(cls):
@@ -642,24 +646,96 @@ class FollowUpTests(unittest.TestCase):
         env["eHit_MAX"] = len(HIT_RESULTS)
         _, cls.reader = install_reader(NS(env=env))
 
-    def test_aim_to_conditional_choice(self):
-        """Pass three previews through the shared player read, both Y estimates and the actual 9E choice."""
+    def test_count_aim_soldiers(self):
+        """Count every living noncosmetic XCOM unit but require two shooters owned by the player."""
+        count = self.reader.CountAimSoldiers
+        history = NS(Units=[aim_unit(1), aim_unit(2), aim_unit(3, player=8), aim_unit(4, team="Alien"),
+                            aim_unit(5, alive=False), aim_unit(6, removed=True), aim_unit(7, cosmetic=True)])
+        self.assertEqual(3, count(history, 9, 1, 2))
+        for invalid in (0, 1, 3, 4, 5, 6, 7, 8):
+            self.assertEqual(-1, count(history, 9, 1, invalid))
+        history.Units[2].GetMyTemplate = lambda: None
+        self.assertEqual(-1, count(history, 9, 1, 2))
+
+    def test_aim_modifiers(self):
+        """Check each tactical slot and reject an incomplete array before calling its scaler."""
         with aim_scene(self.reader) as scene:
-            chances = read_chances(self.reader, scene)
-            self.assertEqual((True, 80, 80, 85, 95, 95), chances)
-            self.assertEqual(0, scene.player.MissStreak)
-        _, opening, x_hit, y_hit, x_miss, y_miss = chances
-        variants = []
-        for x, y in ((x_hit, y_hit), (x_miss, y_miss)):
-            known, kill, loss = self.reader.EstimateSpreadPair(
-                4, 4, 0, 0, 0, component(4), y, component(), 0, -1, -1)
-            self.assertTrue(known)
-            variants.extend((x, kill, loss))
-        known, *actual = self.reader.EstimateConditionalFollowUp(
-            4, 4, 0, 0, 0, component(4), opening, component(4), *variants, 1, 1, -1, -1, -1)
-        self.assertTrue(known)
-        for wanted, value in zip((.99, .68, 6.68), actual, strict=True):
-            self.assertAlmostEqual(wanted, value)
+            mods = NS()
+            for level, expected in enumerate(((1.2, 10, 30), (1.1, 10, 20), (1, 15, 0), (1, 0, 0))):
+                scene.level = level
+                self.assertTrue(self.reader.ReadAimModifiers(scene.first, 2, 4, mods))
+                self.assertEqual(expected, (mods.BaseFactor, mods.PerMiss, mods.SquadBonus))
+            aim = scene.first.GetMyTemplate().AbilityToHitCalc
+            for field in ("BaseXComHitChanceModifier", "MissStreakChanceAdjustment",
+                          "SoldiersLostXComHitChanceAdjustment"):
+                with patch.object(aim, field, UCArray([1, 1, 1])):
+                    self.assertFalse(self.reader.ReadAimModifiers(scene.first, 2, 4, mods))
+
+    def test_assisted_chance(self):
+        """Truncate the scaled base before bonuses, retain high hits, and never wrap a large streak."""
+        chance = self.reader.AssistedChance
+        mods = NS(BaseFactor=1.1, Minimum=50, PerMiss=10, SquadBonus=10, Cap=95)
+        self.assertEqual(53, chance(49, 3, mods))
+        self.assertEqual(76, chance(51, 1, mods))
+        self.assertEqual(95, chance(80, 1, mods))
+        for base in range(96, 101):
+            self.assertEqual(base, chance(base, 1, mods))
+        self.assertEqual(-1, chance(50, 2**30, mods))
+
+    def test_aim_snapshot(self):
+        """Read both calculators in one frame and reject changes to the frame, player or difficulty."""
+        with aim_scene(self.reader) as scene:
+            opening, reply = NS(), NS()
+            scene.player.MissStreak = 2
+            scene.second.GetMyTemplate().AbilityToHitCalc.MissStreakChanceAdjustment[2] = 9
+            args = scene.frame, scene.first, scene.second, opening, reply
+            read = self.reader.ReadAimSnapshot
+            self.assertEqual(2, read(*args))
+            self.assertEqual((15, 9), (opening.PerMiss, reply.PerMiss))
+            self.assertEqual(-1, read(Mock(HistoryIndex=7), *args[1:]))
+            for obj, key, values in ((scene.history, "GetCurrentHistoryIndex", [7, 8]),
+                                     (scene.history, "GetGameStateFromHistory", [scene.frame, None]),
+                                     (scene.rules, "GetLocalClientPlayerObjectID", [9, 10])):
+                with patch.object(obj, key, side_effect=values):
+                    self.assertEqual(-1, read(*args))
+            with patch.dict(read.__globals__, DifficultyIndex=Mock(side_effect=[2, 3])):
+                self.assertEqual(-1, read(*args))
+
+    def test_follow_up_streak(self):
+        """Use the unadjusted threshold for B and each A shot. Never advance the actual player."""
+        with aim_scene(self.reader) as scene:
+            scene.player.MissStreak = 1
+            for level, b, x, y, expected in (
+                    (2, 49, 50, 49, (49, 50, 49, 65, 49)),
+                    (2, 50, 50, 49, (65, 50, 49, 80, 49)),
+                    (2, 0, 0, 100, (0, 0, 100, 0, 100)),
+                    (0, 49, 50, 49, (58, 90, 58, 95, 58)),
+                    (3, 100, 80, 85, (100, 80, 85, 80, 85))):
+                with self.subTest(level=level, b=b):
+                    scene.level = level
+                    self.assertEqual((True, *expected), read_chances(self.reader, scene, b, x, y))
+                    self.assertEqual(1, scene.player.MissStreak)
+
+    def test_follow_up_chances_reject_unknowns(self):
+        """Clear all five outputs for any unproven preview, unsupported shot or stale input."""
+        cleared = (False, 0, 0, 0, 0, 0)
+        with aim_scene(self.reader) as scene:
+            for kwargs in (dict(confirmed=False), dict(b=-1), dict(x=101), dict(y=-1)):
+                self.assertEqual(cleared, read_chances(self.reader, scene, **kwargs))
+            template = scene.second.GetMyTemplate()
+            aim = template.AbilityToHitCalc
+            for obj, field, value in (
+                    (scene, "level", -1), (scene, "level", 4), (scene.player, "MissStreak", -1),
+                    (scene.player, "MissStreak", 2**30), (scene.player, "GetTeam", lambda: "Alien"),
+                    (scene.first, "bRemoved", True), (template, "Hostility", "neutral"),
+                    (aim, "bReactionFire", True), (aim, "bGuaranteedHit", True), (aim, "bHitsAreCrits", True),
+                    (aim, "bMultiTargetOnly", True), (aim, "Class", "Other"), (aim, "MaxAimAssistScore", 101),
+                    (aim, "ReasonableShotMinimumToEnableAimAssist", 60), (aim, "NormalSquadSize", 0)):
+                with self.subTest(field=field), patch.object(obj, field, value):
+                    self.assertEqual(cleared, read_chances(self.reader, scene))
+            for oid in scene.objects:
+                with patch.dict(scene.objects, {oid: None}):
+                    self.assertEqual(cleared, read_chances(self.reader, scene))
 
     def test_ordinary_hit_chance(self):
         """Accept both endpoints. Reject inconsistent, hidden, multi-shot and special previews."""
@@ -771,21 +847,25 @@ class FollowUpTests(unittest.TestCase):
                     self.assertAlmostEqual(wanted, value)
 
     def test_conditional_follow_up(self):
-        """Price Y through 9B. After a miss A either ties on X or prefers the improved Y shot."""
+        """Pass the 9D previews through 9F and 9B to 9E. After a miss A ties on X or prefers Y."""
+        with aim_scene(self.reader) as scene:
+            chances = read_chances(self.reader, scene)
+            self.assertEqual((True, 80, 80, 85, 95, 95), chances)
+        _, opening, x_hit, y_hit, x_miss, y_miss = chances
         alternatives = []
-        for chance in (85, 95):
+        for chance in (y_hit, y_miss):
             known, kill, loss = self.reader.EstimateSpreadPair(
                 4, 4, 0, 0, 0, component(4), chance, component(), 0, -1, -1)
             self.assertTrue(known)
             alternatives.append((kill, loss))
         after_hit, after_miss = alternatives
-        for damage, x_after_miss, expected in ((4, 95, (.99, .68, 6.68)),
+        for damage, x_after_miss, expected in ((4, x_miss, (.99, .68, 6.68)),
                                                (4, 90, (.80, .87, 6.68)),
-                                               (0, 95, (.19, .68, 3.48))):
+                                               (0, x_miss, (.19, .68, 3.48))):
             with self.subTest(damage=damage, x_after_miss=x_after_miss):
                 known, *actual = self.reader.EstimateConditionalFollowUp(
-                    4, 4, 0, 0, 0, component(damage), 80, component(4),
-                    80, *after_hit, x_after_miss, *after_miss, 1, 1, -1, -1, -1)
+                    4, 4, 0, 0, 0, component(damage), opening, component(4),
+                    x_hit, *after_hit, x_after_miss, *after_miss, 1, 1, -1, -1, -1)
                 self.assertTrue(known)
                 for wanted, value in zip(expected, actual, strict=True):
                     self.assertAlmostEqual(wanted, value)
@@ -823,7 +903,7 @@ class FollowUpTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
 class NativeContracts(unittest.TestCase):
-    """Check stock self-application, player turn dispatch and tracked heal ceilings."""
+    """Check stock aim and regeneration contracts against the supplied WOTC files."""
 
     def sdk(self, name):
         """Read a local SDK class without distributing its source."""
@@ -837,6 +917,29 @@ class NativeContracts(unittest.TestCase):
         self.assertIsNotNone(enum)
         self.assertEqual(HIT_RESULTS, tuple(re.findall(r"^\s*eHit_(\w+)", enum[1], re.M)))
         self.assertIn("ResultTable[EAbilityHitResult.EnumCount]", source)
+
+    @unittest.skipUnless(os.environ.get("APX_GAME_CONFIG_ROOT"), "requires private game config")
+    def test_player_aim_contract(self):
+        """Verify the example modifiers and the two different roles of the base chance in stock UC."""
+        from test_unit_config import CONFIG
+        root = Path(os.environ["APX_GAME_CONFIG_ROOT"])
+        core = CONFIG.IniDocument.read(root / "DefaultGameCore.ini")
+        aim = aim_shot(11, 1).GetMyTemplate().AbilityToHitCalc
+        for field in ("BaseXComHitChanceModifier", "MissStreakChanceAdjustment",
+                      "SoldiersLostXComHitChanceAdjustment", "NormalSquadSize",
+                      "ReasonableShotMinimumToEnableAimAssist", "MaxAimAssistScore"):
+            expected = getattr(aim, field)
+            rows = core.entries("XComGame.X2AbilityToHitCalc_StandardAim", field)
+            self.assertEqual(expected if isinstance(expected, list) else [expected],
+                             [entry["value"] for entry in rows], field)
+        source = self.sdk("X2AbilityToHitCalc_StandardAim")
+        roll = function_body(source, "InternalRollForAbilityHit")
+        self.assertIn("bRolledResultIsAMiss && CurrentPlayerTeam == eTeam_XCom", roll)
+        self.assertIn("RandRoll < ModifiedHitChance", roll)
+        update = function_body(self.sdk("XComGameStateContext_Ability"), "AbilityPostActivationUpdates")
+        self.assertIn("SourcePlayerState.MissStreak = 0", update)
+        self.assertRegex(update, r"ResultContext.CalculatedHitChance\s*>=\s*class'X2AbilityToHitCalc_StandardAim'"
+                                 r"\.default\.ReasonableShotMinimumToEnableAimAssist\s*\)\s*\{\s*\+\+SourcePlayerState.MissStreak")
 
     def test_self_owned_player_turn_begin(self):
         """Follow one stock template through event registration and owner gating."""
