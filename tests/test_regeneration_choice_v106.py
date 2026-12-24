@@ -1,4 +1,5 @@
-"""#396, #470, #472, #476, #478, #480, #482. Test shot choices, tick evidence and one-cycle damage estimates."""
+"""#396, #470, #472, #476, #478, #480, #482, #484. Test shot choices and one-cycle damage estimates."""
+from contextlib import contextmanager
 from itertools import product
 from types import SimpleNamespace as NS
 import os
@@ -26,6 +27,18 @@ def install_reader(f):
     for name, args in re.findall(r"\bfunction\s+(?:float |bool |int |string )?(\w+)\(([^)]*)\)\s*\{", source):
         params = ",".join(arg.split()[-1] for arg in args.split(","))
         body = function_body(source, name)
+        if name == "ReadAimModifiers":
+            body = body.replace("class'APX_RepositionPlanner'.static.", "")
+            body = body.replace("class'X2AbilityToHitCalc_StandardAim'.default.", "AimDefaults.")
+        if name == "ReadAimSnapshot":
+            body = body.replace("class'UIShellDifficulty'.default.", "UIDefaults.")
+            body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+        if name == "CountAimSoldiers":
+            body = body.replace("foreach History.IterateByClassType(class'XComGameState_Unit', UnitState)",
+                                "foreach History.Units(UnitState)")
+        if name == "ReadFollowUpChances":
+            body = "Opening = MakeRow(); Reply = MakeRow();" + body
+            body = re.sub(r"return ([^;]+);", r"return (\1, ChanceB, HitX, HitY, MissX, MissY);", body)
         body = re.sub(r"class'([\w]+)'(?!\.static)", r'"\1"', body)
         body = body.replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
@@ -566,6 +579,51 @@ def shot_table(chance):
               bIsMultiShot=False, MultiShotHitChance=0, SpecialGuaranteedHit="", SpecialCritLabel="")
 
 
+def aim_unit(oid, player=9, team="XCom", alive=True, removed=False, cosmetic=False):
+    """Represent only SDK fields used by the living count and ownership checks."""
+    template = NS(bIsCosmetic=cosmetic)
+    return NS(ObjectID=oid, GetAssociatedPlayerID=lambda: player, GetTeam=lambda: team,
+              IsAlive=lambda: alive, bRemoved=False, bRemovedFromPlay=removed, GetMyTemplate=lambda: template)
+
+
+def aim_shot(oid, owner):
+    """Make an independent StandardAim instance with example difficulty settings."""
+    aim = NS(Class="X2AbilityToHitCalc_StandardAim", bMeleeAttack=False, bIndirectFire=False,
+             bReactionFire=False, bGuaranteedHit=False, bHitsAreCrits=False, bMultiTargetOnly=False,
+             FinalMultiplier=1.0, NormalSquadSize=4, ReasonableShotMinimumToEnableAimAssist=50,
+             MaxAimAssistScore=95, BaseXComHitChanceModifier=UCArray([1.2, 1.1, 1, 1]),
+             MissStreakChanceAdjustment=UCArray([10, 10, 15, 0]),
+             SoldiersLostXComHitChanceAdjustment=UCArray([15, 10, 0, 0]))
+    template = NS(AbilityToHitCalc=aim, Hostility="offensive", AbilityTargetStyle=object(),
+                  AbilityMultiTargetStyle=None, AbilityMultiTargetEffects=UCArray(), TargetingMethod=None)
+    return NS(ObjectID=oid, OwnerStateObject=attacks.ref(owner), bRemoved=False,
+              GetMyTemplateName=lambda: "StandardShot", GetMyTemplate=lambda: template)
+
+
+@contextmanager
+def aim_scene(reader):
+    """Bind one local player and frame. Stub native scaling with a selectable tactical index."""
+    player = NS(ObjectID=9, GetTeam=lambda: "XCom", bRemoved=False, MissStreak=0)
+    first, second = aim_shot(11, 1), aim_shot(12, 2)
+    objects = {row.ObjectID: row for row in (player, first, second)}
+    scene = NS(first=first, second=second, player=player, level=2, frame=NS(HistoryIndex=7), objects=objects)
+    scene.history = NS(GetGameStateForObjectID=objects.get, Units=[aim_unit(1), aim_unit(2)],
+                       GetCurrentHistoryIndex=lambda: 7, GetGameStateFromHistory=lambda i: scene.frame if i == 7 else None)
+    scene.rules = NS(GetLocalClientPlayerObjectID=lambda: 9)
+    scale = lambda values: values[scene.level]
+    with patch.dict(reader.ReadAimSnapshot.__globals__, XCOMHISTORY=scene.history, TACTICALRULES=scene.rules,
+                    DifficultyIndex=lambda: scene.level, UIDefaults=NS(TacticalIndexThresholds=UCArray(range(5)))), \
+            patch.dict(reader.ReadAimModifiers.__globals__, ScaleTacticalArrayFloat=scale, ScaleTacticalArrayInt=scale,
+                       AimDefaults=NS(ReasonableShotMinimumToEnableAimAssist=50)):
+        yield scene
+
+
+def read_chances(reader, scene, b=80, x=80, y=85, confirmed=True):
+    """Use three visible ordinary previews and stale outputs to exercise the 9F entry point."""
+    return reader.ReadFollowUpChances(scene.frame, scene.first, scene.second, confirmed,
+                                      shot_table(b), b, shot_table(x), x, shot_table(y), y, -1, -1, -1, -1, -1)
+
+
 class FollowUpTests(unittest.TestCase):
     """Reuse the pure UC estimators without building a live combat fixture per test."""
 
@@ -573,10 +631,35 @@ class FollowUpTests(unittest.TestCase):
     def setUpClass(cls):
         """Bind the native math, hit slots and actual armor calculation once."""
         env = dict(Regeneration=NS(), FMin=min, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
+                   Min=min, Max=max, eTeam_XCom="XCom", XComGameState_Player=lambda p: p,
+                   X2AbilityToHitCalc_StandardAim=lambda aim: aim, X2AbilityTarget_Single=lambda style: style,
                    PreviewDamageAfterArmor=load_uc_function(attacks.COMBAT, "PreviewDamageAfterArmor"))
+        source = attacks.COMBAT.with_name("APX_RepositionPlanner.uc").read_text()
+        supports = function_body(source, "SupportsForecast").replace(
+            "class'X2AbilityToHitCalc_StandardAim'", '"X2AbilityToHitCalc_StandardAim"')
+        env["SupportsForecast"] = compile_fragment("SupportsForecast", "Ability", supports, env)
         env.update({"eHit_" + name: index for index, name in enumerate(HIT_RESULTS)})
         env["eHit_MAX"] = len(HIT_RESULTS)
         _, cls.reader = install_reader(NS(env=env))
+
+    def test_aim_to_conditional_choice(self):
+        """Pass three previews through the shared player read, both Y estimates and the actual 9E choice."""
+        with aim_scene(self.reader) as scene:
+            chances = read_chances(self.reader, scene)
+            self.assertEqual((True, 80, 80, 85, 95, 95), chances)
+            self.assertEqual(0, scene.player.MissStreak)
+        _, opening, x_hit, y_hit, x_miss, y_miss = chances
+        variants = []
+        for x, y in ((x_hit, y_hit), (x_miss, y_miss)):
+            known, kill, loss = self.reader.EstimateSpreadPair(
+                4, 4, 0, 0, 0, component(4), y, component(), 0, -1, -1)
+            self.assertTrue(known)
+            variants.extend((x, kill, loss))
+        known, *actual = self.reader.EstimateConditionalFollowUp(
+            4, 4, 0, 0, 0, component(4), opening, component(4), *variants, 1, 1, -1, -1, -1)
+        self.assertTrue(known)
+        for wanted, value in zip((.99, .68, 6.68), actual, strict=True):
+            self.assertAlmostEqual(wanted, value)
 
     def test_ordinary_hit_chance(self):
         """Accept both endpoints. Reject inconsistent, hidden, multi-shot and special previews."""

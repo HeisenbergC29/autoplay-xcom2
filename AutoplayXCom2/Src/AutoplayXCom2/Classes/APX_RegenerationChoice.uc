@@ -27,6 +27,15 @@ struct FollowUpOutcome
     var float KillX, KillY, Loss;
 };
 
+/** Difficulty-scaled XCOM modifiers for one confirmed StandardAim calculator.
+ * The factor is multiplicative. All other adjustments are percentage points.
+ */
+struct AimModifiers
+{
+    var float BaseFactor;
+    var int Minimum, Cap, PerMiss, SquadBonus;
+};
+
 var private array<ShotObservation> Rows;
 var private XComGameStateHistory ObservedHistory;
 var private XComGameState ObservedFrame;
@@ -82,6 +91,188 @@ static function int OrdinaryHitChance(const out ShotBreakdown Breakdown, int Raw
             return -1;
     }
     return RawChance;
+}
+
+/** Count living XCOM units as StandardAim does, including other XCOM owners.
+ * Require two distinct, present shooters controlled by this local player.
+ * Return -1 if either is missing or the living count cannot be established.
+ */
+private static function int CountAimSoldiers(XComGameStateHistory History, int PlayerID, int FirstID, int SecondID)
+{
+    local XComGameState_Unit UnitState;
+    local int Living;
+    local bool bFirst, bSecond;
+
+    if (FirstID <= 0 || SecondID <= 0 || FirstID == SecondID)
+        return -1;
+    Living = 0;
+    bFirst = false;
+    bSecond = false;
+    foreach History.IterateByClassType(class'XComGameState_Unit', UnitState)
+    {
+        if (UnitState.GetTeam() != eTeam_XCom || UnitState.bRemovedFromPlay || !UnitState.IsAlive())
+            continue;
+        if (UnitState.GetMyTemplate() == none)
+            return -1;
+        if (UnitState.GetMyTemplate().bIsCosmetic)
+            continue;
+        ++Living;
+        if (UnitState.ObjectID == FirstID || UnitState.ObjectID == SecondID)
+        {
+            if (UnitState.bRemoved || UnitState.GetAssociatedPlayerID() != PlayerID)
+                return -1;
+            bFirst = bFirst || UnitState.ObjectID == FirstID;
+            bSecond = bSecond || UnitState.ObjectID == SecondID;
+        }
+    }
+    if (!bFirst || !bSecond)
+        return -1;
+    return Living;
+}
+
+/** Read one current offensive shot's configured modifiers using the native
+ * tactical scalers. Reject incomplete arrays, overrides of the class threshold
+ * used by the miss counter and unsupported calculators. Ignore Mods on failure.
+ */
+private static function bool ReadAimModifiers(XComGameState_Ability Ability, int Living, int Levels,
+    out AimModifiers Mods)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local int Lost, PerLost;
+
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(Ability))
+        return false;
+    Template = Ability.GetMyTemplate();
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    if (Template.Hostility != eHostility_Offensive || Template.AbilityMultiTargetEffects.Length != 0
+        || Aim.bHitsAreCrits || Aim.bMultiTargetOnly || Aim.NormalSquadSize <= 0
+        || Aim.BaseXComHitChanceModifier.Length != Levels || Aim.MissStreakChanceAdjustment.Length != Levels
+        || Aim.SoldiersLostXComHitChanceAdjustment.Length != Levels)
+        return false;
+
+    Mods.Minimum = Aim.ReasonableShotMinimumToEnableAimAssist;
+    Mods.Cap = Aim.MaxAimAssistScore;
+    if (Mods.Minimum <= 0 || Mods.Minimum > 100 || Mods.Cap <= 0 || Mods.Cap > 100
+        || Mods.Minimum != class'X2AbilityToHitCalc_StandardAim'.default.ReasonableShotMinimumToEnableAimAssist)
+        return false;
+
+    Mods.BaseFactor = `ScaleTacticalArrayFloat(Aim.BaseXComHitChanceModifier);
+    Mods.PerMiss = `ScaleTacticalArrayInt(Aim.MissStreakChanceAdjustment);
+    PerLost = `ScaleTacticalArrayInt(Aim.SoldiersLostXComHitChanceAdjustment);
+    Lost = Max(0, Aim.NormalSquadSize - Living);
+    if (Mods.BaseFactor <= 0.0 || Mods.PerMiss < 0 || PerLost < 0
+        || float(Lost) * float(PerLost) >= float(MaxInt))
+        return false;
+    Mods.SquadBonus = Lost * PerLost;
+    return true;
+}
+
+/** Read the local player's shared miss streak and both shooters' modifiers
+ * in the frame that supplied the previews. Return -1 on missing or stale data.
+ */
+private static function int ReadAimSnapshot(XComGameState Frame, XComGameState_Ability First,
+    XComGameState_Ability Second, out AimModifiers Opening, out AimModifiers Reply)
+{
+    local XComGameStateHistory History;
+    local XComGameState_Player PlayerState;
+    local int PlayerID, Living, Difficulty, Levels;
+
+    History = `XCOMHISTORY;
+    if (History == none || `TACTICALRULES == none || Frame == none || Frame.HistoryIndex < 0
+        || History.GetCurrentHistoryIndex() != Frame.HistoryIndex
+        || History.GetGameStateFromHistory(Frame.HistoryIndex) != Frame
+        || First == none || Second == none || First.bRemoved || Second.bRemoved
+        || First.ObjectID <= 0 || Second.ObjectID <= 0
+        || History.GetGameStateForObjectID(First.ObjectID) != First
+        || History.GetGameStateForObjectID(Second.ObjectID) != Second)
+        return -1;
+
+    PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
+    if (PlayerID <= 0)
+        return -1;
+    PlayerState = XComGameState_Player(History.GetGameStateForObjectID(PlayerID));
+    if (PlayerState == none || PlayerState.bRemoved || PlayerState.ObjectID != PlayerID
+        || PlayerState.GetTeam() != eTeam_XCom || PlayerState.MissStreak < 0 || PlayerState.MissStreak == MaxInt)
+        return -1;
+
+    Difficulty = `TacticalDifficultySetting;
+    Levels = class'UIShellDifficulty'.default.TacticalIndexThresholds.Length - 1;
+    if (Difficulty < 0 || Difficulty >= Levels)
+        return -1;
+    Living = CountAimSoldiers(History, PlayerID, First.OwnerStateObject.ObjectID, Second.OwnerStateObject.ObjectID);
+    if (Living < 0 || !ReadAimModifiers(First, Living, Levels, Opening)
+        || !ReadAimModifiers(Second, Living, Levels, Reply))
+        return -1;
+
+    if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != Frame.HistoryIndex
+        || History.GetGameStateFromHistory(Frame.HistoryIndex) != Frame
+        || `TACTICALRULES == none || `TACTICALRULES.GetLocalClientPlayerObjectID() != PlayerID
+        || Difficulty != `TacticalDifficultySetting)
+        return -1;
+    return PlayerState.MissStreak;
+}
+
+/** Project an ordinary XCOM hit percentage from validated inputs. Truncate
+ * before adding bonuses. Only a miss can be converted on the original roll,
+ * so a cap below BaseChance never downgrades a hit. Return -1 on overflow.
+ */
+private static function int AssistedChance(int BaseChance, int Streak, const out AimModifiers Mods)
+{
+    local int Adjusted;
+
+    if (float(BaseChance) * Mods.BaseFactor >= float(MaxInt))
+        return -1;
+    Adjusted = int(float(BaseChance) * Mods.BaseFactor);
+    if (BaseChance >= Mods.Minimum)
+    {
+        if (float(Adjusted) + float(Streak) * float(Mods.PerMiss) + float(Mods.SquadBonus) >= float(MaxInt))
+            return -1;
+        Adjusted += Streak * Mods.PerMiss + Mods.SquadBonus;
+    }
+    return Max(BaseChance, Min(Adjusted, Mods.Cap));
+}
+
+/** Supply three raw previews from Frame for B on X and A on X or Y.
+ * Only confirm effects after excluding result changes and damage on misses.
+ * Return B's percentage and A's two pairs of percentages, or false and
+ * five zeros. No rolls, state changes or assumptions about target legality.
+ */
+static function bool ReadFollowUpChances(XComGameState Frame, XComGameState_Ability First, XComGameState_Ability Second,
+    bool bEffectsConfirmed, const out ShotBreakdown PreviewB, int RawB, const out ShotBreakdown PreviewX, int RawX,
+    const out ShotBreakdown PreviewY, int RawY, out int ChanceB, out int HitX, out int HitY, out int MissX, out int MissY)
+{
+    local AimModifiers Opening, Reply;
+    local int Streak, AfterMiss, FirstChance, XHit, YHit, XMiss, YMiss;
+
+    ChanceB = 0;
+    HitX = 0;
+    HitY = 0;
+    MissX = 0;
+    MissY = 0;
+    if (!bEffectsConfirmed || OrdinaryHitChance(PreviewB, RawB) < 0
+        || OrdinaryHitChance(PreviewX, RawX) < 0 || OrdinaryHitChance(PreviewY, RawY) < 0)
+        return false;
+    Streak = ReadAimSnapshot(Frame, First, Second, Opening, Reply);
+    if (Streak < 0)
+        return false;
+
+    AfterMiss = Streak;
+    if (RawB >= Opening.Minimum)
+        ++AfterMiss;
+    FirstChance = AssistedChance(RawB, Streak, Opening);
+    XHit = AssistedChance(RawX, 0, Reply);
+    YHit = AssistedChance(RawY, 0, Reply);
+    XMiss = AssistedChance(RawX, AfterMiss, Reply);
+    YMiss = AssistedChance(RawY, AfterMiss, Reply);
+    if (FirstChance < 0 || XHit < 0 || YHit < 0 || XMiss < 0 || YMiss < 0)
+        return false;
+    ChanceB = FirstChance;
+    HitX = XHit;
+    HitY = YHit;
+    MissX = XMiss;
+    MissY = YMiss;
+    return true;
 }
 
 /** Estimate one target's elimination probability (0..1) and expected shield
