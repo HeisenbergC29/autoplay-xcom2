@@ -255,6 +255,26 @@ Porównać dostępne cele po wyniku z nową decyzją. Odnotować serię pudeł g
 HP i tarczę przed strzałami, po nich i na początku tury
 przeciwnika.
 
+## Kolejność strzałów i ryzyko odpowiedzi · #488
+
+Przy dwóch żołnierzach i dokładnie dwóch bezpośrednich celach porównujemy
+trzy otwarcia, jeśli Y jest wyłącznie celem A, albo cztery, jeśli obaj
+mogą strzelać do X i Y. Każde otwarcie rozpatrujemy w trzech wariantach.
+
+- **Skupienie** pozwala drugiemu żołnierzowi jedynie dobić pierwszy cel.
+  Po jego eliminacji drugi strzał przepada.
+- **Podział** kieruje drugi strzał na innego przeciwnika, niezależnie od
+  wyniku pierwszego strzału. Szansa nadal zależy od serii pudeł.
+- **Wybór po wyniku** porównuje dostępne odpowiedzi dla każdego możliwego
+  wyniku pierwszego strzału. Najpierw uśredniamy wszystkie wyniki drugiego
+  strzału. Przy jednej możliwości wariant ten przejmuje jej wycenę.
+
+W próbie 9G bez różnic w zagrożeniu otwarcie A → X daje 0,99 oczekiwanej
+eliminacji. Dla B → X z wyborem po wyniku jest to 1,67. Otwarcie A → Y
+daje 0,85 dla Y oraz 0,85 × 0,80 + 0,15 × 0,95 = 0,8225 dla X, łącznie
+1,6725. To przykład z korektą celności na Dowódcy. Wybór kolejności
+na podstawie samej liczby dostępnych celów mógłby przeoczyć tę różnicę.
+
 ## Odtworzenie i kontrola w grze
 
 1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106 test_shot_offers`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji korzystają z lokalnych ścieżek `APX_SDK_SOURCE_ROOT`, `APX_GAME_CONFIG_ROOT` oraz `APX_GAME_DLC_ROOT`.
