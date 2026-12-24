@@ -13,11 +13,12 @@ struct ShotObservation
     var string Detail;
 };
 
-/** One post-armor outcome, weighted conditional on an ordinary hit. */
+/** Relative weight and post-armor damage. A zero-damage hit is still a hit. */
 struct DamageWeight
 {
     var float Damage;
     var int Weight;
+    var bool bMiss;
 };
 
 /** Mean result for one observed opening roll, before weighting its probability. */
@@ -158,6 +159,7 @@ private static function BuildHitOutcomes(WeaponDamageValue Part, float Armor, ou
     for (Index = 0; Index <= Last; ++Index)
     {
         Roll.Weight = 0;
+        Roll.bMiss = false;
         if (Index < Last)
             Roll.Weight += 100 - Part.PlusOne;
         if (Index > 0)
@@ -246,6 +248,7 @@ private static function BuildOpeningOutcomes(WeaponDamageValue Part, int Success
     }
     Miss.Damage = 0.0;
     Miss.Weight = HitWeight * (100 - Success);
+    Miss.bMiss = true;
     Outcomes.AddItem(Miss);
 }
 
@@ -305,30 +308,41 @@ private static function bool ChooseAfterDamage(float Health, float Maximum, floa
     return true;
 }
 
-/** B shoots X first. A can still shoot X or independently attack Y using
- * the supplied single-shot EstimateSpreadPair result (probability, loss).
- * Both shots on X use ordinary hit percentages and fixed armor. Negative
- * inputs mean unknown. Return the two elimination probabilities and total
- * expected shield + HP loss after healing, or false and three zeros.
+/** Require a known A shot on X (percent) and a single-shot EstimateSpreadPair
+ * result for Y (probability and expected loss) for this outcome of B.
  */
-static function bool EstimateFollowUpChoice(float Health, float Maximum, float Shield, float Heal, float Armor,
-    WeaponDamageValue First, int FirstSuccess, WeaponDamageValue Second, int SecondSuccess,
-    float AlternativeKill, float AlternativeLoss, float ThreatX, float ThreatY,
+private static function bool ValidFollowUp(WeaponDamageValue Part, int Success, float AlternativeKill, float AlternativeLoss)
+{
+    return ValidSpreadShot(Part, Success) && AlternativeKill >= 0.0 && AlternativeKill <= 1.0 && AlternativeLoss >= 0.0;
+}
+
+/** B shoots X first. Supply A's chances on X and estimates on Y separately
+ * after a hit and a harmless miss by B. Damage components and armor stay
+ * fixed. Require both variants even at 0% or 100%. Return the two elimination
+ * probabilities and total expected shield + HP loss after one heal, or
+ * false and three zeros for invalid inputs (negative means unknown).
+ */
+static function bool EstimateConditionalFollowUp(float Health, float Maximum, float Shield, float Heal, float Armor,
+    WeaponDamageValue First, int FirstSuccess, WeaponDamageValue Second,
+    int SuccessAfterHit, float AlternativeKillAfterHit, float AlternativeLossAfterHit,
+    int SuccessAfterMiss, float AlternativeKillAfterMiss, float AlternativeLossAfterMiss,
+    float ThreatX, float ThreatY,
     out float KillX, out float KillY, out float ExpectedLoss)
 {
     local array<DamageWeight> Openings;
     local array<DamageWeight> FollowUps;
     local DamageWeight Opening;
     local FollowUpOutcome Choice, Weighted;
-    local int TotalWeight;
+    local int TotalWeight, SecondSuccess;
+    local float AlternativeKill, AlternativeLoss;
 
     KillX = 0.0;
     KillY = 0.0;
     ExpectedLoss = 0.0;
     if (Health <= 0.0 || Health > Maximum || Shield < 0.0 || Heal < 0.0 || Armor < 0.0
-        || AlternativeKill < 0.0 || AlternativeKill > 1.0 || AlternativeLoss < 0.0
-        || ThreatX < 0.0 || ThreatY < 0.0
-        || !ValidSpreadShot(First, FirstSuccess) || !ValidSpreadShot(Second, SecondSuccess))
+        || ThreatX < 0.0 || ThreatY < 0.0 || !ValidSpreadShot(First, FirstSuccess)
+        || !ValidFollowUp(Second, SuccessAfterHit, AlternativeKillAfterHit, AlternativeLossAfterHit)
+        || !ValidFollowUp(Second, SuccessAfterMiss, AlternativeKillAfterMiss, AlternativeLossAfterMiss))
         return false;
 
     BuildOpeningOutcomes(First, FirstSuccess, Armor, Openings);
@@ -339,6 +353,18 @@ static function bool EstimateFollowUpChoice(float Health, float Maximum, float S
     Weighted.Loss = 0.0;
     foreach Openings(Opening)
     {
+        if (Opening.bMiss)
+        {
+            SecondSuccess = SuccessAfterMiss;
+            AlternativeKill = AlternativeKillAfterMiss;
+            AlternativeLoss = AlternativeLossAfterMiss;
+        }
+        else
+        {
+            SecondSuccess = SuccessAfterHit;
+            AlternativeKill = AlternativeKillAfterHit;
+            AlternativeLoss = AlternativeLossAfterHit;
+        }
         if (!ChooseAfterDamage(Health, Maximum, Shield, Heal, Opening.Damage, FollowUps, SecondSuccess,
             AlternativeKill, AlternativeLoss, ThreatX, ThreatY, Choice))
             return false;
@@ -351,6 +377,19 @@ static function bool EstimateFollowUpChoice(float Health, float Maximum, float S
     KillY = Weighted.KillY / float(TotalWeight);
     ExpectedLoss = Weighted.Loss / float(TotalWeight);
     return true;
+}
+
+/** Use the same A shot percentage on X and single-shot result on Y for
+ * every opening outcome. Preserve EstimateConditionalFollowUp's outputs.
+ */
+static function bool EstimateFollowUpChoice(float Health, float Maximum, float Shield, float Heal, float Armor,
+    WeaponDamageValue First, int FirstSuccess, WeaponDamageValue Second, int SecondSuccess,
+    float AlternativeKill, float AlternativeLoss, float ThreatX, float ThreatY,
+    out float KillX, out float KillY, out float ExpectedLoss)
+{
+    return EstimateConditionalFollowUp(Health, Maximum, Shield, Heal, Armor, First, FirstSuccess, Second,
+        SecondSuccess, AlternativeKill, AlternativeLoss, SecondSuccess, AlternativeKill, AlternativeLoss,
+        ThreatX, ThreatY, KillX, KillY, ExpectedLoss);
 }
 
 /** Confirm one normal point and its full consumption by this equipped shot.
