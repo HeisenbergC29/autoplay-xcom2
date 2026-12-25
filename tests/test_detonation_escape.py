@@ -614,11 +614,13 @@ class DetonationDecisionTests(unittest.TestCase):
         """Run MakeDecision's real final replacement and assert it precedes native dispatch."""
         body = function_body(CONTROLLER, "MakeDecision")
         start = body.index("if (CompareDetonationExits(")
-        stop = body.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"', start)
+        # Isolate the emergency gate before any optional approach correction.
+        stop = body.index('if (bHavePlan && bMove && bSelectedRoute && BestUnit != none', start)
         sweep = body.index("if (SweepOptions.Length > 0", stop)
         self.assertLess(stop, sweep)
         self.assertLess(sweep, body.index("PC.GameStateMoveUnitSingle(", sweep))
-        capture = body[body.index("CaptureDetonationDecision("):body.index("FocusStartIndex = `XCOMHISTORY")]
+        read = body.index("CaptureDetonationDecision(")
+        capture = body[read:body.index(";", read) + 1]
         capture = capture.replace("CaptureDetonationDecision(", "DelayedThreatEnemies = CaptureDetonationDecision(")
         capture = capture.replace(", DelayedThreatEnemies);", ");")
         gate = body[start:stop]

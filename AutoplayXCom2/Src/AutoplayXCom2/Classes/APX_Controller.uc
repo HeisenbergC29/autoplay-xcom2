@@ -117,7 +117,7 @@ struct OpeningReadiness
 {
     var array<StateObjectReference> Threats;
     var array<int> Rows;
-    var int Response, SupportID, AfterMoveAP;
+    var int Response, SupportID, AfterMoveAP, LostCost;
     var bool bPartial, bFragileExposed;
 };
 
@@ -180,6 +180,7 @@ var private XComGameStateContext_Ability OwnedActionContext;
 var private XComGameStateContext_Ability FireContext;
 var private int FireHistory, FirePartner;
 var private XComGameState RejectedFireFrame;
+var private XComGameState RejectedContactFrame;
 var private UIHackingScreen OwnedHackScreen;
 var private float HackScreenAge;
 var private APX_ExplorationPlanner ExplorationPlanner;
@@ -878,7 +879,7 @@ private function ReadOpeningResponses(XComGameState_Unit Soldier, const out arra
     Review.AfterMoveAP = OpeningMovePoints(Soldier, Path, ReadyBounds);
     if (Review.AfterMoveAP > 0)
         Lanes = class'APX_PreContactPoison'.static.OpeningShotLanes(
-            Soldier, Path[Path.Length - 1], Review.Threats, false, RemainingLOS);
+            Soldier, Path[Path.Length - 1], Review.Threats, false, RemainingLOS, Review.LostCost);
     if (Review.AfterMoveAP < 0 || Lanes < 0)
     {
         Review.Response = -1;
@@ -924,13 +925,24 @@ private function ReadOpeningResponses(XComGameState_Unit Soldier, const out arra
         Review.SupportID = -1;
 }
 
+/** A confirmed full-cost loss matters only without a remaining shot or
+ * stationary help on the first contact. Incomplete evidence cannot qualify.
+ */
+private static function int FullCostGap(int LostCost, int AfterMoveAP, int Response, int SupportID, bool bPartial)
+{
+    if (!bPartial && LostCost >= 2 && AfterMoveAP > 0 && AfterMoveAP < LostCost
+        && Response == 0 && SupportID == 0)
+        return 1;
+    return 0;
+}
+
 /** Compare one ordinary proposal. At most 32 route rays and 32 response
  * rays are drawn from the shared budget. Unused calls remain available.
  * A partial observation never certifies that a route is clear.
  */
 private function float ReviewOpening(XComGameState_Unit Soldier, const out array<TTile> Path,
     const out array<StateObjectReference> Contacts, int Slot, const out array<TTile> ReadyBounds,
-    out int RemainingChecks, out int RemainingTiles, out int RemainingLOS, out string Detail)
+    out int RemainingChecks, out int RemainingTiles, out int RemainingLOS, out string Detail, out int Gap)
 {
     local OpeningReadiness Review;
     local int Initial, Budget, Matched, Checks;
@@ -961,12 +973,18 @@ private function float ReviewOpening(XComGameState_Unit Soldier, const out array
     Cost = ContactReadinessCost(Soldier.GetCurrentStat(eStat_HP), Maximum,
         Review.Response, Review.SupportID, true, false);
     Cost = OpeningDeficitCost(Cost, Review.Threats.Length, Matched, Review.bFragileExposed);
+    Gap = FullCostGap(Review.LostCost, Review.AfterMoveAP, Review.Response, Review.SupportID, Review.bPartial);
+    // Same scale as two uncovered threats. Replace the smaller readiness
+    // charge and keep the ordinary constructive floor and all alternatives.
+    if (Gap == 1)
+        Cost = FMax(Cost, 12.0);
     Detail = "max_hp=" $ Maximum @ "after_move_ap=" $ Review.AfterMoveAP
         @ "contact_id=" $ Contacts[Slot - 1].ObjectID @ "opening_forecast=True"
         @ "response_lane=" $ Review.Response @ "support_id=" $ Review.SupportID @ "readiness_cost=" $ Cost
         @ "route_threats=" $ Review.Threats.Length @ "shooters=" $ Review.Rows.Length
         @ "matched_shots=" $ Matched @ "fragile_exposed=" $ string(Review.bFragileExposed)
-        @ "readiness_partial=" $ string(Review.bPartial);
+        @ "readiness_partial=" $ string(Review.bPartial)
+        @ "lost_ap_cost=" $ Review.LostCost @ "full_ap_gap=" $ Gap;
     return Cost;
 }
 
@@ -978,9 +996,9 @@ private function float ReviewOpening(XComGameState_Unit Soldier, const out array
 private function float ScoreRoutineContact(XComGameState_Unit Soldier, const out array<TTile> Path,
     float BaseScore, const out array<StateObjectReference> Contacts, int HistoryIndex,
     APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingLOS, out string Evidence,
-    out int RemainingChecks, out int RemainingTiles, int LaterUnits)
+    out int RemainingChecks, out int RemainingTiles, int LaterUnits, APX_ContactApproach Approach)
 {
-    local int Slot, Rebuilds, SharingUnits, PairShare, SightShare, PairsLeft, SightLeft;
+    local int Slot, Rebuilds, SharingUnits, PairShare, SightShare, PairsLeft, SightLeft, Gap;
     local XComWorldData World;
     local XComGameStateHistory History;
     local XComGameState Frame;
@@ -1014,13 +1032,15 @@ private function float ScoreRoutineContact(XComGameState_Unit Soldier, const out
     PairsLeft = PairShare;
     SightLeft = SightShare;
     Cost = ReviewOpening(Soldier, Path, Contacts, Slot, ReadyBounds,
-        PairsLeft, RemainingTiles, SightLeft, Detail);
+        PairsLeft, RemainingTiles, SightLeft, Detail, Gap);
     RemainingChecks -= PairShare - PairsLeft;
     RemainingLOS -= SightShare - SightLeft;
     if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
         || History.GetGameStateFromHistory(HistoryIndex) != Frame
         || World != `XWORLD || World.NumRebuilds != Rebuilds)
         return -10000.0;
+    if (Approach != none)
+        Approach.Observe(Soldier.ObjectID, Path, Gap);
     Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(BaseScore, Cost);
     Detail = Detail @ "hp=" $ Soldier.GetCurrentStat(eStat_HP) @ "base_score=" $ BaseScore @ "contact_score=" $ Score;
     Evidence = Evidence @ Detail;
@@ -1257,6 +1277,7 @@ function StopAutoplay(string Reason, optional bool bPreservePendingHack = false)
     bEnabled = false;
     FireContext = none;
     RejectedFireFrame = none;
+    RejectedContactFrame = none;
     RepeatRisk = none;
     Status = StatusOff;
     UntilDecision = 0.0;
@@ -4398,6 +4419,8 @@ function MakeDecision(XComTacticalController PC)
     local string MeleeContactEvidence, StasisEvidence, TargetFields;
     local APX_TargetAlternative TargetReview;
     local APX_FireOrder FireOrder;
+    local APX_ContactApproach Approach;
+    local bool bCheckApproach;
     local APX_RegenerationChoice RegenReview;
     local string RegenEvidence;
     local int PoisonExitOffers, PoisonExitUnitID;
@@ -4497,6 +4520,7 @@ function MakeDecision(XComTacticalController PC)
         LastTurn = PlayerState.PlayerTurnCount;
         FireContext = none;
         RejectedFireFrame = none;
+        RejectedContactFrame = none;
         ActionsThisTurn = 0;
         MeaningfulActionsThisTurn = 0;
         ActionUses.Length = 0;
@@ -4545,6 +4569,8 @@ function MakeDecision(XComTacticalController PC)
         return;
     }
     CaptureDetonationDecision(PlayerRef.ObjectID, FocusHistoryIndex, DelayedThreatEnemies);
+    Approach = new(self) class'APX_ContactApproach';
+    Approach.Begin();
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
@@ -5213,7 +5239,7 @@ function MakeDecision(XComTacticalController PC)
             RoutineTilesBefore = RoutineTileAllowance;
             Score = ScoreRoutineContact(UnitState, CandidatePath, Score, ContactSnapshotUnits,
                 FocusHistoryIndex, ExplosionSnapshot, RemainingContactLOS, CandidateContactEvidence,
-                RemainingRoutineContactChecks, RoutineTileAllowance, RoutineUnitsRemaining);
+                RemainingRoutineContactChecks, RoutineTileAllowance, RoutineUnitsRemaining, Approach);
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (Score == -10000.0)
                 bCandidateMove = false;
@@ -6276,6 +6302,30 @@ function MakeDecision(XComTacticalController PC)
         return;
     }
 
+    // The global winner already beat staying and changing scouts. Try one
+    // shorter blue only if the exact uncovered approach still won. Share
+    // the existing one-preparation limit and never award a second blue.
+    if (bHavePlan && bMove && bSelectedRoute && BestUnit != none && BestMovePlanner == "mission"
+        && !bPreContactChoice && !bPreContactPoisonPrepared && !bCombatThreats
+        && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging() && DetonationDecisionHistory == INDEX_NONE
+        && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
+        && Approach.Matches(BestUnit.ObjectID, BestPath) && RevealedOpeningSlot(BestMissionContactEvidence) > 0
+        && class'APX_CivilianRescueKnowledge'.static.RescueObjectivePhase(FocusBattle) == 0
+        && Approach.TryShort(self, BestUnit, BestPath, BestScore, BestRouteGoal, RouteTempo,
+            PlayerState.PlayerTurnCount, ExplosionSnapshot, ContactSnapshotUnits, ContactSnapshotInteractives,
+            bContactSnapshotComplete, ContactSnapshotReason, FocusHistoryIndex, RemainingRoutineContactChecks,
+            RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks))
+    {
+        BestPath = Approach.ShortPath;
+        BestMovePlanner = "mission";
+        BestScore = Approach.ShortScore;
+        BestMissionContactEvidence = Approach.ShortEvidence @ "contact_approach=shorter";
+        BestRouteGoal = Approach.ShortGoal;
+        SelectedRouteDestination = BestPath[BestPath.Length - 1];
+        bSelectedFirstBlue = false;
+        bPreContactChoice = true;
+    }
+
     // A single stationary support order may precede the selected contact route.
     // Emergency and safe pre-contact moves have already had their comparison.
     if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"
@@ -6478,6 +6528,33 @@ function MakeDecision(XComTacticalController PC)
         UntilDecision = FMax(0.25, DecisionInterval);
         return;
     }
+    // Reject stale planning before preparing a receipt. A native refusal
+    // remains distinct from this read-only decision boundary.
+    bCheckApproach = !bArea && ((!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
+        || bContactReactionSelected || Approach.HasGap()))
+        || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));
+    if (bCheckApproach && (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+        || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,
+            BestAction, BestTargetIndex) || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+    {
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", "gate=order_changed");
+        // A persistent, inconsistent native offer cannot cause an endless
+        // retry. Pauses, OFF, a new frame or a new player never consume it.
+        if (CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) && Approach.CurrentMap())
+        {
+            if (RejectedContactFrame == DetonationCaptureFrame)
+            {
+                StopWithStatus("Contact order still unavailable after replanning", StatusNoPlan);
+                return;
+            }
+            RejectedContactFrame = DetonationCaptureFrame;
+        }
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return;
+    }
+    if (MissionRecorder != none && Approach.HasGap())
+        MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", Approach.Describe(BestUnit.ObjectID, bMove, BestScore));
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
@@ -6534,6 +6611,11 @@ function MakeDecision(XComTacticalController PC)
             DispatchedContactEvidence = BestMissionContactEvidence;
         // The native call can consume AP before the console trace is written.
         MoveAPBefore = BestUnit.NumActionPoints();
+        if (bCheckApproach && (!Approach.CurrentMap() || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+        {
+            UntilDecision = FMax(0.25, DecisionInterval);
+            return;
+        }
         bSuccess = PC.GameStateMoveUnitSingle(XGUnit(BestUnit.GetVisualizer()), BestPath);
         `log("Move unit" @ BestUnit.ObjectID @ "tiles" @ BestPath.Length
             @ "to" @ BestPath[BestPath.Length - 1].X @ BestPath[BestPath.Length - 1].Y
@@ -6559,6 +6641,11 @@ function MakeDecision(XComTacticalController PC)
             && !CheckEnvironmentOrder(ExplosionSnapshot.Environment, BestUnit, BestAction,
                 BestTargetIndex, FocusHistoryIndex))
             return;
+        if (bCheckApproach && (!Approach.CurrentMap() || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+        {
+            UntilDecision = FMax(0.25, DecisionInterval);
+            return;
+        }
         if (FireOrder != none && !bArea && !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
         {
             UntilDecision = FMax(0.25, DecisionInterval);

@@ -15,17 +15,22 @@ from test_ui_gating import function_body
 from test_wounded_contact_search import tile
 
 
-def bind_weapons(f):
+def bind_weapons(f, include_loss=False):
     """Use the production eligibility, shot, point-cost and range checks on a native-cache fixture."""
     f.env["Intel"].EnableFullIntel = True
+    f.env["eInvSlot_SecondaryWeapon"] = "secondary"
+    f.bind("FullOpeningCost", "Soldier,Shot", (
+        ("foreach Shot.GetMyTemplate().AbilityCosts(Cost)", "for Cost in Shot.GetMyTemplate().AbilityCosts"),))
     f.bind("OpeningShotReady","Soldier,Primary,Shot",(
         ("foreach Shot.GetMyTemplate().AbilityCosts(Cost)","for Cost in Shot.GetMyTemplate().AbilityCosts"),))
+    f.bind("OpeningPistol", "Soldier,Shot,Points")
     body = function_body(PREPARATION.read_text(),"OpeningShotLanes")
     body = body.replace("class'APX_FullIntel'.default.","Intel.")
     body = body.replace("for (Index = 0; Index < Threats.Length; ++Index)","for Index in range(Threats.Length)")
     body = re.sub(r"if \(HasPreparationWeaponLane\((.*?)\)\)",
                   r"Found,RemainingLOS = HasPreparationWeaponLane(\1); if (Found)",body)
-    body = re.sub(r"return ([^;]+);",r"return (\1,RemainingLOS);",body)
+    outputs = ",LostCost" if include_loss else ""
+    body = re.sub(r"return ([^;]+);",r"return (\1,RemainingLOS" + outputs + ");",body)
     body = "Cache = MakeStruct(); Scan = MakeScan(); Lanes = 0;" + body
     return preparation.compile_actual("OpeningShotLanes","Soldier,Position,Threats,bStationary,RemainingLOS",
                                       body,dict(f.env,**f.helpers))
@@ -57,7 +62,7 @@ class OpeningWeapons(unittest.TestCase):
         """Moving loses a full-AP primary. A cheap reaction alone does not count as a direct shot."""
         before = list(self.unit.ActionPoints)
         self.assertEqual((1,10), self.lanes())
-        self.assertEqual((0,12), self.lanes(False))
+        self.assertEqual((0,11), self.lanes(False))  # One ray establishes the lost primary lane.
         self.assertEqual(before, self.unit.ActionPoints)
         self.weapon.iTypicalActionCost = 1
         self.assertEqual((1,10), self.lanes(False))

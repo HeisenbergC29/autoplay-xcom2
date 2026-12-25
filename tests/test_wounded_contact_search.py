@@ -448,7 +448,7 @@ class ContactSearchTests(unittest.TestCase):
         end = make.index("bSuccess = PC.GameStateMoveUnitSingle",start)
         check = compile_fragment("SearchRecord","BestMovePlanner,BestMissionContactEvidence",
             'DispatchedContactEvidence = "";'+make[start:end]+"return DispatchedContactEvidence;",
-            dict(BestUnit=NS(NumActionPoints=lambda: 2)))
+            dict(BestUnit=NS(NumActionPoints=lambda: 2), bCheckApproach=False))
         evidence = self.proposal().evidence
         self.assertEqual(evidence,check("contact_search",evidence))
         self.assertEqual("",check("rescue",evidence))

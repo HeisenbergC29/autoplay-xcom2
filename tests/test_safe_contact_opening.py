@@ -139,10 +139,11 @@ class SafeContactOpeningTests(unittest.TestCase):
     def test_support_lanes_are_native_bounded_current_geometry(self):
         support = function_body(self.squad, 'CountRangedOpeningSupport')
         for expected in ('IsLocalSoldier(Friend,', 'Friend.IsAbleToAct()',
-                         'HasReadyOpeningOverwatch(Friend)', 'CanSeeTileToTile(',
-                         'GetVisibilityRadius()', 'FindOverwatch(',
+                         'HasReadyOpeningOverwatch(Friend, Enemy)', 'CanSeeTileToTile(',
+                         'GetVisibilityRadius()', 'HasCurrentOpeningShot(Friend, Enemy)',
                          'if (Count >= 2)'):
             self.assertIn(expected, support)
+        self.assertNotIn('FindOverwatch(', support)
         opener = function_body(self.squad, 'UnsupportedOpeningPenaltyForAction')
         self.assertIn('SquadIsConcealed(', opener)
         self.assertIn('HasActiveMissionDeadline()', opener)
