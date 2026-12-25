@@ -2331,11 +2331,12 @@ static function float BindReleaseBonus(int Threshold, float MinDamage, float Arm
 /** Shared by the native single-target scan and a read-only reload forecast.
  * Neither proof grants a target or issues a shot. Keep graze out of both
  * branches and expose the qualified miss share in percentage points for this target.
+ * Only the just-priced native slot may supply its verified stock and assisted hit share.
  */
 static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     XComGameState_Unit Enemy, XComGameState_Ability Ability, AvailableTarget Target,
     ShotBreakdown Breakdown, int HitChance, WeaponDamageValue MinDamage, float Armor,
-    out int BindMissChance)
+    out int BindMissChance, optional APX_ShotOffers VerifiedShot)
 {
     local X2Effect_ApplyWeaponDamage DamageEffect;
     local int Threshold, FullHitChance;
@@ -2354,12 +2355,17 @@ static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     Threshold = ReadBindReleaseThreshold(Attacker, Enemy);
     if (Threshold <= 0)
         return 0.0;
-    BindMissChance = class'APX_BindMiss'.static.QualifiedShare(Attacker, Enemy, Ability,
-        Breakdown, HitChance, Threshold, Armor, Shield);
+    if (VerifiedShot != none)
+        BindMissChance = VerifiedShot.StandardBindMiss(Threshold, Armor);
+    else
+        BindMissChance = class'APX_BindMiss'.static.QualifiedShare(Attacker, Enemy, Ability,
+            Breakdown, HitChance, Threshold, Armor, Shield);
     if (DamageEffect.bIgnoreArmor)
         Armor = 0.0;
     FullHitChance = Min(HitChance,
         Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
+    if (VerifiedShot != none)
+        FullHitChance = VerifiedShot.StandardHit - Breakdown.ResultTable[eHit_Graze];
     return BindReleaseBonus(Threshold, MinDamage.Damage, Armor, MinDamage.Pierce,
         Shield, FullHitChance, BindMissChance);
 }
@@ -2380,7 +2386,9 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     local int HitChance, RawChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies, FullHitChance;
     local float WoundFraction;
     local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result;
+    local APX_ShotOffers VerifiedShot;
 
+    VerifiedShot = none;
     KillChance = 0.0;
     BindMissChance = 0;
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
@@ -2416,9 +2424,10 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     if (DirectShots != none && DirectShots.PriceStandard(SourceUnit, Ability, TargetUnit, Target,
         Breakdown, RawChance, MinDamage, MaxDamage, AllowsShield, RawArmor))
     {
+        VerifiedShot = DirectShots;
         KillChance = DirectShots.StandardKill;
         Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, DirectShots.StandardHit, Threat,
-            WoundFraction, true, DirectShots.StandardLoss, KillChance);
+            WoundFraction, true, DirectShots.StandardLoss + DirectShots.StandardShieldLoss, KillChance);
     }
     else
     {
@@ -2445,7 +2454,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     }
     if (bNativeBindRelease && Result > -1000.0)
         Result += ScoreBindReleaseAttack(SourceUnit, TargetUnit, Ability, Target,
-            Breakdown, HitChance, MinDamage, RawArmor, BindMissChance);
+            Breakdown, HitChance, MinDamage, RawArmor, BindMissChance, VerifiedShot);
     // Spend free attacks before turn-ending shots and conserve scarce attacks
     // when an ordinary shot gives essentially the same outcome.
     if (Ability.GetMyTemplateName() == 'LightningHands'

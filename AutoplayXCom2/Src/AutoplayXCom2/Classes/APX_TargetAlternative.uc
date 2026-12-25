@@ -11,6 +11,7 @@ struct AttackSlot
     var int AbilityID, Slot, BindMissChance, ShotItem;
     var int RawChance, LowDamage, HighDamage;
     var XComGameState ShotFrame;
+    var XComGameState_Item ShotSource;
     var AvailableTarget Target;
     var float Value;
     var bool bMoved;
@@ -101,6 +102,7 @@ function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float 
     if (DirectShots != none)
     {
         Row.ShotItem = DirectShots.StandardItemID;
+        Row.ShotSource = DirectShots.StandardItem;
         Row.ShotFields = DirectShots.StandardFields;
         Row.ShotFrame = DirectShots.Frame;
         Row.RawChance = DirectShots.StandardRaw;
@@ -261,7 +263,8 @@ private function string CompareSlots(APX_Controller Driver, APX_MissionRecorder 
     if (Seen != SelectedCount || Winner.AbilityID == 0)
         return "|alt_status=unknown|alt_reason=incomplete_scan";
     if (Winner.ShotFields != "" && (!SameWeapon(Soldier, Winner)
-        || (Other.ShotFields != "" && (Winner.ShotItem != Other.ShotItem || Winner.ShotFrame != Other.ShotFrame))))
+        || (Other.ShotFields != "" && (Winner.ShotItem != Other.ShotItem || Winner.ShotSource != Other.ShotSource
+            || Winner.ShotFrame != Other.ShotFrame))))
         return "|alt_status=unknown|alt_reason=changed_weapon";
     return ResultFields(Recorder, Winner, Other, OtherType, Reason);
 }
@@ -284,7 +287,7 @@ private function bool SameWeapon(XComGameState_Unit Soldier, const out AttackSlo
         || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.SourceWeapon.ObjectID != Row.ShotItem
         || Row.ShotItem <= 0 || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
         return false;
-    Item = Ability.GetSourceWeapon();
+    Item = Row.ShotSource;
     return Item != none && !Item.bRemoved && Item.ObjectID == Row.ShotItem
         && Item.OwnerStateObject.ObjectID == Soldier.ObjectID && History.GetGameStateForObjectID(Row.ShotItem) == Item;
 }

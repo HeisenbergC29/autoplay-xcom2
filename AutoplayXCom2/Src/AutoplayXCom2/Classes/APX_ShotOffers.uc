@@ -70,11 +70,17 @@ var private XComGameState_Unit StandardShooter;
 var private XComGameState_Ability StandardAbility;
 var private XComGameState_Player StandardPlayer;
 var private X2WeaponTemplate StandardWeapon;
+var private X2Effect_ApplyWeaponDamage StandardMiss;
+var private X2WeaponUpgradeTemplate StandardStock;
+var private int MissDamage, MissPierce;
+var private bool bIgnoreMissArmor, bBypassMissShields;
+var private string StockName;
 var private int StandardLiving, StandardStreak, StandardLevel;
-var private float StandardGraze, StandardPierce;
+var private float StandardGraze, StandardPierce, StandardShield;
 var private string StandardGate;
 var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, StandardMax;
-var privatewrite float StandardKill, StandardLoss;
+var privatewrite XComGameState_Item StandardItem;
+var privatewrite float StandardKill, StandardLoss, StandardShieldLoss;
 var privatewrite string StandardFields;
 
 /** Discard a failed comparison while allowing another query on a valid scan. */
@@ -113,10 +119,37 @@ private function bool Current()
     return false;
 }
 
-/** Accept only known inert stock effects and the target's separately verified
- * regeneration. Unknown subclasses can change the result, damage or action budget.
+/** Check the template and the applied stat change of one live ADVENT
+ * shield. Use the original grant only as a consistency bound. Never add
+ * it back to the remaining points, including on the caster itself.
  */
-private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget)
+private static function bool EnergyShieldMatches(XComGameState_Effect Active, X2Effect_Persistent Effect,
+    float Remaining)
+{
+    local X2Effect_EnergyShield Energy;
+    local name Origin;
+
+    Origin = Active.ApplyEffectParameters.EffectRef.SourceTemplateName;
+    Energy = X2Effect_EnergyShield(Effect);
+    if (Energy == none || Energy.Class != class'X2Effect_EnergyShield' || Energy.EffectName != 'EnergyShieldEffect'
+        || (Origin != 'EnergyShield' && Origin != 'EnergyShieldMk3')
+        || Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID <= 0
+        || Active.iTurnsRemaining <= 0 || Energy.bInfiniteDuration || !Energy.bRemoveWhenSourceDies
+        || Energy.WatchRule != eGameRule_PlayerTurnEnd || Energy.EffectAddedFn != none || Energy.EffectRemovedFn != none
+        || Energy.m_aStatChanges.Length != 1 || Active.StatChanges.Length != 1)
+        return false;
+    return Remaining > 0.0 && Remaining <= Active.StatChanges[0].StatAmount
+        && Active.StatChanges[0].StatAmount < float(MaxInt)
+        && Active.StatChanges[0].StatAmount == float(int(Active.StatChanges[0].StatAmount))
+        && Active.StatChanges[0].StatType == eStat_ShieldHP && Active.StatChanges[0].ModOp == MODOP_Addition
+        && Energy.m_aStatChanges[0].StatType == eStat_ShieldHP && Energy.m_aStatChanges[0].ModOp == MODOP_Addition
+        && Energy.m_aStatChanges[0].StatAmount == Active.StatChanges[0].StatAmount;
+}
+
+/** Only the direct target supplies remaining shield points. The pair scan
+ * can admit regeneration instead. Never broaden either gate for subclasses.
+ */
+private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget, optional float DirectShield)
 {
     local StateObjectReference Ref;
     local XComGameState_Effect Active;
@@ -139,10 +172,20 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget)
             return false;
         if (bTarget && Effect.Class == class'X2Effect_Regeneration')
             continue;
-        if ((Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent')
-            || Effect.EffectTickedFn != none || Effect.ApplyOnTick.Length != 0 || Effect.TickTriggers.Length != 0
-            || Effect.bCanTickEveryAction || Effect.bRemoveWhenSourceDamaged || Effect.bRemoveWhenSourceDies
+        if (Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
+            && Effect.Class != class'X2Effect_EnergyShield')
+            return false;
+        if (Effect.EffectTickedFn != none || Effect.ApplyOnTick.Length != 0 || Effect.TickTriggers.Length != 0
+            || Effect.bCanTickEveryAction || Effect.bRemoveWhenSourceDamaged
             || Effect.bEffectForcesBleedout || Effect.EffectName == 'AdventStilettoRoundsEffect')
+            return false;
+        if (Effect.Class == class'X2Effect_EnergyShield')
+        {
+            if (DirectShield <= 0.0 || !EnergyShieldMatches(Active, Effect, DirectShield))
+                return false;
+            DirectShield = 0.0;
+        }
+        else if (Effect.bRemoveWhenSourceDies)
             return false;
     }
     return true;
@@ -246,8 +289,9 @@ private static function bool InactiveRider(XComGameState_Unit Soldier, X2Effect 
         && !Soldier.IsUnitAffectedByEffectName('AdventStilettoRoundsEffect');
 }
 
-/** Return one exact stock hit and at most the dormant stock upgrade miss
- * effect. CarriedWeapon separately excludes actual bonus and tagged damage.
+/** Return one plain hit and allow at most the native upgrade-only miss.
+ * The pair scan requires that miss to be dormant. StandardLoadout can
+ * also prove one deterministic stock for a direct attack.
  */
 private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState_Unit Soldier, X2AbilityTemplate Template)
 {
@@ -274,6 +318,15 @@ private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState
     return Hit;
 }
 
+/** Both planners require exactly one plain weapon damage component. */
+private static function bool SimpleBase(X2WeaponTemplate Weapon)
+{
+    return Weapon != none && Weapon.BonusWeaponEffects.Length == 0 && Weapon.ExtraDamage.Length == 0
+        && Weapon.BaseDamage.Damage > Weapon.BaseDamage.Spread && Weapon.BaseDamage.DamageType != ''
+        && Weapon.BaseDamage.Shred == 0 && Weapon.BaseDamage.Rupture == 0
+        && class'APX_RegenerationChoice'.static.ValidSpreadShot(Weapon.BaseDamage, 100);
+}
+
 /** Resolve one equipped weapon without alternative ammo, extra damage
  * sources, bonus effects, or a modifier that can change the next attack.
  */
@@ -290,16 +343,50 @@ private function X2WeaponTemplate CarriedWeapon(XComGameState_Unit Soldier, XCom
         || !class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot))
         return none;
     Weapon = X2WeaponTemplate(Item.GetMyTemplate());
-    if (Weapon == none || Weapon.BonusWeaponEffects.Length != 0 || Weapon.ExtraDamage.Length != 0
-        || Weapon.BaseDamage.Damage <= Weapon.BaseDamage.Spread
-        || Weapon.BaseDamage.DamageType == '' || Weapon.BaseDamage.Shred != 0 || Weapon.BaseDamage.Rupture != 0
-        || !class'APX_RegenerationChoice'.static.ValidSpreadShot(Weapon.BaseDamage, 100) || !SafeUpgrades(Item))
+    if (!SimpleBase(Weapon) || !SafeUpgrades(Item))
         return none;
     return Weapon;
 }
 
-/** Prove that the miss effect is dormant, then read the multiplier from
- * the actual hit effect. An unknown upgrade never establishes zero damage.
+/** Read the equipped stock once, before visiting any targets. Without
+ * a miss effect require the original, damage-free upgrade contract.
+ */
+private function X2WeaponTemplate StandardLoadout()
+{
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+
+    StandardStock = none;
+    StockName = "-";
+    MissDamage = 0;
+    MissPierce = 0;
+    bIgnoreMissArmor = false;
+    bBypassMissShields = false;
+    StandardMiss = class'APX_BindMiss'.static.MissEffect(StandardAbility.GetMyTemplate());
+    if (StandardMiss == none)
+        return CarriedWeapon(StandardShooter, StandardAbility);
+    Item = class'APX_BindMiss'.static.StockSource(History, StandardShooter, StandardAbility, StandardMiss, StandardStock);
+    if (Item == none)
+        return none;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (!SimpleBase(Weapon))
+        return none;
+    if (StandardStock != none)
+    {
+        StockName = string(StandardStock.DataName);
+        if (StockName == "-" || InStr(StockName, "|") != INDEX_NONE
+            || InStr(StockName, Chr(10)) != INDEX_NONE || InStr(StockName, Chr(13)) != INDEX_NONE)
+            return none;
+        MissDamage = StandardStock.BonusDamage.Damage;
+        MissPierce = StandardStock.BonusDamage.Pierce;
+        bIgnoreMissArmor = StandardMiss.bIgnoreArmor;
+        bBypassMissShields = StandardMiss.bBypassShields;
+    }
+    return Weapon;
+}
+
+/** Verify the hit and its multiplier independently of any miss damage.
+ * The shooter contributes piercing once to each mutually exclusive event.
  */
 private function string StandardSource()
 {
@@ -311,16 +398,12 @@ private function string StandardSource()
     if (Hit == none || !StableEffects(StandardShooter, false))
         return "source_effect";
     StandardGraze = Hit.GRAZE_DMG_MULT;
-    StandardWeapon = CarriedWeapon(StandardShooter, StandardAbility);
+    StandardWeapon = StandardLoadout();
     if (StandardWeapon == none)
-    {
-        if (class'APX_BindMiss'.static.InstalledDamage(StandardAbility.GetSourceWeapon(), 'Miss') != none)
-            return "miss_damage";
         return "weapon_or_upgrade";
-    }
     StandardPierce = StandardShooter.GetCurrentStat(eStat_ArmorPiercing);
     if (!(StandardPierce >= 0.0 && StandardPierce < float(MaxInt)) || StandardPierce != float(int(StandardPierce))
-        || int(StandardPierce) > MaxInt - StandardWeapon.BaseDamage.Pierce)
+        || int(StandardPierce) > MaxInt - Max(StandardWeapon.BaseDamage.Pierce, MissPierce))
         return "pierce";
     return "";
 }
@@ -334,11 +417,14 @@ function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability
 {
     StandardGate = "stale";
     StandardItemID = Ability.SourceWeapon.ObjectID;
+    StandardItem = none;
     History = `XCOMHISTORY;
     HistoryIndex = DecisionIndex;
     if (History == none || `TACTICALRULES == none || HistoryIndex < 0)
         return;
     Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (StandardItemID > 0)
+        StandardItem = XComGameState_Item(History.GetGameStateForObjectID(StandardItemID));
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     if (!Current() || Frame.HistoryIndex != HistoryIndex || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID
         || Cache.LastUpdateHistoryIndex != HistoryIndex)
@@ -377,7 +463,7 @@ private function bool StandardCurrent(XComGameState_Unit Soldier, XComGameState_
     if (!Current() || Soldier == none || Ability == none || Enemy == none
         || Soldier != StandardShooter || Ability != StandardAbility)
         return false;
-    Item = Ability.GetSourceWeapon();
+    Item = StandardItem;
     return Item != none && !Item.bRemoved && Item.GetMyTemplate() == StandardWeapon
         && Item.OwnerStateObject.ObjectID == Soldier.ObjectID && Item.ObjectID == StandardItemID
         && History.GetGameStateForObjectID(PlayerID) == StandardPlayer
@@ -398,11 +484,14 @@ private function string StandardDefense(XComGameState_Unit Enemy, const out Avai
         || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive() || Enemy.GetTeam() != eTeam_Alien
         || Enemy.IsMindControlled() || Enemy.GetCurrentStat(eStat_HP) > Enemy.GetMaxStat(eStat_HP))
         return "target";
-    if (Enemy.GetCurrentStat(eStat_ShieldHP) != 0.0)
+    StandardShield = Enemy.GetCurrentStat(eStat_ShieldHP);
+    if (!(StandardShield >= 0.0 && StandardShield < float(MaxInt)) || StandardShield != float(int(StandardShield)))
         return "shield";
-    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, false)
+    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, false, StandardShield)
         || Enemy.IsImmuneToDamage(StandardWeapon.BaseDamage.DamageType))
         return "target_effect";
+    if (StandardStock != none && !class'APX_BindMiss'.static.CanAffectSource(Enemy, StandardMiss, StandardStock))
+        return "miss_effect";
     if (!(Armor >= 0.0 && Armor < float(MaxInt)) || Armor != float(int(Armor)))
         return "armor";
     return "";
@@ -420,7 +509,10 @@ private function string StandardInputs(const out ShotBreakdown Breakdown, int Ra
         $ "/" $ Breakdown.ResultTable[eHit_Graze] $ "/" $ Breakdown.ResultTable[eHit_Miss]
         $ "|shot_hp=" $ Health $ "|shot_armor=" $ Armor $ "|shot_pierce=" $ StandardPierce
         $ "|shot_part=" $ Part.Damage $ "/" $ Part.Spread $ "/" $ Part.PlusOne $ "/" $ Part.Crit $ "/" $ Part.Pierce
-        $ "|shot_mult=" $ StandardGraze $ "|shot_kill=" $ StandardKill $ "|shot_loss=" $ StandardLoss;
+        $ "|shot_mult=" $ StandardGraze $ "|shot_kill=" $ StandardKill $ "|shot_loss=" $ StandardLoss
+        $ "|shot_shield=" $ StandardShield $ "|shot_shield_loss=" $ StandardShieldLoss
+        $ "|shot_stock=" $ StockName $ "|shot_miss_damage=" $ MissDamage $ "|shot_miss_pierce=" $ MissPierce
+        $ "|shot_miss_ignore_armor=" $ int(bIgnoreMissArmor) $ "|shot_miss_bypass_shields=" $ int(bBypassMissShields);
 }
 
 /** Consume this slot's existing previews only. On failure expose a reason
@@ -435,6 +527,7 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
 
     StandardKill = 0.0;
     StandardLoss = 0.0;
+    StandardShieldLoss = 0.0;
     StandardHit = -1;
     StandardRaw = RawChance;
     StandardMin = Low.Damage;
@@ -458,15 +551,37 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
         return false;
     Health = Enemy.GetCurrentStat(eStat_HP);
     StandardFields = "|shot_gate=preview_or_table";
-    if (!class'APX_RegenerationChoice'.static.EstimateSingleShot(Breakdown, RawChance, StandardHit, true,
-        StandardWeapon.BaseDamage, Low, High, AllowsShield, Health, Enemy.GetCurrentStat(eStat_ShieldHP),
-        FMax(0.0, Armor - StandardPierce), 0, StandardGraze, StandardKill, StandardLoss))
+    if (!class'APX_RegenerationChoice'.static.EstimateProtectedShot(Breakdown, RawChance, StandardHit, true,
+        StandardWeapon.BaseDamage, Low, High, AllowsShield, Health, StandardShield,
+        FMax(0.0, Armor - StandardPierce), MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields,
+        StandardGraze, StandardKill, StandardLoss, StandardShieldLoss))
         return false;
     StandardFields = "|shot_gate=stale";
     if (!StandardCurrent(Soldier, Ability, Enemy))
         return false;
     StandardFields = StandardInputs(Breakdown, RawChance, Health, Armor, StandardWeapon.BaseDamage);
     return true;
+}
+
+/** Reuse the just-priced target's stock and immunity proof for a verified
+ * Bind threshold. A converted miss is a hit, and shield loss alone cannot
+ * break Bind. The result is a percentage, not additional damage points.
+ */
+function int StandardBindMiss(int Threshold, float Armor)
+{
+    local float Shield;
+
+    if (Threshold <= 0 || MissDamage <= 0 || StandardHit < 0 || StandardHit >= 100)
+        return 0;
+    Shield = StandardShield;
+    if (bIgnoreMissArmor)
+        Armor = 0.0;
+    if (bBypassMissShields)
+        Shield = 0.0;
+    if (class'APX_BindMiss'.static.PostShieldDamage(MissDamage, Armor, StandardPierce + float(MissPierce), Shield)
+        < float(Threshold))
+        return 0;
+    return 100 - StandardHit;
 }
 
 /** Resolve one visible target's current defenses and single known heal.
