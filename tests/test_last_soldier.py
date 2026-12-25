@@ -210,7 +210,7 @@ class LastSoldierTests(unittest.TestCase):
         self.aid.IsBlue = compile_fragment('IsBlue', 'Mover,Path', adapt(function_body(
             (CLASSES / 'APX_AidTiming.uc').read_text(), 'IsBlue')).replace(
             'Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);', 'Origin,MaxCost = Cache.GetCacheOriginAndMaxCost();'),
-            dict(XGUnit=identity, APX_MissionPlanner=self.planner))
+            dict(XGUnit=identity, APX_MissionPlanner=self.planner, FMin=min))
         self.t = NS(NS=NS, NewReplyForecast=lambda: NS(Evaluate=lambda *_: False),
                     Max=max, Min=min, FMax=max, Left=lambda value, n: value[:n],
                     Mid=lambda text, start, n: text[start:start+n],

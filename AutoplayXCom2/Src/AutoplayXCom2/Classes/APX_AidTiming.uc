@@ -23,6 +23,14 @@ var APX_AidExposure Exposure;
 var float OriginControl, EndControl, OtherControl;
 var int OriginPullID, OriginBindID, OtherPullID, OtherBindID;
 var bool bRouteCompared;
+// This object belongs to one committed decision. No shot or target is queued.
+var APX_Controller Driver;
+var XComGameState_Unit Caster;
+var int CastID, CastSlot, TravelerID;
+var int AttackID, AttackTargetID, AfterCast, AfterShot;
+var float AttackValue;
+var bool bCastBlocksMove, bShotBlocksMove;
+var private array<name> CastPoints;
 
 /** Keep only a current, bounded proposal. A missing proposal says nothing about mobility. */
 function RememberMove(XComGameState_Unit Soldier, const out array<TTile> Path, float Score, string Evidence)
@@ -80,7 +88,8 @@ static function int AimMode(X2AbilityTemplate Template)
 }
 
 /** Return 2 for a possible aimed reaction, 1 for ordinary aim, 0 for only
- * known bypass attacks, -1 for incomplete or custom mechanics. Never query
+ * known bypass attacks, -1 for incomplete or custom mechanics and -2
+ * for a known aimed attack alongside an unknown roll. Never query
  * hostile costs, readiness, or the attack the AI intends to use.
  */
 static function int DefenseMode(XComGameState_Unit Enemy)
@@ -114,6 +123,8 @@ static function int DefenseMode(XComGameState_Unit Enemy)
         if (Mode < 0)
             bUnknown = true;
     }
+    if (bUnknown && bAimed)
+        return -2;
     if (bUnknown || !bAttack)
         return -1;
     if (bAimed)
@@ -121,8 +132,9 @@ static function int DefenseMode(XComGameState_Unit Enemy)
     return 0;
 }
 
-/** Preserve uncertain threats, but remove known defense-independent attacks
- * from Aid scoring. Only the original visible contacts qualify.
+/** Count each visible hostile with confirmed direct aim once. An unknown
+ * roll cannot earn defense points or certify safe movement. INDEX_NONE in
+ * the reaction list blocks the optional reordering for this observation.
  */
 static function ReadContacts(XComGameState_Unit SourceUnit, const out array<StateObjectReference> VisibleEnemies,
     out array<StateObjectReference> Relevant, out array<int> Reactions)
@@ -133,21 +145,28 @@ static function ReadContacts(XComGameState_Unit SourceUnit, const out array<Stat
 
     Relevant.Length = 0;
     Reactions.Length = 0;
-    if (VisibleEnemies.Length > 16 || SourceUnit.HasSoldierAbility('ThreatAssessment'))
+    if (VisibleEnemies.Length > 16)
     {
-        Relevant = VisibleEnemies;
+        Reactions.AddItem(INDEX_NONE);
         return;
     }
     foreach VisibleEnemies(Ref)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || Enemy.ObjectID != Ref.ObjectID)
+        {
+            Reactions.AddItem(INDEX_NONE);
+            continue;
+        }
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(SourceUnit, Enemy, VisibleEnemies)
-            || Enemy.IsMeleeOnly() || Enemy.bRemovedFromPlay)
+            || Enemy.IsMeleeOnly() || Enemy.bRemovedFromPlay || Relevant.Find('ObjectID', Ref.ObjectID) != INDEX_NONE)
             continue;
         Mode = DefenseMode(Enemy);
-        if (Mode != 0)
+        if (Mode > 0 || Mode == -2)
             Relevant.AddItem(Ref);
-        if (Mode == 2 || Mode < 0)
+        if (Mode < 0)
+            Reactions.AddItem(INDEX_NONE);
+        if (Mode == 2)
             Reactions.AddItem(Ref.ObjectID);
     }
 }
@@ -232,13 +251,43 @@ static function int InstalledDefense(XComGameState_Ability Ability)
     return Bonus;
 }
 
+/** Return true only if the projected pool is empty or the verified
+ * StandardMove cost rejects every remaining point. Missing movement
+ * metadata is never proof that the specialist cannot move.
+ */
+static function bool NoMovePoints(XComGameState_Unit Soldier, const out array<name> Points)
+{
+    local StateObjectReference MoveRef;
+    local XComGameState_Ability Move;
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_ActionPoints Cost;
+
+    if (Points.Length == 0)
+        return true;
+    if (Points.Length > 16 || Points.Find(class'X2CharacterTemplateManager'.default.StandardActionPoint) != INDEX_NONE)
+        return false;
+    MoveRef = Soldier.FindAbility('StandardMove');
+    if (MoveRef.ObjectID <= 0)
+        return false;
+    Move = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(MoveRef.ObjectID));
+    if (Move == none || Move.bRemoved || Move.ObjectID != MoveRef.ObjectID
+        || Move.OwnerStateObject.ObjectID != Soldier.ObjectID || Move.GetMyTemplateName() != 'StandardMove')
+        return false;
+    Template = Move.GetMyTemplate();
+    if (Template == none || Template.AbilityCosts.Length != 1)
+        return false;
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    return Cost != none && Cost.Class == class'X2AbilityCost_ActionPoints' && Cost.bMoveCost
+        && !Cost.bFreeCost && Cost.AllowedTypes.Length > 0 && Cost.AllowedTypes.Length <= 16
+        && !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Move, Soldier, Points);
+}
+
 /** Check the cast itself independently of whether the recipient can move.
  * Keep additional covering fire and unknown costs under the normal policy.
  */
 function bool CanCompare(XComGameState_Unit SourceUnit, XComGameState_Ability Ability)
 {
     local X2AbilityTemplate Template;
-    local array<name> Points;
 
     Template = Ability.GetMyTemplate();
     if (Template == none || Template.AbilityCooldown == none
@@ -255,10 +304,59 @@ function bool CanCompare(XComGameState_Unit SourceUnit, XComGameState_Ability Ab
     }
     DefenseBonus = InstalledDefense(Ability);
     if (CooldownTurns <= 0 || DefenseBonus <= 0
-        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, SourceUnit, Points))
+        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, SourceUnit, CastPoints))
         return false;
-    PointCost = SourceUnit.ActionPoints.Length - Points.Length;
+    PointCost = SourceUnit.ActionPoints.Length - CastPoints.Length;
+    AfterCast = CastPoints.Length;
+    bCastBlocksMove = NoMovePoints(SourceUnit, CastPoints);
     return PointCost == 1;
+}
+
+/** Reprice one retained attack for the winning cast, including the actual
+ * repeat gate. Project costs only on a private copy. A negative AfterShot
+ * means the remaining pool is unknown or there is no verified shot.
+ */
+function ReadSequence(XComGameState_Unit SourceUnit, XComGameState_Ability Ability,
+    const out array<StateObjectReference> VisibleEnemies)
+{
+    local XComGameState_Ability Shot;
+    local array<name> Points;
+
+    AfterShot = INDEX_NONE;
+    bShotBlocksMove = false;
+    if (!class'APX_ActionEconomy'.static.GetRetainedAttack(SourceUnit, Ability, VisibleEnemies,
+        AttackID, AttackTargetID, AttackValue, Driver))
+        return;
+    Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AttackID));
+    Points = CastPoints;
+    if (Shot == none || Shot.ObjectID != AttackID || Shot.OwnerStateObject.ObjectID != SourceUnit.ObjectID
+        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Shot, SourceUnit, Points, true,
+            Shot.GetMyTemplateName() == 'PistolStandardShot'))
+        return;
+    AfterShot = Points.Length;
+    bShotBlocksMove = NoMovePoints(SourceUnit, Points);
+}
+
+/** A pre-cast escape is not available in a sequence that exhausts this
+ * specialist's AP. Only a shot that actually improves this cast's score
+ * can displace an otherwise possible move. No other soldier spends AP.
+ */
+function string CasterExposure(int UnitID, float DefenseValue)
+{
+    if (Caster == none || Caster.ObjectID != UnitID || PointCost != 1)
+        return "";
+    if (AfterCast == 0)
+        return "cast_spends_last_ap";
+    if (bCastBlocksMove)
+        return "cast_no_move_ap";
+    if (bShotBlocksMove && AttackValue > 0.0
+        && class'APX_ActionEconomy'.static.PreparationSequenceScore(DefenseValue, AttackValue) > DefenseValue)
+    {
+        if (AfterShot == 0)
+            return "shot_spends_last_ap";
+        return "shot_no_move_ap";
+    }
+    return "";
 }
 
 /** Only a moving specialist needs enough compatible points for both orders. */
@@ -270,8 +368,7 @@ function bool CanWait(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, X
         return false;
     if (Mover != SourceUnit)
         return true;
-    return class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, SourceUnit, Points)
-        && Points.Find(class'X2CharacterTemplateManager'.default.StandardActionPoint) != INDEX_NONE
+    return CastPoints.Find(class'X2CharacterTemplateManager'.default.StandardActionPoint) != INDEX_NONE
         && class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Mover, Points)
         && class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, SourceUnit, Points);
 }
@@ -295,7 +392,7 @@ static function bool IsBlue(XComGameState_Unit Mover, const out array<TTile> Pat
     Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
     return Origin == Mover.TileLocation && MaxCost > 0.0 && Visualizer.GetMobility() > 0.0
         && Cache.IsTileReachable(Path[Path.Length - 1])
-        && class'APX_MissionPlanner'.static.ReadDetonationPathAP(Cache, Path, Visualizer.GetMobility(), 1) == 1;
+        && class'APX_MissionPlanner'.static.ReadDetonationPathAP(Cache, Path, FMin(MaxCost, Visualizer.GetMobility()), 1) == 1;
 }
 
 /** Use the same directional risk scale as ScoreSupport, without a second health multiplier. */
@@ -372,7 +469,9 @@ static function bool MoveRejected(XComGameState_Unit Soldier)
     local AvailableAction Candidate;
 
     MoveRef = Soldier.FindAbility('StandardMove');
-    if (MoveRef.ObjectID == 0 || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), UnitCache))
+    if (MoveRef.ObjectID == 0 || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), UnitCache)
+        || UnitCache.UnitObjectRef.ObjectID != Soldier.ObjectID || UnitCache.AvailableActions.Length > 512
+        || UnitCache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
         return false;
     foreach UnitCache.AvailableActions(Candidate)
     {
@@ -414,6 +513,14 @@ function float RemainingRisk(XComGameState_Unit Soldier, out string Basis)
     {
         Basis = "current_pull_exposure";
         return Risk;
+    }
+    if (Caster == Soldier)
+    {
+        Basis = CasterExposure(Soldier.ObjectID, class'APX_CombatPlanner'.static.ScoreAidDefense(
+            Soldier.GetCurrentStat(eStat_HP) / FMax(1.0, Soldier.GetMaxStat(eStat_HP)), Risk, Contacts.Length));
+        if (Basis != "")
+            return Risk;
+        Basis = "mobility_unknown";
     }
     if (Index != INDEX_NONE)
     {
@@ -634,11 +741,12 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
     out float ProposedScore, out string ProposedEvidence)
 {
     local float Health;
-    local int RouteIndex, Choice, AttackID, AttackTargetID;
-    local float AttackValue;
+    local int RouteIndex, Choice;
     local array<TTile> CandidatePath;
 
     RouteIndex = Routes.Find('UnitID', Mover.ObjectID);
+    AfterCast = INDEX_NONE;
+    AfterShot = INDEX_NONE;
     if (RouteIndex == INDEX_NONE && Action.AvailableTargets.Length < 2)
         return 0;
     Reason = "unsupported_order";
@@ -660,13 +768,23 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
     if (RouteIndex == INDEX_NONE && !CanCompare(SourceUnit, Ability))
         return 0;
     ReadContacts(SourceUnit, VisibleEnemies, Contacts, PossibleReactions);
+    if (PossibleReactions.Find(INDEX_NONE) != INDEX_NONE)
+    {
+        Reason = "incomplete_contacts";
+        Reaction = "unknown";
+        return 0;
+    }
     if (Contacts.Length == 0)
         return 0;
     Exposure = class'APX_AidExposure'.static.Capture(SourceUnit, Ability, Contacts);
+    ReadSequence(SourceUnit, Ability, VisibleEnemies);
     if (Mover == SourceUnit && RouteIndex != INDEX_NONE
-        && BestScore > class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Mover, 'AidProtocol', Contacts, Exposure))
+        && (AttackValue >= Routes[RouteIndex].Score
+            || BestScore > class'APX_CombatPlanner'.static.ScoreSupport(SourceUnit, Mover, 'AidProtocol', Contacts, Exposure)))
     {
-        Reason = "preserve_attack";
+        Reason = "sequence_unverified";
+        if (AttackValue > 0.0)
+            Reason = "preserve_attack";
         return 0;
     }
     FindOther(SourceUnit, Action, TargetIndex);
@@ -690,9 +808,52 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
         ProposedEvidence = Routes[RouteIndex].Evidence;
     }
     if (Choice == 2)
-        ProposedScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(SourceUnit, Ability,
-            OtherValue, VisibleEnemies, AttackID, AttackTargetID, AttackValue);
+        ProposedScore = class'APX_ActionEconomy'.static.PreparationSequenceScore(OtherValue, AttackValue);
     return Choice;
+}
+
+/** Match only the cast examined here or the exact traveler chosen instead.
+ * A later emergency order must remain independent of this comparison.
+ */
+function bool MatchesOrder(XComGameState_Unit Soldier, const out AvailableAction Action,
+    bool bMove, string Planner)
+{
+    if (Caster == none || Soldier == none || CastID <= 0 || Action.AbilityObjectRef.ObjectID != CastID)
+        return false;
+    if (bMove)
+        return Planner == "mission" && Soldier.ObjectID == TravelerID;
+    return Soldier == Caster;
+}
+
+/** Recheck the cast in the live frame. When movement won instead, the
+ * original cast must also still be offered. The controller checks the
+ * selected order separately against the same player and map.
+ */
+function bool CurrentCast(APX_ContactApproach Approach, int PlayerID, int HistoryIndex,
+    const out AvailableAction Action, bool bMove, int Slot)
+{
+    local XComGameState_Ability Ability;
+    local XComGameState_Unit Recipient;
+    local array<TTile> NoPath;
+
+    if (bMove)
+        Slot = CastSlot;
+    if (Driver == none || Caster == none || Slot < 0 || Slot >= Action.AvailableTargets.Length
+        || Action.AbilityObjectRef.ObjectID != CastID || Action.bFreeAim
+        || Action.AvailableTargets[Slot].AdditionalTargets.Length != 0)
+        return false;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(CastID));
+    Recipient = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+        Action.AvailableTargets[Slot].PrimaryTarget.ObjectID));
+    if (Ability == none || Ability.ObjectID != CastID || Ability.bRemoved || Ability.GetMyTemplateName() != 'AidProtocol'
+        || Ability.OwnerStateObject.ObjectID != Caster.ObjectID || Ability.IsCoolingDown()
+        || Ability.GetMyTemplate() == none || Ability.GetMyTemplate().CanAfford(Ability, Caster) != 'AA_Success'
+        || Recipient == none || Recipient.ObjectID != Action.AvailableTargets[Slot].PrimaryTarget.ObjectID
+        || Recipient.bRemoved || Recipient.bRemovedFromPlay || !Recipient.IsAlive()
+        || Recipient.IsIncapacitated() || Recipient.GetAssociatedPlayerID() != PlayerID
+        || !Caster.IsFriendlyUnit(Recipient) || Recipient.IsUnitAffectedByEffectName('AidProtocol'))
+        return false;
+    return !bMove || Approach.Ready(Driver, PlayerID, HistoryIndex, Caster, false, NoPath, Action, CastSlot);
 }
 
 /** Explain the comparison, separately from the controller's actual dispatch. */
@@ -704,6 +865,8 @@ function string Describe(int SourceID, int MoverID, int Choice)
         @ "post_value=" $ ProjectedValue @ "other_unknown=" $ UnknownMobility @ "possible_cover=" $ PossibleCover
         @ "other=" $ OtherID @ "other_basis=" $ OtherBasis @ "other_value=" $ OtherValue
         @ "ap_cost=" $ PointCost @ "cooldown=" $ CooldownTurns @ "defense=" $ DefenseBonus
+        @ "caster_after_aid=" $ AfterCast @ "retained_ability=" $ AttackID
+        @ "retained_target=" $ AttackTargetID @ "retained_value=" $ AttackValue @ "caster_after_shot=" $ AfterShot
         @ "route_estimate=" $ string(bRouteCompared) @ "origin_pull=" $ OriginPullID
         @ "origin_bind=" $ OriginBindID @ "origin_control_value=" $ OriginControl
         @ "end_control_value=" $ EndControl @ "other_pull=" $ OtherPullID
