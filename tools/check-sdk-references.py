@@ -14,6 +14,7 @@ import sys
 
 
 def without_comments(source: str) -> str:
+    """Strip UC comments while retaining class literals and configuration strings."""
     token = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\x27[^\x27\n]*\x27', re.S)
     return token.sub(lambda match: "" if match[0].startswith(("//", "/*")) else match[0], source)
 
@@ -82,6 +83,117 @@ def forbidden_state_assignments(source: str) -> list[int]:
     return failures
 
 
+def call_arguments(masked: str, start: int):
+    """Yield offsets and text of top-level arguments after an opening parenthesis.
+
+    Comments and strings have been blanked. Preserve empty argument slots so
+    optional values and commas inside nested calls never renumber out slots.
+    """
+    depth = 0
+    for index in range(start, len(masked)):
+        char = masked[index]
+        if not depth and char in ',)':
+            argument = masked[start:index].lstrip()
+            yield index - len(argument), argument.rstrip()
+            if char == ')':
+                return
+            start = index + 1
+        elif char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+
+
+def out_slots(masked: str) -> dict[str, set[int]]:
+    """Index one-based out and const out positions of simple UC function declarations."""
+    slots = {}
+    for match in re.finditer(r'\bfunction\s+(?:\w+\s+)?(\w+)\s*\(', masked, re.I):
+        args = call_arguments(masked, match.end())
+        positions = {n for n, (_, arg) in enumerate(args, 1) if re.search(r'\bout\b', arg, re.I)}
+        if positions:
+            slots[match[1].casefold()] = positions
+    return slots
+
+
+def declared_names(masked: str, declaration: str) -> set[str]:
+    """Collect comma-separated identifiers following a simple UC declaration pattern."""
+    groups = re.findall(r'\b' + declaration + r'\s+([\w,\s]+);', masked, re.I)
+    return {name.strip().casefold() for names in groups for name in names.split(',')}
+
+
+def integer_modulo_casts(masked: str) -> list[int]:
+    """Flag int(localInt % integerLiteral) in its own function, preserving float conversions."""
+    lines = []
+    start = 0
+    for body in re.split(r'(?i)(?=\bfunction\b)', masked):
+        integers = declared_names(body, r'local\s+int')
+        for cast in re.finditer(r'\bint\s*\(\s*(\w+)\s*%\s*\d+\s*\)', body, re.I):
+            if cast[1].casefold() in integers:
+                lines.append(start + body.count('\n', 0, cast.start()) + 1)
+        start += body.count('\n')
+    return lines
+
+
+def reference_calls(source: str, masked: str, owner: str, signatures: dict):
+    """Resolve unqualified calls and explicit static mod calls against the out-slot index."""
+    calls = re.compile(r"(?:\b(class\s+)\.\s*static\s*\.\s*|\.\s*)?\b(\w+)\s*\(", re.I)
+    for call in calls.finditer(masked):
+        target = owner
+        if call[1]:
+            literal = re.search(r"'(\w+)'", source[call.start(1):call.end(1)])
+            if not literal:
+                continue
+            target = literal[1].casefold()
+        elif call[0].startswith('.'):
+            continue
+        slots = signatures.get(target, {}).get(call[2].casefold())
+        if slots:
+            yield call.end(), call[2], slots
+
+
+def dynamic_out_arguments(source: str, masked: str, owner: str, signatures: dict):
+    """Find indexed dynamic fields and locals passed to mod out slots, including row members.
+
+    Check simple array declarations in this class. Ordinary reads, fixed arrays,
+    unknown SDK calls and other objects' methods are outside this check.
+    """
+    array_type = r'array\s*<\s*\w+\s*>'
+    fields = declared_names(masked, r'var\s+(?:\w+\s+)*' + array_type)
+    start = 0
+    for body in re.split(r'(?i)(?=\bfunction\b)', masked):
+        arrays = fields | declared_names(body, r'local\s+' + array_type)
+        if arrays:
+            original = source[start:start + len(body)]
+            for position, name, slots in reference_calls(original, body, owner, signatures):
+                for offset, number in indexed_slots(body, position, slots, arrays):
+                    yield masked.count('\n', 0, start + offset) + 1, name, number
+        start += len(body)
+
+
+def indexed_slots(masked: str, start: int, slots: set[int], arrays: set[str]):
+    """Locate only direct references into known dynamic arrays at the indicated positions."""
+    for number, (offset, argument) in enumerate(call_arguments(masked, start), 1):
+        if number not in slots:
+            continue
+        element = re.fullmatch(r'(\w+)\s*\[.+\](?:\s*\.\s*\w+)*', argument, re.S)
+        if element and element[1].casefold() in arrays:
+            yield offset, number
+
+
+def value_restrictions(sources: dict[Path, str]) -> list[str]:
+    """Check the v141 compiler restrictions using only the supplied mod class sources."""
+    masked = {file: mask_non_code(text) for file, text in sources.items()}
+    signatures = {file.stem.casefold(): out_slots(code) for file, code in masked.items()}
+    failures = []
+    for file, code in masked.items():
+        for line in integer_modulo_casts(code):
+            failures.append(f'{file.name}:{line}: redundant int cast of integer modulo.')
+        for line, method, slot in dynamic_out_arguments(sources[file], code, file.stem.casefold(), signatures):
+            failures.append(f'{file.name}:{line}: {method} argument {slot} binds a dynamic array element '
+                            'to an out parameter. Copy the row to a local first.')
+    return failures
+
+
 def invalid_cover_query_arguments(source: str) -> list[tuple[int, int]]:
     """Cover queries require vector variables for both const out inputs.
 
@@ -94,24 +206,11 @@ def invalid_cover_query_arguments(source: str) -> list[tuple[int, int]]:
     for call in re.finditer(r'\bGetCoverTypeForTarget\s*\(', masked, re.I):
         if re.search(r'\bfunction\s+(?:\w+\s+)?$', masked[:call.start()], re.I):
             continue
-        start = call.end()
-        depth = 0
-        argument = 1
-        for index in range(start, len(masked)):
-            char = masked[index]
-            if char in '([':
-                depth += 1
-            elif char in ')]':
-                if depth == 0:
-                    break
-                depth -= 1
-            elif char == ',' and depth == 0:
-                if not variable.fullmatch(masked[start:index].strip()):
-                    failures.append((masked.count('\n', 0, call.start()) + 1, argument))
-                argument += 1
-                start = index + 1
-                if argument > 2:
-                    break
+        for number, (_, argument) in enumerate(call_arguments(masked, call.end()), 1):
+            if number > 2:
+                break
+            if not variable.fullmatch(argument):
+                failures.append((masked.count('\n', 0, call.start()) + 1, number))
     return failures
 
 
@@ -191,17 +290,17 @@ def read_config_entries(path: Path) -> list[tuple[str, str, str]]:
 
 
 def audit(sdk_root: Path, repo_root: Path) -> list[str]:
+    """Return diagnostics for the mod sources, SDK references and configured abilities."""
     sdk_files = list(sdk_root.rglob("*.uc"))
     mod_files = sorted((repo_root / "AutoplayXCom2" / "Src").rglob("*.uc"))
     if not mod_files:
         raise ValueError("No mod source files found in repository.")
     classes = {file.stem.casefold() for file in sdk_files + mod_files}
     class_paths = {file.stem.casefold(): file for file in sdk_files + mod_files}
-    source = {file: without_comments(file.read_text(encoding="utf-8-sig", errors="replace"))
-              for file in mod_files}
-    failures = []
-    for file in mod_files:
-        raw_source = file.read_text(encoding="utf-8-sig")
+    raw = {file: file.read_text(encoding="utf-8-sig") for file in mod_files}
+    source = {file: without_comments(text) for file, text in raw.items()}
+    failures = value_restrictions(raw)
+    for file, raw_source in raw.items():
         for line in escaped_macro_prefixes(raw_source):
             failures.append(f"{file.name}:{line}: backslash before an UnrealScript macro is invalid code; use a bare backtick.")
         for line in forbidden_out_booleans(raw_source):
@@ -256,12 +355,13 @@ def audit(sdk_root: Path, repo_root: Path) -> list[str]:
         if name.casefold() not in classes:
             failures.append(f"WOTC source marker missing: {name}")
     if not failures:
-        print(f"PASS: {len(mod_files)} mod classes, SDK class references, {ability_count} configured ability names, WOTC markers and known macro/parameter/Stop/State/config restrictions.")
+        print(f"PASS: {len(mod_files)} mod classes, SDK class references, {ability_count} configured ability names, WOTC markers and known macro/parameter/Stop/State/config/modulo/array restrictions.")
         print("Not checked by this tool: member signatures, compilation, native behavior or in-game mission completion.")
     return failures
 
 
 def main() -> int:
+    """Run the local audit and return a nonzero command status on diagnostics."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, required=True, help="SDK root or extracted SrcOrig directory")
     args = parser.parse_args()

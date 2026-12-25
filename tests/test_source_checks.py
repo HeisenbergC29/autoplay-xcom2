@@ -174,6 +174,75 @@ class StateAssignmentTests(unittest.TestCase):
                 self.assertEqual(CHECKS.forbidden_state_assignments(file.read_text(encoding="utf-8-sig")), [])
 
 
+class WotcValueTests(unittest.TestCase):
+    """Exercise both compiler failures from v141 without private game inputs."""
+
+    def test_argument_offsets_and_out_positions(self):
+        """Nested calls and omitted arguments preserve the original one-based positions."""
+        body = 'Call(Map(X, Y), ,\n  Rows[Pick(A, B)].Preview)'
+        args = list(CHECKS.call_arguments(body, body.index('(') + 1))
+        self.assertEqual(['Map(X, Y)', '', 'Rows[Pick(A, B)].Preview'], [arg for _, arg in args])
+        self.assertEqual(body.index('Rows'), args[2][0])
+        header = 'function bool Call(int A, optional int B, const OUT Preview P, out int Chance);'
+        self.assertEqual({'call': {3, 4}}, CHECKS.out_slots(header))
+        self.assertEqual([(args[2][0], 3)], list(CHECKS.indexed_slots(body, 5, {3, 4}, {'rows'})))
+
+    def test_modulo_type_is_local_to_each_function(self):
+        """Only redundant int conversions of local integer remainders are rejected."""
+        decl = 'local int Step, Index;'
+        self.assertEqual({'step', 'index'}, CHECKS.declared_names(decl, r'local\s+int'))
+        text = ('function A() { local int Step, Index;\n'
+                '    Tile.X += int(Index % 3) - 1;\n'
+                '    Tile.X += INT( step /*offset*/ % 3 ) - 1;\n'
+                '    Tile.X += (Index % 3) - 1;\n'
+                '    Tile.Y += int(Step % 3.0) + int(float(Step) * Fraction);\n'
+                '    Label = "int(Index % 3)"; /* int(Step % 3) */ }\n'
+                'function B() { local float Index; X = int(Index % 3); }')
+        self.assertEqual([2, 3], CHECKS.integer_modulo_casts(CHECKS.mask_non_code(text)))
+
+    def test_lookup_and_scoped_array_fields(self):
+        """Resolve local and explicit static calls without confusing other receivers or fixed arrays."""
+        calls = ("Resolve(Rows[i]); Other.Resolve(Rows[j]);\n"
+                 "class'Rules'.static.Resolve(Count, Rows[k].Preview);")
+        signatures = {'driver': {'resolve': {1}}, 'rules': {'resolve': {2}}}
+        found = CHECKS.reference_calls(calls, CHECKS.mask_non_code(calls), 'driver', signatures)
+        self.assertEqual([('Resolve', {1}), ('Resolve', {2})], [(name, slots) for _, name, slots in found])
+        source = ('var private array<Row> Rows;\nfunction Test() { local array<Row> Values;\n'
+                  + calls + '\nResolve(Values[i]); }\n'
+                  'function Next() { local Row Values[4]; Resolve(Values[i]);\n'
+                  '    Resolve(Row); Resolve(MakeRow(Rows[i])); // Resolve(Rows[i])\n'
+                  '    Label = "Resolve(Rows[i])"; }')
+        results = CHECKS.dynamic_out_arguments(source, CHECKS.mask_non_code(source), 'driver', signatures)
+        self.assertEqual([(3, 'Resolve', 1), (4, 'Resolve', 2), (5, 'Resolve', 1)], list(results))
+
+    def test_report_all_invalid_slots_and_accept_local_copies(self):
+        """Audit a caller and callee together, including both previews and both price calls."""
+        rules = 'static function Chances(int A, const out Preview X, int B, const out Preview Y);'
+        caller = ('var private array<Row> Offers;\n'
+                  'function Price(const out Row Item, int Chance);\n'
+                  'function Scan() { local Row X, Y; local int Index;\n'
+                  '    Offset = int(Index % 3) - 1;\n'
+                  "    class'Rules'.static.Chances(Offers[0].Raw,\n"
+                  '        Offers[0].Preview, Offers[1].Raw, Offers[1].Preview);\n'
+                  '    Price(Offers[0], 10); Price(Offers[1], 20); }')
+        sources = {Path('Caller.uc'): caller, Path('Rules.uc'): rules}
+        failures = CHECKS.value_restrictions(sources)
+        self.assertEqual(5, len(failures))
+        self.assertIn('Caller.uc:4: redundant int', failures[0])
+        for error, expected in zip(failures[1:], ('6: Chances argument 2', '6: Chances argument 4',
+                                                  '7: Price argument 1', '7: Price argument 1')):
+            self.assertIn('Caller.uc:' + expected, error)
+        fixed = caller.replace('int(Index % 3)', '(Index % 3)').replace('Offers[0]', 'X').replace('Offers[1]', 'Y')
+        sources[Path('Caller.uc')] = fixed.replace('Offset =', 'X = Offers[0]; Y = Offers[1]; Offset =')
+        self.assertEqual([], CHECKS.value_restrictions(sources))
+
+    def test_current_mod_passes_value_checks(self):
+        """Apply the same checks to every mod class in public CI and the private SDK audit."""
+        files = {path: path.read_text(encoding='utf-8-sig') for path in (ROOT / 'AutoplayXCom2/Src').rglob('*.uc')}
+        self.assertTrue(files)
+        self.assertEqual([], CHECKS.value_restrictions(files))
+
+
 class CoverQueryOutArgumentTests(unittest.TestCase):
     def test_rejects_nested_vector_return_reported_by_compiler(self):
         source = (

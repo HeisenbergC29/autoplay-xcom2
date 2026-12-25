@@ -317,6 +317,7 @@ function bool Evaluate(APX_Controller Driver, APX_TargetAlternative Review, XCom
     const out AvailableAction Action, int Slot, float Value)
 {
     local int Choice;
+    local QualifiedShot SelectedShot;
 
     ProposedRow = -1;
     BaseRow = Baseline(Soldier, Action, Slot, Value);
@@ -340,7 +341,9 @@ function bool Evaluate(APX_Controller Driver, APX_TargetAlternative Review, XCom
         return false;
     bCompared = true;
     Choice = SelectRow(FocusID);
-    if (!Resolve(Driver, Frame.HistoryIndex, Rows[Choice]))
+    // WOTC requires an addressable local for the const out row.
+    SelectedShot = Rows[Choice];
+    if (!Resolve(Driver, Frame.HistoryIndex, SelectedShot))
     {
         Gate = "recheck";
         bCompared = false;
