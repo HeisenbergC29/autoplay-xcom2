@@ -4926,7 +4926,7 @@ function MakeDecision(XComTacticalController PC)
                 if (bRangedFocusGoal)
                     UnitBindReload.FocusID = RangedTargetID;
             }
-            if (TraceCandidateAction(UnitState, "combat", Candidate, TargetIndex, Score)
+            if (TraceCandidateAction(UnitState, "combat", Candidate, TargetIndex, Score, TargetReview)
                 && Score > BestScore && CanUseAction(UnitState, Candidate, TargetIndex))
             {
                 BestAction = Candidate;
@@ -5276,7 +5276,7 @@ function MakeDecision(XComTacticalController PC)
                     PendingCombatScore, class'APX_SquadPlanner'.static.UnsupportedOpeningPenaltyForAction(
                         UnitState, PendingCombatAction, PendingCombatTarget));
                 if (TraceCandidateAction(UnitState, "combat", PendingCombatAction, PendingCombatTarget,
-                    PendingCombatScore)
+                    PendingCombatScore, TargetReview)
                     && WinsDelayedCombatComparison(PendingCombatScore, BestScore,
                         CombatEntryBestScore, BestUnit == UnitState)
                     && CanUseAction(UnitState, PendingCombatAction, PendingCombatTarget))
@@ -6590,7 +6590,7 @@ function MakeDecision(XComTacticalController PC)
             if (TargetReview != none)
                 TargetFields = TargetReview.Describe(self, MissionRecorder, FocusHistoryIndex,
                     BestUnit, BestAction, BestTargetIndex, BestScore);
-            MissionRecorder.PrepareChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, TargetFields);
+            MissionRecorder.PrepareChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, TargetFields, TargetReview);
         }
     }
     if (bMove)
@@ -6786,12 +6786,14 @@ function MakeDecision(XComTacticalController PC)
         ++MeaningfulActionsThisTurn;
 }
 
-// Always return true: tracing must never change which legal action is chosen.
+/** Always return true. A current combat review lets the recorder reuse
+ * the native slot preview without affecting selection or activation.
+ */
 function bool TraceCandidateAction(XComGameState_Unit UnitState, string Kind,
-    AvailableAction Action, int TargetIndex, float Score)
+    AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
 {
     if (MissionRecorder != none && RecordCandidateScores)
-        MissionRecorder.CandidateAction(UnitState, Kind, Action, TargetIndex, Score);
+        MissionRecorder.CandidateAction(UnitState, Kind, Action, TargetIndex, Score, Review);
     return true;
 }
 

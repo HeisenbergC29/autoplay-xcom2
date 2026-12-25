@@ -172,6 +172,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local X2AbilityTemplate AbilityTemplate;
     local array<StateObjectReference> VisibleEnemies;
     local APX_AidExposure AidExposure;
+    local APX_ShotOffers DirectShots;
     local array<StateObjectReference> AidContacts;
     local array<int> AidReactions;
     local array<TTile> ReadyExplosionBounds, MeleePath;
@@ -269,6 +270,13 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
 
         if (default.AttackAbilities.Find(AbilityName) != INDEX_NONE)
         {
+            // Share only the current native action's inputs across its legal slots.
+            DirectShots = none;
+            if (AbilityName == 'StandardShot' && Candidate.AvailableTargets.Length > 0)
+            {
+                DirectShots = new class'APX_ShotOffers';
+                DirectShots.BeginStandard(UnitState, Ability, UnitCache, ContactHistoryIndex, CivilianMargin);
+            }
             for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)
             {
                 TargetUnit = XComGameState_Unit(History.GetGameStateForObjectID(
@@ -308,7 +316,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
                         CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
-                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview);
+                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview, DirectShots);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -379,7 +387,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     }
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
-                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance);
+                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance, DirectShots);
                 }
                 else
                 {
@@ -1911,18 +1919,26 @@ static function float EstimatedKillChance(float MinDamage, float MaxDamage,
         * FClamp((MaxDamage - Health + 1.0) / (MaxDamage - MinDamage + 1.0), 0.0, 1.0);
 }
 
+/** Rank damage once using the existing weights. A confirmed single shot
+ * supplies unconditional HP loss and kill fraction, including known zeros.
+ * Other callers retain the capped endpoint estimate. HitChance is a percent.
+ */
 static function float ScoreDamage(float MinDamage, float MaxDamage,
-    float Health, float HitChance, float Threat, float WoundFraction)
+    float Health, float HitChance, float Threat, float WoundFraction,
+    optional bool bPriced, optional float ExpectedDamage, optional float KillChance)
 {
-    local float Chance, ExpectedDamage, KillChance;
+    local float Chance;
 
     if (MaxDamage <= 0.0 || Health <= 0.0)
         return -10000.0;
     Chance = FClamp(HitChance, 0.0, 100.0) / 100.0;
     // Cap each endpoint separately: a pistol that finishes a wounded alien
     // should not lose to a high-damage attack wasting most of its damage.
-    ExpectedDamage = (FMin(Health, MinDamage) + FMin(Health, MaxDamage)) * 0.5 * Chance;
-    KillChance = EstimatedKillChance(MinDamage, MaxDamage, Health, HitChance);
+    if (!bPriced)
+    {
+        ExpectedDamage = (FMin(Health, MinDamage) + FMin(Health, MaxDamage)) * 0.5 * Chance;
+        KillChance = EstimatedKillChance(MinDamage, MaxDamage, Health, HitChance);
+    }
     return 5.0 + ExpectedDamage * 8.0 + KillChance * 65.0 * FClamp(Threat, 0.6, 1.5)
         + Chance * (4.0 + FClamp(WoundFraction, 0.0, 1.0) * 8.0);
 }
@@ -2355,13 +2371,14 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease,
     optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian,
     optional out float KillChance, optional out int BindMissChance,
-    optional APX_RegenerationChoice RegenReview)
+    optional APX_RegenerationChoice RegenReview, optional APX_ShotOffers DirectShots)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
     local X2AbilityMultiTarget_BurstFire BurstFire;
     local XComGameState_Unit SourceUnit;
-    local int HitChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies, FullHitChance;
+    local int HitChance, RawChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies, FullHitChance;
+    local float WoundFraction;
     local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result;
 
     KillChance = 0.0;
@@ -2372,7 +2389,8 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     // Prefer disabling/killing the controller and recovering this soldier.
     if (IsReclaimableControlledSquadmate(SourceUnit, TargetUnit))
         return -10000.0;
-    HitChance = Clamp(Ability.GetShotBreakdown(Target, Breakdown), 0, 100);
+    RawChance = Ability.GetShotBreakdown(Target, Breakdown);
+    HitChance = Clamp(RawChance, 0, 100);
     if (HitChance < default.MinimumHitChance)
         return -10000.0;
 
@@ -2394,15 +2412,24 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     // Do not reserve a target optimistically: the controller recomputes after
     // every actual result, so a missed kill naturally leaves a follow-up shot.
     Threat = class'APX_EnemyKnowledge'.static.TargetThreat(TargetUnit);
-    Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
-        1.0 - TargetUnit.GetCurrentStat(eStat_HP) / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP)));
-    // The movement opportunity reader uses this same score without a recorder.
-    // Preserve urgent civilian priorities, kill odds and non-damage benefits.
-    if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0
-        && Target.PrimaryTarget.ObjectID == TargetUnit.ObjectID && CivilianMargin < 0)
-        Result = class'APX_RegenerationChoice'.static.AdjustShot(SourceUnit, Ability, TargetUnit,
-            Result, MinHPDamage, MaxHPDamage, Health, HitChance, Breakdown.ResultTable[eHit_Success], RegenReview);
-    KillChance = EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, HitChance);
+    WoundFraction = 1.0 - TargetUnit.GetCurrentStat(eStat_HP) / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP));
+    if (DirectShots != none && DirectShots.PriceStandard(SourceUnit, Ability, TargetUnit, Target,
+        Breakdown, RawChance, MinDamage, MaxDamage, AllowsShield, RawArmor))
+    {
+        KillChance = DirectShots.StandardKill;
+        Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, DirectShots.StandardHit, Threat,
+            WoundFraction, true, DirectShots.StandardLoss, KillChance);
+    }
+    else
+    {
+        Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat, WoundFraction);
+        // Regeneration is outside the single-shot contract. Apply its existing adjustment only here.
+        if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0
+            && Target.PrimaryTarget.ObjectID == TargetUnit.ObjectID && CivilianMargin < 0)
+            Result = class'APX_RegenerationChoice'.static.AdjustShot(SourceUnit, Ability, TargetUnit,
+                Result, MinHPDamage, MaxHPDamage, Health, HitChance, Breakdown.ResultTable[eHit_Success], RegenReview);
+        KillChance = EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, HitChance);
+    }
     if (Shots > 1)
     {
         Result += (BurstKillChance(MinHPDamage, MaxHPDamage, Health, HitChance, Shots)

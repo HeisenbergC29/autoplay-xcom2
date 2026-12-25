@@ -3,16 +3,18 @@
  * action submission or reference to this object survives MakeDecision.
  */
 class APX_TargetAlternative extends Object
-    dependson(X2GameRuleset);
+    dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures);
 
 /** One native slot. Excluded slots carry a reason without a target reference. */
 struct AttackSlot
 {
-    var int AbilityID, Slot, BindMissChance;
+    var int AbilityID, Slot, BindMissChance, ShotItem;
+    var int RawChance, LowDamage, HighDamage;
+    var XComGameState ShotFrame;
     var AvailableTarget Target;
     var float Value;
     var bool bMoved;
-    var string Gate;
+    var string Gate, ShotFields;
 };
 
 var private array<AttackSlot> Rows;
@@ -77,7 +79,7 @@ function Reject(int AbilityID, int Slot, string Reason)
  * Bound storage independently from tactical budgets, never truncate a comparison silently.
  */
 function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float Value, bool bMoved, string FailedGate,
-    optional int BindMissChance)
+    optional int BindMissChance, optional APX_ShotOffers DirectShots)
 {
     local AttackSlot Row;
 
@@ -96,6 +98,15 @@ function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float 
     Row.Target = Target;
     Row.Value = Value;
     Row.BindMissChance = BindMissChance;
+    if (DirectShots != none)
+    {
+        Row.ShotItem = DirectShots.StandardItemID;
+        Row.ShotFields = DirectShots.StandardFields;
+        Row.ShotFrame = DirectShots.Frame;
+        Row.RawChance = DirectShots.StandardRaw;
+        Row.LowDamage = DirectShots.StandardMin;
+        Row.HighDamage = DirectShots.StandardMax;
+    }
     Row.bMoved = bMoved;
     Rows.AddItem(Row);
 }
@@ -249,7 +260,60 @@ private function string CompareSlots(APX_Controller Driver, APX_MissionRecorder 
     }
     if (Seen != SelectedCount || Winner.AbilityID == 0)
         return "|alt_status=unknown|alt_reason=incomplete_scan";
+    if (Winner.ShotFields != "" && (!SameWeapon(Soldier, Winner)
+        || (Other.ShotFields != "" && (Winner.ShotItem != Other.ShotItem || Winner.ShotFrame != Other.ShotFrame))))
+        return "|alt_status=unknown|alt_reason=changed_weapon";
     return ResultFields(Recorder, Winner, Other, OtherType, Reason);
+}
+
+/** Bind the frozen slot to its original equipped weapon and acting soldier.
+ * The controller separately verifies the same committed frame on both sides.
+ */
+private function bool SameWeapon(XComGameState_Unit Soldier, const out AttackSlot Row)
+{
+    local XComGameState_Ability Ability;
+    local XComGameState_Item Item;
+    local XComGameStateHistory History;
+
+    History = `XCOMHISTORY;
+    if (History == none || Row.ShotFrame == none || Row.ShotFrame.HistoryIndex != History.GetCurrentHistoryIndex()
+        || History.GetGameStateFromHistory(Row.ShotFrame.HistoryIndex) != Row.ShotFrame)
+        return false;
+    Ability = XComGameState_Ability(History.GetGameStateForObjectID(Row.AbilityID));
+    if (Ability == none || Ability.bRemoved || Ability.GetMyTemplateName() != 'StandardShot'
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.SourceWeapon.ObjectID != Row.ShotItem
+        || Row.ShotItem <= 0 || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
+        return false;
+    Item = Ability.GetSourceWeapon();
+    return Item != none && !Item.bRemoved && Item.ObjectID == Row.ShotItem
+        && Item.OwnerStateObject.ObjectID == Soldier.ObjectID && History.GetGameStateForObjectID(Row.ShotItem) == Item;
+}
+
+/** Reuse only the three raw preview values printed by the recorder.
+ * The scan can contain multiple soldiers. Reject duplicate or stale slots,
+ * returning -1 for a native reread or the raw chance and damage bounds.
+ */
+function int ReadPreview(XComGameState_Unit Soldier, const out AvailableAction Action, int Slot,
+    out WeaponDamageValue Low, out WeaponDamageValue High)
+{
+    local AttackSlot Row, Match;
+
+    if (bIncomplete || Soldier == none || Slot < 0 || Slot >= Action.AvailableTargets.Length)
+        return -1;
+    foreach Rows(Row)
+    {
+        if (Row.AbilityID != Action.AbilityObjectRef.ObjectID || Row.Slot != Slot)
+            continue;
+        if (Match.AbilityID != 0 || Row.ShotFields == "" || Row.Gate != ""
+            || !SameTargets(Row.Target, Action.AvailableTargets[Slot]))
+            return -1;
+        Match = Row;
+    }
+    if (Match.AbilityID <= 0 || !SameWeapon(Soldier, Match))
+        return -1;
+    Low.Damage = Match.LowDamage;
+    High.Damage = Match.HighDamage;
+    return Match.RawChance;
 }
 
 /** Report the planner's prediction separately from execution and the final squad score. */
@@ -263,6 +327,15 @@ private function string ResultFields(APX_MissionRecorder Recorder, AttackSlot Wi
         BindFields = "|bind_miss_pct=" $ Winner.BindMissChance;
     if (OtherType != "" && Other.BindMissChance > 0)
         BindFields = BindFields $ "|alt_bind_miss_pct=" $ Other.BindMissChance;
+    if (Winner.ShotFields != "")
+    {
+        BindFields = BindFields $ "|shot_history=" $ `XCOMHISTORY.GetCurrentHistoryIndex()
+            $ "|shot_item=" $ Winner.ShotItem $ Winner.ShotFields;
+        if (OtherType != "" && Other.ShotFields != "")
+            BindFields = BindFields $ Repl(Other.ShotFields, "|shot_", "|alt_shot_");
+        else if (OtherType != "")
+            BindFields = BindFields $ "|alt_shot_gate=outside_model";
+    }
 
     if (OtherType == "")
         return "|alt_status=none|alt_reason=" $ Reason $ "|target_score=" $ Winner.Value

@@ -19,6 +19,9 @@ from uc_math import load_uc_function
 
 SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
 FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
+FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
+           "|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
+           "|StandardKill|StandardLoss|StandardFields")
 ref = attacks.ref
 
 
@@ -75,6 +78,12 @@ def adapt(name, body):
     body = body.replace("class'X2AbilityCost_QuickdrawActionPoints'", "'QuickdrawCost'")
     body = re.sub(r"class'(\w+)'", r"'\1'", body)
     body = re.sub(r"(?<!\.)\b(" + FIELDS + r")\b", r"Store.\1", body)
+    body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+    if name == "PriceStandard":
+        body = body.replace('"|shot_gate=" $ ', '"|shot_gate=" + ')
+        body = re.sub(r"if \(!APX_RegenerationChoice.EstimateSingleShot\((.*?)\)\)",
+                      r"ok,Store.StandardKill,Store.StandardLoss=APX_RegenerationChoice.EstimateSingleShot(\1); if (!ok)",
+                      body, flags=re.S)
     body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
                         "for Cost in Ability.GetMyTemplate().AbilityCosts")
     body = re.sub(r"for \(Index = 0; Index < ([\w.]+).Length; \+\+Index\)", r"for Index in range(\1.Length)", body)
@@ -124,6 +133,7 @@ def bind_offers(world, reader):
                Replies=reply_inputs, APX_EnemyKnowledge=world.knowledge, APX_MissionPlanner=world.mission,
                FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
+               DifficultyIndex=lambda: world.level, **{"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)},
                XComGameState_Player=lambda obj: obj,
                APX_RegenerationChoice=reader, APX_RepositionPlanner=reader,
                APX_CombatPlanner=NS(**f.env), APX_BindMiss=NS(**f.env),
@@ -202,6 +212,7 @@ def actor(scene, ability, targets):
     unit.GetReference = lambda: ref(owner)
     unit.Abilities = UCArray([ref(ability.ObjectID)])
     weapon = NS(BaseDamage=weapon_damage(), ExtraDamage=UCArray(), BonusWeaponEffects=UCArray())
+    weapon.BaseDamage.BonusDamageInfo = UCArray()
     item = NS(ObjectID=owner+30, bRemoved=False, OwnerStateObject=ref(owner), InventorySlot="primary",
               GetMyTemplate=lambda: weapon, HasLoadedAmmo=lambda: False, upgrades=UCArray())
     item.GetMyWeaponUpgradeTemplateNames = lambda: item.upgrades
@@ -212,6 +223,7 @@ def actor(scene, ability, targets):
     template = ability.GetMyTemplate()
     aim = template.AbilityToHitCalc
     vars(template).update(vars(attacks.ability_template(rifle_effects())))
+    template.AbilityTargetEffects[2].GRAZE_DMG_MULT = 0.5
     template.AbilityToHitCalc = aim
     template.AbilityCosts = UCArray([reload.ReloadReserveTests.cost(consume_all=True), NS(Class="X2AbilityCost_Ammo")])
     template.AbilityShooterEffects = UCArray()

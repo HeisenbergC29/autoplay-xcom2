@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from hashlib import sha256
+from math import isfinite
 from operator import itemgetter
 import re
 
@@ -355,10 +356,58 @@ def find_result(order, following, frames, patrol, evidence):
     return result, None
 
 
+def shot_prediction(choice, prefix):
+    """Read one v143 slot. Keep refused estimates distinct from a measured zero."""
+    data = {k.removeprefix(prefix): v for k, v in choice.items() if k.startswith(prefix)}
+    gate = data.get('gate')
+    if not isinstance(gate, str) or not re.fullmatch('[a-z_]{1,32}', gate):
+        return None
+    if gate != 'priced':
+        return {'gate': gate}
+    for key, pattern in (('table', r'-?\d{1,10}(?:/\d{1,10}){3}'), ('part', r'\d{1,10}(?:/\d{1,10}){4}')):
+        if not isinstance(data.get(key), str) or not re.fullmatch(pattern, data[key]):
+            return None
+    numeric = ('raw', 'hit', 'hp', 'armor', 'pierce', 'mult', 'kill', 'loss')
+    if any(type(data.get(k)) not in (int, float) or abs(data[k]) > 2**31 - 1 or not isfinite(data[k])
+           for k in numeric):
+        return None
+    table = [int(value) for value in data['table'].split('/')]
+    if not (type(data['raw']) is int and type(data['hit']) is int
+            and sum(table) == 100 and table[-1] == 100 - min(data['raw'], 100)
+            and 0 <= data['kill'] <= data['hit'] / 100 and 0 <= data['loss'] <= data['hp'] and data['hp'] > 0
+            and 0 <= min(data['raw'], 100) <= data['hit'] <= 100 and 0 < data['mult'] <= 1
+            and min(data['armor'], data['pierce']) >= 0):
+        return None
+    return {key: data[key] for key in ('gate', 'table', 'part', *numeric)}
+
+
+def shot_comparison(choice, history):
+    """Attach the two pre-action predictions only to the same unambiguous receipt."""
+    if (str(choice.get('ability')).casefold() != 'standardshot' or choice.get('kind') != 'action'
+            or history < 0 or type(choice.get('shot_history')) is not int or choice['shot_history'] != history
+            or not all(positive(choice.get(key)) for key in ('unit', 'ability_id', 'shot_item', 'target'))
+            or type(choice.get('target_index')) is not int or choice['target_index'] < 0
+            or choice.get('alt_status') not in ('ranked', 'none')):
+        return None
+    winner = shot_prediction(choice, 'shot_')
+    if not winner:
+        return None
+    result = dict(item=choice['shot_item'], selected=dict(target=choice['target'], **winner))
+    if choice['alt_status'] == 'ranked':
+        other = shot_prediction(choice, 'alt_shot_')
+        if (not other or not positive(choice.get('alt_target')) or choice['alt_target'] == choice['target']
+                or type(choice.get('alt_index')) is not int or choice['alt_index'] < 0
+                or choice['alt_index'] == choice['target_index']):
+            return None
+        result['alternative'] = dict(target=choice['alt_target'], **other)
+    return result
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
+    standard = [r.get('revision') for r in records if r['event'] == 'start'] == ['mission-report-v143']
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -413,6 +462,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if choice['seq'] in invalid:
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
+        if standard and item['history'] == history and (comparison := shot_comparison(choice, history)):
+            item['shot_comparison'] = comparison
         if choice.get('accepted') is not True:
             yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
             continue
@@ -464,6 +515,16 @@ def summary_lines(report):
     if unpaired:
         lines.append(f"  Friendly results without a matched order={unpaired} (may include reactions or manual actions)")
     for row in report['decisions']:
+        if comparison := row.get('shot_comparison'):
+            for role in ('selected', 'alternative'):
+                if role not in comparison:
+                    continue
+                slot = comparison[role]
+                detail = slot['gate']
+                if detail == 'priced':
+                    detail = f"kill={slot['kill']:.2%} expected HP loss={slot['loss']:.3f}"
+                lines.append(f"    D{row['decision']} StandardShot item={comparison['item']} "
+                             f"{role} target={slot['target']} forecast {detail}")
         if row['status'] not in ('matched_result', 'end_turn_requested'):
             unit = row.get('unit') or '?'
             turn = row['turn'] if row['turn'] >= 0 else '?'

@@ -23,26 +23,28 @@ RECORDER = (CLASSES / "APX_MissionRecorder.uc").read_text(encoding="utf-8-sig")
 
 def slot():
     """UnrealScript zero-initializes an unassigned local struct."""
-    return NS(AbilityID=0, Gate="", Value=0.0, bMoved=False, Target=None, BindMissChance=0)
+    return NS(AbilityID=0, Gate="", Value=0.0, bMoved=False, Target=None, BindMissChance=0, ShotItem=0, ShotFields="")
 
 
 def bind_review(fixture, visible):
     """Compile each real review method with shared fields and native value-copy semantics."""
     review = NS(SelectedAbility=0, Rows=UCArray(), bIncomplete=False, NewSlot=slot,
-                UCArray=UCArray, string=str, INDEX_NONE=-1, Copy=deepcopy,
+                UCArray=UCArray, string=str, INDEX_NONE=-1, Copy=deepcopy, XComGameState_Ability=lambda obj: obj,
+                Repl=lambda value, old, new: value.replace(old, new),
                 XCOMHISTORY=fixture.history, XComGameState_Unit=fixture.env["XComGameState_Unit"],
                 XComGameState_Destructible=fixture.env["XComGameState_Destructible"],
                 APX_CombatPlanner=NS(**fixture.env), X2TacticalVisibilityHelpers=visible,
                 Helpers=NS(IsObjectiveTarget=lambda oid: oid == 90),
                 ReadVisible=lambda _: UCArray(fixture.visible))
     defaults = {"Reject": "Row=NewSlot();", "NoteAttackScore": "Row=NewSlot();",
+                "ReadPreview": "Match=NewSlot();",
                 "CompareSlots": 'Seen=0; Winner=NewSlot(); Other=NewSlot(); OtherType="";'}
     fields = "SelectedUnit,SelectedAbility,SelectedSlot,SelectedTarget,SelectedCount,SelectedScore,bIncomplete"
     env = vars(review)
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{", SOURCE):
         args = ",".join(param.split()[-1] for param in params.split(","))
         if name == "NoteAttackScore":
-            args += "=0"
+            args = args.replace("BindMissChance,DirectShots", "BindMissChance=0,DirectShots=None")
         body = function_body(SOURCE, name)
         # Reuse the adapter's UC concatenation support for named diagnostic strings.
         body = body.replace("BindFields", "Detail")
@@ -76,7 +78,7 @@ def controller(fixture, uses):
 
 def recorder(fixture):
     """Bind the real prepare, sanitize and emit sequence. Isolate unrelated base preview fields."""
-    def action_fields(unit, kind, action, index, score):
+    def action_fields(unit, kind, action, index, score, review):
         """Keep identity and the final controller score from the supplied order."""
         return (f"|unit={unit.ObjectID}|kind={kind}|target={action.AvailableTargets[index].PrimaryTarget.ObjectID}"
                 f"|target_index={index}|score={score}")
@@ -85,7 +87,7 @@ def recorder(fixture):
                 Repl=lambda text, old, new: text.replace(old, new),
                 XCOMHISTORY=fixture.history, XComGameState_Ability=lambda value: value,
                 DescribeReloadReserve=lambda *_: "")
-    for name, args in (("Safe", "Value"), ("PrepareChosenAction", "UnitState,Action,TargetIndex,Score,TargetFields"),
+    for name, args in (("Safe", "Value"), ("PrepareChosenAction", "UnitState,Action,TargetIndex,Score,TargetFields,Review"),
                        ("ChosenAction", "UnitState,Action,TargetIndex,Score,bAccepted")):
         body = function_body(RECORDER, name).replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("PreparedChoiceFields $= ", "PreparedChoiceFields += ")
@@ -111,7 +113,7 @@ class RecordingContract(unittest.TestCase):
         self.assertEqual(1, decision.count("new(self) class'APX_TargetAlternative'"))
         self.assertEqual(2, decision.count("TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore)"))
         self.assertLess(decision.index("TargetReview.Describe("), decision.index("MissionRecorder.PrepareChosenAction("))
-        self.assertIn("BestScore, TargetFields);", decision)
+        self.assertIn("BestScore, TargetFields, TargetReview);", decision)
         for forbidden in ("GetDamagePreview(", "GetShotBreakdown(", "HasRequiredMeleePath(",
                           "GetGameRulesCache_Unit(", "ActivateAbility(", "ScoreAttack("):
             self.assertNotIn(forbidden, SOURCE)

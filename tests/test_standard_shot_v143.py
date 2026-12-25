@@ -1,0 +1,321 @@
+"""#508. Exercise the live StandardShot branch through target selection and the frozen receipt.
+
+The existing doubles supply native action caches and WOTC state. The aim, eligibility,
+ranking, comparison and recorder functions executed here come from the mod's UC.
+"""
+import os
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+import test_bind_miss_v96 as miss
+import test_bind_release_attack as attacks
+import test_equipment_identity_v125 as equipment
+import test_regeneration_choice_v106 as regen
+import test_shot_offers as offers
+import test_target_alternative_v95 as evidence
+from test_live_unit_stats import UCArray
+from test_mission_log import LOG, record
+from test_single_shot_outcomes import shot
+from test_ui_gating import function_body
+
+
+class StandardShotTests(unittest.TestCase):
+    """Reuse the direct-shot and comparison fixtures without collecting their test methods twice."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Compile the real shot readers once for this group of independent decisions."""
+        offers.ShotOffersTests.setUpClass()
+
+    def setUp(self):
+        """Provide two current legal targets for one equipped conventional rifle."""
+        fixture = self.scene = offers.ShotOffersTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        self.live, self.reader, self.store = fixture.offers, fixture.reader, fixture.world.store
+        self.s = fixture.s
+        self.unit, self.enemy, self.other = fixture.a, fixture.x, fixture.y
+        self.unit.ControllingPlayer = attacks.ref(9)
+        self.unit.GetMyTemplateName = lambda: "Soldier"
+        self.enemy.AppliedEffects, self.other.AppliedEffects = UCArray(), UCArray()
+        self.ability = self.s.first
+        self.item = self.ability.GetSourceWeapon()
+        self.cache = self.s.caches[self.unit.ObjectID]
+        self.action = self.cache.AvailableActions[0]
+        self.link = self.action.AvailableTargets[0]
+        self.ability.tables[21] = shot()["Breakdown"]
+        self.ability.tables[22] = regen.shot_table(80)
+        fixture.world.level = self.s.level
+        self.live.InstalledDamage.__globals__["ItemTemplateManager"] = lambda: fixture.world.manager
+        self.store.BeginStandard = self.live.BeginStandard
+        self.store.PriceStandard = self.live.PriceStandard
+        self.fx = attacks.BindReleaseTests()
+        self.fx.setUp()
+        self.fx.attacker = self.unit
+        self.fx.visible = UCArray(fixture.visible)
+        self.fx.history.__dict__.update(vars(self.s.history))
+        self.fx.index = 7
+        self.fx.defaults.AttackAbilities.append("StandardShot")
+        self.fx.env.update(NewDirectShots=lambda: self.store, ReadCache=lambda _: self.cache)
+        self.fx.env["ScoreAttackWithEvidence"].__globals__.update(
+            {"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)})
+        self.view = evidence.TargetEvidence()
+        self.view.install(self.fx)
+        self.fx.history.GetGameStateFromHistory.return_value = self.s.frame
+        self.view.driver.IsCurrentAidDecision.__globals__["DetonationCaptureFrame"] = self.s.frame
+        self.recorder = self.view.recorder
+        vars(self.recorder).update(string=str, UCArray=UCArray, OwnerPlayerID=9, eTeam_XCom="XCom", XComGameState_Unit=lambda x: x,
+                                   GetActionReason=lambda *_: "attack", GetKnownSourceBenefits=lambda *_: None,
+                                   Join=lambda *parts: "".join(map(str, parts)))
+        equipment.bind_recorder(vars(self.recorder))
+
+    def begin(self, margin=-1):
+        """Bind the same native ability and owner as the current action cache."""
+        self.live.BeginStandard(self.unit, self.ability, self.cache, 7, margin)
+        return self.store.StandardGate
+
+    def price(self):
+        """Execute the UC entry with the already available D12 preview."""
+        return self.live.PriceStandard(self.unit, self.ability, self.enemy, self.link,
+                                       self.ability.tables[21], 98, *offers.bounds(), 0)
+
+    def test_select_and_freeze(self):
+        """D12 loses to an 80 percent lethal shot only when grazes are counted correctly."""
+        before = self.fx.choose(ContactHistoryIndex=6)
+        self.assertEqual(0, before[2])
+        self.ability.GetShotBreakdown.reset_mock()
+        self.ability.GetDamagePreview.reset_mock()
+        with patch.object(self.reader, "CountAimSoldiers", wraps=self.reader.CountAimSoldiers) as count:
+            chosen = self.fx.choose(TargetReview=self.view.view, ContactHistoryIndex=7)
+            count.assert_called_once()
+        self.assertEqual(1, chosen[2])
+        self.view.order = (self.unit, *chosen[1:])
+        self.recorder.CandidateAction(self.unit, "combat", *chosen[1:], self.view.view)
+        candidate = self.recorder.Emit.call_args.args[1]
+        self.assertIn("|chance=80|raw_min_damage=3|raw_max_damage=5", candidate)
+        self.assertNotIn("shot_gate", candidate)
+        self.recorder.Emit.reset_mock()
+        self.view.view.BindWinner(*self.view.order)
+        row = self.view.event(after=self.ability.tables.clear)
+        self.assertEqual((2, 2), (self.ability.GetShotBreakdown.call_count, self.ability.GetDamagePreview.call_count))
+        self.assertEqual((22, 21, 31), (row["target"], row["alt_target"], row["shot_item"]))
+        self.assertEqual(("80/0/0/20", "66/0/32/2"), (row["shot_table"], row["alt_shot_table"]))
+        self.assertEqual((0.8, 0.66), (row["shot_kill"], row["alt_shot_kill"]))
+        self.assertAlmostEqual(377 / 150, row["alt_shot_loss"])
+        self.assertAlmostEqual(5 + 8 * 2.4 + 65 * 0.8 + 4 * 0.8, row["target_score"])
+        self.assertAlmostEqual(5 + 8 * 377 / 150 + 65 * 0.66 + 4 * 0.98, row["alt_score"])
+        log = "\n".join((record(1, "start", "revision=mission-report-v143"),
+                         record(2, "decision", "turn=2|history=7"),
+                         record(3, "chosen", self.recorder.Emit.call_args.args[1].lstrip("|"))))
+        data = LOG.analyze_logs([("Launch.log", log)])
+        report = data["sessions"][0]["decision_evidence"]["decisions"][0]["shot_comparison"]
+        self.assertEqual((22, 0.66), (report["selected"]["target"], report["alternative"]["kill"]))
+        self.assertIn("alternative target=21 forecast kill=66.00%", LOG.human_summary(data))
+        archived = LOG.analyze_logs([("Launch.log", log.replace("v143", "v142"))])
+        self.assertNotIn("shot_comparison", archived["sessions"][0]["decision_evidence"]["decisions"][0])
+
+    def test_action_and_single_owner(self):
+        """Do not invent a second shooter or carry aim state across a player or cache change."""
+        self.scene.world.history.Units = [self.unit]
+        self.assertEqual("", self.begin())
+        self.assertEqual(1, self.store.StandardLiving)
+        self.assertEqual("civilian", self.begin(margin=0))
+        for obj, key, wrong in ((self.cache, "LastUpdateHistoryIndex", 6), (self.unit, "Abilities", UCArray()),
+                                (self.cache, "UnitObjectRef", attacks.ref(2)), (self.ability, "bRemoved", True),
+                                (self.s.player, "MissStreak", -1), (self.s.player, "bRemoved", True)):
+            with self.subTest(field=key), patch.object(obj, key, wrong):
+                self.assertEqual("stale", self.begin())
+        with patch.object(self.scene.world.rules, "GetCachedUnitActionPlayerRef", return_value=attacks.ref(7)):
+            self.assertEqual("stale", self.begin())
+
+    def test_effective_chance_and_critical(self):
+        """Convert misses with the current streak. Preserve crit, count it only once and cap overkill."""
+        chance = self.reader.StandardChance
+        self.assertEqual(65, chance(self.ability, 2, 2, 1, 50))
+        self.assertEqual(100, chance(self.ability, 2, 2, 1, 112))
+        for args in ((0, 2, 0, 50), (2, 4, 0, 50), (2, 1, 0, 50), (2, 2, -1, 50), (2, 2, 1, -1)):
+            self.assertEqual(-1, chance(self.ability, *args))
+        self.s.player.MissStreak = 1
+        self.enemy.stats["eStat_HP"] = 6
+        self.enemy.GetMaxStat.return_value = 6
+        self.ability.tables[21] = shot(50, 20, 0)["Breakdown"]
+        self.assertEqual("", self.begin())
+        value, kill, _ = self.fx.env["ScoreAttackWithEvidence"](
+            self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        # 45% ordinary at mean 4 HP. Two of three critical rolls kill, the third removes 5 HP.
+        self.assertAlmostEqual(0.20 * 2 / 3, kill)
+        loss = 0.45 * 4 + 0.20 * 17 / 3
+        self.assertAlmostEqual(5 + loss * 8 + kill * 65 + 0.65 * 4, value)
+        self.assertEqual(1, self.s.player.MissStreak)
+        self.assertEqual(5 + 0.65 * 4, self.fx.env["ScoreDamage"](3, 5, 6, 65, 1, 0, True, 0, 0))
+
+    def test_d14_stock_and_unknown_upgrade(self):
+        """D14 is priced at 28% only for a plain cannon. A real stock keeps the legacy valuation."""
+        self.item.GetMyTemplate().BaseDamage.Damage = 5
+        self.enemy.stats["eStat_HP"] = 2
+        self.ability.tables[21] = shot(28, 0, 9)["Breakdown"]
+        self.ability.GetDamagePreview.return_value = offers.bounds(4, 6)
+        score = self.fx.env["ScoreAttackWithEvidence"]
+        self.assertEqual("", self.begin())
+        _, kill, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        self.assertEqual((0.28, 0.56), (kill, self.store.StandardLoss))
+        self.assertIn("shot_gate=priced", self.store.StandardFields)
+        self.item.upgrades.append("MissDamageUpgrade_Bsc")
+        self.assertEqual("weapon_or_upgrade", self.live.StandardSource())
+        upgrade = NS(DataName=self.item.upgrades[0], BonusDamage=miss.damage(1), BonusAbilities=UCArray(),
+                     FreeKillFn=None, FreeFireCostFn=None)
+        self.scene.world.manager.FindItemTemplate.return_value = upgrade
+        self.assertEqual("miss_damage", self.begin())
+        self.assertEqual(score(self.ability, self.link, self.enemy, True),
+                         score(self.ability, self.link, self.enemy, True, DirectShots=self.store))
+        self.assertEqual("|shot_gate=miss_damage", self.store.StandardFields)
+        self.assertEqual((0, 0), (self.store.StandardLoss, self.store.StandardKill))
+
+    def test_follow_on_benefits_and_nonlethal_graze(self):
+        """Value a released ally once at the returned kill probability, even when that chance is zero."""
+        score = self.fx.env["ScoreAttackWithEvidence"]
+        self.assertEqual("", self.begin())
+        base, kill, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        with patch.dict(score.__globals__, GetKnownSourceBenefits=lambda *_: (1, 0)):
+            linked, chance, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        self.assertEqual((0.66, 0.66), (kill, chance))
+        self.assertAlmostEqual(45 * kill, linked - base)
+        self.ability.tables[21] = shot(50, 0, 50)["Breakdown"]
+        with patch.dict(score.__globals__, GetKnownSourceBenefits=Mock(side_effect=AssertionError("not lethal"))):
+            _, chance, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        self.assertEqual(0, chance)
+        self.assertGreater(self.store.StandardLoss, 0)
+        self.assertIn("shot_gate=priced", self.store.StandardFields)
+
+    def test_defenses_and_fallback(self):
+        """Require one ordinary, unshielded target. Include soldier and weapon piercing once."""
+        self.unit.stats["eStat_ArmorPiercing"] = 1
+        self.item.GetMyTemplate().BaseDamage.Pierce = 1
+        self.assertEqual("", self.begin())
+        self.assertTrue(self.live.PriceStandard(self.unit, self.ability, self.enemy, self.link,
+                                               self.ability.tables[21], 98, *offers.bounds(3, 5, 1), 3))
+        self.assertAlmostEqual(0.44, self.store.StandardKill)
+        self.assertIn("shot_part=4/1/0/2/1", self.store.StandardFields)
+        check = self.live.StandardDefense
+        self.assertEqual("armor", check(self.enemy, self.link, 0.5))
+        with patch.dict(self.enemy.stats, eStat_ShieldHP=1):
+            self.assertEqual("shield", check(self.enemy, self.link, 0))
+            self.assertFalse(self.price())
+            self.assertEqual("|shot_gate=shield", self.store.StandardFields)
+        with patch.object(self.link, "AdditionalTargets", UCArray([attacks.ref(22)])):
+            self.assertEqual("target", check(self.enemy, self.link, 0))
+        with patch.object(self.enemy, "AffectedByEffects", UCArray([attacks.ref(999)])):
+            self.assertEqual("target_effect", check(self.enemy, self.link, 0))
+        with patch.object(self.enemy, "IsImmuneToDamage", return_value=True):
+            self.assertEqual("target_effect", check(self.enemy, self.link, 0))
+        self.assertFalse(self.price())
+        self.assertEqual("|shot_gate=preview_or_table", self.store.StandardFields)
+
+    def test_single_source(self):
+        """A changed multiplier is consumed from the instance. Never assume a stock hit or calculator."""
+        template = self.ability.GetMyTemplate()
+        with patch.object(template.AbilityTargetEffects[2], "GRAZE_DMG_MULT", 1.0):
+            self.assertEqual("", self.begin())
+            self.assertTrue(self.price())
+            self.assertEqual(0.98, self.store.StandardKill)
+        with patch.object(template.AbilityToHitCalc, "bReactionFire", True):
+            self.assertEqual("calculator", self.begin())
+        self.unit.perks.add("Shredder")
+        self.assertEqual("source_effect", self.begin())
+        self.unit.perks.clear()
+        with patch.dict(self.unit.stats, eStat_ArmorPiercing=0.25):
+            self.assertEqual("pierce", self.begin())
+        with patch.object(self.item, "HasLoadedAmmo", return_value=True):
+            self.assertEqual("weapon_or_upgrade", self.begin())
+
+    def test_stale_after_estimate(self):
+        """An epoch change during a preview invalidates even a completed numerical result."""
+        self.assertEqual("", self.begin())
+        self.assertTrue(self.live.StandardCurrent(self.unit, self.ability, self.enemy))
+        for obj, field, value in ((self.scene.world, "level", 1), (self.s.player, "MissStreak", 1),
+                                  (self.ability, "SourceWeapon", attacks.ref(99))):
+            with patch.object(obj, field, value):
+                self.assertFalse(self.price())
+                self.assertEqual("|shot_gate=stale", self.store.StandardFields)
+        calculate = self.reader.EstimateSingleShot
+
+        def advance(*args):
+            """Replace the frame with a different object carrying the same history index."""
+            result = calculate(*args)
+            self.s.frame = Mock(HistoryIndex=7)
+            return result
+
+        with patch.object(self.reader, "EstimateSingleShot", side_effect=advance):
+            self.assertFalse(self.price())
+            self.assertEqual("|shot_gate=stale", self.store.StandardFields)
+
+    def test_cached_identity(self):
+        """Do not reuse a candidate for another actor, weapon, slot or frame."""
+        self.view.choose(ContactHistoryIndex=7)
+        review = self.view.view
+        low, high, _ = offers.bounds(0, 0)
+        self.assertEqual(98, review.ReadPreview(self.unit, self.action, 0, low, high))
+        self.assertEqual((3, 5), (low.Damage, high.Damage))
+        self.assertFalse(review.SameWeapon(self.scene.b, review.Rows[0]))
+        with patch.object(self.ability, "SourceWeapon", attacks.ref(99)):
+            self.assertEqual(-1, review.ReadPreview(self.unit, self.action, 0, low, high))
+            self.assertEqual("|alt_status=unknown|alt_reason=changed_weapon", self.view.fields())
+        with patch.object(self.fx.history, "GetGameStateFromHistory", return_value=Mock(HistoryIndex=7)):
+            self.assertEqual(-1, review.ReadPreview(self.unit, self.action, 0, low, high))
+        review.Rows.append(review.Rows[0])
+        self.assertEqual(-1, review.ReadPreview(self.unit, self.action, 0, low, high))
+
+    def test_missing_and_malformed_evidence(self):
+        """Protect the analyzer from partial or mixed receipts and never fill in fallback values."""
+        self.view.choose(ContactHistoryIndex=7)
+        row = self.view.event()
+        compare = LOG.EVIDENCE.shot_comparison
+        self.assertEqual(0.66, compare(row, 7)["alternative"]["kill"])
+        self.assertIsNone(compare(row, 8))
+        for key, wrong in (("unit", False), ("shot_item", 0), ("alt_target", row["target"]),
+                           ("alt_index", row["target_index"]), ("shot_hp", 0), ("shot_table", "bad"),
+                           ("shot_table", "80/1/0/20"), ("shot_hit", 79), ("shot_loss", 10**400),
+                           ("shot_loss", float("nan")), ("alt_shot_kill", 1.2), ("shot_mult", None)):
+            with patch.dict(row, {key: wrong}):
+                self.assertIsNone(compare(row, 7), key)
+        row["alt_shot_gate"] = "shield"
+        self.assertEqual({"target": 21, "gate": "shield"}, compare(row, 7)["alternative"])
+
+    def test_partial_comparison_and_legacy_path(self):
+        """A shield on only one target preserves that target's old score and its reason."""
+        self.enemy.stats["eStat_ShieldHP"] = 1
+        _, _, slot, _ = self.view.choose(ContactHistoryIndex=7)
+        self.assertEqual(1, slot)
+        row = self.view.event()
+        self.assertEqual(("priced", "shield"), (row["shot_gate"], row["alt_shot_gate"]))
+        self.assertNotIn("alt_shot_kill", row)
+        legacy = self.fx.env["ScoreAttack"](self.ability, self.link, self.enemy)
+        self.assertEqual(legacy, row["alt_score"])
+        self.assertEqual("shield", LOG.EVIDENCE.shot_comparison(row, 7)["alternative"]["gate"])
+
+    def test_stale_cache_falls_back_without_repricing(self):
+        """A stale native cache can never supply an estimated distribution for a new frame."""
+        self.cache.LastUpdateHistoryIndex = 6
+        with patch.object(self.reader, "EstimateSingleShot", side_effect=AssertionError("stale")):
+            self.view.choose(ContactHistoryIndex=7)
+            row = self.view.event()
+        self.assertEqual(("stale", "stale"), (row["shot_gate"], row["alt_shot_gate"]))
+        self.assertNotIn("shot_kill", row)
+        self.assertEqual(98, row["chance"])
+
+
+@unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")
+class StandardShotContract(unittest.TestCase):
+    """Verify the damage-side half of the unit flag contract against real WOTC."""
+
+    def test_fixed_armor(self):
+        """The damage path sums armor then subtracts shred without another roll."""
+        sdk = regen.NativeContracts().sdk
+        armor = function_body(sdk("X2AbilityArmorHitRolls"), "RollArmorMitigation")
+        self.assertIn("Results.TotalMitigation = UnitState.GetCurrentStat(eStat_ArmorMitigation)", armor)
+        self.assertIn("Results.TotalMitigation += ArmorEffect.GetArmorMitigation", armor)
+        self.assertNotRegex(armor, r"SYNC_RAND|DoRoll\(")
+        unit = function_body(sdk("XComGameState_Unit"), "GetArmorMitigation")
+        self.assertLess(unit.index("RollArmorMitigation("), unit.index("Total -= Shredded"))
+        self.assertIn("var config float GRAZE_DMG_MULT", sdk("X2Effect_ApplyWeaponDamage"))

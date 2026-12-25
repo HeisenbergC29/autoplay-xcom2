@@ -23,10 +23,10 @@ def bind_recorder(env):
                RecordAreaTargetPreviews=lambda *_: 0)
     for name, args in (
             ("EquipmentFields", "UnitState,Index"), ("RecordEquipment", "UnitState,Index"),
-            ("ActionFields", "UnitState,Kind,Action,TargetIndex,Score"),
-            ("CandidateAction", "UnitState,Kind,Action,TargetIndex,Score"),
+            ("ActionFields", "UnitState,Kind,Action,TargetIndex,Score,Review=None"),
+            ("CandidateAction", "UnitState,Kind,Action,TargetIndex,Score,Review=None"),
             ("PrepareChosenArea", "UnitState,Action,TargetIndex,Score,AimLocation,Locations"),
-            ("PrepareChosenAction", "UnitState,Action,TargetIndex,Score,TargetFields=''"),
+            ("PrepareChosenAction", "UnitState,Action,TargetIndex,Score,TargetFields='',Review=None"),
             ("ChosenAction", "UnitState,Action,TargetIndex,Score,bAccepted")):
         body = function_body(SOURCE, name)
         body = re.sub(r"class'(?:X2TacticalGameRulesetDataStructures|APX_\w+)'\.static\.", "", body)
@@ -38,7 +38,7 @@ def bind_recorder(env):
         if name == "ActionFields":
             code += ("    TargetID = ComboAbilityID = ComboTargetID = ReleasedAllies = LinkedEnemies = 0\n"
                      "    RetainedAttackValue = 0.0\n    bHasAPCombo = False\n"
-                     "    MinDamage = MaxDamage = NS(Damage=0)\n")
+                     "    MinDamage, MaxDamage = NS(Damage=0), NS(Damage=0)\n")
         env["NS"] = NS
         exec(compile(code + translate_body(native.adapt_uc(body)), f"APX_MissionRecorder.uc:{name}", "exec"), env)
 

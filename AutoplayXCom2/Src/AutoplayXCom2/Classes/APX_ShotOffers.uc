@@ -1,4 +1,5 @@
-/** Read two soldiers' current direct shots once. Only complete, same-frame
+/** Read current direct shots for one native action or two soldiers in a
+ * separate fire-order scan. Only complete, same-frame
  * scans can establish that a target is missing. Compare hypothetical openings
  * on request, without submitting actions or reserving the second shot.
  */
@@ -56,11 +57,25 @@ struct FirePlan
 };
 
 var private XComGameStateHistory History;
-var private XComGameState Frame;
+var privatewrite XComGameState Frame;
 var private int HistoryIndex, PlayerID, SoldierA, SoldierB;
 var private array<DirectShotOffer> Offers;
 var private ReplyRisk RiskX, RiskY;
 var private array<FirePlan> Plans;
+
+/** Per-action verification and the latest slot's result. The target
+ * recorder copies the fields before advancing to the next slot.
+ */
+var private XComGameState_Unit StandardShooter;
+var private XComGameState_Ability StandardAbility;
+var private XComGameState_Player StandardPlayer;
+var private X2WeaponTemplate StandardWeapon;
+var private int StandardLiving, StandardStreak, StandardLevel;
+var private float StandardGraze, StandardPierce;
+var private string StandardGate;
+var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, StandardMax;
+var privatewrite float StandardKill, StandardLoss;
+var privatewrite string StandardFields;
 
 /** Discard a failed comparison while allowing another query on a valid scan. */
 private function ClearComparison()
@@ -231,10 +246,10 @@ private static function bool InactiveRider(XComGameState_Unit Soldier, X2Effect 
         && !Soldier.IsUnitAffectedByEffectName('AdventStilettoRoundsEffect');
 }
 
-/** Require one exact stock hit and at most the dormant stock upgrade miss
+/** Return one exact stock hit and at most the dormant stock upgrade miss
  * effect. CarriedWeapon separately excludes actual bonus and tagged damage.
  */
-private static function bool OrdinaryEffects(XComGameState_Unit Soldier, X2AbilityTemplate Template)
+private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState_Unit Soldier, X2AbilityTemplate Template)
 {
     local X2Effect Effect;
     local X2Effect_ApplyWeaponDamage Hit, Miss;
@@ -245,7 +260,7 @@ private static function bool OrdinaryEffects(XComGameState_Unit Soldier, X2Abili
         || Hit.TargetConditions.Length != 0 || Hit.DamageTypes.Length != 0
         || Template.AbilityShooterEffects.Length != 0
         || (Hit.Class == class'X2Effect_Shredder' && Soldier.HasSoldierAbility('Shredder')))
-        return false;
+        return none;
     Miss = class'APX_BindMiss'.static.MissEffect(Template);
     foreach Template.AbilityTargetEffects(Effect)
     {
@@ -254,9 +269,9 @@ private static function bool OrdinaryEffects(XComGameState_Unit Soldier, X2Abili
         if (Effect == Miss && Miss.DamageTag == 'Miss' && EmptyPart(Miss.EffectDamageValue))
             continue;
         if (!InactiveRider(Soldier, Effect))
-            return false;
+            return none;
     }
-    return true;
+    return Hit;
 }
 
 /** Resolve one equipped weapon without alternative ammo, extra damage
@@ -281,6 +296,177 @@ private function X2WeaponTemplate CarriedWeapon(XComGameState_Unit Soldier, XCom
         || !class'APX_RegenerationChoice'.static.ValidSpreadShot(Weapon.BaseDamage, 100) || !SafeUpgrades(Item))
         return none;
     return Weapon;
+}
+
+/** Prove that the miss effect is dormant, then read the multiplier from
+ * the actual hit effect. An unknown upgrade never establishes zero damage.
+ */
+private function string StandardSource()
+{
+    local X2Effect_ApplyWeaponDamage Hit;
+
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility))
+        return "calculator";
+    Hit = OrdinaryEffects(StandardShooter, StandardAbility.GetMyTemplate());
+    if (Hit == none || !StableEffects(StandardShooter, false))
+        return "source_effect";
+    StandardGraze = Hit.GRAZE_DMG_MULT;
+    StandardWeapon = CarriedWeapon(StandardShooter, StandardAbility);
+    if (StandardWeapon == none)
+    {
+        if (class'APX_BindMiss'.static.InstalledDamage(StandardAbility.GetSourceWeapon(), 'Miss') != none)
+            return "miss_damage";
+        return "weapon_or_upgrade";
+    }
+    StandardPierce = StandardShooter.GetCurrentStat(eStat_ArmorPiercing);
+    if (!(StandardPierce >= 0.0 && StandardPierce < float(MaxInt)) || StandardPierce != float(int(StandardPierce))
+        || int(StandardPierce) > MaxInt - StandardWeapon.BaseDamage.Pierce)
+        return "pierce";
+    return "";
+}
+
+/** Bind one native StandardShot action to the controller's current frame.
+ * A fresh reader is allocated per action, independent of recording. Only
+ * this call enumerates living soldiers, never the loop over target slots.
+ */
+function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    const out GameRulesCache_Unit Cache, int DecisionIndex, int CivilianMargin)
+{
+    StandardGate = "stale";
+    StandardItemID = Ability.SourceWeapon.ObjectID;
+    History = `XCOMHISTORY;
+    HistoryIndex = DecisionIndex;
+    if (History == none || `TACTICALRULES == none || HistoryIndex < 0)
+        return;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
+    if (!Current() || Frame.HistoryIndex != HistoryIndex || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID
+        || Cache.LastUpdateHistoryIndex != HistoryIndex)
+        return;
+    StandardPlayer = XComGameState_Player(History.GetGameStateForObjectID(PlayerID));
+    if (StandardPlayer == none || StandardPlayer.bRemoved || StandardPlayer.ObjectID != PlayerID
+        || StandardPlayer.GetTeam() != eTeam_XCom || StandardPlayer.MissStreak < 0
+        || !class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID)
+        || Soldier.bRemoved || Soldier.IsMindControlled() || Ability.bRemoved
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.GetMyTemplateName() != 'StandardShot'
+        || Soldier.Abilities.Find('ObjectID', Ability.ObjectID) == INDEX_NONE
+        || History.GetGameStateForObjectID(Ability.ObjectID) != Ability
+        || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
+        return;
+    StandardGate = "civilian";
+    if (CivilianMargin >= 0)
+        return;
+    StandardShooter = Soldier;
+    StandardAbility = Ability;
+    StandardStreak = StandardPlayer.MissStreak;
+    StandardLevel = `TacticalDifficultySetting;
+    StandardGate = StandardSource();
+    if (StandardGate == "")
+        StandardLiving = class'APX_RegenerationChoice'.static.CountAimSoldiers(
+            History, PlayerID, Soldier.ObjectID, 0, true);
+}
+
+/** Verify both ends of a preview read against the same history, shooter,
+ * weapon, ability, team, tactical difficulty and unadvanced miss streak.
+ */
+private function bool StandardCurrent(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Unit Enemy)
+{
+    local XComGameState_Item Item;
+
+    if (!Current() || Soldier == none || Ability == none || Enemy == none
+        || Soldier != StandardShooter || Ability != StandardAbility)
+        return false;
+    Item = Ability.GetSourceWeapon();
+    return Item != none && !Item.bRemoved && Item.GetMyTemplate() == StandardWeapon
+        && Item.OwnerStateObject.ObjectID == Soldier.ObjectID && Item.ObjectID == StandardItemID
+        && History.GetGameStateForObjectID(PlayerID) == StandardPlayer
+        && StandardPlayer.MissStreak == StandardStreak && StandardLevel == `TacticalDifficultySetting
+        && History.GetGameStateForObjectID(Soldier.ObjectID) == Soldier
+        && History.GetGameStateForObjectID(Enemy.ObjectID) == Enemy
+        && History.GetGameStateForObjectID(Ability.ObjectID) == Ability
+        && Ability.SourceWeapon.ObjectID == StandardItemID
+        && History.GetGameStateForObjectID(StandardItemID) == Item;
+}
+
+/** Return a reason before estimating a target with special defenses.
+ * Regeneration, including an unverified tick, stays on the prior path.
+ */
+private function string StandardDefense(XComGameState_Unit Enemy, const out AvailableTarget Target, float Armor)
+{
+    if (Target.PrimaryTarget.ObjectID != Enemy.ObjectID || Target.AdditionalTargets.Length != 0
+        || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive() || Enemy.GetTeam() != eTeam_Alien
+        || Enemy.IsMindControlled() || Enemy.GetCurrentStat(eStat_HP) > Enemy.GetMaxStat(eStat_HP))
+        return "target";
+    if (Enemy.GetCurrentStat(eStat_ShieldHP) != 0.0)
+        return "shield";
+    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, false)
+        || Enemy.IsImmuneToDamage(StandardWeapon.BaseDamage.DamageType))
+        return "target_effect";
+    if (!(Armor >= 0.0 && Armor < float(MaxInt)) || Armor != float(int(Armor)))
+        return "armor";
+    return "";
+}
+
+/** Record only bounded scalar inputs and outputs. No later preview is
+ * needed to reconstruct the alternative's prediction. Table order is
+ * success, crit, graze, miss and the first entry can be negative.
+ */
+private function string StandardInputs(const out ShotBreakdown Breakdown, int RawChance,
+    float Health, float Armor, const out WeaponDamageValue Part)
+{
+    return "|shot_gate=priced|shot_raw=" $ RawChance $ "|shot_hit=" $ StandardHit
+        $ "|shot_table=" $ Breakdown.ResultTable[eHit_Success] $ "/" $ Breakdown.ResultTable[eHit_Crit]
+        $ "/" $ Breakdown.ResultTable[eHit_Graze] $ "/" $ Breakdown.ResultTable[eHit_Miss]
+        $ "|shot_hp=" $ Health $ "|shot_armor=" $ Armor $ "|shot_pierce=" $ StandardPierce
+        $ "|shot_part=" $ Part.Damage $ "/" $ Part.Spread $ "/" $ Part.PlusOne $ "/" $ Part.Crit $ "/" $ Part.Pierce
+        $ "|shot_mult=" $ StandardGraze $ "|shot_kill=" $ StandardKill $ "|shot_loss=" $ StandardLoss;
+}
+
+/** Consume this slot's existing previews only. On failure expose a reason
+ * and keep the original score. Read the output values only on true.
+ */
+function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability, XComGameState_Unit Enemy,
+    const out AvailableTarget Target, const out ShotBreakdown Breakdown, int RawChance,
+    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield, float Armor)
+{
+    local float Health;
+    local string Gate;
+
+    StandardKill = 0.0;
+    StandardLoss = 0.0;
+    StandardHit = -1;
+    StandardRaw = RawChance;
+    StandardMin = Low.Damage;
+    StandardMax = High.Damage;
+    StandardFields = "|shot_gate=" $ StandardGate;
+    if (StandardGate != "")
+        return false;
+    StandardFields = "|shot_gate=stale";
+    if (!StandardCurrent(Soldier, Ability, Enemy))
+        return false;
+    Gate = StandardDefense(Enemy, Target, Armor);
+    if (Gate != "")
+    {
+        StandardFields = "|shot_gate=" $ Gate;
+        return false;
+    }
+    StandardHit = class'APX_RegenerationChoice'.static.StandardChance(Ability,
+        StandardLiving, StandardLevel, StandardStreak, RawChance);
+    StandardFields = "|shot_gate=aim";
+    if (StandardHit < 0)
+        return false;
+    Health = Enemy.GetCurrentStat(eStat_HP);
+    StandardFields = "|shot_gate=preview_or_table";
+    if (!class'APX_RegenerationChoice'.static.EstimateSingleShot(Breakdown, RawChance, StandardHit, true,
+        StandardWeapon.BaseDamage, Low, High, AllowsShield, Health, Enemy.GetCurrentStat(eStat_ShieldHP),
+        FMax(0.0, Armor - StandardPierce), 0, StandardGraze, StandardKill, StandardLoss))
+        return false;
+    StandardFields = "|shot_gate=stale";
+    if (!StandardCurrent(Soldier, Ability, Enemy))
+        return false;
+    StandardFields = StandardInputs(Breakdown, RawChance, Health, Armor, StandardWeapon.BaseDamage);
+    return true;
 }
 
 /** Resolve one visible target's current defenses and single known heal.
@@ -388,7 +574,7 @@ private function bool ReadAction(XComGameState_Unit Soldier, const out Available
     if (bStable && class'APX_RepositionPlanner'.static.SupportsForecast(Ability)
         && !X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bHitsAreCrits
         && !X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bMultiTargetOnly
-        && EndsAction(Soldier, Ability) && OrdinaryEffects(Soldier, Template))
+        && EndsAction(Soldier, Ability) && OrdinaryEffects(Soldier, Template) != none)
         Weapon = CarriedWeapon(Soldier, Ability);
     for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
     {
