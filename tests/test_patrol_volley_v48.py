@@ -67,6 +67,44 @@ class PatrolEvidenceTests(unittest.TestCase):
         self.assertEqual('unknown', PATROL.window_outcome({1}, {1}, {'sequence_gaps'}))
         self.assertEqual({'windows': [], 'outcomes': {}}, PATROL.summarize_windows([]))
 
+    def test_reserve_clock_and_actor_uncertainty(self):
+        """A missing decision only affects possible payers. Never infer a cursor from a result."""
+        clock = PATROL.ReserveClock()
+        evidence = PATROL.Evidence(reserve=clock)
+        row = dict(event='result', seq=1, source=8, source_scope='friendly',
+                   ability='OverwatchShot', ow_reserve='spent')
+        clock.note_cursor(row, 5, 35)
+        clock.note_cursor(dict(event='phase', history_drained=36), 5, 35)
+        self.assertEqual(-1, clock.through)
+        clock.note_cursor(dict(event='phase', history_drained=34), 5, 35)
+        clock.first[5] = 37
+        self.assertEqual((37, 'turn_not_drained'), PATROL.turn_boundary(4, 30, evidence))
+        clock.note_cursor(dict(event='patrol_drain'), 5, 37)
+        self.assertEqual((37, None), PATROL.turn_boundary(4, 30, evidence))
+        PATROL.index_result(evidence, row, 5, 35)
+        self.assertIs(row, evidence.frames[4][0][2])
+        self.assertFalse(PATROL.missing_evidence({8}, 4, evidence))
+        clock.note_frame(row, 5, -1, 8)
+        self.assertTrue(PATROL.missing_evidence({8}, 4, evidence))
+        self.assertFalse(PATROL.missing_evidence({9}, 4, evidence))
+        self.assertEqual('record_limit', clock.recording_issue('record_limit'))
+        clock.stopped_at = 9
+        self.assertIsNone(clock.recording_issue('record_limit'))
+        self.assertEqual('sequence_gaps', clock.recording_issue('sequence_gaps'))
+
+    def test_last_known_stance_in_roster(self):
+        """The window knows the most recent family even if its arm result arrived late."""
+        self.assertTrue(PATROL.same_reserve('longwatch', 'overwatchshot'))
+        self.assertFalse(PATROL.same_reserve('pistoloverwatch', 'overwatchshot'))
+        self.assertFalse(PATROL.same_reserve('pistoloverwatch', 'pistolreturnfire'))
+        arm = dict(event='result', turn=4, source=8, source_scope='friendly', ability='Overwatch')
+        rows = [dict(event='phase', phase='manual', turn=4, history=25, seq=1),
+                dict(arm, history=31, seq=2), dict(arm, history=26, seq=3, ability='PistolOverwatch')]
+        evidence = PATROL.collect_evidence(rows, reserves=True)
+        snapshot = PATROL.armed_snapshot({8, 9}, 4, 30, evidence)
+        self.assertEqual({8: rows[2]}, snapshot)
+        self.assertEqual([8], PATROL.manually_armed(snapshot, evidence))
+
     def test_same_history_windows_and_missing_history_stay_uncertain(self):
         """A coincident handoff or gap in the window prevents positive certification."""
         records = [dict(event='patrol_window', turn=1, history=3, group=5,
@@ -79,6 +117,32 @@ class PatrolEvidenceTests(unittest.TestCase):
 
 class PatrolVolleyEndToEnd(unittest.TestCase):
     """Exercise CLI parser, per-session evidence attribution, deduplication and uncertainty."""
+
+    def test_next_turn_payment_in_the_same_patrol_window(self):
+        """Use the first decision for the handoff, even with earlier phase and delayed results."""
+        window = WINDOW.replace('8,9', '8')
+        first = 'decision|turn=5|history=40'
+        early = 'phase|phase=autoplay|turn=5|history=32|history_drained=32'
+        reaction = shot(36, 8).replace('turn=4', 'turn=5')
+        arm = 'result|turn=4|history=27|source=8|source_scope=friendly|ability=Overwatch|hit=eHit_Success'
+        base = [arm, window, early]
+        sessions = report_sessions(
+            before=[*base, first, DRAIN, reaction, 'patrol_history_gap|first=38|last=39', 'limit'],
+            after=[*base, first, DRAIN, reaction.replace('36', '41')],
+            missing=[*base, reaction, DRAIN],
+            partial=[*base, first],
+            gap=[*base, 'patrol_history_gap|first=34|last=35', reaction, first, DRAIN],
+            invalid=[*base, 'patrol_history_gap|first=38|last=33', first, DRAIN],
+            stopped=[*base, PAUSE.replace('turn=4', 'turn=5'), reaction, first, DRAIN],
+            wrong=[*base, first, reaction.replace('OverwatchShot', 'PistolOverwatchShot'), DRAIN],
+            failed=[arm.replace('Success', 'Miss'), window, first, reaction, DRAIN],
+            limited=[*base, first, 'limit', reaction, DRAIN])
+        for name, result in sessions.items():
+            with self.subTest(name=name):
+                row, = result['windows']
+                expected = {'before': 'full', 'after': 'no_patrol_shot_observed'}.get(name, 'unknown')
+                self.assertEqual(expected, row['outcome'])
+                self.assertEqual([8] if name == 'before' else [], row['fired_at_patrol'])
 
     def test_full_miss_partial_no_shot_final_casualty_and_no_roster(self):
         """A miss counts, repeated shots by one soldier do not stand in for a second soldier."""

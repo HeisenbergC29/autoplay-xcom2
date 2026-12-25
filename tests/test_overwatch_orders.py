@@ -17,6 +17,9 @@ ARM = 'result|source=7|source_scope=friendly|ability=overwatch|turn=1|history=11
 SHOT = ('result|source=7|source_scope=friendly|ability=OverwatchShot|turn=1|history=19'
         '|ow_reserve=spent|hit=eHit_Miss|chance=65|target=42')
 DRAIN = 'phase|phase=autoplay|turn=2|history=22|history_drained=22'
+FIRST = 'decision|turn=2|history=22'
+EARLY = 'phase|phase=autoplay|turn=2|history=17|history_drained=17'
+CROSS = SHOT.replace('turn=1', 'turn=2')+'|target_group=22'
 WAIT = 'marker|kind=patrol_ambush_wait_confirmed|details=group=22 completed=1 turn=1 evidence=next_local_turn'
 WINDOW = 'patrol_window|group=22|history=15|turn=1|kind=wait|complete=True|armed=7,9'
 STOP = 'marker|kind=autoplay_stop|history=14|turn=1'
@@ -216,12 +219,113 @@ class OverwatchOrderTests(unittest.TestCase):
         self.assertEqual(1, counts['misses'])
 
     def test_unmatched_arm_shot_and_later_turn_are_not_charged(self):
-        """Keep orphan activations visible while separating actors and player turns."""
+        """A possible next-turn payment without a decision is neither attributed nor ruled out."""
         result = report(PHASE, ORDER, ARM, ARM.replace('source=7', 'source=9'),
                         SHOT.replace('source=7', 'source=9'), DRAIN, SHOT.replace('turn=1', 'turn=2'))
-        self.assertEqual((1, 0, 1), (result['accepted'], result['fired'], result['no_reaction']))
+        self.assertEqual((1, 0, 0), (result['accepted'], result['fired'], result['no_reaction']))
+        self.assertEqual('ambiguous_decision', result['orders'][0]['reason'])
         self.assertEqual(1, len(result['unmatched']['arms']))
         self.assertEqual(2, len(result['unmatched']['shots']))
+
+
+class ReactionBoundaryTests(unittest.TestCase):
+    """Keep the original reserve only up to the first pre-action snapshot of the next player turn."""
+
+    def test_clock_is_a_snapshot_not_an_emission_number(self):
+        """The first decision with no issued order still bounds every actor's reaction window."""
+        later = FIRST.replace('22', '28')
+        clock = PATROL.reserve_clock(records(PHASE, EARLY, FIRST, DRAIN, later))
+        self.assertEqual({2: 22}, clock.first)
+        self.assertEqual(22, clock.through)
+        self.assertEqual([1, 1, 2, 2, 3], [clock.owner_turn(t, h) for t, h in
+                         ((2, 19), (2, 22), (2, 23), (2, -1), (3, 25))])
+        for preceding in (FIRST.replace('22', '-1'), EARLY.replace('autoplay', 'decision'), later,
+                          'decision|turn=-1|history=-1'):
+            with self.subTest(preceding=preceding):
+                result = report(PHASE, ORDER, ARM, preceding, FIRST, CROSS, DRAIN)
+                self.assertEqual('ambiguous_decision', result['orders'][0]['reason'])
+                self.assertEqual(1, len(result['unmatched']['shots']))
+
+    def test_boundary_and_native_time(self):
+        """Shots at the committed snapshot already happened. Shots beyond it stay unmatched."""
+        for index in (18, 19, 21, 22, 23):
+            shot = CROSS.replace('history=19', f'history={index}')
+            for sequence in ((shot, FIRST, DRAIN), (FIRST, DRAIN, shot)):
+                with self.subTest(index=index, first=sequence[0]):
+                    result = report(PHASE, ORDER, ARM, EARLY, *sequence)
+                    self.assertEqual(int(index <= 22), result['fired'])
+                    self.assertEqual(int(index > 22), result['no_reaction'])
+                    self.assertEqual(int(index > 22), len(result['unmatched']['shots']))
+                    if index <= 22:
+                        observed, = result['orders'][0]['shots']
+                        self.assertEqual((2, index, True), (observed['turn'], observed['history'], observed['miss']))
+
+    def test_positive_evidence_and_cursor_progress_are_distinct(self):
+        """A paid shot can stand alone. Neither a result nor an early drain proves a negative."""
+        other = 'result|source=9|source_scope=friendly|ability=Shot|history=17|turn=2'
+        partial = DRAIN.replace('history_drained=22', 'history_drained=21')
+        for events in ((other,), (other, FIRST), (EARLY, FIRST), (FIRST, partial),
+                       (FIRST, 'limit', DRAIN), (FIRST, 'recording_context_lost', DRAIN),
+                       (FIRST, CROSS+'|interruption=eInterruptionStatus_Interrupt')):
+            with self.subTest(events=events):
+                result = report(PHASE, ORDER, ARM, *events)
+                self.assertEqual('turn_not_drained', result['orders'][0]['reason'])
+        self.assertEqual(1, report(PHASE, ORDER, ARM, EARLY, CROSS, FIRST)['fired'])
+        for drain in (DRAIN, 'patrol_drain|turn=2|history=22', END,
+                      'phase|phase=autoplay|turn=2|history=26|history_drained=22'):
+            self.assertEqual(1, report(PHASE, ORDER, ARM, EARLY, FIRST, drain)['no_reaction'])
+
+    def test_same_reserve_and_family(self):
+        """Pistol Return Fire, long watch, malformed clocks and a second activation stay distinct."""
+        pistol = ORDER.replace('OverWatch', 'PistolOverwatch')
+        arm = ARM.replace('overwatch', 'PistolOverwatch')
+        paid = CROSS.replace('OverwatchShot', 'PistolOverwatchShot')
+        for shot, status in ((paid, 'fired'), (CROSS, 'no_reaction'),
+                             (paid.replace('spent', 'other'), 'no_reaction'),
+                             (paid.replace('spent', 'unknown'), 'unconfirmed'),
+                             (paid.replace('history=19', 'history=-1'), 'unconfirmed'),
+                             (paid.replace('source=7', 'source=9'), 'no_reaction'),
+                             (paid.replace('source=7', 'source=0'), 'unconfirmed'),
+                             (paid.replace('friendly', 'visible_enemy'), 'no_reaction'),
+                             (paid.replace('friendly', 'unknown'), 'unconfirmed')):
+            with self.subTest(shot=shot):
+                result = report(PHASE, pistol, arm, EARLY, shot, FIRST, DRAIN)
+                self.assertEqual(status, result['orders'][0]['status'])
+        longwatch = report(PHASE, ORDER.replace('OverWatch', 'LongWatch'),
+                           ARM.replace('overwatch', 'LongWatch'), CROSS, FIRST)
+        self.assertEqual(1, longwatch['fired'])
+        rearm = ARM.replace('turn=1', 'turn=2').replace('history=11', 'history=18')
+        for events in ((ARM, rearm), (rearm,), (ARM.replace('Success', 'Miss'),), ()):
+            self.assertEqual(1, report(PHASE, ORDER, *events, CROSS, FIRST, DRAIN)['unconfirmed'])
+
+    def test_cutoffs_preserve_only_earlier_reactions(self):
+        """Do not borrow a manual reaction or cross a missing interval on the next player turn."""
+        for control in (STOP, MANUAL):
+            stop = control.replace('turn=1', 'turn=2')
+            for event in (stop.replace('14', '18'), control, 'marker|kind=autoplay_stop|turn=2',
+                          'patrol_history_gap|first=18|last=19'):
+                with self.subTest(event=event):
+                    result = report(PHASE, ORDER, ARM, EARLY, event, CROSS, FIRST, DRAIN)
+                    self.assertEqual((1, 1), (result['unconfirmed'], len(result['unmatched']['shots'])))
+            for event in (stop.replace('14', '20'), 'patrol_history_gap|first=20|last=21'):
+                result = report(PHASE, ORDER, ARM, EARLY, event, FIRST, DRAIN, CROSS)
+                self.assertEqual(1, result['fired'])
+            for event in (stop.replace('14', '23'), 'marker|kind=autoplay_stop'):
+                result = report(PHASE, ORDER, ARM, EARLY, FIRST, event, DRAIN, CROSS)
+                self.assertEqual(1, result['fired'])
+        later = CROSS.replace('turn=2', 'turn=3')
+        result = report(PHASE, ORDER, ARM, FIRST, DRAIN, later)
+        self.assertEqual((1, 1), (result['no_reaction'], len(result['unmatched']['shots'])))
+
+    def test_distinct_orders_and_multiple_reactions(self):
+        """One unit may fire several times, with each frame belonging to just one order."""
+        next_arm = ARM.replace('turn=1', 'turn=2').replace('history=11', 'history=23')
+        later = CROSS.replace('history=19', 'history=24')
+        result = report(PHASE, ORDER, ARM, SHOT.replace('19', '16'), EARLY, FIRST,
+                        DRAIN, ORDER, next_arm, later, CROSS, CROSS.replace('19', '20'))
+        old, new = result['orders']
+        self.assertEqual([[16, 19, 20], [24]], [[s['history'] for s in o['shots']] for o in (old, new)])
+        self.assertEqual((2, 4, []), (result['fired'], result['misses'], result['unmatched']['shots']))
 
 
 class OrderReportsEndToEnd(unittest.TestCase):
@@ -233,7 +337,10 @@ class OrderReportsEndToEnd(unittest.TestCase):
                   (1, 'unit|scope=friendly|id=9|ap=2'), (1, ORDER), (2, ORDER.replace('unit=7', 'unit=9')),
                   (2, ARM.replace('source=7', 'source=9').replace('history=11', 'history=12')),
                   (3, DRAIN), (3, SHOT), (3, ARM), (4, ARM.replace('source=7', 'source=6').replace('history=11', 'history=13'))]
-        log = encode_session('first', events)
+        cross = [(0, 'start|revision=mission-report-v141'), (1, 'decision|turn=1|history=10'),
+                 (1, PHASE), (1, ORDER), (1, ARM), (1, WINDOW), (1, EARLY), (1, WAIT),
+                 (2, FIRST), (2, DRAIN.replace('autoplay', 'decision')), (2, CROSS)]
+        log = encode_session('first', events)+'\n'+encode_session('cross', cross)
         partial = encode_session('second', [(0, 'start'), (1, PHASE), (1, ORDER), (1, ARM)])
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp)/'report.zip'
@@ -244,8 +351,9 @@ class OrderReportsEndToEnd(unittest.TestCase):
             process = subprocess.run([sys.executable, str(TOOL), str(archive), '--json', str(output)],
                                      cwd=tmp, check=True, capture_output=True, text=True)
             data = json.loads(output.read_text(encoding='utf-8'))
-        self.assertEqual(len(events), data['duplicate_records'])
-        one, two = data['sessions']
+        self.assertEqual(len(events)+len(cross), data['duplicate_records'])
+        sessions = {row['session']: row for row in data['sessions']}
+        one, two, transition = (sessions[key] for key in ('first', 'second', 'cross'))
         self.assertEqual(3, one['overwatch_observations']['observed_friendly_arm_results'])
         summary = one['overwatch_orders']
         self.assertEqual([7, 9], [s['unit'] for s in summary['by_unit']])
@@ -256,6 +364,16 @@ class OrderReportsEndToEnd(unittest.TestCase):
         self.assertIn('D1 turn=1 unit=7 AP=1 overwatch fired eHit_Miss', process.stdout)
         self.assertIn('D2 turn=1 unit=9 AP=2 overwatch no_reaction', process.stdout)
         self.assertIn('unconfirmed turn_not_drained', process.stdout)
+        result = transition['overwatch_orders']
+        self.assertEqual((1, 1, []), (result['fired'], result['misses'], result['unmatched']['shots']))
+        order, = result['orders']
+        shot, = order['shots']
+        self.assertEqual((1, 2, 19, 1), (order['turn'], shot['turn'], shot['history'], order['ambush_wait']['number']))
+        self.assertIn('reaction turn=2 history=19 patrol=22 wait=1/3', process.stdout)
+        decision, no_order = transition['decision_evidence']['decisions']
+        self.assertEqual((order['arm_seq'], 'no_recorded_order'), (decision['result_seq'], no_order['status']))
+        window, = transition['patrol_overwatch']['windows']
+        self.assertEqual(('partial', [7], [9]), (window['outcome'], window['fired_at_patrol'], window['unconfirmed']))
 
     def test_broken_record_streams_cannot_prove_no_reaction(self):
         """Parser conflicts and missing sequences keep the denominator but cannot prove a negative."""

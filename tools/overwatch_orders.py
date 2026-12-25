@@ -99,7 +99,7 @@ def confirmed_waits(records, patrol, evidence):
     return result
 
 
-def index_frames(records, patrol):
+def index_frames(records, patrol, clock=None):
     """Separate actual friendly results from proposals, interrupts and other sides.
 
     Keep undated or unattributed results as uncertainty, scoped to whichever
@@ -110,6 +110,8 @@ def index_frames(records, patrol):
     friendly = []
     tracked = patrol.OVERWATCH_SHOTS | patrol.OVERWATCH_STANCES
     for row in records:
+        if clock and row['seq'] == clock.stopped_at:
+            break
         if row['event'] != 'result' or str(row.get('interruption', '')).casefold() == 'einterruptionstatus_interrupt':
             continue
         ability = str(row.get('ability', '')).casefold()
@@ -121,10 +123,11 @@ def index_frames(records, patrol):
         history = patrol.native_index(row.get('history'))
         if scope == 'friendly':
             friendly.append(row)
+        owner = clock.owner_turn(turn, history) if clock else turn
         if history < 0 or turn < 0 or unit <= 0 or scope != 'friendly':
-            uncertain.add((turn, unit if unit > 0 else -1))
+            uncertain.add((owner, unit if unit > 0 else -1))
         else:
-            frames[turn, unit].append((history, row['seq'], row))
+            frames[owner, unit].append((history, row['seq'], row))
     for group in frames.values():
         group.sort(key=itemgetter(0, 1))
     return frames, uncertain, friendly
@@ -146,28 +149,28 @@ def matched_results(order, frames, patrol):
     arm = None
     shots = []
     issue = None
-    pistol = order['ability'] == 'pistoloverwatch'
     for history, _, row in frames:
         ability = str(row['ability']).casefold()
         if ability in patrol.OVERWATCH_STANCES:
             if arm is not None:
                 issue = 'rearmed'
                 break
-            if (ability != order['ability'] or row.get('target', order['unit']) != order['unit']
+            if (row['turn'] != order['turn'] or ability != order['ability']
+                    or row.get('target', order['unit']) != order['unit']
                     or str(row.get('hit', '')).casefold() not in ('ehit_success', 'success')):
                 return None, [], 'ambiguous_arm'
             arm = row
             continue
         if row.get('ow_reserve') == 'other':
             continue
-        if (ability == 'pistoloverwatchshot') != pistol:
+        if not patrol.same_reserve(order['ability'], ability):
             continue
         if arm is None or history <= arm['history']:
             return None, [], 'shot_before_arm'
         if row.get('ow_reserve') != 'spent':
             issue = 'unknown_reserve'
             continue
-        shots.append(dict(seq=row['seq'], history=history, ability=ability, target=row.get('target'),
+        shots.append(dict(seq=row['seq'], history=history, turn=row['turn'], ability=ability, target=row.get('target'),
                           chance=row.get('chance'), hit=row.get('hit', 'unknown'),
                           miss=str(row.get('hit', '')).casefold() in ('ehit_miss', 'miss')))
     return arm, shots, issue
@@ -196,6 +199,8 @@ def reconcile(order, next_history, rows, evidence, uncertainty, patrol, issue):
         return None, [], 'ambiguous_result_context'
     if shots:
         return arm, shots, None
+    if evidence.reserve and {unit, -1} & evidence.reserve.unresolved.get(turn, set()):
+        return arm, [], 'ambiguous_decision'
     if reason or boundary:
         return arm, [], reason or boundary
     if arm is None:
@@ -244,21 +249,13 @@ def annotate_order(order, arm, shots, reason, wait):
                  status='unconfirmed' if reason else ('fired' if shots else 'no_reaction'))
 
 
-def summarize_orders(records, patrol, issue=None):
+def summarize_orders(records, patrol, issue=None, evidence=None):
     """Partition orders by actor and native turn. Never reuse an arm or shot."""
     orders = read_orders(records, patrol)
-    frames, uncertain, friendly = index_frames(records, patrol)
-    evidence = patrol.collect_evidence(records)
-    # A final record after the detail cap is not a drain. Independent earlier
-    # completions and positive shots before the cap are still observable.
-    if issue == 'record_limit' or any(r['event'] == 'recording_context_lost' for r in records):
-        evidence.terminal_cursor = -1
-        if issue == 'record_limit':
-            issue = None
-    if not issue and any(row['event'] == 'patrol_history_gap' and not
-                         0 <= patrol.native_index(row.get('first')) <= patrol.native_index(row.get('last'))
-                         for row in records):
-        issue = 'invalid_history_gap'
+    if evidence is None:
+        evidence = patrol.collect_evidence(records, reserves=True)
+    frames, uncertain, friendly = index_frames(records, patrol, evidence.reserve)
+    issue = evidence.reserve.recording_issue(issue)
     waits = confirmed_waits(records, patrol, evidence)
     assigned = set()
     grouped = defaultdict(list)
@@ -301,6 +298,9 @@ def summary_lines(report):
                      f"2+ AP to review={stats['review_full_ap']}")
     for row in report['orders']:
         outcome = row['reason'] or ', '.join(str(shot['hit']) for shot in row['shots'])
+        for shot in row['shots']:
+            if shot['turn'] != row['turn']:
+                outcome += f" reaction turn={shot['turn']} history={shot['history']}"
         wait = row['ambush_wait']
         if wait:
             outcome += f" patrol={wait['group']} wait={wait['number']}/3"

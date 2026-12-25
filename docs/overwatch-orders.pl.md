@@ -23,6 +23,31 @@ Strzał potwierdzony przed przerwą zachowuje ważność. Sekcja `unmatched`
 pokazuje uzbrojenia i strzały bez pasującego rozkazu. Pole `observed_phase`
 podaje ostatni znany tryb sterowania przed zdarzeniem.
 
+### Strzał na przejściu między turami
+
+Pierwszy wpis `decision` w następnej turze pokazuje ostatnią zatwierdzoną
+klatkę przed wyborem akcji. Przykładowo, jeśli to klatka 22, żołnierz
+może jeszcze rozliczyć rezerwę poprzedniej tury strzałem z klatki 19
+lub 22. Strzał z klatki 23 pozostaje poza tym rozkazem. Liczy się
+pierwsza decyzja całego oddziału, również gdy nie skończyła się rozkazem.
+W JSON `orders[].shots[].turn` zachowuje faktyczną turę reakcji.
+W tekście przy różnicy tur pojawia się np. `reaction turn=2 history=19`.
+
+Zmiana fazy i wynik innego żołnierza nie wyznaczają takiej granicy.
+Potwierdzenie braku strzału wymaga też odczytu historii do tej klatki.
+Jeśli odczyt urwał się wcześniej, raport podaje `turn_not_drained`.
+Starsze zapisy bez czasu pierwszej decyzji zachowują dotychczasową
+granicę przy potwierdzonym odczycie kolejnej tury. Gdy możliwe zużycie
+rezerwy w tej turze pozostaje nierozstrzygnięte, rozkaz ma status
+`unconfirmed`, a strzał pozostaje w `unmatched`.
+
+Te same granice obowiązują dla salwy patrolu. Tu dodatkowo trzeba
+potwierdzić członkostwo strzelca w rezerwie i przynależność celu
+do właściwego patrolu. [Porównanie 13 przebiegów i źródła w SDK](experiment-498-overwatch-boundary.pl.md)
+opisuje także przypadki oddania sterowania i przerw w zapisie.
+
+### Rozkazy do przeglądu
+
 `review_no_reaction` wskazuje rozkazy bez reakcji do oceny taktycznej.
 Analizator wyłącza z tej liczby do trzech tur oczekiwania na ten sam patrol
 (`no_reaction_ambush`). Wymaga potwierdzenia zakończonej tury oczekiwania
