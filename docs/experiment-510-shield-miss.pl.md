@@ -39,3 +39,59 @@ i działa, także z tarczą oraz kolbą. W tej zmianie planista zachowuje
 przypadków. Po przyszłej integracji trzeba porównać osobne prognozy
 ubytku HP i tarczy z tabelą sprzed decyzji. Jedno pudło nie wystarczy
 do sprawdzenia prawdopodobieństwa. Próba v142 z #4 pozostaje odrębna.
+
+## Granica obliczeń
+
+`APX_BindMiss.ReadStock` odczytuje jeden efekt pudła z tej samej
+zdolności i sprawdza aktualny egzemplarz broni. Rozpoznaje nazwy
+zainstalowanych ulepszeń bez zapełniania pamięci podręcznej przedmiotu.
+Po wyniku dodatnim brak dopasowania oznacza potwierdzony brak obrażeń
+przy pudle. W razie odmowy nie wolno wstawiać zera. Powodem może być
+nieznane ulepszenie, więcej niż jedno źródło, odporność, przekierowanie,
+złożony efekt, dodatkowa amunicja lub zmiana stanu historii.
+Wartość samego trafienia, dostępność akcji, efekty aktywne i odporność
+na trafienie nadal wymagają osobnego sprawdzenia przez wywołującego.
+
+`APX_RegenerationChoice.EstimateProtectedShot` wykorzystuje
+[rozkład z #506](experiment-506-shot-outcomes.pl.md). Obsługuje zwykły
+składnik trafienia podlegający tarczy i pancerzowi. Przekazany pancerz
+jest już pomniejszony o przebicie strzelca. Przebicie broni dotyczy
+tylko trafienia. Składnik pudła ma własne przebicie, pomijanie pancerza
+i omijanie tarczy. Dostaje wyłącznie udział pudeł pozostały po
+wspomaganiu. Nie dziedziczy rozrzutu, premii +1 ani krytyka broni.
+Każdy wynik startuje z identycznym stanem celu. Średnie są bezwarunkowe.
+
+| Dane kontrolne | Eliminacja | Ubytek HP | Ubytek tarczy |
+| --- | ---: | ---: | ---: |
+| H744, 7 HP, tarcza 3, pancerz 1, pewne 9 obrażeń | 0% | 5 | 3 |
+| H751, 2 HP bez ochrony, pewne pudło za 2 lub 3 | 100% | 2 | 0 |
+| D14, 2 HP bez ochrony, brak kolby | 28% | 0,56 | 0 |
+| D14, 2 HP bez ochrony, pudło za 1 | 28% | 1,28 | 0 |
+| D14, 2 HP bez ochrony, pudło za 2 | 100% | 2 | 0 |
+| D14, 2 HP, tarcza 1, bez pancerza, pudło za 3 | 94% | 1,94 | 1 |
+
+D14 zakłada tabelę 19/0/9/72 i rozkład 4–6 z mnożnikiem draśnięcia
+0,5. W ostatnim wierszu dwie z trzech wartości draśnięcia zdejmują
+tylko 1 HP po tarczy. W H751 ubytek jest ograniczony do ostatnich 2 HP.
+Rachunek nie wyznacza prawdopodobieństw strzałów reakcyjnych.
+
+## Integracja i testy
+
+- Zwykła wycena w `APX_ShotOffers` nadal korzysta z bramek v143.
+  Przy integracji trzeba rozdzielić sprawdzenie wyposażenia raz na akcję
+  od odporności konkretnego celu, zachować `OrdinaryEffects`,
+  `StableEffects` i kontrole stanu oraz zastąpić odmowy `shield`
+  i `miss_damage` tylko dla rozpoznanych danych.
+- `APX_BindMiss.QualifiedShare` zajmuje się progiem uwolnienia z Bind.
+  Korzysta ze wspólnego wyszukiwania oraz `PostShieldDamage`, ale nadal
+  może użyć minimalnej szkody. Uwolnienie i zabicie kontrolera mogą
+  wystąpić w tym samym wariancie. Trzeba zachować pojedynczą premię.
+- `APX_RepositionPlanner.ReadNominalMissDamage` i `MissDamageValue`
+  dostarczają osobne przybliżenie dla ruchu. Nie wolno dodawać go
+  do prognozy zawierającej już udział pudeł. Wycenę ruchu pozostawiono
+  bez zmian. Punkty za zdjęcie samej tarczy wymagają osobnej decyzji.
+- `tests/test_shield_miss_damage.py` sprawdza funkcje UC w adapterach
+  oraz 87 nowych kombinacji przez niezależne zliczanie rozrzutu i +1,
+  z progami dla wszystkich 100 rzutów celności. Korzysta z wcześniejszych
+  testów konfiguracji TLE, pancerza i rozkładu bez tarczy. Testy SDK
+  sprawdzają także domyślny efekt, fabryki i rozliczenie częściowej tarczy.

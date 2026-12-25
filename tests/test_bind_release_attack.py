@@ -187,6 +187,12 @@ class BindReleaseTests(unittest.TestCase):
             body=function_body(miss_source,name).replace(
                 "class'X2AbilityTemplateManager'.default.AffectingEffectRedirectors","RedirectorsConfig")
             body=body.replace("class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped","Equipped")
+            if name in ("InstalledDamage", "ReadStock"):
+                body=re.sub(r"if \(!ResolveInstalled\(([^;]+?)\)\)",
+                            r"Known, Match = ResolveInstalled(\1); if (!Known)", "Match = none;" + body)
+            if name in ("ResolveInstalled", "ReadStock"):
+                output = "Match" if name == "ResolveInstalled" else "Stock"
+                body=re.sub(r"return ([^;]+);", r"return (\1, " + output + ");", body)
             self.bind(name,arguments,body)
         for name,args in (
                 ("BindReleaseBonus","Threshold,MinDamage,Armor,Pierce,Shield,FullHitChance,QualifiedMissChance=0"),

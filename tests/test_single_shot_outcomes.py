@@ -113,7 +113,7 @@ class SingleShotTests(unittest.TestCase):
 
     def test_add_damage(self):
         """Zero damage stays zero under armor, a real hit keeps one and overkill is capped."""
-        tally = NS(Armor=3, Pierce=1, Health=3, LethalWeight=0, LossWeight=0)
+        tally = NS(Armor=3, Pierce=1, Shield=0, Health=3, LethalWeight=0, LossWeight=0, ShieldWeight=0)
         for damage, weight in ((0, 13), (1, 5), (9, 2), (7, 0)):
             self.reader.AddSingleShotDamage(damage, weight, tally)
         self.assertEqual((2, 11), (tally.LethalWeight, tally.LossWeight))
@@ -121,7 +121,7 @@ class SingleShotTests(unittest.TestCase):
     def test_add_roll(self):
         """Armor follows both the critical bonus and integer graze truncation."""
         tally = NS(Armor=1, Pierce=0, Health=5, NormalShare=30, CritShare=10, GrazeShare=25,
-                   LethalWeight=0, LossWeight=0)
+                   Shield=0, LethalWeight=0, LossWeight=0, ShieldWeight=0)
         self.reader.AddSingleShotRoll(5, 7, 2, 0.5, tally)
         self.assertEqual((70, 7 * (30 * 4 + 10 * 5 + 25)), (tally.LethalWeight, tally.LossWeight))
 
@@ -141,7 +141,7 @@ class SingleShotTests(unittest.TestCase):
         """Reject uncertain shots and inconsistent preview fields before building a distribution."""
         estimate = self.reader.EstimateSingleShot
         forbidden = Mock(side_effect=AssertionError("Unconfirmed distribution"))
-        with patch.dict(estimate.__globals__, BuildHitOutcomes=forbidden):
+        with patch.dict(self.reader.AddShotHits.__globals__, BuildHitOutcomes=forbidden):
             for field, value in (("bEffectsConfirmed", False), ("MissDamage", 1), ("MissDamage", -1),
                                  ("Shield", -1), ("Shield", 1), ("Armor", -1), ("Armor", 0.5),
                                  ("Health", 0), ("Health", float("nan")), ("GrazeMultiplier", 0),
