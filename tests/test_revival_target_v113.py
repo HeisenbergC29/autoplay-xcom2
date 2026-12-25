@@ -42,7 +42,7 @@ def bind_checks(lines, units):
                     lambda m: "Clock = " + recorder.uc_concat(m[1]) + ";", marker)
     marker = re.sub(r'Emit\("marker", (.+)\);',
                     lambda m: 'Emit("marker",' + recorder.uc_concat(m[1]) + ');', marker)
-    env["Marker"] = compile_fragment("Marker", "Kind,Details", marker, env)
+    api["Marker"] = env["Marker"] = compile_fragment("Marker", "Kind,Details", marker, env)
     index = function_body(recorder.SOURCE, "UnitIndex")
     index = index.replace("local RecordedUnit Entry;", "Entry = NewActor(0);")
     env["UnitIndex"] = compile_fragment("UnitIndex", "UnitID", index, env)

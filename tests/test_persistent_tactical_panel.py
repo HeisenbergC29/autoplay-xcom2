@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT/'AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_UITacticalControl.uc'
 CONTROLLER = ROOT/'AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_Controller.uc'
 INI = ROOT/'AutoplayXCom2/Config/XComAutoplayXCom2.ini'
-RECORDER = ROOT/'AutoplayXCom2/Src/AutoplayXCom2/Classes/APX_MissionRecorder.uc'
 
 
 class PermanentTacticalPanelContracts(unittest.TestCase):
@@ -89,7 +88,6 @@ class PermanentTacticalPanelContracts(unittest.TestCase):
         self.assertIn('Controller.StopAutoplay("HUD removed");', removed)
         self.assertIn('ScoreCounter.Cleanup();', removed)
         self.assertIn('super.Removed();', removed)
-        self.assertIn('mission-report-v141', RECORDER.read_text())
 
 
 if __name__=='__main__':

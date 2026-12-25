@@ -657,20 +657,41 @@ private static function bool EndsOrdinaryTurn(XComGameState_Unit Soldier, XComGa
     return bSpends;
 }
 
+/** Compare the rejected tick with the class default's named method and
+ * stored delegate. Neither equality establishes which receiver runs in game.
+ */
+private static function string TickDefaultEvidence(X2Effect_Regeneration Regen)
+{
+    local X2Effect_Regeneration Reference;
+    local delegate<X2Effect_Persistent.EffectTicked> MethodBinding, FieldBinding;
+
+    Reference = X2Effect_Regeneration(class'XComEngine'.static.GetClassDefaultObject(class'X2Effect_Regeneration'));
+    if (Reference == none || Reference.Class != class'X2Effect_Regeneration')
+        return "tick_cdo=unknown tick_default=unknown";
+    MethodBinding = Reference.RegenerationTicked;
+    FieldBinding = Reference.EffectTickedFn;
+    return "tick_cdo=" $ class'APX_CombatPlanner'.static.BindingComparison(
+            MethodBinding != none, Regen.EffectTickedFn == MethodBinding)
+        @ "tick_default=" $ class'APX_CombatPlanner'.static.BindingComparison(
+            FieldBinding != none, Regen.EffectTickedFn == FieldBinding);
+}
+
 /** Inspect one exact stock-class instance without executing its delegate.
  * Empty means the ordinary callback with a positive HP amount and no
  * additional actions. Otherwise report every check, including simultaneous
  * vetoes. A binding mismatch alone does not identify a custom function.
  */
-private static function string TickRejection(X2Effect_Regeneration Regen)
+private static function string TickRejection(X2Effect_Regeneration Regen, bool bTraceBinding)
 {
     local delegate<X2Effect_Persistent.EffectTicked> ExpectedTick;
-    local string Binding;
+    local string Binding, Detail;
     local int HasEvent;
 
     ExpectedTick = Regen.RegenerationTicked;
     if (Regen.EffectTickedFn == none)
         Binding = "missing";
+    else if (ExpectedTick == none)
+        Binding = "unknown";
     else if (Regen.EffectTickedFn != ExpectedTick)
         Binding = "mismatch";
     else
@@ -681,9 +702,12 @@ private static function string TickRejection(X2Effect_Regeneration Regen)
     if (Binding == "match" && Regen.ApplyOnTick.Length == 0
         && Regen.TickTriggers.Length == 0 && HasEvent == 0 && Regen.HealAmount > 0)
         return "";
-    return "tick_fn=" $ Binding @ "tick_apply=" $ Regen.ApplyOnTick.Length
+    Detail = "tick_fn=" $ Binding @ "tick_apply=" $ Regen.ApplyOnTick.Length
         @ "tick_triggers=" $ Regen.TickTriggers.Length @ "tick_event=" $ HasEvent
         @ "tick_heal=" $ Regen.HealAmount;
+    if (bTraceBinding && Binding == "mismatch")
+        Detail = Detail @ TickDefaultEvidence(Regen);
+    return Detail;
 }
 
 /** Restrict estimates to a self-owned active stock tick at its player's
@@ -691,7 +715,7 @@ private static function string TickRejection(X2Effect_Regeneration Regen)
  * Only custom_tick supplies TickDetail. Never assume a counter is unused.
  */
 private static function string TickGate(XComGameState_Unit Enemy, XComGameState_Effect EffectState,
-    X2Effect_Regeneration Regen, out string TickDetail)
+    X2Effect_Regeneration Regen, out string TickDetail, bool bTraceBinding)
 {
     TickDetail = "";
     if (Regen == none || Regen.Class != class'X2Effect_Regeneration')
@@ -706,7 +730,7 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
         || Regen.bCanTickEveryAction || Regen.bTickWhenApplied || Regen.bRemoveWhenSourceDamaged
         || (!Regen.bInfiniteDuration && EffectState.iTurnsRemaining <= 0))
         return "timing_unknown";
-    TickDetail = TickRejection(Regen);
+    TickDetail = TickRejection(Regen, bTraceBinding);
     if (TickDetail != "")
         return "custom_tick";
     if (Regen.HealthRegeneratedName != '' && Regen.MaxHealAmount > 0)
@@ -716,10 +740,11 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
 
 /** Resolve live target references once. Empty means no observed regeneration.
  * Only turn_begin authorizes Heal in HP. Keep any rejection detail local
- * to this candidate. Missing or overlapping effects preserve the old score.
+ * to this candidate. Only a recording caller requests class references.
+ * Missing or overlapping effects preserve the old score.
  */
 static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy,
-    out int Heal, out string TickDetail)
+    out int Heal, out string TickDetail, optional bool bTraceBinding)
 {
     local StateObjectReference Ref;
     local XComGameState_Effect EffectState;
@@ -748,7 +773,7 @@ static function string ReadTick(XComGameStateHistory History, XComGameState_Unit
             continue;
         if (Heal > 0)
             return "multiple_effects";
-        Gate = TickGate(Enemy, EffectState, Regen, TickDetail);
+        Gate = TickGate(Enemy, EffectState, Regen, TickDetail, bTraceBinding);
         if (Gate != "turn_begin")
             return Gate;
         Heal = Regen.HealAmount;
@@ -819,7 +844,7 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
         || History.GetGameStateForObjectID(Enemy.ObjectID) != Enemy
         || History.GetGameStateForObjectID(Ability.ObjectID) != Ability)
         return Base;
-    Gate = ReadTick(History, Enemy, Heal, TickDetail);
+    Gate = ReadTick(History, Enemy, Heal, TickDetail, Review != none);
     if (Gate == "")
         return Base;
     Health = Enemy.GetCurrentStat(eStat_HP);

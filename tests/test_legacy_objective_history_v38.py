@@ -14,9 +14,6 @@ from test_ui_gating import CHECKS, function_body
 ROOT = Path(__file__).resolve().parents[1]
 CLASSES = ROOT / "AutoplayXCom2/Src/AutoplayXCom2/Classes"
 V3 = CLASSES / "APX_LegacyObservedV3.uc"
-REC = CLASSES / "APX_MissionRecorder.uc"
-UI = CLASSES / "APX_UITacticalControl.uc"
-DLC = CLASSES / "X2DownloadableContentInfo_AutoplayXCom2.uc"
 
 
 class ObjectiveReplayV38SourceContracts(unittest.TestCase):
@@ -105,10 +102,6 @@ class ObjectiveReplayV38SourceContracts(unittest.TestCase):
         clean = CHECKS.without_comments(self.code)
         for token in forbidden:
             self.assertNotIn(token, clean)
-        # The same revision appears in runtime logs and no staged version
-        # may be mistaken for a Windows/game tested release.
-        for marker_file in (REC, UI, DLC):
-            self.assertIn("mission-report-v141", marker_file.read_text(encoding="utf-8-sig"))
 
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"),

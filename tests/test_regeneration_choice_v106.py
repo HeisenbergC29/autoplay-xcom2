@@ -22,8 +22,11 @@ def install_reader(f):
     priority = NS(PriorityReason=Mock(return_value="clear"))
     env = dict(f.env, Capture=review, Priority=priority, MakeRow=NS, MaxInt=2**31 - 1, eTeam_Alien="Alien",
                eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="begin",
+               GetClassDefaultObject=Mock(return_value=None),
                X2AbilityCost_ActionPoints=lambda c: c,
                X2Effect_Regeneration=lambda e: e if getattr(e, "is_regen", False) else None)
+    env["BindingComparison"] = compile_fragment("BindingComparison", "bHasReference,bSameBinding",
+                                                 function_body(attacks.COMBAT.read_text(), "BindingComparison"), env)
     for name, args in re.findall(r"\bfunction\s+(?:float |bool |int |string )?(\w+)\(([^)]*)\)\s*\{", source):
         params = ",".join(arg.split()[-1] for arg in args.split(","))
         body = function_body(source, name)
@@ -44,6 +47,7 @@ def install_reader(f):
             body = re.sub(r"return ([^;]+);", r"return (\1, ChanceB, HitX, HitY, MissX, MissY);", body)
         body = re.sub(r"class'([\w]+)'(?!\.static)", r'"\1"', body)
         body = body.replace("class'APX_CombatPlanner'.static.", "")
+        body = body.replace("class'XComEngine'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
         if name == "OrdinaryHitChance":
@@ -66,6 +70,7 @@ def install_reader(f):
         if name == "TickGate":
             body = re.sub(r"return ([^;]+);", r"return (\1, TickDetail);", body)
         if name == "ReadTick":
+            params += "=False"
             body = body.replace("Gate = TickGate(", "Gate, TickDetail = TickGate(")
             body = re.sub(r"return ([^;]+);", r"return (\1, Heal, TickDetail);", body)
         if name == "AdjustShot":
@@ -409,7 +414,7 @@ class RegenerationTests(unittest.TestCase):
                 (self.effect, "EventToTriggerOnHeal", "Chain", "custom_tick"),
                 (self.effect, "HealAmount", 0, "custom_tick")):
             with self.subTest(field=key), patch.object(obj, key, wrong):
-                result, detail = self.reader.TickGate(f.enemy, self.state, self.effect, "stale")
+                result, detail = self.reader.TickGate(f.enemy, self.state, self.effect, "stale", False)
                 self.assertEqual(gate, result)
                 self.assertEqual(gate == "custom_tick", bool(detail))
                 self.assertEqual(reference, f.choose())
@@ -439,8 +444,8 @@ class RegenerationTests(unittest.TestCase):
                 expected = "" if stock else (
                     f"tick_fn={binding} tick_apply={apply} tick_triggers={triggers} "
                     f"tick_event={event} tick_heal={amount}")
-                self.assertEqual(expected, self.reader.TickRejection(effect))
-                gate, detail = self.reader.TickGate(self.f.enemy, self.state, effect, "stale")
+                self.assertEqual(expected, self.reader.TickRejection(effect, False))
+                gate, detail = self.reader.TickGate(self.f.enemy, self.state, effect, "stale", False)
                 self.assertEqual(("turn_begin" if stock else "custom_tick", expected), (gate, detail))
         other.assert_not_called()
         effect.RegenerationTicked.assert_not_called()

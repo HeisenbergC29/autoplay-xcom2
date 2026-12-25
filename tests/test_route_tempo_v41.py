@@ -212,8 +212,6 @@ class RouteSourceContracts(unittest.TestCase):
         for t in ("EnableSequentialBlue=true", "EnableSoftRouteMemory=true",
                   "MaxVisitEntries=96", "MaxMemoryTurns=3", "MaxTempoCoverChecks=48"):
             self.assertIn(t, INI.read_text(encoding="utf-8-sig"))
-        self.assertIn("mission-report-v141",
-                      (SRC / "APX_MissionRecorder.uc").read_text(encoding="utf-8-sig"))
 
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"),

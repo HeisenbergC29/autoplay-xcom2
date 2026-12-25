@@ -916,7 +916,7 @@ def human_summary(report: dict) -> str:
         if 'equipment_evidence' in session:
             lines.extend(EQUIPMENT.summary_lines(session['equipment_evidence']))
             start = next((r for r in session['records'] if r['event'] == 'start'), {})
-            if start.get('revision') == EQUIPMENT.GRENADE_REVISION:
+            if start.get('revision') in EQUIPMENT.GRENADE_REVISIONS:
                 lines.extend(EQUIPMENT.grenade_lines(session['equipment_evidence']))
         stasis = session['stasis_diagnostics']
         for stage, counts in stasis.items():
