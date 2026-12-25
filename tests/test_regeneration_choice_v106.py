@@ -36,6 +36,9 @@ def install_reader(f):
         if name == "CountAimSoldiers":
             body = body.replace("foreach History.IterateByClassType(class'XComGameState_Unit', UnitState)",
                                 "foreach History.Units(UnitState)")
+        if name == "CurrentReplyChances":
+            body = "ActiveMods = MakeRow(); SpentMods = MakeRow();" + body
+            body = re.sub(r"return ([^;]+);", r"return (\1, ChanceX, ChanceY);", body)
         if name == "ReadFollowUpChances":
             body = "Opening = MakeRow(); Reply = MakeRow();" + body
             body = re.sub(r"return ([^;]+);", r"return (\1, ChanceB, HitX, HitY, MissX, MissY);", body)

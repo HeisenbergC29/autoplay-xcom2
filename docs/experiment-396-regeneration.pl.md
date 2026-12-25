@@ -325,11 +325,85 @@ remis odpowiedzi wygrywa dobicie żywego pierwszego celu według 9E.
 Różnicę do 0,001 punktu włącznie uznajemy za remis ze względu na
 zaokrąglenia. Przy remisie brak rekomendacji. W pozostałych przypadkach
 zwracamy identyfikatory żołnierza, zdolności i pierwszego celu oraz przewagę.
-Ostateczny próg zmiany decyzji i ponowna ocena po strzale należą do 9I.
+
+## Decyzja kontrolera po porównaniu · #490
+
+Od `mission-report-v138` kontroler może zmienić zwycięski zwykły strzał.
+Najpierw rozstrzyga całą dotychczasową konkurencję akcji. Ruch, działania
+obszarowe, obrona, pomoc lub zadanie misji zachowują pierwszeństwo, jeśli
+wygrały. Porównanie dwóch strzałów działa tylko w następujących warunkach.
+
+1. Drużyna widzi dokładnie dwóch wrogów. Wśród żywych własnych jednostek
+   po pominięciu kosmetycznych dokładnie dwie mogą działać i mają AP.
+   Trzecia z AP wyłącza porównanie nawet wtedy, gdy sama nie może strzelić.
+   Żołnierze bez AP nadal liczą się przy ustalaniu liczebności dla celności.
+2. U każdego strzelca w zwykłym wyborze bojowym wygrywa bezpośredni
+   `StandardShot` lub `PistolStandardShot`. Każdy cel tej zdolności
+   musi przejść rzeczywiste filtry `ChooseAction` i `CanUseAction`,
+   mieć ocenę powyżej 2 i nie wymagać ruchu. Zbieramy do czterech takich
+   wpisów z już obliczonym wynikiem, również przy wyłączonym nagrywaniu.
+   Skan 9G musi potwierdzić dokładnie te same trzy lub cztery powiązania.
+   Dodatkowa, niejednoznaczna lub niewyceniona oferta wyklucza zmianę.
+3. Zachowujemy priorytet pilnej pomocy, cywilów, wykrwawiania, uwolnienia
+   z Bind, powiązanych ofiar, celu misji, terminu, ewakuacji, zasadzki
+   i zagrożeń na pozycji. Nie zmieniamy strzału z aktywnego celu skupienia
+   na inny cel. Ukrycie i koszty pozostawiające AP wykluczają prognozę.
+4. Wartość wariantu elastycznego porównujemy z tym samym wariantem
+   dla zwycięskiego strzału. Poza wymogiem jednoznacznego lidera z 9H
+   wymagana jest przewaga co najmniej **1 punktu** nad tym odniesieniem.
+   To przyjęty próg ostrożności równy wartości 1/8 HP w tym modelu.
+   W pierwszym wierszu tabeli pozostaje więc B → X, jeśli taki był wybór
+   zwykły. W drugim można zastąpić A → Y przez B → X. Zachowujemy
+   pierwotną ocenę pojedynczej wybranej akcji bez ponownego dodawania premii.
+
+Do jednego skanu 9G dochodzi jeden odczyt bieżącej listy akcji wybranego
+strzelca (do 128 wpisów) bez nowych podglądów. Szukamy właściwej zdolności
+i celu po identyfikatorach. Dopuszczamy zmianę kolejności na liście.
+Ponownie sprawdzamy właściciela, gracza, historię, koszt, dostępność,
+warunki celu, limit powtórzeń, OFF i pauzę. Przy niespójnej ofercie
+kontroler wraca do zwykłego planowania bez ponawiania porównania w tej
+samej klatce historii. Dopiero odmowa silnika po wysłaniu oznacza
+odrzucenie rzeczywistej akcji.
+
+### Co dzieje się po pierwszym strzale
+
+Kontroler wysyła jedną akcję. Zachowuje jej przyjęty kontekst, indeks
+sprzed strzału i identyfikator partnera do następnej decyzji w tej turze.
+OFF i zmiana tury kasują ślad. Potrzebny jest późniejszy, zatwierdzony
+stan z tym samym kontekstem. Po śmierci lub utracie celu, bez drugiego
+strzału albo przy innym zwycięzcy działa zwykły planista.
+
+Jeśli obaj przeciwnicy nadal są widoczni i jedyny aktywny partner ma
+dwa zakwalifikowane cele, porównujemy jego dwa obecne strzały. Odczytujemy
+od nowa serię pudeł, celność, podglądy obrażeń, HP, tarczę, pancerz,
+regenerację i ekspozycję obu żołnierzy. Nie przechowujemy wyniku symulacji
+ani rezerwacji strzału. Dla X z 9 HP z powyższej próby po utracie 3 HP
+wygrywa Y, a po utracie 4 HP wygrywa X. Przy 5 HP i dodatkowym punkcie
+tarczy ponownie wygrywa Y. To przykłady z testów na kontrolowanych danych.
+
+### Odczyt nagrania
+
+Opcjonalny znacznik `fire_order` korzysta z istniejącego limitu nagrania.
+`history`, `source=opening` lub `source=fresh_reply` oraz `after` (indeks
+sprzed otwarcia) rozdzielają obie decyzje. `x` i `y` oznaczają cele bieżącej
+oceny. Do czterech wpisów `shot` zawiera kolejno ID żołnierza, zdolności,
+celu i ocenę pojedynczej akcji. `base` i `proposal` wskazują wpisy od zera,
+a −1 oznacza brak dopasowania. `focus`, `split` i `flexible` podają ocenę
+netto i ryzyko rozdzielone ukośnikiem. Kreska oznacza brak wariantu.
+Po strzale pozostaje tylko `flexible` dla każdego aktualnego celu.
+`gain` to przewaga nad bazą, `lead` nad drugim wynikiem porównania.
+`gate=change` oznacza zmianę, `already_best`, `tie`, `small_gain` lub
+`focus_priority` pozostawiają wybór. `scope`, `incomplete`, `priority`
+i `unpriced` wyjaśniają brak porównania. `recheck` oznacza ponowne planowanie.
+Przy braku dwóch widocznych wrogów ten znacznik nie powstaje.
+Sprawdź też `regeneration_choice` dla zwycięzcy i osobny zapis `chosen`
+z rzeczywistym przyjęciem lub odrzuceniem. Samo wskazanie celu nie
+potwierdza wysłania, trafienia ani eliminacji.
 
 ## Odtworzenie i kontrola w grze
 
-1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106 test_shot_offers`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji korzystają z lokalnych ścieżek `APX_SDK_SOURCE_ROOT`, `APX_GAME_CONFIG_ROOT` oraz `APX_GAME_DLC_ROOT`.
+1. Uruchom `PYTHONPATH=tests python3 -m unittest test_regeneration_choice_v106 test_shot_offers test_fire_order_v138`. Próby wykonują przetłumaczone metody i fragmenty kontrolera z kontrolowanym stanem silnika. Testy źródeł SDK i konfiguracji korzystają z lokalnych ścieżek `APX_SDK_SOURCE_ROOT`, `APX_GAME_CONFIG_ROOT` oraz `APX_GAME_DLC_ROOT`.
 2. Przy kolejnej zbiorczej próbie skompiluj mod dla WOTC. W Legacy Operations, Blast from the Past, w walce bez presji czasu porównaj decyzje żołnierza z jednym AP przy widocznym celu z regeneracją. Sprawdź najpierw cel z pełnym HP, potem ranny, możliwy do wyeliminowania i wariant bez legalnej obrony. Sprawdź pozostałych przy życiu sojuszników.
 3. Przy aktywnym nagrywaniu znajdź `regeneration_choice` w raporcie (od `mission-report-v106`). Dla wybranej jednostki zapis dotyczy jednego rozpatrywanego strzału z najwyższą oceną bazową wśród prób z informacją o efekcie. `base` i `adjusted` są sprzed późniejszych premii. `gate` podaje podstawę lub ograniczenie. `expected_recovered_hp` to oczekiwane dodatkowe leczenie, a `winner_score` i `selected` opisują końcowy wybór. Przy `other_action` sprawdź identyfikatory zdolności i celu.
 4. Porównaj z zapisem faktycznie przyjętej akcji i stanem celu na początku jego tury. Sam znacznik poprzedza wysłanie akcji. Brak znacznika nie przesądza o braku efektu. Zmiana historii w trakcie odczytu unieważnia wyliczenie. Wyłączenie nagrywania ma zachować ten sam wybór.
+5. Na Dowódcy w Blast from the Past sprawdź dwóch żołnierzy ze wspólnym celem X i celem Y dostępnym tylko dla A. Porównaj obie kolejności, kierunki osłony, serię, podglądy i korekty. Po trafieniu, pudle i eliminacji X sprawdź dostępne cele, następny wybór, tarczę i HP do początku tury wroga oraz faktyczną odpowiedź. Ulepszenie działka z obrażeniami po pudle ma wykluczyć prognozę. Kompilacja Windows WOTC i ta próba pozostają do wykonania po integracji w #4.

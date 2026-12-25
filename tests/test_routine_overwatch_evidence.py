@@ -554,7 +554,8 @@ class ControllerWindowTests(unittest.TestCase):
         """Execute actual final context, diagnostics and no-plan/wait/skip gates."""
         unit_state,action,path,score,move,have=chosen
         start=self.decision.index("bRoutineOverwatchContext = IsRoutineOverwatchContext(")
-        end=self.decision.index("if (!bMove)\n    {",start)
+        # Stop after the no-plan gate, before the separate two-shooter comparison.
+        end=self.decision.index("if (FireOrder != none && !bMove && !bArea)",start)
         body=self.decision[start:end]
         body=body.replace("for (MoveStopIndex = 0; MoveStopIndex < MoveStopDiagnostics.Length; ++MoveStopIndex)",
                           "for MoveStopIndex in range(MoveStopDiagnostics.Length)")
@@ -880,7 +881,7 @@ class RecorderBudgetTests(unittest.TestCase):
         end=self.decision.index("if (bMove && bPreContactChoice)",start)
         body=self.decision[start:end]
         routes.compile_fragment("ChosenResult","",body,
-            dict(MissionRecorder=self.recorder,bMove=move,BestUnit=unit_state,
+            dict(MissionRecorder=self.recorder,bMove=move,bArea=False,FireOrder=None,BestUnit=unit_state,
                  BestAction=action,BestTargetIndex=0,BestScore=score,bSuccess=accepted,
                  bContactReactionSelected=False, StopWithStatus=self.stop,StatusRejected="Rejected"))()
 

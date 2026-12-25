@@ -238,6 +238,28 @@ private static function int AssistedChance(int BaseChance, int Streak, const out
     return Max(BaseChance, Min(Adjusted, Mods.Cap));
 }
 
+/** Price a fresh reply from the actual current streak. The spent opener
+ * identifies the other local actor only. No predicted streak is reused.
+ */
+static function bool CurrentReplyChances(XComGameState Frame, XComGameState_Ability Reply,
+    XComGameState_Ability Spent, const out ShotBreakdown X, int RawX,
+    const out ShotBreakdown Y, int RawY, out int ChanceX, out int ChanceY)
+{
+    local AimModifiers ActiveMods, SpentMods;
+    local int Streak;
+
+    ChanceX = 0;
+    ChanceY = 0;
+    if (OrdinaryHitChance(X, RawX) < 0 || OrdinaryHitChance(Y, RawY) < 0)
+        return false;
+    Streak = ReadAimSnapshot(Frame, Reply, Spent, ActiveMods, SpentMods);
+    if (Streak < 0)
+        return false;
+    ChanceX = AssistedChance(RawX, Streak, ActiveMods);
+    ChanceY = AssistedChance(RawY, Streak, ActiveMods);
+    return ChanceX >= 0 && ChanceY >= 0;
+}
+
 /** Supply three raw previews from Frame for B on X and A on X or Y.
  * Only confirm effects after excluding result changes and damage on misses.
  * Return B's percentage and A's two pairs of percentages, or false and

@@ -48,7 +48,7 @@ def controller_move(uc, submit, pathing, stop):
         "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",
         function_body(source, "BuildDispatchedMissionContact"), dict(uc, Log=lambda: None))
     recorder = NS(PrepareChosenMove=uc["PrepareChosenMove"], ChosenMove=uc["ChosenMove"])
-    env = dict(PC=NS(m_kPathingPawn=pathing, GameStateMoveUnitSingle=submit),
+    env = dict(bMove=True, PC=NS(m_kPathingPawn=pathing, GameStateMoveUnitSingle=submit),
                MissionRecorder=recorder, XGUnit=lambda obj: obj, StopWithStatus=stop,
                StatusRejected="rejected", BuildDispatchedMissionContact=builder,
                RemainingContactTiles=5, RemainingRoutineContactChecks=10, RemainingContactLOS=15)

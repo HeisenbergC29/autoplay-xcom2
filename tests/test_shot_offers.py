@@ -37,6 +37,15 @@ def adapt_comparison(name, body):
     if name == "ClearComparison":
         body = body.replace("local ReplyRisk Empty;", "Empty = New(TargetID=0);")
         body = body.replace("= Empty;", "= Copy(Empty);")
+    if name == "PriceReply":
+        body = body.replace("if (!PriceAlternative(Row, Chance, Kill, Plan.Flexible.Loss))",
+                            "Plan.Flexible.KillX=0; Plan.Flexible.KillY=0;"
+                            "ok,Kill,Plan.Flexible.Loss=PriceAlternative(Row,Chance,0,0); if (!ok)")
+    if name == "PriceReplies":
+        body = "ChanceX=0; ChanceY=0;" + body
+        body = re.sub(r"if \(!APX_RegenerationChoice.CurrentReplyChances\((.*?)\)\)",
+                      r"ok,ChanceX,ChanceY=APX_RegenerationChoice.CurrentReplyChances(\1); if (!ok)",
+                      body, flags=re.S)
     if name == "ReadReplies":
         body = "HitX=0; HitY=0; MissX=0; MissY=0;" + body
         body = re.sub(r"if \(!APX_RegenerationChoice.ReadFollowUpChances\((.*?)\)\)",

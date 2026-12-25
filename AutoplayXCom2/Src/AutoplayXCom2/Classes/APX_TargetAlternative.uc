@@ -100,6 +100,30 @@ function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float 
     Rows.AddItem(Row);
 }
 
+/** Return the existing single-shot score for an exact, stationary slot.
+ * The pair comparison must never restore a rejected, truncated or ambiguous
+ * candidate. A nonpositive result vetoes the comparison for both soldiers.
+ */
+function float DirectValue(int AbilityID, int Slot, int TargetID)
+{
+    local AttackSlot Row;
+    local float Value;
+
+    if (bIncomplete || AbilityID <= 0 || Slot < 0 || TargetID <= 0)
+        return -1.0;
+    Value = -1.0;
+    foreach Rows(Row)
+    {
+        if (Row.AbilityID != AbilityID || Row.Slot != Slot)
+            continue;
+        if (Value > 0.0 || Row.Gate != "" || Row.bMoved || Row.Value <= 2.0 || Row.BindMissChance > 0
+            || Row.Target.PrimaryTarget.ObjectID != TargetID || Row.Target.AdditionalTargets.Length != 0)
+            return -1.0;
+        Value = Row.Value;
+    }
+    return Value;
+}
+
 /** Pin the actual combat winner, including a deferred ordinary action.
  * The controller score may already include a squad-level opening penalty.
  */

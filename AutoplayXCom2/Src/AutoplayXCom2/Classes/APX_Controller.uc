@@ -176,6 +176,10 @@ var private int WaitHeartbeatLastHistory;
 var private int OwnedAbilityID;
 var private int OwnedSourceID;
 var private XComGameStateContext_Ability OwnedActionContext;
+// Receipt for a single subsequent decision. Never store a projected order.
+var private XComGameStateContext_Ability FireContext;
+var private int FireHistory, FirePartner;
+var private XComGameState RejectedFireFrame;
 var private UIHackingScreen OwnedHackScreen;
 var private float HackScreenAge;
 var private APX_ExplorationPlanner ExplorationPlanner;
@@ -1251,6 +1255,8 @@ function ResetRangedFocus()
 function StopAutoplay(string Reason, optional bool bPreservePendingHack = false)
 {
     bEnabled = false;
+    FireContext = none;
+    RejectedFireFrame = none;
     RepeatRisk = none;
     Status = StatusOff;
     UntilDecision = 0.0;
@@ -4279,6 +4285,53 @@ private static function string DescribePoisonChoice(int Offers, int ExitUnitID, 
         @ "selected=" $ Choice @ "comparison=" $ Reason;
 }
 
+/** Require the original player and committed history on both sides of any
+ * native reads. A pause or manual OFF never becomes a failed submission.
+ */
+private function bool CurrentFireDecision(int HistoryIndex, int PlayerID)
+{
+    return IsCurrentAidDecision(HistoryIndex) && WorldInfo.Pauser == none && `TACTICALRULES != none
+        && PlayerID > 0 && `TACTICALRULES.GetCachedUnitActionPlayerRef().ObjectID == PlayerID
+        && `TACTICALRULES.GetLocalClientPlayerObjectID() == PlayerID;
+}
+
+/** Issue at most one comparison per committed decision. A cache drift
+ * retries ordinary planning once without this optional comparison.
+ */
+private function APX_FireOrder BeginFireOrder(bool bVisible, int Count)
+{
+    local APX_FireOrder Order;
+
+    if (bVisible && Count == 2 && DetonationCaptureFrame != none && DetonationCaptureFrame != RejectedFireFrame)
+    {
+        Order = new(self) class'APX_FireOrder';
+        if (FireContext != none && FireContext == OwnedActionContext)
+        {
+            Order.Previous = FireContext;
+            Order.PartnerID = FirePartner;
+            Order.BeforeIndex = FireHistory;
+        }
+    }
+    FireContext = none;
+    return Order;
+}
+
+/** Remember only a confirmed opening. The next decision must first win
+ * the ordinary competition again, with current actions and targets.
+ */
+private function RememberOpening(APX_FireOrder Order, XComGameStateContext_Ability Submitted,
+    int SelectedID, int HistoryIndex)
+{
+    if (!bEnabled || Order == none || Submitted == none)
+        return;
+    FirePartner = Order.PartnerFor(SelectedID);
+    if (FirePartner > 0)
+    {
+        FireHistory = HistoryIndex;
+        FireContext = Submitted;
+    }
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -4344,6 +4397,7 @@ function MakeDecision(XComTacticalController PC)
     local int MeleeContactChecks, AdditionalMeleeGroupID;
     local string MeleeContactEvidence, StasisEvidence, TargetFields;
     local APX_TargetAlternative TargetReview;
+    local APX_FireOrder FireOrder;
     local APX_RegenerationChoice RegenReview;
     local string RegenEvidence;
     local int PoisonExitOffers, PoisonExitUnitID;
@@ -4441,6 +4495,8 @@ function MakeDecision(XComTacticalController PC)
     if (PlayerState.PlayerTurnCount != LastTurn)
     {
         LastTurn = PlayerState.PlayerTurnCount;
+        FireContext = none;
+        RejectedFireFrame = none;
         ActionsThisTurn = 0;
         MeaningfulActionsThisTurn = 0;
         ActionUses.Length = 0;
@@ -4477,13 +4533,17 @@ function MakeDecision(XComTacticalController PC)
     if (MissionRecorder != none)
     {
         MissionRecorder.BeginDecision();
-        TargetReview = new(self) class'APX_TargetAlternative';
         RegenReview = new(self) class'APX_RegenerationChoice';
     }
 
     // One bounded read-only group selection. The retained group survives
     // regular history changes, but not battle change, rewind or manual OFF.
     FocusHistoryIndex = `XCOMHISTORY.GetCurrentHistoryIndex();
+    if (FireContext != none && FireContext == OwnedActionContext && FocusHistoryIndex == FireHistory)
+    {
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return;
+    }
     CaptureDetonationDecision(PlayerRef.ObjectID, FocusHistoryIndex, DelayedThreatEnemies);
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
@@ -4641,6 +4701,9 @@ function MakeDecision(XComTacticalController PC)
     }
 
     bVisibleThreats = RefreshContacts(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
+    FireOrder = BeginFireOrder(bVisibleThreats, DelayedThreatEnemies.Length);
+    if (MissionRecorder != none || FireOrder != none)
+        TargetReview = new(self) class'APX_TargetAlternative';
     PruneObservedDefeats(PlayerRef.ObjectID);
     bContactSearch = !bVisibleThreats && RecentContacts.Length > 0;
     bCombatThreats = bVisibleThreats || bContactSearch;
@@ -4711,6 +4774,8 @@ function MakeDecision(XComTacticalController PC)
             RoutineOverwatch.ExcludeFromStreak();
         if (!UnitState.IsAbleToAct())
             continue;
+        if (FireOrder != none)
+            FireOrder.CountActor(UnitState);
         UnitOverwatchPosition.UnitID = 0;
         if (RoutineUnitsRemaining > 0)
             --RoutineUnitsRemaining;
@@ -4801,6 +4866,8 @@ function MakeDecision(XComTacticalController PC)
             UnitShots)
             && iConditionalPaidReload == 0)
         {
+            if (FireOrder != none)
+                FireOrder.Capture(self, TargetReview, UnitState, Candidate, TargetIndex);
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
             if (Ability != none && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(
                 Ability.GetMyTemplateName()) != INDEX_NONE)
@@ -6354,6 +6421,38 @@ function MakeDecision(XComTacticalController PC)
         return;
     }
 
+    // Only refine the winning ordinary shot. Preserve every non-shot winner
+    // and never feed a two-action value into the single-action competition.
+    if (FireOrder != none && !bMove && !bArea)
+    {
+        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
+        {
+            UntilDecision = FMax(0.25, DecisionInterval);
+            return;
+        }
+        if (FireOrder.Evaluate(self, TargetReview, DetonationCaptureFrame, DelayedThreatEnemies,
+            bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0 || bPatrolActive
+            || PatrolAmbushPlanner.HasActiveStaging() || bFocusedGoal || bNativeStrikeOnly
+            || DetonationDecisionHistory != INDEX_NONE, (bRangedFocusGoal ? RangedTargetID : 0),
+            BestUnit, BestAction, BestTargetIndex, BestScore))
+        {
+            BestUnit = FireOrder.ChosenUnit;
+            BestAction = FireOrder.ChosenAction;
+            BestTargetIndex = FireOrder.ChosenSlot;
+            BestScore = FireOrder.ChosenValue;
+            BestLocations.Length = 0;
+        }
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("fire_order", FireOrder.Describe(FocusHistoryIndex));
+        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || FireOrder.NeedsRetry())
+        {
+            if (FireOrder.NeedsRetry())
+                RejectedFireFrame = DetonationCaptureFrame;
+            UntilDecision = FMax(0.25, DecisionInterval);
+            return;
+        }
+    }
+
     // Re-read the current native mission state at the actual Evac submission
     // boundary, before caching ownership or preparing a chosen action record.
     if (!bMove)
@@ -6460,6 +6559,11 @@ function MakeDecision(XComTacticalController PC)
             && !CheckEnvironmentOrder(ExplosionSnapshot.Environment, BestUnit, BestAction,
                 BestTargetIndex, FocusHistoryIndex))
             return;
+        if (FireOrder != none && !bArea && !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
+        {
+            UntilDecision = FMax(0.25, DecisionInterval);
+            return;
+        }
         // Cache ownership before submitting; the action may create a hack UI.
         OwnedAbilityID = BestAction.AbilityObjectRef.ObjectID;
         OwnedSourceID = BestUnit.ObjectID;
@@ -6524,6 +6628,8 @@ function MakeDecision(XComTacticalController PC)
         StopWithStatus("Engine rejected planned action", StatusRejected);
         return;
     }
+    if (!bMove && !bArea && FireOrder != none)
+        RememberOpening(FireOrder, SubmittedContext, BestUnit.ObjectID, FocusHistoryIndex);
     if (bContactReactionSelected || (bMove && BestMovePlanner == "mission"
         && RevealedOpeningSlot(BestMissionContactEvidence) > 0))
         bRevealedContactPrepared = true;
