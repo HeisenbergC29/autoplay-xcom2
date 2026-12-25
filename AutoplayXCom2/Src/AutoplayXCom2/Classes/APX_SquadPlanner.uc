@@ -83,10 +83,12 @@ static function bool HasAffordableOpeningReaction(XComGameState_Unit Soldier,
 
     AbilityRef = Soldier.FindAbility(AbilityName);
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AbilityRef.ObjectID));
-    return Ability != none && Ability.OwnerStateObject.ObjectID == Soldier.ObjectID
+    return Ability != none && !Ability.bRemoved && Ability.ObjectID == AbilityRef.ObjectID
+        && Ability.OwnerStateObject.ObjectID == Soldier.ObjectID
         && Ability.GetMyTemplate() != none
         && Ability.GetMyTemplate().CanAfford(Ability, Soldier) == 'AA_Success'
-        && (Enemy == none || IsAmbushReactionTarget(Ability, Soldier, Enemy));
+        && (Enemy == none || (HasAmbushShotAmmo(Soldier, Ability)
+            && IsAmbushReactionTarget(Ability, Soldier, Enemy)));
 }
 
 /** Match the actual retained reserve type to a funded reaction and, when supplied, the chosen threat. */
@@ -111,36 +113,45 @@ static function bool HasReadyOpeningOverwatch(XComGameState_Unit Soldier,
         HasAffordableOpeningReaction(Soldier, 'PistolOverwatchShot', Enemy));
 }
 
-// Uses only living friendly state, matching legal overwatch and native geometry.
-// A possible reaction lane does not prove that activation scamper will trigger.
+/** Count a current shot on this hostile or an already funded reaction.
+ * The option to arm still requires another action and earns no credit yet.
+ * Inspect at most six distinct partners, stopping after two witnesses.
+ */
 static function int CountRangedOpeningSupport(XComGameState_Unit Opener,
     XComGameState_Unit Enemy)
 {
     local XComGameState_Unit Friend;
-    local AvailableAction OverwatchAction;
     local GameRulesCache_VisibilityInfo Visibility;
-    local int TargetIndex, PointCost, Count;
+    local int Scanned, Count;
+    local array<int> Seen;
     local float SightDistance;
     local bool bReadyOverwatch;
 
-    if (Opener == none || Enemy == none || `XWORLD == none)
+    if (Opener == none || Enemy == none || `XWORLD == none || `TACTICALRULES == none)
         return 0;
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Friend)
     {
+        ++Scanned;
+        if (Scanned > 96 || Seen.Length >= 6)
+            break;
         if (Friend == none || Friend.ObjectID == Opener.ObjectID
             || !IsLocalSoldier(Friend, Opener.GetAssociatedPlayerID())
-            || !Friend.IsAbleToAct())
+            || !Friend.IsAbleToAct() || Seen.Find(Friend.ObjectID) != INDEX_NONE)
             continue;
-        bReadyOverwatch = HasReadyOpeningOverwatch(Friend);
+        Seen.AddItem(Friend.ObjectID);
+        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Friend, Friend.TileLocation))
+            continue;
+        bReadyOverwatch = ReadAmbushReactionConcealment(Friend) == 'revealed'
+            && HasReadyOpeningOverwatch(Friend, Enemy);
         if (Friend.NumActionPoints() <= 0 && !bReadyOverwatch)
             continue;
         SightDistance = `METERSTOUNITS(Friend.GetVisibilityRadius());
-        if (!`XWORLD.CanSeeTileToTile(Friend.TileLocation,
+        Visibility.DefaultTargetDist = -1.0;
+        if (SightDistance <= 0.0 || !`XWORLD.CanSeeTileToTile(Friend.TileLocation,
             Enemy.TileLocation, Visibility)
-            || Visibility.DefaultTargetDist > Square(SightDistance))
+            || Visibility.DefaultTargetDist < 0.0 || Visibility.DefaultTargetDist > Square(SightDistance))
             continue;
-        if (bReadyOverwatch
-            || FindOverwatch(Friend, OverwatchAction, TargetIndex, PointCost))
+        if (bReadyOverwatch || HasCurrentOpeningShot(Friend, Enemy))
             ++Count;
         if (Count >= 2)
             break;
@@ -316,7 +327,8 @@ private static function bool HasAmbushShotAmmo(XComGameState_Unit Soldier,
 {
     local X2AbilityCost Cost;
 
-    if (Shot == none || Shot.GetMyTemplate() == none || Shot.SourceWeapon.ObjectID <= 0
+    if (Shot == none || Shot.GetMyTemplate() == none || Shot.GetMyTemplate().AbilityCosts.Length > 16
+        || Shot.SourceWeapon.ObjectID <= 0
         || Shot.GetSourceWeapon() == none)
         return false;
     foreach Shot.GetMyTemplate().AbilityCosts(Cost)
@@ -372,6 +384,41 @@ private static function XComGameState_Unit ReadAmbushTarget(XComGameState_Unit O
     return Enemy;
 }
 
+/** A native direct shot must already list this exact target. No remote
+ * preview, support action or unspent AP alone can establish that fact.
+ */
+private static function bool HasCurrentOpeningShot(XComGameState_Unit Soldier, XComGameState_Unit Enemy)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Action;
+    local XComGameState_Ability Shot;
+    local int Index;
+
+    if (Soldier.NumActionPoints() <= 0 || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.AvailableActions.Length > 128
+        || Cache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
+        return false;
+    foreach Cache.AvailableActions(Action)
+    {
+        if (Action.AvailableCode != 'AA_Success' || !Action.bInputTriggered || Action.bFreeAim
+            || Action.AvailableTargets.Length > 64)
+            continue;
+        Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+        if (Shot == none || Shot.bRemoved || Shot.ObjectID != Action.AbilityObjectRef.ObjectID
+            || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID || Shot.GetMyTemplate() == none
+            || !IsAmbushDirectShot(Shot.GetMyTemplateName())
+            || !HasAmbushShotAmmo(Soldier, Shot)
+            || Shot.GetMyTemplate().CanAfford(Shot, Soldier) != 'AA_Success')
+            continue;
+        for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
+        {
+            if (SingleAmbushTargetID(Action, Index) == Enemy.ObjectID)
+                return true;
+        }
+    }
+    return false;
+}
+
 /** Find a native legal shot on the opener's hostile or configured support for the opener. */
 private static function string ReadAmbushCurrentRole(XComGameState_Unit Soldier,
     XComGameState_Unit Opener, XComGameState_Unit Enemy, const out GameRulesCache_Unit Cache)
@@ -387,11 +434,15 @@ private static function string ReadAmbushCurrentRole(XComGameState_Unit Soldier,
         if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
             continue;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
-        if (Ability == none || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
+        if (Ability == none || Ability.bRemoved || Ability.ObjectID != Candidate.AbilityObjectRef.ObjectID
+            || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Candidate.AvailableTargets.Length > 64
             || Ability.GetMyTemplate() == none
             || X2AbilityTarget_Single(Ability.GetMyTemplate().AbilityTargetStyle) == none)
             continue;
         AbilityName = Ability.GetMyTemplateName();
+        if (IsAmbushDirectShot(AbilityName) && (!HasAmbushShotAmmo(Soldier, Ability)
+            || Ability.GetMyTemplate().CanAfford(Ability, Soldier) != 'AA_Success'))
+            continue;
         bSupport = class'APX_CombatPlanner'.default.SupportAbilities.Find(AbilityName) != INDEX_NONE;
         if (!bSupport && (Ability.GetMyTemplate().Hostility != eHostility_Offensive
             || X2AbilityToHitCalc_StandardAim(Ability.GetMyTemplate().AbilityToHitCalc) == none
@@ -668,6 +719,8 @@ private static function name ReadAmbushReactionConcealment(XComGameState_Unit So
 
     if (!Soldier.IsIndividuallyConcealed())
         return 'revealed';
+    if (Soldier.AffectedByEffects.Length > 64)
+        return 'unknown';
     foreach Soldier.AffectedByEffects(EffectRef)
     {
         EffectState = XComGameState_Effect(`XCOMHISTORY.GetGameStateForObjectID(EffectRef.ObjectID));
@@ -717,7 +770,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
     local GameRulesCache_Unit Cache;
     local AvailableAction ArmAction, CandidateAction, EmptyAction;
     local array<XComGameState_Ability> MoveShots;
-    local int HistoryIndex, SelfIndex, PointCost, ArmIndex, Available, Ready, Unknown, Armed, Index;
+    local int HistoryIndex, SelfIndex, PointCost, ArmIndex, Available, Ready, Unknown, Armed, Armable, Index;
     local string Details, Role, MoveReason;
     local name ReactionReveal;
     local bool bCanReact, bCanArm;
@@ -753,17 +806,20 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
                 Role = "reaction_reserved";
             else if (bCanReact && Soldier.NumAllReserveActionPoints() > 0 && Soldier.NumActionPoints() == 0)
                 Role = "unavailable:reserve_without_lane";
-            else if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
+            else if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+                || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex
+                || Cache.AvailableActions.Length > 128)
                 Role = "unknown:action_cache";
             else
             {
                 Role = ReadAmbushCurrentRole(Soldier, Opener, Enemy, Cache);
                 if (Role == "" && bCanArm && Soldier.NumAllReserveActionPoints() == 0
+                    && !class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation)
                     && FindOverwatch(Soldier, CandidateAction, SelfIndex, PointCost, Enemy))
                 {
                     Role = "arm_available";
-                    if (OpenReason == "" && ArmUnit == none
-                        && !class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation))
+                    ++Armable;
+                    if (OpenReason == "" && ArmUnit == none)
                     {
                         ArmUnit = Soldier;
                         ArmAction = CandidateAction;
@@ -783,7 +839,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
                             MoveUnit = Soldier;
                     }
                 }
-                else
+                else if (Role != "arm_available")
                     ++Ready;
             }
             if (Role == "reaction_reserved")
@@ -804,7 +860,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
             Details = Details @ "reaction=" $ Soldier.ObjectID $ ":concealment_unknown";
     }
     Evidence = "target=" $ Enemy.ObjectID @ "available=" $ Available @ "ready=" $ Ready
-        @ "unknown=" $ Unknown @ Details @ "outcome=";
+        @ "unknown=" $ Unknown @ "reserved=" $ Armed @ "armable=" $ Armable @ Details @ "outcome=";
     if (OpenReason != "" || Unknown > 0 || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
     {
         if (OpenReason == "")

@@ -1,0 +1,241 @@
+/** One decision's comparison of uncovered full-AP approaches. The ordinary
+ * ranking already compared stationary actions and other soldiers. Only the
+ * final winning move can request one shorter, independently checked path.
+ */
+class APX_ContactApproach extends Object
+    dependson(X2GameRuleset);
+
+var private array<int> GapUnits;
+var private array<TTile> GapEnds;
+var private XComWorldData World;
+var private int Rebuilds;
+var private float OriginalScore;
+var private string Gate;
+
+var array<TTile> ShortPath;
+var TTile ShortGoal;
+var float ShortScore;
+var string ShortEvidence;
+
+/** Capture map identity alongside the controller's existing history frame. */
+function Begin()
+{
+    World = `XWORLD;
+    if (World != none)
+        Rebuilds = World.NumRebuilds;
+}
+
+/** Never combine geometry across a map replacement or rebuild. */
+function bool CurrentMap()
+{
+    return World != none && World == `XWORLD && World.NumRebuilds == Rebuilds;
+}
+
+/** Store only the ID and endpoint of a confirmed gap. The squad ranking
+ * still sees the normal candidate even beyond the six-entry review limit.
+ */
+function Observe(int UnitID, const out array<TTile> Path, int Gap)
+{
+    if (Gap != 1 || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
+        || GapUnits.Find(UnitID) != INDEX_NONE)
+        return;
+    GapUnits.AddItem(UnitID);
+    GapEnds.AddItem(Path[Path.Length - 1]);
+}
+
+/** A different soldier, a stationary action or an unrelated route cannot
+ * inherit a shorter approach from this comparison.
+ */
+function bool Matches(int UnitID, const out array<TTile> Path)
+{
+    local int Index;
+
+    Index = GapUnits.Find(UnitID);
+    return Index != INDEX_NONE && Path.Length > 2 && Path.Length <= 64
+        && Path[Path.Length - 1] == GapEnds[Index];
+}
+
+/** Sample at most three earlier tiles within the first half of the route.
+ * The existing ranker requires positive progress, native blue cost, support,
+ * endpoint safety and a current mission goal. Equal weights rank by gain.
+ */
+private function bool Rank(XComGameState_Unit Soldier, const out array<TTile> Path,
+    TTile Goal, APX_RouteTempo Tempo, int Turn, APX_ExplosiveCoverKnowledge Snapshot,
+    out TTile Destination)
+{
+    local int Steps, Index, Pick;
+    local array<TTile> Tiles;
+    local array<int> Weights;
+    local float Gain;
+
+    Steps = Min(6, (Path.Length - 1) / 2);
+    for (Index = Steps; Index > 0 && Tiles.Length < 3; --Index)
+    {
+        Tiles.AddItem(Path[Index]);
+        Weights.AddItem(1);
+    }
+    Pick = class'APX_MissionPlanner'.static.RankShortPreparationTile(
+        Soldier, Tiles, Weights, Tempo, Turn, Gain, ShortGoal, Snapshot, Gate);
+    if (Pick < 0 || Pick >= Tiles.Length)
+        return false;
+    Gate = "goal_changed";
+    if (ShortGoal != Goal)
+        return false;
+    Destination = Tiles[Pick];
+    ShortScore = class'APX_MissionPlanner'.static.ScoreOrdinaryRouteCandidate(Gain);
+    Gate = "lower_gain";
+    return ShortScore >= OriginalScore + 1.0;
+}
+
+/** Check the whole rebuilt path with the remaining shared budgets. Require
+ * one blue action, a smaller step count, and a legal non-repeated endpoint.
+ */
+private function bool Build(APX_Controller Driver, XComGameState_Unit Soldier, TTile Destination,
+    int MaxSteps, out int Concealment)
+{
+    local XGUnit Visualizer;
+
+    if (!class'APX_MissionPlanner'.static.BuildShortPreparationPath(
+        Soldier, Destination, MaxSteps, Concealment, ShortPath, Gate))
+        return false;
+    Gate = "blue_cost";
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none
+        || class'APX_MissionPlanner'.static.ReadDetonationPathAP(
+            Visualizer.m_kReachableTilesCache, ShortPath, Visualizer.GetMobility(), 1) != 1)
+        return false;
+    Gate = "visited";
+    return Driver.CanUseMove(Soldier, ShortPath);
+}
+
+/** Try only the selected ordinary approach, using one native reconstruction
+ * and up to six entered tiles. A failed gate leaves all original outputs
+ * in the controller intact. No contact or exposure budget is replenished.
+ */
+function bool TryShort(APX_Controller Driver, XComGameState_Unit Soldier, const out array<TTile> Path,
+    float Score, TTile Goal, APX_RouteTempo Tempo, int Turn, APX_ExplosiveCoverKnowledge Snapshot,
+    const out array<StateObjectReference> Units, const out array<StateObjectReference> Interactives,
+    bool bComplete, string Reason, int HistoryIndex, out int Checks, out int Tiles, out int LOS,
+    out int CoverChecks, out int Concealment)
+{
+    local TTile Destination;
+    local int Limit;
+
+    OriginalScore = Score;
+    Gate = "context";
+    if (!CurrentMap() || !Driver.IsCurrentAidDecision(HistoryIndex) || !bComplete
+        || !Matches(Soldier.ObjectID, Path) || Soldier.IsConcealed() || !Soldier.IsAbleToAct()
+        || Driver.HasAmbushStationaryHazard(Soldier) || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier))
+        return false;
+    Limit = Min(6, Min(Path.Length - 2, Min(Tiles, CoverChecks)));
+    Gate = "budget";
+    if (Limit <= 0 || Checks <= 0 || LOS <= 0)
+        return false;
+    if (!Rank(Soldier, Path, Goal, Tempo, Turn, Snapshot, Destination)
+        || !Build(Driver, Soldier, Destination, Limit, Concealment))
+        return false;
+    if (!class'APX_MissionPlanner'.static.TryFinishBudgetPreparation(
+        Soldier, ShortPath, Units, Interactives, bComplete, Reason, HistoryIndex,
+        Checks, Tiles, LOS, CoverChecks, ShortEvidence, Gate, Snapshot))
+        return false;
+    Gate = "stale";
+    if (!CurrentMap() || !Driver.IsCurrentAidDecision(HistoryIndex))
+        return false;
+    Gate = "shorter";
+    return true;
+}
+
+/** Preserve the approved native action's target, including any secondary
+ * list. A changed slot requires fresh planning. Never synthesize a target.
+ */
+private static function bool SameSlot(const out AvailableAction Before,
+    const out AvailableAction Now, int Slot)
+{
+    local int Index;
+
+    if (Before.bFreeAim != Now.bFreeAim || Before.AvailableTargets.Length != Now.AvailableTargets.Length)
+        return false;
+    if (Slot == INDEX_NONE)
+        return Now.AvailableTargets.Length == 0;
+    if (Slot < 0 || Slot >= Now.AvailableTargets.Length
+        || Now.AvailableTargets[Slot].PrimaryTarget.ObjectID != Before.AvailableTargets[Slot].PrimaryTarget.ObjectID
+        || Now.AvailableTargets[Slot].AdditionalTargets.Length > 64
+        || Now.AvailableTargets[Slot].AdditionalTargets.Length != Before.AvailableTargets[Slot].AdditionalTargets.Length)
+        return false;
+    for (Index = 0; Index < Now.AvailableTargets[Slot].AdditionalTargets.Length; ++Index)
+    {
+        if (Now.AvailableTargets[Slot].AdditionalTargets[Index].ObjectID
+            != Before.AvailableTargets[Slot].AdditionalTargets[Index].ObjectID)
+            return false;
+    }
+    return true;
+}
+
+/** Bounded final read for the winning contact order only. Recheck the
+ * actual player, owner, native success and repeat budget in the same frame.
+ */
+function bool Ready(APX_Controller Driver, int PlayerID, int HistoryIndex, XComGameState_Unit Soldier,
+    bool bMove, const out array<TTile> Path, const out AvailableAction Action, int Slot)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local XComGameState_Ability Ability;
+    local StateObjectReference ID;
+    local bool bFound;
+
+    if (!CurrentMap() || !Driver.IsCurrentAidDecision(HistoryIndex) || `TACTICALRULES == none
+        || !class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID) || !Soldier.IsAbleToAct()
+        || Soldier.bRemoved || `XCOMHISTORY.GetGameStateForObjectID(Soldier.ObjectID) != Soldier
+        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex
+        || Cache.AvailableActions.Length > 512)
+        return false;
+    ID = Action.AbilityObjectRef;
+    if (bMove)
+    {
+        if (Path.Length < 2 || Path[0] != Soldier.TileLocation || !Driver.CanUseMove(Soldier, Path))
+            return false;
+        ID = Soldier.FindAbility('StandardMove');
+    }
+    if (ID.ObjectID <= 0)
+        return false;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(ID.ObjectID));
+    if (Ability == none || Ability.bRemoved || Ability.ObjectID != ID.ObjectID
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return false;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (Candidate.AbilityObjectRef.ObjectID != ID.ObjectID)
+            continue;
+        if (bFound || Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered
+            || (!bMove && (!SameSlot(Action, Candidate, Slot) || !Driver.CanUseAction(Soldier, Candidate, Slot))))
+            return false;
+        bFound = true;
+    }
+    return bFound && CurrentMap() && Driver.IsCurrentAidDecision(HistoryIndex);
+}
+
+/** True when this squad comparison had at least one uncovered route. */
+function bool HasGap()
+{
+    return GapUnits.Length > 0;
+}
+
+/** One bounded record, independent of the action receipt and actual result. */
+function string Describe(int SelectedID, bool bMove, float Score)
+{
+    local string Detail;
+    local int UnitID;
+
+    Detail = "unit=" $ SelectedID @ "move=" $ string(bMove) @ "score=" $ Score;
+    foreach GapUnits(UnitID)
+    {
+        Detail = Detail @ "uncovered=" $ UnitID;
+    }
+    if (Gate != "")
+        Detail = Detail @ "gate=" $ Gate @ "original=" $ OriginalScore @ "short=" $ ShortScore;
+    return Detail;
+}

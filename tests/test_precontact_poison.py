@@ -414,7 +414,7 @@ class PreContactPoisonTests(unittest.TestCase):
         aim = NS(Class="X2AbilityToHitCalc_StandardAim", bMeleeAttack=False, bIndirectFire=False,
                  bMultiTargetOnly=False, bReactionFire=reaction)
         ap_cost = NS(Class="X2AbilityCost_ActionPoints", bMoveCost=False,
-                     GetPointCost=lambda:weapon.iTypicalActionCost)
+                     GetPointCost=lambda *_:weapon.iTypicalActionCost)
         shot = NS(AbilityTargetStyle=target, AbilityToHitCalc=aim, TargetingMethod=None,
                   AbilityMultiTargetStyle=None, AbilityTargetEffects=UCArray([NS()]),
                   AbilityCosts=UCArray([ap_cost]),

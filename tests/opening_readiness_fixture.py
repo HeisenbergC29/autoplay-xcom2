@@ -12,7 +12,7 @@ from uc_math import load_uc_function
 def new_readiness():
     """Initialize the local UnrealScript struct without reusing any previous decision."""
     return NS(Threats=UCArray(), Rows=UCArray(), Response=0, SupportID=0, AfterMoveAP=0,
-              bPartial=False, bFragileExposed=False)
+              bPartial=False, bFragileExposed=False, LostCost=0)
 
 
 def bind_ordinary(s):
@@ -40,6 +40,11 @@ def bind_ordinary(s):
             return -1,max(0,remaining-len(values))
         return sum(v << i for i,v in enumerate(values)),remaining-len(values)
     s.env["Poison"].OpeningShotLanes = Mock(side_effect=lanes)
+    def mover(*args):
+        """Only the mover requests the optional cost lost to a blue action."""
+        result = s.env["Poison"].OpeningShotLanes(*args)
+        return result if len(result) == 3 else (*result, 0)
+    s.env["ReadMover"] = mover
     s.env.update(SupportsAnchorVisibility=s.contact.uc.SupportsAnchorVisibility,
                  HasMeleeContactGeometry=s.contact.uc.HasMeleeContactGeometry)
     collect = function_body(CONTACT.read_text(),"CollectOpeningThreats")
@@ -55,6 +60,7 @@ def bind_ordinary(s):
         ("for (Bit = 1; Bit < Reachable.Length; Bit = Bit * 2)","for Bit in (1 << i for i in range(ThreatCount))")),
         prefix="Best=0;")
     s.bind("OpeningDeficitCost","Existing,ThreatCount,Matched,bFragileExposed",prefix="Deficit=0;")
+    s.bind("FullCostGap", "LostCost,AfterMoveAP,Response,SupportID,bPartial")
     s.bind("OpeningMovePoints","Soldier,Path,ReadyBounds",(
         ("Visualizer.m_kReachableTilesCache.GetCacheOriginAndMaxCost(Origin, Limit);",
          "Origin,Limit = Visualizer.m_kReachableTilesCache.GetCacheOriginAndMaxCost();"),
@@ -72,16 +78,19 @@ def bind_ordinary(s):
     s.env["CheckOpeningExposure"] = compile_fragment("CheckOpeningExposure",
         "Partner,Review,RemainingChecks,RemainingLOS",exposure.replace("return;",out)+out,s.env)
     s.bind("ReadOpeningResponses","Soldier,Path,ReadyBounds,Review,RemainingChecks,RemainingLOS",(
+        ("Lanes = class'APX_PreContactPoison'.static.OpeningShotLanes(\n            Soldier,",
+         "Lanes,RemainingLOS,Review.LostCost = ReadMover(Soldier,"),
+        ("false, RemainingLOS, Review.LostCost);", "false, RemainingLOS);"),
         ("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Partner)","foreach Roster(Partner)"),
         ("class'APX_SquadPlanner'.static.","Squad."),
         ("Lanes = class'APX_PreContactPoison'","Lanes,RemainingLOS = class'APX_PreContactPoison'"),
         ("CheckOpeningExposure(Partner,","RemainingChecks,RemainingLOS = CheckOpeningExposure(Partner,"),
         ("Review.SupportID = -1;","Review.SupportID = -1; "+out)),prefix="Scanned=Lanes=0;")
-    s.bind("ReviewOpening","Soldier,Path,Contacts,Slot,ReadyBounds,RemainingChecks,RemainingTiles,RemainingLOS,Detail",(
+    s.bind("ReviewOpening","Soldier,Path,Contacts,Slot,ReadyBounds,RemainingChecks,RemainingTiles,RemainingLOS,Detail,Gap",(
         ("local OpeningReadiness Review;","Review = NewReview();"),
         ("RemainingLOS / 2","RemainingLOS // 2"),
         ("Review.bPartial = !class'APX_ContactEnvelope'.static.CollectOpeningThreats(",
          "Complete,Checks,RemainingTiles,Budget = Contact.CollectOpeningThreats("),
         ("RemainingChecks -= Min(96, RemainingChecks)","Review.bPartial = !Complete; RemainingChecks -= Min(96, RemainingChecks)"),
         ("ReadOpeningResponses(Soldier,","RemainingChecks,Budget = ReadOpeningResponses(Soldier,")),
-        "RemainingChecks,RemainingTiles,RemainingLOS,Detail")
+        "RemainingChecks,RemainingTiles,RemainingLOS,Detail,Gap")

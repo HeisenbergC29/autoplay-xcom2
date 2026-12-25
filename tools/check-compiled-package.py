@@ -79,6 +79,7 @@ OPTIONAL_CLASSES = {
     "APX_RoutineOverwatchEvidence": "Object",
     "APX_ShotOffers": "Object",
     "APX_FireOrder": "Object",
+    "APX_ContactApproach": "Object",
     "APX_StandingShot": "Object",
     "APX_SquadPlanner": "Object",
     "APX_UnitStats": "Object",

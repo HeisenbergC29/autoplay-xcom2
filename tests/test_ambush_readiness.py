@@ -251,7 +251,7 @@ class AmbushFixture:
                               Record(kind='ap', AllowedTypes=UCArray(allowed), GetPointCost=lambda *_: ap),
                               Record(kind='ammo', CanAfford=lambda *_: 'AA_Success' if ammo else 'AA_NoAmmo'),
                           ]), CanAfford=lambda *_: 'AA_Success' if ammo else 'AA_NoAmmo')
-        ability = Record(ObjectID=object_id, OwnerStateObject=reference(unit.ObjectID), SourceWeapon=reference(70),
+        ability = Record(ObjectID=object_id, bRemoved=False, OwnerStateObject=reference(unit.ObjectID), SourceWeapon=reference(70),
                          GetSourceWeapon=lambda: object(), GetMyTemplate=lambda: template,
                          GetMyTemplateName=lambda: name, GetValidWeaponRange=lambda *_: (0, 0), current_lane=True)
         self.objects[object_id] = ability
@@ -264,6 +264,8 @@ class AmbushFixture:
 
     def get_cache(self, unit, result):
         """Expose missing caches separately from empty authoritative target lists."""
+        result.UnitObjectRef = unit
+        result.LastUpdateHistoryIndex = self.world.GetCurrentHistoryIndex()
         result.AvailableActions = self.caches.get(unit.ObjectID)
         return result.AvailableActions is not None
 

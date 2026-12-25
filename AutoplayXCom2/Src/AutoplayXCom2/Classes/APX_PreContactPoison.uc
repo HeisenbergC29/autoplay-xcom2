@@ -1269,25 +1269,79 @@ private static function bool OpeningShotReady(XComGameState_Unit Soldier, XComGa
     return true;
 }
 
-/** One bit per possible direct primary target (at most four). Read each
+/** Confirm that the equipped primary needed the entire actual AP pool.
+ * The caller already proved affordability before the blue and loss after it.
+ * A typed-point mismatch alone is not evidence of a full-cost shot.
+ */
+private static function int FullOpeningCost(XComGameState_Unit Soldier, XComGameState_Ability Shot)
+{
+    local X2AbilityCost Cost;
+    local X2AbilityCost_ActionPoints Points;
+
+    foreach Shot.GetMyTemplate().AbilityCosts(Cost)
+    {
+        Points = X2AbilityCost_ActionPoints(Cost);
+        if (Points != none && Soldier.ActionPoints.Length >= 2
+            && Points.GetPointCost(Shot, Soldier) == Soldier.ActionPoints.Length)
+            return Soldier.ActionPoints.Length;
+    }
+    return 0;
+}
+
+/** The SDK pistol uses Quickdraw AP rather than the primary's typical cost.
+ * Check the equipped copy, ordinary ammo and actual typed AP. This grants
+ * only a geometric forecast, never a new native target or a future action.
+ */
+private static function X2WeaponTemplate OpeningPistol(XComGameState_Unit Soldier,
+    XComGameState_Ability Shot, const out array<name> Points)
+{
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local X2AbilityTemplate Template;
+
+    if (Shot.GetMyTemplateName() != 'PistolStandardShot' || Shot.bRemoved
+        || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return none;
+    Item = Soldier.GetItemInSlot(eInvSlot_SecondaryWeapon);
+    if (Item == none || Item.bRemoved || Item.ObjectID <= 0 || Item.ObjectID != Shot.SourceWeapon.ObjectID
+        || Item.OwnerStateObject.ObjectID != Soldier.ObjectID || Shot.GetSourceWeapon() != Item)
+        return none;
+    Template = Shot.GetMyTemplate();
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || Weapon.iRange < -1 || Weapon.iRange == 0
+        || !IsPreparationShot(Template, Weapon, false) || Template.AbilityCosts.Length != 2
+        || Template.AbilityCosts[0] == none || Template.AbilityCosts[1] == none
+        || Template.AbilityCosts[0].Class != class'X2AbilityCost_QuickdrawActionPoints'
+        || Template.AbilityCosts[1].Class != class'X2AbilityCost_Ammo'
+        || !OpeningShotReady(Soldier, Item, Shot)
+        || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Shot, Soldier, Points))
+        return none;
+    return Weapon;
+}
+
+/** One bit per possible direct target (at most four). Read each
  * friendly cache once. AA_NoTargets can support a forecast only. A reaction
- * reservation is not a direct shot. Return -1 on incomplete or stale input.
+ * reservation is not a direct shot. Return -1 on incomplete or stale input,
+ * ignoring LostCost. On success LostCost reports a full AP cost given up
+ * on a projected line to the first threat, within the same ray budget.
  */
 static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
-    const out array<StateObjectReference> Threats, bool bStationary, out int RemainingLOS)
+    const out array<StateObjectReference> Threats, bool bStationary, out int RemainingLOS,
+    optional out int LostCost)
 {
     local XComGameStateHistory History;
     local XComGameState Frame;
     local XComGameState_Item Primary;
-    local X2WeaponTemplate Weapon;
+    local X2WeaponTemplate Weapon, Source;
     local XComGameState_Ability Shot;
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate;
     local PreparationScan Scan;
     local array<name> Points;
     local array<StateObjectReference> Focus;
-    local int HistoryIndex, Index, Lanes;
+    local int HistoryIndex, Index, Lanes, Option;
 
+    LostCost = 0;
     History = `XCOMHISTORY;
     if (History == none || !class'APX_FullIntel'.default.EnableFullIntel
         || Soldier == none || !Soldier.IsAbleToAct() || (bStationary && Soldier.TileLocation != Position)
@@ -1309,10 +1363,34 @@ static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
         Shot = XComGameState_Ability(History.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
         if (Shot == none || Shot.ObjectID != Candidate.AbilityObjectRef.ObjectID)
             return -1;
-        if (PreparationActionCost(Soldier, Shot, Primary.ObjectID, Points) != RetainsWeaponAction
-            || !IsPreparationShot(Shot.GetMyTemplate(), Weapon, false)
-            || !OpeningShotReady(Soldier, Primary, Shot))
-            continue;
+        if (Shot.SourceWeapon.ObjectID == Primary.ObjectID)
+        {
+            Option = PreparationActionCost(Soldier, Shot, Primary.ObjectID, Points);
+            if (Option == 0 || !IsPreparationShot(Shot.GetMyTemplate(), Weapon, false)
+                || !OpeningShotReady(Soldier, Primary, Shot))
+                continue;
+            if (Option == LosesWeaponAction)
+            {
+                // Isolate the AP restriction. A rifle that could not even
+                // reach this contact does not justify the extra penalty.
+                if (LostCost == 0 && FullOpeningCost(Soldier, Shot) > 0)
+                {
+                    if (RemainingLOS <= 0)
+                        return -1;
+                    Focus[0] = Threats[0];
+                    if (HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Focus, RemainingLOS))
+                        LostCost = Soldier.ActionPoints.Length;
+                }
+                continue;
+            }
+            Source = Weapon;
+        }
+        else
+        {
+            Source = OpeningPistol(Soldier, Shot, Points);
+            if (Source == none)
+                continue;
+        }
         for (Index = 0; Index < Threats.Length; ++Index)
         {
             if ((Lanes & (1 << Index)) != 0)
@@ -1320,7 +1398,7 @@ static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
             if (RemainingLOS <= 0)
                 return -1;
             Focus[0] = Threats[Index];
-            if (HasPreparationWeaponLane(Soldier, Position, Shot, Weapon, Focus, RemainingLOS))
+            if (HasPreparationWeaponLane(Soldier, Position, Shot, Source, Focus, RemainingLOS))
                 Lanes = Lanes | (1 << Index);
         }
     }
