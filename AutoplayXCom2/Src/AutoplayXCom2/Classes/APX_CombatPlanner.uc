@@ -810,6 +810,59 @@ private static function bool IsRevivalObservation(XComGameState_Ability Ability,
         && X2Effect_RestoreActionPoints(Template.AbilityTargetEffects[1]) != none;
 }
 
+/** Describe one read-only comparison with a reference on an available
+ * class default object. Two empty delegates can never establish a match.
+ */
+static function string BindingComparison(bool bHasReference, bool bSameBinding)
+{
+    if (!bHasReference)
+        return "missing";
+    if (bSameBinding)
+        return "match";
+    return "mismatch";
+}
+
+/** Compare a nonempty instance mismatch against the named method and the
+ * stored delegate separately. A modified default field need not be stock.
+ */
+private static function string RevivalDefaultEvidence(X2Effect_RemoveEffectsByDamageType Removal)
+{
+    local X2Effect_RemoveEffectsByDamageType Reference;
+    local delegate<X2Effect.ApplyChanceCheck> MethodBinding, FieldBinding;
+
+    Reference = X2Effect_RemoveEffectsByDamageType(class'XComEngine'.static.GetClassDefaultObject(
+        class'X2Effect_RemoveEffectsByDamageType'));
+    if (Reference == none || Reference.Class != class'X2Effect_RemoveEffectsByDamageType')
+        return "|revival_cdo=unknown|revival_default=unknown";
+    MethodBinding = Reference.DamageTypesRelevant;
+    FieldBinding = Reference.ApplyChanceFn;
+    return "|revival_cdo=" $ BindingComparison(MethodBinding != none, Removal.ApplyChanceFn == MethodBinding)
+        $ "|revival_default=" $ BindingComparison(FieldBinding != none, Removal.ApplyChanceFn == FieldBinding);
+}
+
+/** Inspect only the typed cleanse in the owned offer. Unavailable inputs
+ * have no reliable instance comparison. Never call the effect or authorize it.
+ */
+private static function string RevivalBindingEvidence(X2AbilityTemplate Template)
+{
+    local X2Effect_RemoveEffectsByDamageType Removal;
+    local delegate<X2Effect.ApplyChanceCheck> InstanceBinding;
+
+    if (Template.AbilityTargetEffects.Length != 2)
+        return "|revival_fn=unknown";
+    Removal = X2Effect_RemoveEffectsByDamageType(Template.AbilityTargetEffects[0]);
+    if (Removal == none || Removal.Class != class'X2Effect_RemoveEffectsByDamageType')
+        return "|revival_fn=unknown";
+    if (Removal.ApplyChanceFn == none)
+        return "|revival_fn=missing";
+    InstanceBinding = Removal.DamageTypesRelevant;
+    if (InstanceBinding == none)
+        return "|revival_fn=unknown";
+    if (Removal.ApplyChanceFn == InstanceBinding)
+        return "|revival_fn=match";
+    return "|revival_fn=mismatch" $ RevivalDefaultEvidence(Removal);
+}
+
 /** Append evidence only for a relevant friendly offer. Missing or foreign
  * ownership precludes template evaluation. No patient or hidden resources read.
  */
@@ -840,6 +893,7 @@ static function string DescribeRevivalAvailability(XComGameState_Unit UnitState,
         Gate = "recognized";
         if (Detail != "")
             Gate = "mismatch";
+        Detail = Detail $ RevivalBindingEvidence(Template);
     }
     return "|revival_ability_id=" $ Ability.ObjectID $ "|revival_template_gate=" $ Gate $ Detail;
 }

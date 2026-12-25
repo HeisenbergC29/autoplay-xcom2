@@ -1,4 +1,4 @@
-"""Trace v125 through v141 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v142 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,8 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISION = 'mission-report-v141'
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142')
+EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
 class Binding(NamedTuple):
@@ -466,7 +467,8 @@ class Replay:
 SOURCES = ('source_weapon_id', 'source_ammo_id')
 OFFER_FIELDS = ('unit', 'ability_id', 'ability', 'handler', 'code', 'input', 'freeaim',
                 'targets', 'target_ids', 'target_index', 'revival_template_gate',
-                'stasis_template_gate', 'revival_field', 'revival_observed')
+                'stasis_template_gate', 'revival_field', 'revival_observed',
+                'revival_fn', 'revival_cdo', 'revival_default')
 
 
 def evaluation(offer):
@@ -494,18 +496,11 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     """Stream ordered batches alongside the session, without expanding repeated lists."""
     start = next((r for r in records if r['event'] == 'start'), None)
     if start:
-        if start.get('revision') not in ('mission-report-v125', 'mission-report-v126',
-                                         'mission-report-v127', 'mission-report-v128',
-                                         'mission-report-v129', 'mission-report-v130',
-                                         'mission-report-v131', 'mission-report-v132',
-                                         'mission-report-v133', 'mission-report-v134',
-                                         'mission-report-v135', 'mission-report-v136',
-                                         'mission-report-v137', 'mission-report-v138', 'mission-report-v139',
-                                         'mission-report-v140', GRENADE_REVISION):
+        if start.get('revision') not in EQUIPMENT_REVISIONS:
             return None
     elif not any(r['event'] == 'equipment' for r in records):
         return None
-    replay = Replay(decisions, bool(start and start.get('revision') == GRENADE_REVISION))
+    replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS))
     updates = availability.iter_updates(records, conflicts, broken_after)
     change = next(updates, None)
     for row in records:

@@ -78,14 +78,14 @@ class EquipmentReportTests(unittest.TestCase):
         original = grenade_log()
         session_id = LOG.parse_record(original.splitlines()[0])['session']
         versions = {}
-        for version in range(125, 142):
+        for version in range(125, 143):
             current = original.replace("mission-report-v125", f"mission-report-v{version}")
             versions[str(version)] = current.replace(f"|session={session_id}|", f"|session={version}|")
         _, result = cli(*versions.values())
         sessions = {run['session']: run for run in result['sessions']}
         self.assertEqual(versions.keys(), sessions.keys())
         self.assertEqual(1, sessions['125']['equipment_evidence']['counts']['resolved'])
-        for version in range(126, 142):
+        for version in range(126, 143):
             with self.subTest(version=version):
                 run = sessions[str(version)]
                 self.assertEqual(f'mission-report-v{version}', run['records'][0]['revision'])

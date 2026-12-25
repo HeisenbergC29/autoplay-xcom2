@@ -200,11 +200,11 @@ class RecorderScoringContracts(unittest.TestCase):
         self.assertNotIn('GetCurrentStat', rescue)
         self.assertIn('RescuedCivilianIDs.Find(Civilian.ObjectID)', rescue)
 
-    def test_loot_has_an_explicit_handler_and_new_revision(self):
+    def test_loot_has_an_explicit_handler(self):
+        """Keep the loot handler check separate from the shared revision tests."""
         source = RECORDER.read_text()
         self.assertIn("if (AbilityName == 'Loot')\n        return \"loot\";",
                       function_body(source, 'AbilityHandler'))
-        self.assertIn('revision=mission-report-v141', function_body(source, 'Start'))
 
 
 @unittest.skipUnless(os.environ.get('APX_SDK_SOURCE_ROOT'), 'Scoring observer contracts need SDK sources')

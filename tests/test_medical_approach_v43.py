@@ -339,8 +339,6 @@ class MedicalSource(unittest.TestCase):
                         decision.index("ChooseMedicalMove("))
         self.assertLess(decision.index("ChooseMedicalMove("),
                         decision.index("ActivateAbility_ReturnContext("))
-        self.assertIn("mission-report-v141",
-                      (SRC / "APX_MissionRecorder.uc").read_text(encoding="utf-8-sig"))
 
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"),
