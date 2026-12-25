@@ -1,4 +1,4 @@
-/** Read the miss-only branch of a legal single-target shot at an active Bind source.
+/** Read the miss-only branch of a legal single-target shot for Bind or a direct forecast.
  * The caller validates the link, ordinary hit effect and native target. No rolls,
  * delegate execution, inventory edits or history mutations belong in this reader.
  */
@@ -119,40 +119,78 @@ static function XComGameState_Item EquippedItem(XComGameStateHistory History,
     return Item;
 }
 
-/** Resolve installed names without filling the live item's upgrade cache.
- * Unknown entries or multiple matching contributors leave the bonus unproven.
+/** Admit a deterministic tagged stock or a harmless companion upgrade.
+ * The hit is priced separately, so a second source of damage, free action,
+ * execution or bonus ability invalidates this restricted forecast.
  */
-static function X2WeaponUpgradeTemplate InstalledDamage(XComGameState_Item Item, name DamageTag)
+private static function bool SimpleUpgrade(X2WeaponUpgradeTemplate Upgrade, name DamageTag)
+{
+    local WeaponDamageValue Part;
+
+    Part = Upgrade.BonusDamage;
+    if (Upgrade.FreeKillFn != none || Upgrade.FreeFireCostFn != none || Upgrade.BonusAbilities.Length != 0
+        || Part.Crit != 0 || Part.Spread != 0 || Part.PlusOne != 0 || Part.Rupture != 0
+        || Part.Shred != 0 || Part.BonusDamageInfo.Length != 0)
+        return false;
+    if (Part.Tag == DamageTag)
+        return Part.Damage > 0 && Part.Pierce >= 0;
+    return Part.Damage == 0 && Part.Pierce == 0;
+}
+
+/** Resolve the entire list without populating the live item's template
+ * cache. On success a null match means confirmed absence. Do not expose
+ * a partial match if a later entry is unresolved or ambiguous. Bind can
+ * use minimum damage even when an exact forecast would be unsafe.
+ */
+private static function bool ResolveInstalled(XComGameState_Item Item, name DamageTag,
+    bool bRequireSimple, out X2WeaponUpgradeTemplate Match)
 {
     local X2ItemTemplateManager Manager;
-    local X2WeaponUpgradeTemplate Upgrade, Match;
+    local X2WeaponUpgradeTemplate Upgrade, Candidate;
     local array<name> Names;
     local name UpgradeName;
 
+    Match = none;
     if (Item == none || DamageTag == '')
-        return none;
+        return false;
     Names = Item.GetMyWeaponUpgradeTemplateNames();
-    if (Names.Length == 0 || Names.Length > 32)
-        return none;
+    if (Names.Length == 0)
+        return true;
+    if (Names.Length > 32)
+        return false;
     Manager = class'X2ItemTemplateManager'.static.GetItemTemplateManager();
     if (Manager == none)
-        return none;
-    Match = none;
+        return false;
+    Candidate = none;
     foreach Names(UpgradeName)
     {
         if (UpgradeName == '')
             continue;
         Upgrade = X2WeaponUpgradeTemplate(Manager.FindItemTemplate(UpgradeName));
-        if (Upgrade == none || Upgrade.DataName != UpgradeName)
-            return none;
+        if (Upgrade == none || Upgrade.DataName != UpgradeName
+            || (bRequireSimple && !SimpleUpgrade(Upgrade, DamageTag)))
+            return false;
         if (Upgrade.BonusDamage.Tag != DamageTag)
             continue;
-        if (Match != none || Upgrade.BonusDamage.Spread < 0
+        if (Candidate != none || Upgrade.BonusDamage.Spread < 0
             || Upgrade.BonusDamage.Damage <= Upgrade.BonusDamage.Spread
             || Upgrade.BonusDamage.Pierce < 0 || Upgrade.BonusDamage.Rupture != 0)
-            return none;
-        Match = Upgrade;
+            return false;
+        Candidate = Upgrade;
     }
+    Match = Candidate;
+    return true;
+}
+
+/** Preserve Bind's conservative minimum-damage lookup. Both absence and
+ * uncertainty yield no upgrade and therefore no release credit.
+ */
+static function X2WeaponUpgradeTemplate InstalledDamage(XComGameState_Item Item, name DamageTag)
+{
+    local X2WeaponUpgradeTemplate Match;
+
+    if (!ResolveInstalled(Item, DamageTag, false, Match))
+        return none;
     return Match;
 }
 
@@ -179,6 +217,70 @@ static function bool CanAffectSource(XComGameState_Unit Enemy, X2Effect_ApplyWea
             return false;
     }
     return !Enemy.IsImmuneToDamage(Upgrade.BonusDamage.DamageType);
+}
+
+/** Resolve the supplied effect back to the equipped StandardShot weapon.
+ * The precise model excludes alternate ammo, additional weapon events
+ * and built-in damage on the miss effect, even if a stock is present.
+ */
+private static function XComGameState_Item StockItem(XComGameStateHistory History, XComGameState_Unit Attacker,
+    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss)
+{
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+
+    if (Ability == none || Miss == none || Ability.GetMyTemplateName() != 'StandardShot'
+        || MissEffect(Ability.GetMyTemplate()) != Miss || Miss.DamageTag != 'Miss'
+        || Miss.EffectDamageValue.Crit != 0 || Miss.EffectDamageValue.Shred != 0
+        || Miss.EffectDamageValue.BonusDamageInfo.Length != 0)
+        return none;
+    Item = EquippedItem(History, Attacker, Ability, Miss);
+    if (Item == none || Item.HasLoadedAmmo())
+        return none;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || Weapon.BonusWeaponEffects.Length != 0 || Weapon.ExtraDamage.Length != 0)
+        return none;
+    return Item;
+}
+
+/** Confirm a StandardShot miss against the equipped instance in the same
+ * history frame. The caller still verifies ordinary hit, stable effects,
+ * target legality and shooter piercing. Read the returned stock's raw
+ * Damage and Pierce only on success. A null stock on true means zero,
+ * whereas a false return must not be used to price even a harmless miss.
+ */
+static function bool ReadStock(XComGameState_Unit Attacker, XComGameState_Unit Enemy,
+    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss, out X2WeaponUpgradeTemplate Stock)
+{
+    local XComGameStateHistory History;
+    local XComGameState Frame;
+    local XComGameState_Item Item;
+    local X2WeaponUpgradeTemplate Match;
+    local int HistoryIndex;
+
+    Stock = none;
+    History = `XCOMHISTORY;
+    if (History == none || Attacker == none || Enemy == none
+        || Attacker.bRemoved || Enemy.bRemoved || Enemy.GetRupturedValue() != 0)
+        return false;
+    HistoryIndex = History.GetCurrentHistoryIndex();
+    if (HistoryIndex < 0)
+        return false;
+    Frame = History.GetGameStateFromHistory(HistoryIndex);
+    if (Frame == none || History.GetGameStateForObjectID(Attacker.ObjectID) != Attacker
+        || History.GetGameStateForObjectID(Enemy.ObjectID) != Enemy)
+        return false;
+    Item = StockItem(History, Attacker, Ability, Miss);
+    if (Item == none)
+        return false;
+    if (!ResolveInstalled(Item, Miss.DamageTag, true, Match))
+        return false;
+    if ((Match != none && !CanAffectSource(Enemy, Miss, Match))
+        || History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
+        || History.GetGameStateFromHistory(HistoryIndex) != Frame)
+        return false;
+    Stock = Match;
+    return true;
 }
 
 /** Estimate LastEffectDamage for the minimum positive miss roll. The engine

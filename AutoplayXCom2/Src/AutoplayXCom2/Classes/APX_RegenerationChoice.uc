@@ -30,9 +30,9 @@ struct DamageWeight
 struct SingleShotTally
 {
     var int NormalShare, CritShare, GrazeShare;
-    var float Health, Armor;
+    var float Health, Armor, Shield;
     var int Pierce, LethalWeight;
-    var float LossWeight;
+    var float LossWeight, ShieldWeight;
 };
 
 /** Mean result for one observed opening roll, before weighting its probability. */
@@ -495,8 +495,9 @@ private static function bool ValidSingleShotDamage(const out WeaponDamageValue P
         && Part.Pierce <= ExactDamageLimit && Part.Crit <= ExactDamageLimit - High.Damage;
 }
 
-/** Add one joint outcome after crit or graze, then apply fixed armor once.
- * Only HP actually lost counts. Zero damage never triggers the armor floor.
+/** Count a mutually exclusive outcome against the original defenses. The
+ * shield absorbs raw damage. Armor's one-point floor applies before the
+ * shield, never a second time to the remainder. Only lost HP can kill.
  */
 private static function AddSingleShotDamage(int Damage, int Weight, out SingleShotTally Tally)
 {
@@ -504,15 +505,15 @@ private static function AddSingleShotDamage(int Damage, int Weight, out SingleSh
 
     if (Weight <= 0 || Damage <= 0)
         return;
-    Loss = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(
-        float(Damage), Tally.Armor, float(Tally.Pierce), 1);
+    Tally.ShieldWeight += FMin(Tally.Shield, float(Damage)) * float(Weight);
+    Loss = class'APX_BindMiss'.static.PostShieldDamage(Damage, Tally.Armor, float(Tally.Pierce), Tally.Shield);
     if (Loss >= Tally.Health)
         Tally.LethalWeight += Weight;
     Tally.LossWeight += FMin(Tally.Health, Loss) * float(Weight);
 }
 
 /** Price a validated raw roll, including any +1. Use the same int *= float
- * operation as the SDK. A harmless miss contributes only to the denominator.
+ * operation as the SDK. Misses are independent of this distribution.
  */
 private static function AddSingleShotRoll(int Damage, int Weight, int CritBonus,
     float GrazeMultiplier, out SingleShotTally Tally)
@@ -523,30 +524,77 @@ private static function AddSingleShotRoll(int Damage, int Weight, int CritBonus,
     AddSingleShotDamage(Damage, Weight * Tally.GrazeShare, Tally);
 }
 
-/** Model one ordinary XCOM shot before any later healing. The caller must
- * confirm a single stock component, known crit and graze data, no effect
- * changing results or damage, and a current effective XCOM hit percentage.
- * Supply raw weapon Pierce in Part and fixed armor after any shooter-only
- * piercing. Use negative values for unknowns. Positive shields or damage on
- * a miss need separate models. Failure clears both outputs. A known zero
- * returns true. KillChance is a fraction and ExpectedLoss is immediate HP.
+/** Reject fractional or unknown defenses and amounts outside the exact
+ * integer range used by the distribution. A dormant miss has no pierce.
  */
-static function bool EstimateSingleShot(const out ShotBreakdown Breakdown, int RawChance,
-    int EffectiveChance, bool bEffectsConfirmed, WeaponDamageValue Part,
-    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield,
-    float Health, float Shield, float Armor, int MissDamage, float GrazeMultiplier,
-    out float KillChance, out float ExpectedLoss)
+private static function bool ValidShotDefense(float Armor, float Shield, int MissDamage, int MissPierce)
 {
-    local SingleShotTally Tally;
+    return Armor >= 0.0 && Armor <= ExactDamageLimit && Armor == float(int(Armor))
+        && Shield >= 0.0 && Shield <= ExactDamageLimit && Shield == float(int(Shield))
+        && MissDamage >= 0 && MissDamage <= ExactDamageLimit && MissPierce >= 0 && MissPierce <= ExactDamageLimit
+        && (MissDamage > 0 || MissPierce == 0);
+}
+
+/** Add all hit branches and return the sum of raw spread weights, including
+ * the +1 split. This is the weight of one percentage point of the aim roll.
+ */
+private static function int AddShotHits(WeaponDamageValue Part, float GrazeMultiplier, out SingleShotTally Tally)
+{
     local array<DamageWeight> Outcomes;
     local DamageWeight Roll;
-    local int TotalWeight;
+    local int PointWeight;
+
+    Tally.Pierce = Part.Pierce;
+    BuildHitOutcomes(Part, 0.0, Outcomes);
+    PointWeight = 0;
+    foreach Outcomes(Roll)
+    {
+        AddSingleShotRoll(int(Roll.Damage), Roll.Weight, Part.Crit, GrazeMultiplier, Tally);
+        PointWeight += Roll.Weight;
+    }
+    return PointWeight;
+}
+
+/** Close the tally with a single deterministic miss after aim assistance.
+ * Replace the hit's piercing and defenses for this last branch only. No
+ * spread, crit, graze or +1 from the hit may carry over to a stock.
+ */
+private static function AddShotMiss(int MissDamage, int MissPierce, bool bIgnoreMissArmor,
+    bool bBypassMissShields, int Weight, out SingleShotTally Tally)
+{
+    if (MissDamage <= 0 || Weight <= 0)
+        return;
+    Tally.Pierce = MissPierce;
+    if (bIgnoreMissArmor)
+        Tally.Armor = 0.0;
+    if (bBypassMissShields)
+        Tally.Shield = 0.0;
+    AddSingleShotDamage(MissDamage, Weight, Tally);
+}
+
+/** Price an ordinary, shield-eligible hit and an independently verified
+ * miss. The caller confirms the current effects, immunities and aim, with
+ * no other damage modifiers. Armor is fixed after shooter piercing only.
+ * Pass each component's own pierce and the miss effect's own flags. Use
+ * zero for a confirmed harmless miss and negative amounts for unknowns.
+ * Returns kill probability (0..1) and expected immediate HP and shield
+ * losses, each capped at the original stat. Failure clears all outputs.
+ */
+static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, int RawChance,
+    int EffectiveChance, bool bEffectsConfirmed, WeaponDamageValue Part,
+    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield,
+    float Health, float Shield, float Armor, int MissDamage, int MissPierce,
+    bool bIgnoreMissArmor, bool bBypassMissShields, float GrazeMultiplier,
+    out float KillChance, out float ExpectedLoss, out float ExpectedShieldLoss)
+{
+    local SingleShotTally Tally;
+    local int PointWeight, TotalWeight;
 
     KillChance = 0.0;
     ExpectedLoss = 0.0;
-    if (!bEffectsConfirmed || Shield != 0.0 || MissDamage != 0
-        || !(Health > 0.0 && Health <= ExactDamageLimit && Armor >= 0.0 && Armor <= ExactDamageLimit)
-        || Armor != float(int(Armor))
+    ExpectedShieldLoss = 0.0;
+    if (!bEffectsConfirmed || !(Health > 0.0 && Health <= ExactDamageLimit)
+        || !ValidShotDefense(Armor, Shield, MissDamage, MissPierce)
         || !(GrazeMultiplier > 0.0 && GrazeMultiplier <= 1.0)
         || !ValidSingleShotDamage(Part, Low, High, AllowsShield)
         || !ReadSingleShotShares(Breakdown, RawChance, EffectiveChance, Tally))
@@ -554,19 +602,35 @@ static function bool EstimateSingleShot(const out ShotBreakdown Breakdown, int R
 
     Tally.Health = Health;
     Tally.Armor = Armor;
-    Tally.Pierce = Part.Pierce;
-    BuildHitOutcomes(Part, 0.0, Outcomes);
-    TotalWeight = 0;
-    foreach Outcomes(Roll)
-    {
-        AddSingleShotRoll(int(Roll.Damage), Roll.Weight, Part.Crit, GrazeMultiplier, Tally);
-        TotalWeight += Roll.Weight * 100;
-    }
-    if (TotalWeight <= 0)
+    Tally.Shield = Shield;
+    PointWeight = AddShotHits(Part, GrazeMultiplier, Tally);
+    if (PointWeight <= 0)
         return false;
+    AddShotMiss(MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields,
+        PointWeight * (100 - EffectiveChance), Tally);
+    TotalWeight = PointWeight * 100;
     KillChance = float(Tally.LethalWeight) / float(TotalWeight);
     ExpectedLoss = FMin(Health, Tally.LossWeight / float(TotalWeight));
+    ExpectedShieldLoss = FMin(Shield, Tally.ShieldWeight / float(TotalWeight));
     return true;
+}
+
+/** Preserve the v143 consumer contract. Only a confirmed ordinary shot
+ * without shields or miss damage may return a kill fraction and HP loss.
+ * Unverified cases clear both outputs and keep the previous ranking.
+ */
+static function bool EstimateSingleShot(const out ShotBreakdown Breakdown, int RawChance,
+    int EffectiveChance, bool bEffectsConfirmed, WeaponDamageValue Part,
+    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield,
+    float Health, float Shield, float Armor, int MissDamage, float GrazeMultiplier,
+    out float KillChance, out float ExpectedLoss)
+{
+    local float UnusedShieldLoss;
+
+    return EstimateProtectedShot(Breakdown, RawChance, EffectiveChance,
+        bEffectsConfirmed && Shield == 0.0 && MissDamage == 0, Part, Low, High, AllowsShield,
+        Health, Shield, Armor, MissDamage, 0, false, false, GrazeMultiplier,
+        KillChance, ExpectedLoss, UnusedShieldLoss);
 }
 
 /** EstimateShotPair's contract with one known component per shot and fixed

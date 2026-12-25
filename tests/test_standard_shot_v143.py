@@ -47,7 +47,7 @@ class StandardShotTests(unittest.TestCase):
         self.ability.tables[21] = shot()["Breakdown"]
         self.ability.tables[22] = regen.shot_table(80)
         fixture.world.level = self.s.level
-        self.live.InstalledDamage.__globals__["ItemTemplateManager"] = lambda: fixture.world.manager
+        self.live.ResolveInstalled.__globals__["ItemTemplateManager"] = lambda: fixture.world.manager
         self.store.BeginStandard = self.live.BeginStandard
         self.store.PriceStandard = self.live.PriceStandard
         self.fx = attacks.BindReleaseTests()
