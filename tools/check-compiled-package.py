@@ -50,6 +50,7 @@ OPTIONAL_CLASSES = {
     "APX_CivilianRescueKnowledge": "Object",
     "APX_ComparisonScore": "Object",
     "APX_ConcealmentPlanner": "Object",
+    "APX_ConeReplies": "Object",
     "APX_ContactEnvelope": "Object",
     "APX_ControlledGrenadeThreat": "Object",
     "APX_EnemyKnowledge": "Object",

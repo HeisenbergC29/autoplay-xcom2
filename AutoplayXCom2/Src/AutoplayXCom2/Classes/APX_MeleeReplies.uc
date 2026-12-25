@@ -1,5 +1,6 @@
-/** Nominal ordinary hits from visible melee attackers, for one last-soldier
- * comparison. Never requests enemy action availability or predicts a roll.
+/** Nominal ordinary hits from visible melee attackers. The last-soldier
+ * comparison and the independent cone reader share damage and route checks.
+ * Never request enemy action availability or predict a roll.
  */
 class APX_MeleeReplies extends Object
     dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComWorldData,
@@ -86,6 +87,51 @@ private static function bool AddComponent(WeaponDamageValue Part, out ReplyOffer
         Offer.Low += 1;
     if (Part.PlusOne > 0)
         Offer.High += 1;
+    return true;
+}
+
+/** Restrict cone responses to a positive physical hit with fixed protection.
+ * An additional modifier, shred or rupture could affect the next attacker.
+ * Bounds keep all eight nominal hits within exact integer arithmetic.
+ */
+private static function bool PlainComponent(WeaponDamageValue Part)
+{
+    return Part.DamageType == 'Melee' && Part.Damage > Part.Spread && Part.Damage <= 65535
+        && Part.Pierce <= 65535 && Part.Tag == '' && Part.Shred == 0 && Part.Rupture == 0
+        && Part.BonusDamageInfo.Length == 0;
+}
+
+/** Return the unclipped range and component piercing for one cone.
+ * Both target lists must reference the very same unconditional impact.
+ * The caller resolves the actual item first and checks unit modifiers.
+ */
+static function bool ConeDamage(X2AbilityTemplate Template, X2WeaponTemplate Weapon,
+    out int RawLow, out int RawHigh, out int Pierce)
+{
+    local X2Effect_ApplyWeaponDamage Impact;
+    local ReplyOffer Offer;
+
+    RawLow = 0;
+    RawHigh = 0;
+    Pierce = 0;
+    if (Template == none || Template.AbilityTargetEffects.Length != 1
+        || Template.AbilityMultiTargetEffects.Length != 1 || Template.AbilityShooterEffects.Length != 0
+        || Template.AbilityTargetEffects[0] != Template.AbilityMultiTargetEffects[0]
+        || !BindImpact(Template.AbilityTargetEffects, Impact) || Impact == none
+        || Impact.bIgnoreArmor || Impact.bApplyOnMiss || Impact.DamageTypes.Length != 0
+        || !PlainComponent(Impact.EffectDamageValue) || !AddComponent(Impact.EffectDamageValue, Offer))
+        return false;
+    if (Weapon != none && (Weapon.BonusWeaponEffects.Length != 0 || Weapon.ExtraDamage.Length != 0))
+        return false;
+    if (Weapon != none && !Impact.bIgnoreBaseDamage)
+    {
+        if (!PlainComponent(Weapon.BaseDamage) || !AddComponent(Weapon.BaseDamage, Offer))
+            return false;
+        Pierce = Weapon.BaseDamage.Pierce;
+    }
+    Pierce += Impact.EffectDamageValue.Pierce;
+    RawLow = Offer.Low;
+    RawHigh = Offer.High;
     return true;
 }
 
@@ -335,26 +381,18 @@ private static function bool StrikeFrom(XComGameState_Unit Soldier, const out Re
         || CanApproach(Source, Offer, FromTile, Destination, Checks);
 }
 
-/** 1 means an evidenced position, 0 outside the fresh-turn envelope,
- * -1 unresolved. Test the current position and the rounded point along
- * the line with its eight neighbors. A failed sample is not a map proof.
+/** Probe the rounded point along the axis and its eight neighbors.
+ * Return 1 for a route plus ray or -1 when samples are inconclusive.
+ * The caller checks height, destination and positive distance first.
  */
-private static function int Approach(XComGameState_Unit Soldier, const out ReplySource Source,
-    const out ReplyOffer Offer, TTile Destination, out int Checks)
+private static function int SampleApproach(XComGameState_Unit Soldier, const out ReplySource Source,
+    const out ReplyOffer Offer, TTile Destination, float Distance, out int Checks)
 {
     local TTile Origin, Anchor, Candidate;
-    local float Distance, Fraction;
+    local float Fraction;
     local int Index;
 
     Origin = Source.Enemy.TileLocation;
-    Distance = class'APX_MissionPlanner'.static.TileDistance(Origin, Destination);
-    if (Distance <= 0.0 || Origin.Z != Destination.Z
-        || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Destination))
-        return -1;
-    if (Distance > Offer.Reach)
-        return 0;
-    if (StrikeFrom(Soldier, Source, Offer, Origin, Destination, Checks))
-        return 1;
     if (Offer.MoveAP <= 0 || Source.Cache == none || Checks <= 0)
         return -1;
     Fraction = FMin(1.0, Offer.RangeTiles / Distance);
@@ -373,6 +411,104 @@ private static function int Approach(XComGameState_Unit Soldier, const out Reply
             return 1;
     }
     return -1;
+}
+
+/** For the last soldier return 1 for either evidenced position, 0 outside
+ * the ordinary envelope and -1 for an unresolved approach.
+ */
+private static function int Approach(XComGameState_Unit Soldier, const out ReplySource Source,
+    const out ReplyOffer Offer, TTile Destination, out int Checks)
+{
+    local TTile Origin;
+    local float Distance;
+
+    Origin = Source.Enemy.TileLocation;
+    Distance = class'APX_MissionPlanner'.static.TileDistance(Origin, Destination);
+    if (Distance <= 0.0 || Origin.Z != Destination.Z
+        || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Destination))
+        return -1;
+    if (Distance > Offer.Reach)
+        return 0;
+    if (StrikeFrom(Soldier, Source, Offer, Origin, Destination, Checks))
+        return 1;
+    return SampleApproach(Soldier, Source, Offer, Destination, Distance, Checks);
+}
+
+/** Check the native cone from the actual source, including collisions.
+ * A failed axial aim says nothing about alternative orientations.
+ */
+private static function bool CoversTile(X2AbilityMultiTarget_Cone Cone,
+    XComGameState_Ability Ability, TTile Destination)
+{
+    local array<TTile> Tiles;
+    local array<TTile> Blocked;
+    local TTile Cell;
+
+    Cone.GetCollisionValidTilesForLocation(Ability, `XWORLD.GetPositionFromTileCoordinates(Destination), Tiles, Blocked);
+    if (Tiles.Length > 256 || Blocked.Length > 256)
+        return false;
+    foreach Blocked(Cell)
+    {
+        if (Cell == Destination)
+            return false;
+    }
+    foreach Tiles(Cell)
+    {
+        if (Cell == Destination)
+            return true;
+    }
+    return false;
+}
+
+/** Classify a supported one-point cursor cone for one visible enemy.
+ * 1 = in place, 2 = sampled approach, 0 = beyond the outer reach, -1 = unknown.
+ * The axis is shorter than the outer radius. Never project the native cone
+ * from a fictitious origin or treat a failed path sample as safety.
+ */
+static function int ConePosition(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
+    XComGameState_Ability Ability, int HistoryIndex, TTile Destination, float Reach, float OuterTiles, int MoveAP)
+{
+    local ReplySource Source;
+    local ReplyOffer Offer;
+    local X2AbilityMultiTarget_Cone Cone;
+    local X2AbilityTarget_Cursor Cursor;
+    local float Distance, Diameter;
+    local int Checks;
+
+    Distance = class'APX_MissionPlanner'.static.TileDistance(Enemy.TileLocation, Destination);
+    Cone = X2AbilityMultiTarget_Cone(Ability.GetMyTemplate().AbilityMultiTargetStyle);
+    Cursor = X2AbilityTarget_Cursor(Ability.GetMyTemplate().AbilityTargetStyle);
+    if (Cone == none || Cone.Class != class'X2AbilityMultiTarget_Cone'
+        || Cursor == none || Cursor.Class != class'X2AbilityTarget_Cursor' || Cursor.bRestrictToWeaponRange
+        || Enemy.TileLocation.Z != Destination.Z || !(Distance > 0.0 && Reach >= OuterTiles && OuterTiles > 0.0)
+        || !class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Destination))
+        return -1;
+    // Both fixed cursor and cone factory use world units. The outer
+    // radius and AP allowance already came from GetMeleeThreatReach.
+    Diameter = Cone.GetConeEndDiameter(Ability) / class'XComWorldData'.const.WORLD_StepSize;
+    Offer.RangeTiles = FMin(float(Cursor.FixedAbilityRange), Cone.GetConeLength(Ability))
+        / class'XComWorldData'.const.WORLD_StepSize;
+    Offer.AttackAP = 1;
+    Offer.MoveAP = MoveAP;
+    Offer.bMoving = false;
+    if (!(Diameter > 0.0 && Diameter <= 16.0 && OuterTiles <= 16.0 && Diameter <= 2.0 * OuterTiles
+        && Offer.RangeTiles > 0.0 && Offer.RangeTiles <= OuterTiles)
+        || MoveAP != class'X2CharacterTemplateManager'.default.StandardActionsPerTurn - 1)
+        return -1;
+    if (Distance > Reach)
+        return 0;
+    Source.Enemy = Enemy;
+    Checks = 4;
+    if (StrikeFrom(Soldier, Source, Offer, Enemy.TileLocation, Destination, Checks)
+        && CoversTile(Cone, Ability, Destination))
+        return 1;
+    if (MoveAP <= 0)
+        return -1;
+    Gather(Enemy, HistoryIndex, Source);
+    if (Source.bIncomplete || Source.Walk == none || Source.Strikes.Find(Ability) == INDEX_NONE
+        || SampleApproach(Soldier, Source, Offer, Destination, Distance, Checks) != 1)
+        return -1;
+    return 2;
 }
 
 /** Read one enemy's alternative hits. The lower and upper ends are the
