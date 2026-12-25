@@ -1219,7 +1219,7 @@ class ReloadReserveTests(unittest.TestCase):
         self.weapon().upgrades.Length=0
         self.reload().GetMyTemplate().AbilityCosts[:]=[self.cost()]
         body=prepare.replace("class'APX_CombatPlanner'.static.","").replace("PreparedChoiceFields $= ","PreparedChoiceFields += ")
-        freeze=self.bind("PrepareChosenAction","UnitState,Action,TargetIndex,Score,TargetFields=''",
+        freeze=self.bind("PrepareChosenAction","UnitState,Action,TargetIndex,Score,TargetFields='',Review=None",
             body+"return PreparedChoiceFields;",dict(ActionFields=lambda *_:"|kind=action"))
         frozen=freeze(self.objects[1],self.caches[1][0],0,81)
         self.weapon().Ammo=6

@@ -62,7 +62,8 @@ def adapt_attack_contact_outputs(scan):
         "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
         "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
     scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance = ScoreAttackWithEvidence(")
-    scan=scan.replace("RescueCivilianTiles), KillChance, BindMissChance, RegenReview);","RescueCivilianTiles), RegenReview);")
+    scan=scan.replace("KillChance, BindMissChance, RegenReview, DirectShots);","RegenReview, DirectShots);")
+    scan=scan.replace("new class'APX_ShotOffers'", "NewDirectShots()")
     return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
 
@@ -162,6 +163,10 @@ class BindReleaseTests(unittest.TestCase):
                       GetKnownSourceBenefits=lambda *args:(0,0),
                       WasControlledByPlayerBeforeEffect=lambda *_:False,
                       ReadCache=lambda _:NS(AvailableActions=self.actions),
+                      # No current equipment or aim inputs in the legacy attack fixture.
+                      NewDirectShots=lambda:NS(BeginStandard=lambda *_:None, PriceStandard=lambda *_:False,
+                                               StandardFields="", StandardItemID=0, Frame=None,
+                                               StandardRaw=0, StandardMin=0, StandardMax=0),
                       ReadVisible=lambda:UCArray(self.visible),
                       MakeAction=lambda:NS(AbilityObjectRef=ref(0),AvailableTargets=UCArray()),
                       ScoreObjectiveAttack=lambda *args:(-10000,args[-1]),
@@ -201,8 +206,8 @@ class BindReleaseTests(unittest.TestCase):
         body=function_body(self.source,"ScoreAttack")
         body=body.replace("class'APX_RegenerationChoice'.static.","Regeneration.")
         self.env["Regeneration"]=NS(AdjustShot=Mock(side_effect=AssertionError("unexpected regeneration read")))
-        body=body.replace("HitChance = Clamp(Ability.GetShotBreakdown(Target, Breakdown), 0, 100);",
-                          "HitChance, Breakdown = Ability.GetShotBreakdown(Target); HitChance = Clamp(HitChance,0,100);")
+        body=body.replace("RawChance = Ability.GetShotBreakdown(Target, Breakdown);",
+                          "RawChance, Breakdown = Ability.GetShotBreakdown(Target);")
         body=body.replace("Ability.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);",
                           "MinDamage, MaxDamage, AllowsShield = Ability.GetDamagePreview(Target.PrimaryTarget);")
         body=body.replace("GetKnownSourceBenefits(SourceUnit, TargetUnit, ReleasedAllies, LinkedEnemies);",
@@ -211,7 +216,7 @@ class BindReleaseTests(unittest.TestCase):
         body=body.replace("MinDamage, RawArmor, BindMissChance);","MinDamage, RawArmor); Result += ReleaseBonus; }")
         body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance);",body)
         score=self.bind("ScoreAttackWithEvidence","Ability,Target,TargetUnit,bNativeBindRelease=False,"
-                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None",body)
+                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None,DirectShots=None",body)
         self.env["ScoreAttackWithKill"]=lambda *args,**kwargs:score(*args,**kwargs)[:2]
         self.env["ScoreAttack"]=lambda *args,**kwargs:score(*args,**kwargs)[0]
         # Native stationary single-target route gate, stopping before any moving-melee search.

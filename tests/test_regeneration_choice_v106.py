@@ -34,10 +34,13 @@ def install_reader(f):
         if name == "ReadAimModifiers":
             body = body.replace("class'APX_RepositionPlanner'.static.", "")
             body = body.replace("class'X2AbilityToHitCalc_StandardAim'.default.", "AimDefaults.")
-        if name == "ReadAimSnapshot":
+        if name in ("ReadAimSnapshot", "StandardChance"):
             body = body.replace("class'UIShellDifficulty'.default.", "UIDefaults.")
             body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+        if name == "StandardChance":
+            body = body.replace("local AimModifiers Mods;", "Mods = MakeRow();")
         if name == "CountAimSoldiers":
+            params += "=False"
             body = body.replace("foreach History.IterateByClassType(class'XComGameState_Unit', UnitState)",
                                 "foreach History.Units(UnitState)")
         if name == "CurrentReplyChances":
@@ -632,6 +635,8 @@ def aim_scene(reader):
 
     with patch.dict(reader.ReadAimSnapshot.__globals__, XCOMHISTORY=scene.history, TACTICALRULES=scene.rules,
                     DifficultyIndex=lambda: scene.level, UIDefaults=NS(TacticalIndexThresholds=UCArray(range(5)))), \
+            patch.dict(reader.StandardChance.__globals__, DifficultyIndex=lambda: scene.level,
+                       UIDefaults=NS(TacticalIndexThresholds=UCArray(range(5)))), \
             patch.dict(reader.ReadAimModifiers.__globals__, ScaleTacticalArrayFloat=scale, ScaleTacticalArrayInt=scale,
                        AimDefaults=NS(ReasonableShotMinimumToEnableAimAssist=50)):
         yield scene

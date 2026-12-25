@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v142|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v143|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3354,8 +3354,11 @@ private static function string ObservedTargetHealthFields(XComGameState_Unit Bef
 }
 
 /** Describe a candidate or selected action using its exact native ability and target. */
+/** Prefer this decision's verified StandardShot slot. Other sources keep
+ * the native preview read and the same raw pre-armor field meanings.
+ */
 function string ActionFields(XComGameState_Unit UnitState, string Kind,
-    AvailableAction Action, int TargetIndex, float Score)
+    AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
 {
     local XComGameState_Ability Ability;
     local XComGameState_Unit TargetUnit;
@@ -3398,9 +3401,14 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         if (Ability != none && Ability.GetMyTemplate() != none && TargetUnit != none
             && Ability.GetMyTemplate().AbilityToHitCalc != none)
         {
-            Chance = Ability.GetShotBreakdown(Action.AvailableTargets[TargetIndex], Breakdown);
-            Ability.GetDamagePreview(Action.AvailableTargets[TargetIndex].PrimaryTarget,
-                MinDamage, MaxDamage, AllowsShield);
+            if (Review != none && Ability.GetMyTemplateName() == 'StandardShot')
+                Chance = Review.ReadPreview(UnitState, Action, TargetIndex, MinDamage, MaxDamage);
+            if (Chance < 0)
+            {
+                Chance = Ability.GetShotBreakdown(Action.AvailableTargets[TargetIndex], Breakdown);
+                Ability.GetDamagePreview(Action.AvailableTargets[TargetIndex].PrimaryTarget,
+                    MinDamage, MaxDamage, AllowsShield);
+            }
             class'APX_CombatPlanner'.static.GetKnownSourceBenefits(UnitState, TargetUnit,
                 ReleasedAllies, LinkedEnemies);
         }
@@ -3416,10 +3424,11 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         $ "|known_released_allies=" $ ReleasedAllies $ "|known_linked_enemies=" $ LinkedEnemies;
 }
 
+/** Emit the candidate's existing native preview without the final comparison. */
 function CandidateAction(XComGameState_Unit UnitState, string Kind,
-    AvailableAction Action, int TargetIndex, float Score)
+    AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
 {
-    Emit("candidate", ActionFields(UnitState, Kind, Action, TargetIndex, Score));
+    Emit("candidate", ActionFields(UnitState, Kind, Action, TargetIndex, Score, Review));
 }
 
 /** Describe a candidate or selected route while its AP and tactical context are still current. */
@@ -3473,11 +3482,11 @@ function CandidateMove(XComGameState_Unit UnitState, const out array<TTile> Path
  * before native submission. Other action types supply empty TargetFields.
  */
 function PrepareChosenAction(XComGameState_Unit UnitState, AvailableAction Action,
-    int TargetIndex, float Score, optional string TargetFields)
+    int TargetIndex, float Score, optional string TargetFields, optional APX_TargetAlternative Review)
 {
     local XComGameState_Ability Ability;
 
-    PreparedChoiceFields = ActionFields(UnitState, "action", Action, TargetIndex, Score);
+    PreparedChoiceFields = ActionFields(UnitState, "action", Action, TargetIndex, Score, Review);
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
     PreparedChoiceFields $= class'APX_CombatPlanner'.static.DescribeReloadReserve(UnitState, Ability);
     PreparedChoiceFields $= TargetFields;

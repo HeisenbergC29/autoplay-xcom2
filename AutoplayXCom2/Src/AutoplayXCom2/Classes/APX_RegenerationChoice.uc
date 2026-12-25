@@ -118,17 +118,19 @@ static function int OrdinaryHitChance(const out ShotBreakdown Breakdown, int Raw
 }
 
 /** Count living XCOM units as StandardAim does, including other XCOM owners.
- * Require two distinct, present shooters controlled by this local player.
+ * By default require two distinct, present shooters controlled by this
+ * player. A single native action explicitly omits the second soldier.
  * Return -1 if either is missing or the living count cannot be established.
  */
-private static function int CountAimSoldiers(XComGameStateHistory History, int PlayerID, int FirstID, int SecondID)
+static function int CountAimSoldiers(XComGameStateHistory History, int PlayerID, int FirstID, int SecondID,
+    optional bool bSingle)
 {
     local XComGameState_Unit UnitState;
     local X2CharacterTemplate Character;
     local int Living;
     local bool bFirst, bSecond;
 
-    if (FirstID <= 0 || SecondID <= 0 || FirstID == SecondID)
+    if (FirstID <= 0 || FirstID == SecondID || (bSingle && SecondID != 0) || (!bSingle && SecondID <= 0))
         return -1;
     Living = 0;
     bFirst = false;
@@ -151,7 +153,7 @@ private static function int CountAimSoldiers(XComGameStateHistory History, int P
             bSecond = bSecond || UnitState.ObjectID == SecondID;
         }
     }
-    if (!bFirst || !bSecond)
+    if (!bFirst || (!bSingle && !bSecond))
         return -1;
     return Living;
 }
@@ -260,6 +262,23 @@ private static function int AssistedChance(int BaseChance, int Streak, const out
         Adjusted += Streak * Mods.PerMiss + Mods.SquadBonus;
     }
     return Max(BaseChance, Min(Adjusted, Mods.Cap));
+}
+
+/** Apply current XCOM assistance to one native slot using the squad count
+ * captured for this action. Never advance the streak or forecast a reply.
+ * A negative result indicates an unsupported calculator or stale difficulty.
+ */
+static function int StandardChance(XComGameState_Ability Ability, int Living, int Difficulty,
+    int Streak, int RawChance)
+{
+    local AimModifiers Mods;
+    local int Levels;
+
+    Levels = class'UIShellDifficulty'.default.TacticalIndexThresholds.Length - 1;
+    if (Living < 1 || Difficulty < 0 || Difficulty >= Levels || Difficulty != `TacticalDifficultySetting
+        || Streak < 0 || Streak == MaxInt || RawChance < 0 || !ReadAimModifiers(Ability, Living, Levels, Mods))
+        return -1;
+    return AssistedChance(Min(RawChance, 100), Streak, Mods);
 }
 
 /** Price a fresh reply from the actual current streak. The spent opener
