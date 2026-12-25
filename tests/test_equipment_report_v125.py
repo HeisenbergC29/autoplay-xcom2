@@ -77,7 +77,7 @@ class EquipmentReportTests(unittest.TestCase):
         """The subsequent revisions still resolve the same item, offer and result."""
         original = grenade_log()
         _, legacy = cli(original)
-        for version in range(126, 141):
+        for version in range(126, 142):
             with self.subTest(version=version):
                 current = original.replace("mission-report-v125", f"mission-report-v{version}")
                 self.assertNotEqual(original, current)
