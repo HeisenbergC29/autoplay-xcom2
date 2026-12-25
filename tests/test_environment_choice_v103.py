@@ -480,7 +480,7 @@ class ChoiceTests(unittest.TestCase):
         calls = Mock()
         env = self.c.env
         env.update(bVisibleThreats=True, FocusHistoryIndex=42, Options=self.api, bArea=False,
-                   Submitted=calls, BestUnit=self.f.attacker)
+                   Submitted=calls, BestUnit=self.f.attacker, FireOrder=None)
         for name, body in (("Plan", create), ("Dispatch", gate)):
             exec(compile("def " + name + "():\n" + translate_body(body), name, "exec"), env)
         for changed in (False, True):

@@ -136,7 +136,7 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget)
 /** Confirm one paid, stationary attack with no remaining points. Native
  * availability checks ammo and charges. ProjectAfterAction spends a private copy.
  */
-private static function bool EndsAction(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+static function bool EndsAction(XComGameState_Unit Soldier, XComGameState_Ability Ability)
 {
     local X2AbilityCost Cost;
     local X2AbilityCost_ActionPoints PointCost;
@@ -448,10 +448,11 @@ private function bool ReadSoldier(XComGameState_Unit Soldier, const out array<St
     return true;
 }
 
-/** Replace the snapshot for exactly two distinct local actors. A successful
- * empty scan differs from an incomplete one. No full-intel targets are added.
+/** Replace the snapshot for two local actors. After a confirmed opening,
+ * the spent actor supplies only a tile for exposure. No attack is inferred.
  */
-function bool Scan(XComGameState SourceFrame, XComGameState_Unit First, XComGameState_Unit Second)
+private function bool ScanActors(XComGameState SourceFrame, XComGameState_Unit First,
+    XComGameState_Unit Second, bool bSpent)
 {
     local array<StateObjectReference> Visible;
     local XComGameState_Player PlayerState;
@@ -473,7 +474,11 @@ function bool Scan(XComGameState SourceFrame, XComGameState_Unit First, XComGame
         return false;
     }
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, Visible);
-    if (Visible.Length > 128 || !ReadSoldier(First, Visible) || !ReadSoldier(Second, Visible)
+    if (Visible.Length > 128 || !ReadSoldier(First, Visible)
+        || (bSpent && (!class'APX_SquadPlanner'.static.IsLocalSoldier(Second, PlayerID)
+            || Second.bRemoved || Second.IsMindControlled() || Second.ActionPoints.Length != 0
+            || History.GetGameStateForObjectID(Second.ObjectID) != Second))
+        || (!bSpent && !ReadSoldier(Second, Visible))
         || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(First, Visible) || !Current())
     {
         ClearOffers();
@@ -482,6 +487,12 @@ function bool Scan(XComGameState SourceFrame, XComGameState_Unit First, XComGame
     SoldierA = First.ObjectID;
     SoldierB = Second.ObjectID;
     return true;
+}
+
+/** Read both active actors once. Empty and incomplete remain distinct. */
+function bool Scan(XComGameState SourceFrame, XComGameState_Unit First, XComGameState_Unit Second)
+{
+    return ScanActors(SourceFrame, First, Second, false);
 }
 
 /** List distinct direct targets, including unpriced ones. A failed scan
@@ -519,6 +530,19 @@ private function int FindOffer(int SoldierID, int TargetID)
         Found = Index;
     }
     return Found;
+}
+
+/** Require complete agreement between the combat scan and current ability
+ * IDs. Target ordering may change. The caller also checks the total count.
+ */
+function bool MatchesShot(int Count, int SoldierID, int AbilityID, int TargetID)
+{
+    local int Index;
+
+    if (!Current() || Count != Offers.Length)
+        return false;
+    Index = FindOffer(SoldierID, TargetID);
+    return Index >= 0 && Offers[Index].Ability.ObjectID == AbilityID;
 }
 
 /** Only 'missing' in a complete snapshot proves the lack of a direct shot.
@@ -715,6 +739,62 @@ private function ScoreOutcome(out FireOutcome Result)
     Result.Risk = (1.0 - Result.KillX) * RiskX.Penalty + (1.0 - Result.KillY) * RiskY.Penalty;
     Result.Score = 8.0 * Result.Loss + 39.0 * (Result.KillX + Result.KillY) - Result.Risk;
     Result.bAvailable = true;
+}
+
+/** Score a single newly offered shot against two surviving opponents.
+ * There is no second roll in this comparison.
+ */
+private function bool PriceReply(const out DirectShotOffer Row, int Chance)
+{
+    local FirePlan Plan;
+    local float Kill;
+
+    if (!PriceAlternative(Row, Chance, Kill, Plan.Flexible.Loss))
+        return false;
+    Plan.SoldierID = Row.SoldierID;
+    Plan.AbilityID = Row.Ability.ObjectID;
+    Plan.TargetID = Row.TargetID;
+    if (Row.TargetID == RiskX.TargetID)
+        Plan.Flexible.KillX = Kill;
+    else
+        Plan.Flexible.KillY = Kill;
+    ScoreOutcome(Plan.Flexible);
+    Plans.AddItem(Plan);
+    return true;
+}
+
+/** Re-read both alternatives for one remaining weapon using the actual
+ * shared streak. Never substitute an absent, unpriced or duplicate shot.
+ */
+private function bool PriceReplies(XComGameState_Ability Spent, int XID, int YID)
+{
+    local int X, Y, ChanceX, ChanceY;
+
+    if (Offers.Length != 2 || XID <= 0 || YID <= 0 || XID == YID
+        || Spent == none || Spent.OwnerStateObject.ObjectID != SoldierB)
+        return false;
+    X = FindOffer(SoldierA, XID);
+    Y = FindOffer(SoldierA, YID);
+    if (X < 0 || Y < 0 || Offers[X].Ability != Offers[Y].Ability || !CaptureRisks(XID, YID))
+        return false;
+    if (!class'APX_RegenerationChoice'.static.CurrentReplyChances(Frame, Offers[X].Ability, Spent,
+        Offers[X].Preview, Offers[X].RawChance, Offers[Y].Preview, Offers[Y].RawChance, ChanceX, ChanceY))
+        return false;
+    return PriceReply(Offers[X], ChanceX) && PriceReply(Offers[Y], ChanceY);
+}
+
+/** Build a new comparison after resolution, with no inherited offers,
+ * probabilities, damage, defenses or projected actions.
+ */
+function bool CompareReply(XComGameState SourceFrame, XComGameState_Unit Active,
+    XComGameState_Unit SpentUnit, XComGameState_Ability Spent, int XID, int YID)
+{
+    if (!ScanActors(SourceFrame, Active, SpentUnit, true) || !PriceReplies(Spent, XID, YID) || !Current())
+    {
+        ClearComparison();
+        return false;
+    }
+    return true;
 }
 
 /** Disable only the excluded continuation on a private copy. Zero benefit
