@@ -76,6 +76,22 @@ def decode_log(data: bytes) -> str:
     return data.decode('utf-8-sig', errors='replace')
 
 
+def archive_path(name: str) -> PurePosixPath:
+    """Apply the same separator and relative-path checks to ZIP names and user selectors."""
+    relative = PurePosixPath(name.replace('\\', '/'))
+    if relative.is_absolute() or '..' in relative.parts or ':' in str(relative) or '\x00' in name:
+        raise ValueError('Unsafe ZIP entry path.')
+    return relative
+
+
+def size_error(subject: str, actual: int, maximum: int, recovery: str) -> ValueError:
+    """Show exact uncompressed bytes, including one-byte overruns and small test limits."""
+    unit = 1024 * 1024
+    mib = f' ({maximum // unit} MiB)' if maximum % unit == 0 else ''
+    return ValueError(f'{subject} exceeds the analysis size limit. '
+                      f'Uncompressed size {actual} bytes, limit {maximum} bytes{mib}. {recovery}')
+
+
 def validate_zip_entries(entries: list[zipfile.ZipInfo]) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
     """Validate all archive metadata before any content is read.
 
@@ -84,25 +100,40 @@ def validate_zip_entries(entries: list[zipfile.ZipInfo]) -> list[tuple[zipfile.Z
     Return the original entries and normalized paths in archive order.
     """
     if len(entries) > MAX_ARCHIVE_ENTRIES:
-        raise ValueError('Report ZIP has too many entries.')
+        raise ValueError(f'Report ZIP has too many entries. Found {len(entries)} entries, '
+                         f'limit {MAX_ARCHIVE_ENTRIES}. Use a smaller ZIP or a standalone .log file.')
     total = 0
     names = set()
     validated = []
     for entry in entries:
-        relative = PurePosixPath(entry.filename.replace('\\', '/'))
-        if relative.is_absolute() or '..' in relative.parts or ':' in str(relative):
-            raise ValueError('Unsafe ZIP entry path.')
+        relative = archive_path(entry.filename)
         if stat.S_ISLNK(entry.external_attr >> 16):
             raise ValueError('ZIP symbolic links are not supported.')
+        if stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFREG, stat.S_IFDIR):
+            raise ValueError('ZIP special files are not supported.')
         key = str(relative).casefold()
         if key in names:
             raise ValueError('Duplicate ZIP entry name.')
         names.add(key)
         total += entry.file_size
-        if entry.file_size > MAX_LOG_BYTES or total > MAX_ARCHIVE_BYTES:
-            raise ValueError('Report ZIP exceeds the analysis size limit.')
+        if entry.file_size > MAX_LOG_BYTES:
+            raise size_error(f'ZIP entry {str(relative)!r}', entry.file_size, MAX_LOG_BYTES,
+                             'Use a smaller entry or a standalone .log file within the limit.')
         validated.append((entry, relative))
+    # Include the entire directory, even entries after the one crossing the limit.
+    if total > MAX_ARCHIVE_BYTES:
+        raise size_error('Report ZIP total (all entries)', total, MAX_ARCHIVE_BYTES,
+                         'ZIP selection also checks the whole archive. Pass the desired standalone '
+                         '.log file as input without ZIP options or collect fewer backups.')
     return validated
+
+
+def regular_log(entry: zipfile.ZipInfo, relative: PurePosixPath) -> bool:
+    """Only select ordinary .log files, including ZIPs without Unix file-type bits."""
+    return (relative.suffix.casefold() == '.log' and '\x00' not in entry.orig_filename
+            and not entry.filename.replace('\\', '/').endswith(('/', '/.'))
+            and not entry.external_attr & 0x10
+            and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG))
 
 
 def is_current_launch_log(entry: zipfile.ZipInfo, relative: PurePosixPath) -> bool:
@@ -114,41 +145,68 @@ def is_current_launch_log(entry: zipfile.ZipInfo, relative: PurePosixPath) -> bo
     ZipInfo.filename truncates at NUL; check orig_filename before matching
     the normalized key. The default all-log mode keeps its legacy behavior.
     """
-    mode = stat.S_IFMT(entry.external_attr >> 16)
-    return ('\x00' not in entry.orig_filename
-            and str(relative).casefold() == 'logs/launch.log'
-            and not entry.filename.replace('\\', '/').endswith('/')
-            and not entry.external_attr & 0x10
-            and mode in (0, stat.S_IFREG))
+    return str(relative).casefold() == 'logs/launch.log' and regular_log(entry, relative)
 
 
-def read_logs(path: Path, launch_only: bool = False) -> list[tuple[str, str]]:
-    """Read supported logs without extraction; optionally select the current ZIP log.
+def choose_logs(logs: list[tuple[zipfile.ZipInfo, PurePosixPath]], launch_only: bool,
+                log_entry: str | None) -> list[tuple[zipfile.ZipInfo, PurePosixPath]]:
+    """Select one exact normalized path after validation, or all logs in archive order."""
+    if launch_only:
+        selected = [(entry, path) for entry, path in logs if is_current_launch_log(entry, path)]
+        if not selected:
+            raise ValueError('Report ZIP contains no regular Logs/Launch.log entry for --launch-only.')
+        return selected
+    if log_entry is not None:
+        wanted = archive_path(log_entry)
+        if wanted.suffix.casefold() != '.log' or log_entry.replace('\\', '/').endswith(('/', '/.')):
+            raise ValueError('--log-entry requires the full path of a .log file inside the ZIP.')
+        names = []
+        for entry, path in logs:
+            if not regular_log(entry, path):
+                continue
+            if str(path).casefold() == str(wanted).casefold():
+                return [(entry, path)]
+            names.append(repr(str(path)))
+        available = ', '.join(names) or 'none'
+        raise ValueError(f'No regular .log file at {str(wanted)!r}. Available ZIP paths: {available}.')
+    if not logs:
+        raise ValueError('Report ZIP contains no .log files.')
+    return logs
+
+
+def read_input(path: Path, launch_only: bool = False,
+               log_entry: str | None = None) -> tuple[list[tuple[str, str]], dict]:
+    """Return decoded logs and their selection scope from a single opening of the ZIP.
 
     All ZIP metadata is checked even when an entry is not selected. The selected
     log may contain multiple sessions; selection never filters by session/time.
     Preserve normalized entry names for downstream record provenance.
     """
+    if launch_only and log_entry is not None:
+        raise ValueError('Choose either --launch-only or --log-entry.')
     if not zipfile.is_zipfile(path):
         if launch_only:
             raise ValueError('--launch-only requires a report ZIP containing Logs/Launch.log.')
-        if path.stat().st_size > MAX_LOG_BYTES:
-            raise ValueError('Log exceeds the 128 MiB analysis limit.')
-        return [(path.name, decode_log(path.read_bytes()))]
+        if log_entry is not None:
+            raise ValueError('--log-entry requires a report ZIP. Pass a standalone log without ZIP options.')
+        size = path.stat().st_size
+        if size > MAX_LOG_BYTES:
+            raise size_error('Log', size, MAX_LOG_BYTES, 'Use a smaller .log file.')
+        return [(path.name, decode_log(path.read_bytes()))], dict(mode='standalone', omitted_logs=0)
 
     with zipfile.ZipFile(path) as archive:
         entries = validate_zip_entries(archive.infolist())
-        if launch_only:
-            selected = [(entry, relative) for entry, relative in entries
-                        if is_current_launch_log(entry, relative)]
-            if not selected:
-                raise ValueError('Report ZIP contains no regular Logs/Launch.log entry for --launch-only.')
-        else:
-            selected = [(entry, relative) for entry, relative in entries
-                        if not entry.is_dir() and relative.suffix.casefold() == '.log']
-            if not selected:
-                raise ValueError('Report ZIP contains no .log files.')
-        return [(str(relative), decode_log(archive.read(entry))) for entry, relative in selected]
+        logs = [(entry, relative) for entry, relative in entries
+                if not entry.is_dir() and relative.suffix.casefold() == '.log']
+        selected = choose_logs(logs, launch_only, log_entry)
+        mode = 'launch_only' if launch_only else ('log_entry' if log_entry is not None else 'all_logs')
+        scope = dict(mode=mode, omitted_logs=len(logs) - len(selected))
+        return [(str(relative), decode_log(archive.read(entry))) for entry, relative in selected], scope
+
+
+def read_logs(path: Path, launch_only: bool = False, log_entry: str | None = None) -> list[tuple[str, str]]:
+    """Keep the original list interface for callers that supply their own report context."""
+    return read_input(path, launch_only, log_entry)[0]
 
 
 def typed_value(key: str, value: str):
@@ -689,7 +747,11 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             death_reader.observe_record(record)
             record_count += 1
             if record_count > MAX_RECORDS:
-                raise ValueError('Recording exceeds the analysis record limit.')
+                hint = ('Select one log with --log-entry PATH if it fits the limit.'
+                        if len(logs) > 1 else 'Use a smaller recording.')
+                raise ValueError(f'Recording exceeds the analysis record limit. '
+                                 f'Reached {record_count} APXREC records before deduplication, '
+                                 f'limit {MAX_RECORDS}. {hint}')
             preceding[record['session']] = record['seq']
             key = (record['session'], record['seq'])
             if key in seen:
@@ -780,6 +842,12 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
 def human_summary(report: dict) -> str:
     """Render mission, damage and scoring evidence for the command-line report."""
     lines = [f"APXREC records: {report['record_count']}; sessions: {len(report['sessions'])}"]
+    if scope := report.get('input_scope'):
+        names = ', '.join(repr(name) for name in report['input_logs'])
+        lines.append(f"Input logs ({scope['mode']}) {names}")
+        if scope['omitted_logs']:
+            lines.append(f"Other logs excluded by selection: {scope['omitted_logs']}. "
+                         "Only sessions and evidence in the selected log are included.")
     for session in report['sessions']:
         points = session['mission_points']
         if points['value'] is None:
@@ -925,13 +993,21 @@ def human_summary(report: dict) -> str:
 def main() -> int:
     """Parse CLI options, report analysis errors, and preserve the exit contract."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('input', type=Path, help='Launch.log or ZIP created by collect-mission-recording.ps1')
+    parser.add_argument('input', type=Path, help='Standalone .log file or ZIP created by collect-mission-recording.ps1')
     parser.add_argument('--json', type=Path, help='Write detailed JSON report (refuses an existing file)')
-    parser.add_argument('--launch-only', action='store_true',
-                        help='Analyze only Logs/Launch.log inside a report ZIP (all its sessions)')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--launch-only', action='store_true',
+                           help='Analyze only Logs/Launch.log inside a report ZIP (all its sessions)')
+    selection.add_argument('--log-entry', action='append', metavar='PATH',
+                           help='Analyze all sessions in one exact ZIP path, e.g. Logs/Launch-backup.log. '
+                                'All ZIP entries still count toward size limits.')
     args = parser.parse_args()
+    if args.log_entry and len(args.log_entry) > 1:
+        parser.error('Choose exactly one --log-entry.')
     try:
-        report = analyze_logs(read_logs(args.input, launch_only=args.launch_only))
+        logs, scope = read_input(args.input, args.launch_only, args.log_entry[0] if args.log_entry else None)
+        report = analyze_logs(logs)
+        report['input_scope'] = scope
         if args.json:
             with args.json.open('x', encoding='utf-8') as output:
                 json.dump(report, output, ensure_ascii=False, indent=2)
