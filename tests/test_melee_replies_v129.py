@@ -42,7 +42,9 @@ def adapt(body):
     body = body.replace("local ReplyBand AtMove, AtStrike, AtOrigin;",
                         "AtMove=Band(); AtStrike=Band(); AtOrigin=Band();")
     body = body.replace("local string MoveDetail, OriginDetail;", 'OriginDetail="";')
-    body = body.replace("local ReplyOffer Offer;", "Offer=NS();")
+    body = body.replace("local ReplyOffer Offer;", "Offer=NS(Low=0,High=0);")
+    if "RawLow = 0;" in body:
+        body = re.sub(r"return (true|false);", r"return (\1,RawLow,RawHigh,Pierce);", body)
     body = body.replace("local GameRulesCache_VisibilityInfo Visibility;", "Visibility=NS();")
     body = body.replace("Anchor = Destination;", "Anchor=Copy(Destination);")
     body = body.replace("Candidate = Anchor;", "Candidate=Copy(Anchor);")
