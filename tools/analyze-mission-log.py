@@ -568,7 +568,10 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     invalid = invalid_damage_sequences or set()
     order_issue = 'malformed_record' if invalid and not conflicting_records else patrol_issue
     timed = list(EVIDENCE.order_records(records, clocks))
-    overwatch = ORDERS.summarize_orders(timed, PATROL, order_issue)
+    # Orders and patrols share one pre-decision clock and the same reserve
+    # intervals. Hunker and ordinary actions keep their own turn boundaries.
+    reserves = PATROL.collect_evidence(timed, reserves=True)
+    overwatch = ORDERS.summarize_orders(timed, PATROL, order_issue, reserves)
     net_hp = EVIDENCE.additional_hp(records, losses, clocks, DAMAGE, invalid)
     psi_coverage = [reason for present, reason in (
         (sequence_gaps, 'sequence_gap'), (details_truncated, 'record_limit'),
@@ -596,7 +599,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         'decision_evidence': EVIDENCE.summarize(records, clocks, console or {}, PATROL, overwatch, invalid, net_hp),
         'hunker_down': HUNKER.summarize_orders(
             records, PATROL, ORDERS, 'malformed_record' if invalid_damage_sequences and not conflicting_records else patrol_issue),
-        'patrol_overwatch': PATROL.summarize_windows(records, patrol_issue),
+        'patrol_overwatch': PATROL.summarize_windows(records, order_issue, reserves),
         'moves': sum(record.get('kind') in {'move', 'explore'} for record in accepted),
         'hit_results': dict(sorted(hit_results.items())),
         'hit_results_by_source': {scope: dict(sorted(counts.items()))

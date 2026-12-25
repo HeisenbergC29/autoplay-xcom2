@@ -35,6 +35,95 @@ def is_pause(row):
             or (row['event'] == 'phase' and row.get('phase') == 'manual'))
 
 
+def same_reserve(stance, shot):
+    """Compare normalized stock abilities. Long Watch shares rifle points, Return Fire is separate."""
+    return (stance in OVERWATCH_STANCES and shot in OVERWATCH_SHOTS
+            and (stance == 'pistoloverwatch') == (shot == 'pistoloverwatchshot'))
+
+
+@dataclass
+class ReserveClock:
+    """Keep the first pre-action snapshot separate from the history reader's progress."""
+
+    first: dict = field(default_factory=dict)
+    first_seq: dict = field(default_factory=dict)
+    through: int = -1
+    unresolved: dict = field(default_factory=lambda: defaultdict(set))
+    stopped_at: int | None = None
+    invalid_gap: bool = False
+
+    def recording_issue(self, issue):
+        """A located detail cap leaves its prefix usable. A malformed gap has no safe bounds."""
+        if issue == 'record_limit' and self.stopped_at is not None:
+            issue = None
+        return issue or ('invalid_history_gap' if self.invalid_gap else None)
+
+    def note_cursor(self, row, turn, history):
+        """Only explicit drain evidence advances the confirmed history reader position."""
+        if turn < 0:
+            return
+        if row['event'] == 'phase':
+            cursor = native_index(row.get('history_drained'))
+            if 0 <= cursor <= history:
+                self.through = max(self.through, cursor)
+        elif row['event'] == 'patrol_drain':
+            self.through = max(self.through, history)
+
+    def owner_turn(self, turn, history):
+        """Only a result already present at the first decision can belong to the previous turn."""
+        if turn > 0 and 0 <= history <= self.first.get(turn, -1):
+            return turn - 1
+        return turn
+
+    def note_frame(self, row, turn, history, unit):
+        """Withhold a negative if a possible payment has no reliable decision boundary."""
+        ability = str(row.get('ability', '')).casefold()
+        if turn <= 0 or ability not in OVERWATCH_SHOTS or row.get('ow_reserve') == 'other':
+            return
+        if history < 0 or self.first.get(turn, -1) < 0:
+            self.unresolved[turn - 1].add(unit if unit > 0 else -1)
+
+
+def reserve_clock(records):
+    """Index explicit first decisions in emission order, including decisions with no order.
+
+    A phase can be silent for several decisions. It cannot replace a missing
+    first stamp. A later valid decision must not repair an earlier bad clock.
+    """
+    clock = ReserveClock()
+    previous_history = previous_turn = -1
+    previous_decision = 0
+    undated = False
+    earlier_control = set()
+    for row in records:
+        event = row['event']
+        turn, history = native_index(row.get('turn')), native_index(row.get('history'))
+        if event in ('limit', 'recording_context_lost') or (event == 'end' and row.get('details_truncated') is True):
+            clock.stopped_at = row['seq']
+            break
+        if (event == 'chosen' and row.get('accepted') is True) or (
+                event == 'phase' and row.get('phase') == 'decision'):
+            if turn >= 0 and turn not in clock.first:
+                earlier_control.add(turn)
+        if event != 'decision' or ('turn' not in row and 'history' not in row):
+            clock.note_cursor(row, turn, history)
+            continue
+        if turn < 0:
+            undated = True
+            continue
+        decision = native_index(row.get('decision'))
+        if (decision <= previous_decision or history < 0 or turn in earlier_control
+                or history < previous_history or turn < previous_turn
+                or (undated and turn not in clock.first)):
+            clock.first[turn] = -1
+        else:
+            clock.first.setdefault(turn, history)
+            clock.first_seq.setdefault(turn, row['seq'])
+        previous_decision, previous_turn, previous_history = decision, turn, history
+        undated = False
+    return clock
+
+
 @dataclass
 class Evidence:
     """Indexes for native result time, observer control, missing frames and cursor progress."""
@@ -42,68 +131,86 @@ class Evidence:
     frames: dict = field(default_factory=lambda: defaultdict(list))
     uncertain: dict = field(default_factory=lambda: defaultdict(set))
     pauses: dict = field(default_factory=lambda: defaultdict(list))
-    unlocated_pauses: dict = field(default_factory=dict)
+    unlocated_pauses: dict = field(default_factory=lambda: defaultdict(list))
     arm_histories: dict = field(default_factory=lambda: defaultdict(list))
     controls: list = field(default_factory=list)
     drains: list = field(default_factory=list)
     gaps: list = field(default_factory=list)
     terminal_cursor: int = -1
+    reserve: ReserveClock | None = None
 
 
-def collect_evidence(records):
-    """Index frames by native history so deferred emission does not change attribution."""
-    evidence = Evidence()
+def collect_evidence(records, *, reserves=False):
+    """Index native history. Only reserve reports use the pre-decision transition."""
+    evidence = Evidence(reserve=reserve_clock(records) if reserves else None)
     drains = {}
     for row in records:
         event = row['event']
         turn = native_index(row.get('turn'))
         history = native_index(row.get('history'))
         seq = row['seq']
+        if reserves and seq == evidence.reserve.stopped_at:
+            break
         if event == 'end' and native_index(row.get('history_pending')) == 0 and row.get('reason') == 'tactical_game_ended':
             evidence.terminal_cursor = max(evidence.terminal_cursor, history)
         if is_pause(row):
             if history >= 0:
                 evidence.pauses[turn].append((history, seq))
             else:
-                evidence.unlocated_pauses[turn] = max(evidence.unlocated_pauses.get(turn, -1), seq)
+                evidence.unlocated_pauses[turn].append(seq)
         if event == 'phase' and history >= 0 and row.get('phase') in ('autoplay', 'decision', 'manual'):
             evidence.controls.append((history, seq, row['phase']))
         if event == 'patrol_history_gap':
             first, last = native_index(row.get('first')), native_index(row.get('last'))
             if 0 <= first <= last:
                 evidence.gaps.append((first, last))
-        if event == 'result' or event == 'patrol_drain' or (
-                event == 'phase' and history <= native_index(row.get('history_drained'))):
+            elif reserves:
+                evidence.reserve.invalid_gap = True
+        cursor = native_index(row.get('history_drained'))
+        if (event == 'result' and not reserves) or event == 'patrol_drain' or (
+                event == 'phase' and (history == cursor if reserves else history <= cursor)):
             if history >= 0 and turn >= 0:
                 drains[turn] = min(drains.get(turn, history), history)
-        if event != 'result' or str(row.get('interruption', '')).casefold() == 'einterruptionstatus_interrupt':
-            continue
-        ability = str(row.get('ability', '')).casefold()
-        group_eliminated = (row.get('source_scope') == 'friendly'
-                            and native_index(row.get('target_group')) > 0
-                            and native_index(row.get('patrol_targets_remaining')) == 0)
-        if ability not in TRACKED_ABILITIES and not group_eliminated:
-            continue
-        if row.get('source_scope') in ('visible_enemy', 'unseen_other'):
-            continue
-        unit = native_index(row.get('source'))
-        if history < 0 or turn < 0:
-            evidence.uncertain[turn].add(unit)
-            continue
-        evidence.frames[turn].append((history, seq, row))
-        if ability in OVERWATCH_STANCES and row.get('source_scope') == 'friendly':
-            evidence.arm_histories[turn, unit].append(history)
+        if event == 'result':
+            index_result(evidence, row, turn, history)
     for rows in evidence.frames.values():
         rows.sort(key=itemgetter(0, 1))
     for rows in evidence.pauses.values():
         rows.sort()
+    for rows in evidence.unlocated_pauses.values():
+        rows.sort()
     for histories in evidence.arm_histories.values():
-        histories.sort()
+        histories.sort(key=itemgetter(0, 1))
     evidence.controls.sort()
     evidence.drains = sorted(drains.items())
     # Native cursor reports missing ranges in forward order. The log can merge backups.
     evidence.gaps = merge_gaps(evidence.gaps)
     return evidence
+
+
+def index_result(evidence, row, turn, history):
+    """Index completed friendly or uncertain frames without changing their recorded player turn."""
+    if str(row.get('interruption', '')).casefold() == 'einterruptionstatus_interrupt':
+        return
+    ability = str(row.get('ability', '')).casefold()
+    group_eliminated = (row.get('source_scope') == 'friendly'
+                        and native_index(row.get('target_group')) > 0
+                        and native_index(row.get('patrol_targets_remaining')) == 0)
+    if ability not in TRACKED_ABILITIES and not group_eliminated:
+        return
+    if row.get('source_scope') in ('visible_enemy', 'unseen_other'):
+        return
+    unit = native_index(row.get('source'))
+    if evidence.reserve and ability in TRACKED_ABILITIES:
+        evidence.reserve.note_frame(row, turn, history, unit)
+        turn = evidence.reserve.owner_turn(turn, history)
+    if history < 0 or turn < 0:
+        evidence.uncertain[turn].add(unit)
+        return
+    frame = (history, row['seq'], row)
+    evidence.frames[turn].append(frame)
+    if ability in OVERWATCH_STANCES and row.get('source_scope') == 'friendly':
+        evidence.arm_histories[turn, unit].append(frame)
 
 
 def merge_gaps(gaps):
@@ -117,36 +224,70 @@ def merge_gaps(gaps):
     return merged
 
 
-def window_boundary(window, following_history, evidence):
-    """Return inclusive last history, reason for an early cutoff and the presence of an undated pause."""
-    history, seq, turn = native_index(window.get('history')), window['seq'], native_index(window.get('turn'))
+def turn_boundary(turn, history, evidence):
+    """Return the inclusive observation limit and any reason absence is still unproven.
+
+    A decision reads an already committed history head. A shot at that head
+    precedes submission. A later result alone does not certify cursor progress.
+    Older reports keep the drained-turn fallback without moving any shot.
+    """
+    clock = evidence.reserve
+    if clock and turn + 1 in clock.first:
+        head = clock.first[turn + 1]
+        if head <= history:
+            return None, 'ambiguous_decision'
+        if max(clock.through, evidence.terminal_cursor) < head:
+            return head, 'turn_not_drained'
+        return head, None
     later = bisect_right(evidence.drains, turn, key=HISTORY)
     cutoff = evidence.drains[later][1] - 1 if later < len(evidence.drains) else None
     if cutoff is None and evidence.terminal_cursor >= history:
         cutoff = evidence.terminal_cursor
-    boundary = None
+    return cutoff, None
+
+
+def window_boundary(window, following_history, evidence):
+    """Return inclusive last history, reason for an early cutoff and the presence of an undated pause."""
+    history, seq, turn = native_index(window.get('history')), window['seq'], native_index(window.get('turn'))
+    cutoff, boundary = turn_boundary(turn, history, evidence)
     if following_history is not None and (cutoff is None or following_history <= cutoff):
         cutoff, boundary = following_history, 'next_patrol_window'
     unlocated = False
-    for scope in {turn, -1}:
+    scopes = (turn, -1, turn + 1) if evidence.reserve else (turn, -1)
+    # A stop marker without native time is synchronous. After a confirmed
+    # decision it cannot invalidate a shot already in that snapshot.
+    before = None
+    if evidence.reserve and evidence.reserve.first.get(turn + 1, -1) > history:
+        before = evidence.reserve.first_seq.get(turn + 1)
+    for scope in scopes:
         pauses = evidence.pauses.get(scope, ())
         first = bisect_right(pauses, (history, seq))
         if first < len(pauses) and (cutoff is None or pauses[first][0] <= cutoff):
             cutoff, boundary = pauses[first][0], 'autoplay_stopped'
-        unlocated |= evidence.unlocated_pauses.get(scope, -1) >= seq
+        undated = evidence.unlocated_pauses.get(scope, ())
+        index = bisect_right(undated, seq)
+        unlocated |= index < len(undated) and (before is None or undated[index] < before)
     return cutoff, boundary, unlocated
 
 
-def manually_armed(roster, turn, history, evidence):
-    """Identify armed soldiers whose latest recorded stance on this turn was taken in a manual phase."""
-    manual = []
-    for unit in sorted(roster):
+def armed_snapshot(roster, turn, history, evidence):
+    """Look up the latest observed stance at handoff. Older roster-only snapshots remain usable."""
+    snapshot = {}
+    for unit in roster:
         arms = evidence.arm_histories.get((turn, unit), ())
-        end = bisect_right(arms, history)
+        end = bisect_right(arms, history, key=HISTORY)
         if end:
-            before = bisect_right(evidence.controls, arms[end - 1], key=HISTORY)
-            if before and evidence.controls[before - 1][2] == 'manual':
-                manual.append(unit)
+            snapshot[unit] = arms[end - 1][2]
+    return snapshot
+
+
+def manually_armed(snapshot, evidence):
+    """Identify armed soldiers whose latest observed stance was taken in a manual phase."""
+    manual = []
+    for unit, arm in sorted(snapshot.items()):
+        before = bisect_right(evidence.controls, arm['history'], key=HISTORY)
+        if before and evidence.controls[before - 1][2] == 'manual':
+            manual.append(unit)
     return manual
 
 
@@ -154,6 +295,7 @@ def manually_armed(roster, turn, history, evidence):
 class Volley:
     """Independent observations used to count unique soldiers and distinguish reaction sources."""
 
+    snapshot: dict = field(default_factory=dict)
     fired: set = field(default_factory=set)
     seen: set = field(default_factory=set)
     rearmed: set = field(default_factory=set)
@@ -197,6 +339,12 @@ def observe_frame(row, group, roster, volley):
         volley.other_targets.add(unit)
         return
     volley.seen.add(unit)
+    arm = volley.snapshot.get(unit)
+    if arm and (not same_reserve(str(arm['ability']).casefold(), ability)
+                or str(arm.get('hit', 'success')).casefold() not in ('success', 'ehit_success')
+                or arm.get('target', unit) != unit):
+        volley.ambiguous.add(unit)
+        return
     if row.get('ow_reserve') == 'spent' and unit not in volley.rearmed:
         volley.fired.add(unit)
         volley.hits[str(row.get('hit', 'unknown'))] += 1
@@ -217,6 +365,14 @@ def window_outcome(roster, fired, reasons):
     return 'no_patrol_shot_observed'
 
 
+def missing_evidence(missing, turn, evidence):
+    """Check only the bounded roster against uncertain results and unresolved adjacent shots."""
+    groups = [evidence.uncertain.get(turn, ()), evidence.uncertain.get(-1, ())]
+    if evidence.reserve:
+        groups.append(evidence.reserve.unresolved.get(turn, ()))
+    return any(-1 in group or 0 in group or not missing.isdisjoint(group) for group in groups)
+
+
 def evaluate_window(window, following_history, evidence, recording_issue):
     """Evaluate a reserve snapshot within native turn/control bounds, with uncertainty and hit outcomes."""
     turn = native_index(window.get('turn'))
@@ -234,17 +390,17 @@ def evaluate_window(window, following_history, evidence, recording_issue):
         reasons.add('unlocated_pause')
     gap = bisect_right(evidence.gaps, history, key=itemgetter(1))
     if gap < len(evidence.gaps) and (cutoff is None or evidence.gaps[gap][0] <= cutoff):
-        reasons.add('missing_native_history')
+        boundary = 'missing_native_history'
+        cutoff = evidence.gaps[gap][0] - 1
     rows = evidence.frames[turn]
     left = bisect_right(rows, history, key=HISTORY)
     right = len(rows) if cutoff is None else bisect_right(rows, cutoff, key=HISTORY)
-    volley = Volley()
+    volley = Volley(snapshot=armed_snapshot(roster, turn, history, evidence))
     for _, _, row in rows[left:right]:
         observe_frame(row, group, roster, volley)
     missing = roster - volley.fired
     if missing:
-        unavailable = evidence.uncertain.get(turn, set()) | evidence.uncertain.get(-1, set())
-        if missing & (volley.ambiguous | volley.rearmed | unavailable) or (unavailable and min(unavailable) <= 0):
+        if missing & (volley.ambiguous | volley.rearmed) or missing_evidence(missing, turn, evidence):
             reasons.add('ambiguous_source_target_or_reserve')
         if boundary:
             reasons.add(boundary)
@@ -252,20 +408,23 @@ def evaluate_window(window, following_history, evidence, recording_issue):
             reasons.add('window_not_fully_recorded')
     return {'group': group, 'turn': turn, 'history': history, 'kind': kind,
             'armed': sorted(roster), 'fired_at_patrol': sorted(volley.fired), 'unconfirmed': sorted(missing),
-            'armed_in_observed_manual_phase': manually_armed(roster, turn, history, evidence),
+            'armed_in_observed_manual_phase': manually_armed(volley.snapshot, evidence),
             'observed_shooters_at_patrol': sorted(volley.seen), 'fired_at_other_group': sorted(volley.other_targets),
             'other_reaction_reserve_or_return_fire': sorted(volley.other_reserve), 'hit_results': dict(sorted(volley.hits.items())),
             'observed_patrol_target_kills': sorted(volley.targets_killed), 'last_patrol_target_killed_history': volley.last_target_death,
             'outcome': window_outcome(roster, volley.fired, reasons), 'reasons': sorted(reasons)}
 
 
-def summarize_windows(records, recording_issue=None):
+def summarize_windows(records, recording_issue=None, evidence=None):
     """Return a report per native handoff. Older logs lack an attributable patrol window."""
     windows = [row for row in records if row['event'] == 'patrol_window']
     if not windows:
         return {'windows': [], 'outcomes': {}}
     windows.sort(key=lambda row: (native_index(row.get('turn')), native_index(row.get('history')), row['seq']))
-    evidence = collect_evidence(records)
+    if evidence is None:
+        evidence = collect_evidence(records, reserves=True)
+    if evidence.reserve:
+        recording_issue = evidence.reserve.recording_issue(recording_issue)
     keys = [(native_index(row.get('turn')), native_index(row.get('history'))) for row in windows]
     counts = Counter(keys)
     reports = []
