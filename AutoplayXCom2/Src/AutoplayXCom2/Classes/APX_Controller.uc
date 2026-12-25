@@ -5013,7 +5013,7 @@ function MakeDecision(XComTacticalController PC)
         if (UseExplosiveGrenades && AreaPlanner != none)
         {
             bGrenadeCandidate = AreaPlanner.ChooseAction(UnitState, Candidate, TargetIndex,
-                CandidateLocations, CandidateAim, Score, AreaExits);
+                CandidateLocations, CandidateAim, Score, AreaExits, MissionRecorder);
             if (MissionRecorder != none)
                 MissionRecorder.Marker("grenade_scan", "unit=" $ UnitState.ObjectID
                     @ AreaPlanner.GetDiagnosticSummary());

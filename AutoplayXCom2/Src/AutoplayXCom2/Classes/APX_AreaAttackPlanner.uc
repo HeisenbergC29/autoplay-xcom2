@@ -29,6 +29,20 @@ struct GrenadeScanDiagnostics
     var int SingleRejected;
 };
 
+/** One supported grenade offer. Point ordinals start at one in its own
+ * center list. Zero means no example of that outcome was observed.
+ */
+struct GrenadeOfferEvidence
+{
+    var int Tested;
+    var int Accepted;
+    var int BestPoint;
+    var float BestScore;
+    var int RejectedPoint;
+    var string Stage;
+    var string Reason;
+};
+
 /** A visible enemy's direct shot opportunity before the next player turn. */
 struct MimicShot
 {
@@ -1959,10 +1973,53 @@ function BuildCandidateCenters(XComGameState_Unit UnitState,
     }
 }
 
-/** Rank shared native throw proposals for the controller's ordinary comparison. */
+/** Retain the first highest score and the latest rejection independently.
+ * Both callers on the failure paths have already reported the reason via
+ * RejectScan. No second trajectory, target gathering or damage preview.
+ */
+private function NoteGrenadePoint(out GrenadeOfferEvidence Evidence, bool bAccepted,
+    optional float PointScore)
+{
+    ++Evidence.Tested;
+    if (!bAccepted)
+    {
+        Evidence.RejectedPoint = Evidence.Tested;
+        Evidence.Stage = LastEvaluationStage;
+        Evidence.Reason = LastEvaluationReason;
+        return;
+    }
+    ++Evidence.Accepted;
+    if (Evidence.BestPoint == 0 || PointScore > Evidence.BestScore)
+    {
+        Evidence.BestScore = PointScore;
+        Evidence.BestPoint = Evidence.Tested;
+    }
+}
+
+/** Serialize only this offer's point outcomes. A qualified point is not
+ * a controller candidate, an order, or a confirmed hit.
+ */
+private static function string GrenadePointFields(const out GrenadeOfferEvidence Evidence)
+{
+    local string Fields;
+
+    Fields = "|tested=" $ Evidence.Tested $ "|accepted_points=" $ Evidence.Accepted;
+    if (Evidence.BestPoint > 0)
+        Fields $= "|best_point=" $ Evidence.BestPoint $ "|best_score=" $ Evidence.BestScore;
+    if (Evidence.RejectedPoint > 0)
+        Fields $= "|rejected_point=" $ Evidence.RejectedPoint $ "|stage=" $ Evidence.Stage
+            $ "|reason=" $ Evidence.Reason;
+    return Fields;
+}
+
+/** Rank shared native throw proposals for the controller's ordinary comparison.
+ * Report up to 16 supported grenade offers per actor scan, then signal
+ * truncation once. The limit never cuts off the search or includes a decoy.
+ */
 function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out array<vector> Locations,
-    out vector AimLocation, out float Score, optional APX_AreaExit ExitReview)
+    out vector AimLocation, out float Score, optional APX_AreaExit ExitReview,
+    optional APX_MissionRecorder Recorder)
 {
     local GameRulesCache_Unit UnitCache;
     local AvailableAction Candidate, EmptyAction;
@@ -1979,6 +2036,9 @@ function bool ChooseAction(XComGameState_Unit UnitState,
     local float CandidateScore, BeaconHealth, ResourceCost;
     local bool bFound, bMimic, bTriedMimic;
     local GrenadeScanDiagnostics EmptyScan;
+    local GrenadeOfferEvidence Offer, EmptyOffer;
+    local int OfferCount;
+    local bool bTraceOffer;
 
     bTriedMimic = false;
     Scan = EmptyScan;
@@ -2061,12 +2121,26 @@ function bool ChooseAction(XComGameState_Unit UnitState,
                 continue;
             BuildCandidateCenters(UnitState, Ability, Radius, EnemyCenters, Centers);
         }
+        bTraceOffer = !bMimic && Recorder != none && UnitCache.UnitObjectRef.ObjectID == UnitState.ObjectID
+            && Candidate.AbilityObjectRef.ObjectID == Ability.ObjectID;
+        if (bTraceOffer)
+        {
+            ++OfferCount;
+            if (OfferCount == 17)
+                Recorder.RecordGrenadeOffer(UnitState, Ability, UnitCache.LastUpdateHistoryIndex, "");
+            bTraceOffer = OfferCount <= 16;
+            Offer = EmptyOffer;
+        }
         Scan.Centers += Centers.Length;
         foreach Centers(Center)
         {
             ++Scan.Evaluated;
             if (!ComputeImpact(UnitState, Ability, Center, PreviewPath, Impact))
+            {
+                if (bTraceOffer)
+                    NoteGrenadePoint(Offer, false);
                 continue;
+            }
             if (bMimic)
             {
                 if (!EvaluateMimicImpact(UnitState, Ability, Radius, Impact, MimicShots,
@@ -2077,7 +2151,13 @@ function bool ChooseAction(XComGameState_Unit UnitState,
             {
                 if (!EvaluateImpact(UnitState, Ability, Grenade, Radius, Impact,
                     VisibleEnemies, Target, CandidateLocations, CandidateScore, ExitReview))
+                {
+                    if (bTraceOffer)
+                        NoteGrenadePoint(Offer, false);
                     continue;
+                }
+                if (bTraceOffer)
+                    NoteGrenadePoint(Offer, true, CandidateScore);
             }
             ++Scan.Accepted;
             if (CandidateScore <= Score)
@@ -2091,6 +2171,9 @@ function bool ChooseAction(XComGameState_Unit UnitState,
             Score = CandidateScore;
             bFound = true;
         }
+        if (bTraceOffer)
+            Recorder.RecordGrenadeOffer(UnitState, Ability, UnitCache.LastUpdateHistoryIndex,
+                GrenadePointFields(Offer));
     }
     return EndScan(bFound);
 }

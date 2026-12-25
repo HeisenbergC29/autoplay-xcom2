@@ -368,15 +368,16 @@ class FlashbangTests(unittest.TestCase):
                               "return (IsLegalLocation(UnitState, Ability, Impact),Impact);")
         return self.bind(name,args,body)
 
-    def choose(self):
+    def choose(self,recorder=None):
         """Execute normal native area scan through actual qualification, trajectory and safety."""
         body=function_body(self.source,"ChooseAction")
         body=body.replace("|| !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache)","|| UnitCache == none")
-        body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray();"+body
+        body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray(); OfferCount=0;"+body
+        body=body.replace("Offer = EmptyOffer;", "Offer = NewOffer();")
         body=body.replace("return EndScan(false);","return (false,Action,TargetIndex,Locations,AimLocation,Score);")
         body=body.replace("return EndScan(bFound);","return (bFound,Action,TargetIndex,Locations,AimLocation,Score);")
-        return self.compile("ChooseAreaFixture","UnitState,Locations,AimLocation",body)(
-            self.fx.attacker,UCArray(),0)
+        return self.compile("ChooseAreaFixture","UnitState,Locations,AimLocation,Recorder",body)(
+            self.fx.attacker,UCArray(),0,recorder)
 
     def prepare(self,plan):
         """Execute the unchanged normal fresh activation gate for the actual chosen payload."""

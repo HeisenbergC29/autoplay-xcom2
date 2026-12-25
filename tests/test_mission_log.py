@@ -158,10 +158,12 @@ class MissionLogTests(unittest.TestCase):
         self.assertEqual(session['attempt_verdict']['status'], 'unknown')
 
     def test_grenade_scan_diagnostics_distinguish_range_from_blast_rejections(self):
+        """Only aggregate markers contribute to session totals, including alongside offer details."""
         report = LOG.analyze_logs([('Launch.log', '\n'.join([
             record(1, 'start'),
             record(2, 'marker', 'kind=grenade_scan|details=unit=410 available=1 supported=1 evaluated=3 accepted=0 range=2 blast=1 last=outside_weapon_range'),
-            record(3, 'marker', 'kind=grenade_scan|details=unit=428 available=1 supported=1 evaluated=4 accepted=0 range=3 blast=1 edge_centers=2 single_opportunities=1 single_rejected=2 last_single_min=3.0 last_single_max=4.0 last_single_hp=4.0 last_ordinary_score=27.6 range_reason=outside_weapon_range blast_reason=protected_unit_near_blast'),
+            record(3, 'grenade_offer', 'unit=428|ability_id=7|tested=4|accepted_points=0|rejected_point=4|stage=blast|reason=protected_unit_near_blast|sealed=1'),
+            record(4, 'marker', 'kind=grenade_scan|details=unit=428 available=1 supported=1 evaluated=4 accepted=0 range=3 blast=1 edge_centers=2 single_opportunities=1 single_rejected=2 last_single_min=3.0 last_single_max=4.0 last_single_hp=4.0 last_ordinary_score=27.6 range_reason=outside_weapon_range blast_reason=protected_unit_near_blast'),
         ]))])
         diagnostic = report['sessions'][0]['grenade_diagnostics']
         self.assertEqual(diagnostic['scans'], 2)
