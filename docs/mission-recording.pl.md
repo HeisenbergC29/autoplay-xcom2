@@ -950,6 +950,23 @@ Do lokalnego podsumowania na komputerze z Pythonem służy:
 python .\tools\analyze-mission-log.py 'D:\Raporty\AutoplayXCom2-raport.zip' --json 'D:\Raporty\analiza.json'
 ```
 
+Domyślnie analizator czyta wszystkie logi z ZIP-a. Opcja `--launch-only`
+wybiera bieżący `Logs/Launch.log`, a `--log-entry` pozwala wskazać konkretną
+kopię po pełnej ścieżce z archiwum. Obie opcje zachowują wszystkie sesje
+z wybranego pliku. Podaj tylko jedną z nich i nową nazwę wyniku.
+
+```powershell
+python .\tools\analyze-mission-log.py raport.zip --launch-only --json biezacy.json
+python .\tools\analyze-mission-log.py raport.zip --log-entry 'Logs/Launch-backup-a.log' --json kopia.json
+python .\tools\analyze-mission-log.py 'D:\Raporty\Launch-backup-a.log' --json osobny.json
+```
+
+Jeżeli łącznie jest za dużo rekordów APXREC, wybierz log mieszczący się
+w limicie. Jeżeli przekroczony jest **rozmiar ZIP-a po rozpakowaniu**,
+każda opcja ZIP sprawdza tę samą sumę. Użyj trzeciego polecenia z oryginalnym
+logiem lub samą kopią zapisaną osobno. Zachowaj też pozostałe pliki,
+bo mogą zawierać inne misje. [Limity, zakres wyniku i przykład](experiment-500-log-selection.pl.md).
+
 Ustawienia w `Config\XComAutoplayXCom2.ini`:
 
 ```ini
