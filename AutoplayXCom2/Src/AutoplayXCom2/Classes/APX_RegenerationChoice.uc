@@ -5,6 +5,9 @@
 class APX_RegenerationChoice extends Object
     dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures);
 
+/** Highest integer through which every damage value is exact in a binary32 float. */
+const ExactDamageLimit = 16777216;
+
 /** Highest pre-adjustment shot with relevant evidence for one acting unit. */
 struct ShotObservation
 {
@@ -19,6 +22,17 @@ struct DamageWeight
     var float Damage;
     var int Weight;
     var bool bMiss;
+};
+
+/** Private scratch data for one confirmed XCOM shot. Each share is in
+ * percentage points. Accumulate joint weights before normalizing once.
+ */
+struct SingleShotTally
+{
+    var int NormalShare, CritShare, GrazeShare;
+    var float Health, Armor;
+    var int Pierce, LethalWeight;
+    var float LossWeight;
 };
 
 /** Mean result for one observed opening roll, before weighting its probability. */
@@ -68,6 +82,25 @@ static function float ExpectedRecovery(float Health, float Maximum, float Shield
         + ExtraHealing(Health, Maximum, Shield, High, Heal)) * 0.5 * float(Success) / 100.0;
 }
 
+/** Both single-shot readers require a visible table without any special
+ * result slots. The older two-shooter path also excludes crit and graze.
+ */
+private static function bool HasSingleShotTable(const out ShotBreakdown Breakdown)
+{
+    local int Index;
+
+    if (Breakdown.HideShotBreakdown || Breakdown.bIsMultiShot || Breakdown.MultiShotHitChance != 0
+        || Breakdown.SpecialGuaranteedHit != '' || Breakdown.SpecialCritLabel != "")
+        return false;
+    for (Index = 0; Index < eHit_MAX; ++Index)
+    {
+        if (Index != eHit_Success && Index != eHit_Crit && Index != eHit_Graze && Index != eHit_Miss
+            && Breakdown.ResultTable[Index] != 0)
+            return false;
+    }
+    return true;
+}
+
 /** Return the ordinary hit percentage (including 0) or -1 if this existing
  * preview cannot be represented by success and miss alone. Pass the raw
  * GetShotBreakdown result before clamping. The caller must separately rule
@@ -75,21 +108,12 @@ static function float ExpectedRecovery(float Health, float Maximum, float Shield
  */
 static function int OrdinaryHitChance(const out ShotBreakdown Breakdown, int RawChance)
 {
-    local int Index;
-
-    if (Breakdown.HideShotBreakdown || Breakdown.bIsMultiShot || Breakdown.MultiShotHitChance != 0
-        || Breakdown.SpecialGuaranteedHit != '' || Breakdown.SpecialCritLabel != "")
-        return -1;
-    if (RawChance < 0 || RawChance > 100 || Breakdown.FinalHitChance != RawChance
+    if (!HasSingleShotTable(Breakdown) || RawChance < 0 || RawChance > 100
+        || Breakdown.FinalHitChance != RawChance
         || Breakdown.ResultTable[eHit_Success] != RawChance
+        || Breakdown.ResultTable[eHit_Crit] != 0 || Breakdown.ResultTable[eHit_Graze] != 0
         || Breakdown.ResultTable[eHit_Miss] != 100 - RawChance)
         return -1;
-
-    for (Index = 0; Index < eHit_MAX; ++Index)
-    {
-        if (Index != eHit_Success && Index != eHit_Miss && Breakdown.ResultTable[Index] != 0)
-            return -1;
-    }
     return RawChance;
 }
 
@@ -363,6 +387,22 @@ static function bool ValidSpreadShot(WeaponDamageValue Part, int Success)
     return Part.Damage <= MaxInt - Part.Spread;
 }
 
+/** After ValidSpreadShot, verify raw endpoints before adding the shooter's
+ * armor piercing. The shield allowance is a pre-armor damage amount.
+ */
+static function bool MatchesPreview(const out WeaponDamageValue Part,
+    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield)
+{
+    local int Upper;
+
+    Upper = Part.Damage + Part.Spread;
+    if (Part.PlusOne > 0)
+        ++Upper;
+    return Low.Damage == Part.Damage - Part.Spread && High.Damage == Upper && AllowsShield == Upper
+        && Low.Pierce == Part.Pierce && High.Pierce == Part.Pierce && Low.Shred == 0 && High.Shred == 0
+        && Low.BonusDamageInfo.Length == 0 && High.BonusDamageInfo.Length == 0;
+}
+
 /** Replace Outcomes for one validated component. Each base roll contributes
  * 100 - PlusOne to its own value and PlusOne to the next. Armor preserves
  * order, so equal results are adjacent. Total weight is 100 * (2 * Spread + 1).
@@ -393,6 +433,121 @@ private static function BuildHitOutcomes(WeaponDamageValue Part, float Armor, ou
         else
             Outcomes.AddItem(Roll);
     }
+}
+
+/** Recover StandardAim's ordered thresholds without rolling. Success may
+ * be negative when crit consumes all hits left after graze. XCOM assistance
+ * can only convert a miss to ordinary success on that same roll. Writes
+ * the three shares only on success. Use a negative chance for missing data.
+ */
+private static function bool ReadSingleShotShares(const out ShotBreakdown Breakdown,
+    int RawChance, int EffectiveChance, out SingleShotTally Tally)
+{
+    local int Hit, OrdinaryPoints, CritPoints, GrazePoints;
+
+    Hit = Min(100, RawChance);
+    if (!HasSingleShotTable(Breakdown) || RawChance < 0 || Breakdown.FinalHitChance != RawChance
+        || EffectiveChance < Hit || EffectiveChance > 100 || Breakdown.ResultTable[eHit_Miss] != 100 - Hit)
+        return false;
+    OrdinaryPoints = Breakdown.ResultTable[eHit_Success];
+    CritPoints = Breakdown.ResultTable[eHit_Crit];
+    GrazePoints = Breakdown.ResultTable[eHit_Graze];
+    if (CritPoints < 0 || GrazePoints < 0 || GrazePoints > Hit || (Hit == 100 && GrazePoints != 0)
+        || OrdinaryPoints != Hit - GrazePoints - CritPoints)
+        return false;
+
+    Tally.NormalShare = Max(0, OrdinaryPoints) + (EffectiveChance - Hit);
+    Tally.CritShare = Min(CritPoints, Hit - GrazePoints);
+    Tally.GrazeShare = GrazePoints;
+    return true;
+}
+
+/** Validate one known damage component before constructing any outcomes.
+ * The existing distribution stores integer damage as a float, so keep all
+ * raw and critical amounts inside its consecutive integer range.
+ */
+private static function bool ValidSingleShotDamage(const out WeaponDamageValue Part,
+    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield)
+{
+    return ValidSpreadShot(Part, 100) && Part.Damage > 0 && Part.Crit >= 0
+        && Part.Rupture == 0 && Low.Rupture == 0 && High.Rupture == 0
+        && Part.Shred == 0 && Part.BonusDamageInfo.Length == 0
+        && MatchesPreview(Part, Low, High, AllowsShield)
+        && Part.Pierce <= ExactDamageLimit && Part.Crit <= ExactDamageLimit - High.Damage;
+}
+
+/** Add one joint outcome after crit or graze, then apply fixed armor once.
+ * Only HP actually lost counts. Zero damage never triggers the armor floor.
+ */
+private static function AddSingleShotDamage(int Damage, int Weight, out SingleShotTally Tally)
+{
+    local float Loss;
+
+    if (Weight <= 0 || Damage <= 0)
+        return;
+    Loss = class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(
+        float(Damage), Tally.Armor, float(Tally.Pierce), 1);
+    if (Loss >= Tally.Health)
+        Tally.LethalWeight += Weight;
+    Tally.LossWeight += FMin(Tally.Health, Loss) * float(Weight);
+}
+
+/** Price a validated raw roll, including any +1. Use the same int *= float
+ * operation as the SDK. A harmless miss contributes only to the denominator.
+ */
+private static function AddSingleShotRoll(int Damage, int Weight, int CritBonus,
+    float GrazeMultiplier, out SingleShotTally Tally)
+{
+    AddSingleShotDamage(Damage, Weight * Tally.NormalShare, Tally);
+    AddSingleShotDamage(Damage + CritBonus, Weight * Tally.CritShare, Tally);
+    Damage *= GrazeMultiplier;
+    AddSingleShotDamage(Damage, Weight * Tally.GrazeShare, Tally);
+}
+
+/** Model one ordinary XCOM shot before any later healing. The caller must
+ * confirm a single stock component, known crit and graze data, no effect
+ * changing results or damage, and a current effective XCOM hit percentage.
+ * Supply raw weapon Pierce in Part and fixed armor after any shooter-only
+ * piercing. Use negative values for unknowns. Positive shields or damage on
+ * a miss need separate models. Failure clears both outputs. A known zero
+ * returns true. KillChance is a fraction and ExpectedLoss is immediate HP.
+ */
+static function bool EstimateSingleShot(const out ShotBreakdown Breakdown, int RawChance,
+    int EffectiveChance, bool bEffectsConfirmed, WeaponDamageValue Part,
+    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield,
+    float Health, float Shield, float Armor, int MissDamage, float GrazeMultiplier,
+    out float KillChance, out float ExpectedLoss)
+{
+    local SingleShotTally Tally;
+    local array<DamageWeight> Outcomes;
+    local DamageWeight Roll;
+    local int TotalWeight;
+
+    KillChance = 0.0;
+    ExpectedLoss = 0.0;
+    if (!bEffectsConfirmed || Shield != 0.0 || MissDamage != 0
+        || !(Health > 0.0 && Health <= ExactDamageLimit && Armor >= 0.0 && Armor <= ExactDamageLimit)
+        || Armor != float(int(Armor))
+        || !(GrazeMultiplier > 0.0 && GrazeMultiplier <= 1.0)
+        || !ValidSingleShotDamage(Part, Low, High, AllowsShield)
+        || !ReadSingleShotShares(Breakdown, RawChance, EffectiveChance, Tally))
+        return false;
+
+    Tally.Health = Health;
+    Tally.Armor = Armor;
+    Tally.Pierce = Part.Pierce;
+    BuildHitOutcomes(Part, 0.0, Outcomes);
+    TotalWeight = 0;
+    foreach Outcomes(Roll)
+    {
+        AddSingleShotRoll(int(Roll.Damage), Roll.Weight, Part.Crit, GrazeMultiplier, Tally);
+        TotalWeight += Roll.Weight * 100;
+    }
+    if (TotalWeight <= 0)
+        return false;
+    KillChance = float(Tally.LethalWeight) / float(TotalWeight);
+    ExpectedLoss = FMin(Health, Tally.LossWeight / float(TotalWeight));
+    return true;
 }
 
 /** EstimateShotPair's contract with one known component per shot and fixed

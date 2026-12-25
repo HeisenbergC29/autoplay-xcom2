@@ -25,6 +25,7 @@ def install_reader(f):
                GetClassDefaultObject=Mock(return_value=None),
                X2AbilityCost_ActionPoints=lambda c: c,
                X2Effect_Regeneration=lambda e: e if getattr(e, "is_regen", False) else None)
+    env["ExactDamageLimit"] = int(re.search(r"const ExactDamageLimit = (\d+);", source)[1])
     env["BindingComparison"] = compile_fragment("BindingComparison", "bHasReference,bSameBinding",
                                                  function_body(attacks.COMBAT.read_text(), "BindingComparison"), env)
     for name, args in re.findall(r"\bfunction\s+(?:float |bool |int |string )?(\w+)\(([^)]*)\)\s*\{", source):
@@ -50,8 +51,14 @@ def install_reader(f):
         body = body.replace("class'XComEngine'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
-        if name == "OrdinaryHitChance":
+        if name == "HasSingleShotTable":
             body = body.replace("for (Index = 0; Index < eHit_MAX; ++Index)", "for Index in range(eHit_MAX)")
+        if name == "AddSingleShotRoll":
+            # WOTC's int *= float writes an integer back to the local operand.
+            body = body.replace("Damage *= GrazeMultiplier;", "Damage = int(Damage * GrazeMultiplier);")
+        if name == "EstimateSingleShot":
+            body = body.replace("local SingleShotTally Tally;",
+                                "Tally = MakeRow(LethalWeight=0, LossWeight=0.0);")
         if name == "BuildHitOutcomes":
             body = body.replace("for (Index = 0; Index <= Last; ++Index)", "for Index in range(Last + 1)")
             # UC adds a copy of the struct. Give each iteration its own Python object.
@@ -65,7 +72,7 @@ def install_reader(f):
         if name in ("EstimateSpreadPair", "ChooseAfterDamage"):
             body = "PairKill = 0; PairLoss = 0;" + body.replace(
                 "bKnown = EstimateShotPair(", "bKnown, PairKill, PairLoss = EstimateShotPair(")
-        if name in ("EstimateShotPair", "EstimateSpreadPair"):
+        if name in ("EstimateShotPair", "EstimateSpreadPair", "EstimateSingleShot"):
             body = re.sub(r"return ([^;]+);", r"return (\1, KillChance, ExpectedLoss);", body)
         if name == "TickGate":
             body = re.sub(r"return ([^;]+);", r"return (\1, TickDetail);", body)
