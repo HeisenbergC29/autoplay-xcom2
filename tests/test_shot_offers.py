@@ -185,7 +185,8 @@ def weapon_damage():
 
 def bounds(low=3, high=5, pierce=0):
     """Return independent raw native endpoints and shield allowance."""
-    return tuple(NS(Damage=d, Shred=0, Pierce=pierce, BonusDamageInfo=UCArray()) for d in (low, high)) + (high,)
+    return tuple(NS(Damage=d, Shred=0, Rupture=0, Pierce=pierce, BonusDamageInfo=UCArray())
+                 for d in (low, high)) + (high,)
 
 
 def actor(scene, ability, targets):
@@ -777,7 +778,7 @@ class ShotOffersTests(unittest.TestCase):
 
     def test_preview_and_pierce(self):
         """Compare pre-armor endpoints, combine piercing once and preserve the template."""
-        check = self.offers.MatchesPreview
+        check = self.reader.MatchesPreview
         part = self.s.second.GetSourceWeapon().GetMyTemplate().BaseDamage
         part.PlusOne, part.Pierce = 25, 1
         self.assertFalse(check(part, *bounds(3, 5, 1)))

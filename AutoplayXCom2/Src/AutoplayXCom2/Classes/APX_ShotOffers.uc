@@ -283,22 +283,6 @@ private function X2WeaponTemplate CarriedWeapon(XComGameState_Unit Soldier, XCom
     return Weapon;
 }
 
-/** Verify raw endpoints before adding the shooter's armor piercing. The
- * shield allowance is a damage amount, not a boolean or post-armor bound.
- */
-private static function bool MatchesPreview(const out WeaponDamageValue Part,
-    const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield)
-{
-    local int Upper;
-
-    Upper = Part.Damage + Part.Spread;
-    if (Part.PlusOne > 0)
-        ++Upper;
-    return Low.Damage == Part.Damage - Part.Spread && High.Damage == Upper && AllowsShield == Upper
-        && Low.Pierce == Part.Pierce && High.Pierce == Part.Pierce && Low.Shred == 0 && High.Shred == 0
-        && Low.BonusDamageInfo.Length == 0 && High.BonusDamageInfo.Length == 0;
-}
-
 /** Resolve one visible target's current defenses and single known heal.
  * Only effects with a supported result and damage contract may reach preview.
  */
@@ -336,8 +320,9 @@ private function bool ReadPrice(XComGameState_Unit Soldier, XComGameState_Unit E
         return false;
     Row.Ability.GetDamagePreview(Target.PrimaryTarget, Low, High, AllowsShield);
     Pierce = Soldier.GetCurrentStat(eStat_ArmorPiercing);
-    if (!MatchesPreview(Weapon.BaseDamage, Low, High, AllowsShield) || Pierce < 0.0
-        || Pierce >= float(MaxInt) || Pierce != float(int(Pierce)) || int(Pierce) > MaxInt - Weapon.BaseDamage.Pierce)
+    if (!class'APX_RegenerationChoice'.static.MatchesPreview(Weapon.BaseDamage, Low, High, AllowsShield)
+        || Pierce < 0.0 || Pierce >= float(MaxInt) || Pierce != float(int(Pierce))
+        || int(Pierce) > MaxInt - Weapon.BaseDamage.Pierce)
         return false;
     Row.Part = Weapon.BaseDamage;
     Row.Part.Pierce += int(Pierce);
