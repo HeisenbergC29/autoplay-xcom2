@@ -366,7 +366,7 @@ private static function int Approach(XComGameState_Unit Soldier, const out Reply
     for (Index = 0; Index < 9; ++Index)
     {
         Candidate = Anchor;
-        Candidate.X += int(Index % 3) - 1;
+        Candidate.X += (Index % 3) - 1;
         Candidate.Y += (Index / 3) - 1;
         if (Candidate != Anchor && Candidate != Origin && Checks > 0
             && StrikeFrom(Soldier, Source, Offer, Candidate, Destination, Checks))

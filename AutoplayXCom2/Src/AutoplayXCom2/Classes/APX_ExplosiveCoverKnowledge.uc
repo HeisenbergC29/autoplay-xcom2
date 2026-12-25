@@ -514,7 +514,7 @@ private static function int ApproachOpportunity(XComGameState_Unit Observer, XCo
         if (Index == 4)
             continue;
         Candidate = Anchor;
-        Candidate.X += int(Index % 3) - 1;
+        Candidate.X += (Index % 3) - 1;
         Candidate.Y += (Index / 3) - 1;
         Status = ReadApproachFrom(Observer, Enemy, Move, Origin, Candidate, Reach, MaxTravel,
             Points, Required, Snapshot, Routes);

@@ -644,6 +644,7 @@ function bool EstimateChoice(int FirstID, int SecondID, int SharedID, int Altern
 {
     local int B, X, Y;
     local float LocalX, LocalY, LocalLoss;
+    local DirectShotOffer OpeningRow, FocusRow, SplitRow;
 
     KillX = 0.0;
     KillY = 0.0;
@@ -656,7 +657,11 @@ function bool EstimateChoice(int FirstID, int SecondID, int SharedID, int Altern
     Y = FindOffer(SecondID, AlternativeID);
     if (B < 0 || X < 0 || Y < 0)
         return false;
-    if (!PriceChoice(Offers[B], Offers[X], Offers[Y], ThreatX, ThreatY, LocalX, LocalY, LocalLoss) || !Current())
+    // Copy only validated offers. WOTC cannot bind a dynamic array element to const out.
+    OpeningRow = Offers[B];
+    FocusRow = Offers[X];
+    SplitRow = Offers[Y];
+    if (!PriceChoice(OpeningRow, FocusRow, SplitRow, ThreatX, ThreatY, LocalX, LocalY, LocalLoss) || !Current())
         return false;
     KillX = LocalX;
     KillY = LocalY;
@@ -769,6 +774,7 @@ private function bool PriceReply(const out DirectShotOffer Row, int Chance)
 private function bool PriceReplies(XComGameState_Ability Spent, int XID, int YID)
 {
     local int X, Y, ChanceX, ChanceY;
+    local DirectShotOffer RowX, RowY;
 
     if (Offers.Length != 2 || XID <= 0 || YID <= 0 || XID == YID
         || Spent == none || Spent.OwnerStateObject.ObjectID != SoldierB)
@@ -777,10 +783,13 @@ private function bool PriceReplies(XComGameState_Ability Spent, int XID, int YID
     Y = FindOffer(SoldierA, YID);
     if (X < 0 || Y < 0 || Offers[X].Ability != Offers[Y].Ability || !CaptureRisks(XID, YID))
         return false;
-    if (!class'APX_RegenerationChoice'.static.CurrentReplyChances(Frame, Offers[X].Ability, Spent,
-        Offers[X].Preview, Offers[X].RawChance, Offers[Y].Preview, Offers[Y].RawChance, ChanceX, ChanceY))
+    // Keep each preview and its price on the same local copy, including ShotBreakdown.
+    RowX = Offers[X];
+    RowY = Offers[Y];
+    if (!class'APX_RegenerationChoice'.static.CurrentReplyChances(Frame, RowX.Ability, Spent,
+        RowX.Preview, RowX.RawChance, RowY.Preview, RowY.RawChance, ChanceX, ChanceY))
         return false;
-    return PriceReply(Offers[X], ChanceX) && PriceReply(Offers[Y], ChanceY);
+    return PriceReply(RowX, ChanceX) && PriceReply(RowY, ChanceY);
 }
 
 /** Build a new comparison after resolution, with no inherited offers,
@@ -839,6 +848,7 @@ private function bool PriceOpening(const out DirectShotOffer First, int Same, in
 {
     local ReplyInputs Inputs;
     local FirePlan Plan;
+    local DirectShotOffer FocusRow, SplitRow;
     local bool bFocus, bSplit;
 
     bFocus = Same >= 0;
@@ -849,7 +859,10 @@ private function bool PriceOpening(const out DirectShotOffer First, int Same, in
         Same = Other;
     if (!bSplit)
         Other = Same;
-    if (!ReadReplies(First, Offers[Same], Offers[Other], bFocus, bSplit, Inputs))
+    // Resolve the missing slot before copying. The flags still control availability.
+    FocusRow = Offers[Same];
+    SplitRow = Offers[Other];
+    if (!ReadReplies(First, FocusRow, SplitRow, bFocus, bSplit, Inputs))
         return false;
 
     Plan.SoldierID = First.SoldierID;
