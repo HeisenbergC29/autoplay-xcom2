@@ -1,4 +1,4 @@
-"""Trace v125 through v140 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v141 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -9,6 +9,9 @@ from __future__ import annotations
 from collections import Counter
 import re
 from typing import NamedTuple
+
+
+GRENADE_REVISION = 'mission-report-v141'
 
 
 class Binding(NamedTuple):
@@ -83,6 +86,53 @@ def target_check(row):
     return dict(values, kind=row['kind'], seq=row['seq'], decision=row.get('decision'))
 
 
+def grenade_points(row):
+    """Decode one complete point summary. Ordinals are local to the offer, starting at one."""
+    tested, accepted = row.get('tested'), row.get('accepted_points')
+    if not number(tested, 0) or not number(accepted, 0) or not accepted <= tested <= 64:
+        return None
+    result = dict(tested=tested, accepted_points=accepted)
+    if accepted:
+        best, value = row.get('best_point'), row.get('best_score')
+        if not number(best) or best > tested or not score(value) or value <= -1000:
+            return None
+        result.update(best_point=best, best_score=value)
+    elif 'best_point' in row or 'best_score' in row:
+        return None
+    if accepted < tested:
+        point, stage, reason = row.get('rejected_point'), row.get('stage'), row.get('reason')
+        # If the best point came before the final rejection, that accepted
+        # point takes one of the slots available for earlier rejections.
+        if (not number(point) or not tested - accepted <= point <= tested
+                or point == result.get('best_point')
+                or (accepted and best < point and point == tested - accepted)
+                or not isinstance(stage, str) or stage.casefold() not in
+                ('range', 'visibility', 'visualizer', 'trajectory', 'blast', 'targets', 'score', 'unsupported')
+                or not isinstance(reason, str) or not re.fullmatch('[a-zA-Z0-9_]{1,96}', reason)):
+            return None
+        result.update(rejected_point=point, stage=stage.casefold(), reason=reason)
+    elif any(key in row for key in ('rejected_point', 'stage', 'reason')):
+        return None
+    return result
+
+
+def matches_grenade(binding, row, gear):
+    """Check both references independently. Never infer a specific round from its template."""
+    detail, offer, _, _ = binding
+    name = detail['ability'].casefold()
+    if (name not in ('launchgrenade', 'throwgrenade') or str(row.get('ability')).casefold() != name
+            or not detail['input'] or not detail['freeaim'] or detail['code'].casefold() != 'aa_success'
+            or detail['handler'].casefold() != 'grenade' or detail['seq'] >= row['seq']):
+        return False
+    for role in SOURCES:
+        item = row.get(role)
+        if (not number(item, -1) or not number(detail.get(role), -1)
+                or item != detail[role] or item != offer[role]
+                or (item > 0 and (item not in gear or gear[item][1]))):
+            return False
+    return True
+
+
 def state_key(fields, sources):
     """Ignore presentation order and cursor position, preserving target group membership."""
     groups = []
@@ -149,7 +199,7 @@ def outcome(order, audit, records, epochs):
 class Replay:
     """Hold only current per-unit bindings and distinct observed states with their evidence."""
 
-    def __init__(self, decisions):
+    def __init__(self, decisions, grenade_records=False):
         """Keep separate identities for the observation, order and native result."""
         self.decisions = {d['decision']: d for d in decisions}
         self.early = {d['result_seq']: d for d in decisions
@@ -167,6 +217,10 @@ class Replay:
         self.orders = []
         self.unlinked = []
         self.last_history = 0
+        self.grenade_records = grenade_records
+        self.frame = None
+        self.batches = {}
+        self.scanned = {}
 
     def gap(self, seq, reason, unit=None):
         """Discard uncertain live bindings without rewriting earlier evidence."""
@@ -174,12 +228,15 @@ class Replay:
             self.gaps.append(dict(seq=seq, reason=reason, unit=unit))
         if unit is None:
             self.active.clear()
+            self.batches.clear()
+            self.frame = None
             self.frozen.clear()
             self.gear.clear()
             self.epoch += 1
             self.last_history = 0
         else:
             self.active.pop(unit, None)
+            self.batches.pop(unit, None)
             self.frozen.pop(unit, None)
 
     def advance(self, seq, history):
@@ -259,6 +316,44 @@ class Replay:
                 # A permutation must never supply missing item evidence retroactively.
                 current[identity] = previous[identity]
         self.active[unit] = current
+        self.batches[unit] = seq
+
+    def grenade_frame(self, row):
+        """A silent unchanged list retains its batch, never its old decision or history stamp."""
+        unit, decision, history = row.get('unit'), row.get('decision'), row.get('history')
+        return (number(unit) and number(decision) and number(history, 0)
+                and self.frame == (decision, history) and history >= self.last_history
+                and number(row.get('batch')) and self.batches.get(unit) == row['batch']
+                and number(row.get('sealed')) and row['sealed'] == 1)
+
+    def grenade(self, row):
+        """Bind once per decision and instance, independently of candidates, orders and results."""
+        seq = row['seq']
+        if not self.grenade_frame(row):
+            self.unlinked.append(dict(seq=seq, reason='invalid_grenade_frame'))
+            return
+        unit, identity = row['unit'], row.get('ability_id')
+        seen = self.scanned.setdefault(unit, set())
+        if row['event'] == 'grenade_limit':
+            # A limit is final for this actor in this decision, even if a
+            # preceding detail could not be linked to the active inventory.
+            seen.add(None)
+            self.gaps.append(dict(seq=seq, unit=unit, decision=row['decision'], reason='grenade_offer_limit'))
+            return
+        binding = self.active.get(unit, {}).get(identity) if number(identity) else None
+        equipment_seq, gear = self.gear.get(unit, (None, {}))
+        if (not binding or None in seen or identity in seen or len(seen) >= 16
+                or not matches_grenade(binding, row, gear)):
+            self.unlinked.append(dict(seq=seq, reason='no_matching_grenade_offer'))
+            return
+        points = grenade_points(row)
+        if points is None:
+            self.unlinked.append(dict(seq=seq, reason='invalid_grenade_points'))
+            return
+        seen.add(identity)
+        binding.offer.setdefault('grenade_scans', []).append(dict(
+            seq=seq, decision=row['decision'], history=row['history'], batch=row['batch'],
+            offer_seq=binding.detail['seq'], equipment_seq=equipment_seq, **points))
 
     def binding(self, action, event, audit):
         """Use a pre-dispatch observation, even if a callback publishes the result first."""
@@ -326,6 +421,11 @@ class Replay:
             return
         if event == 'decision':
             self.frozen.clear()
+            self.scanned.clear()
+            decision, history = row.get('decision'), row.get('history')
+            self.frame = (decision, history) if number(decision) and number(history, 0) else None
+        elif event == 'chosen':
+            self.frame = None
         if row['seq'] in self.early:
             audit = self.early[row['seq']]
             unit = audit['unit']
@@ -334,6 +434,8 @@ class Replay:
                 self.frozen.setdefault(unit, {})['result', row['seq']] = live
         if event == 'equipment':
             self.equipment(row)
+        elif self.grenade_records and event in ('grenade_offer', 'grenade_limit'):
+            self.grenade(row)
         elif event in ('marker', 'candidate', 'chosen'):
             self.action(row)
         if event in ('chosen', 'result', 'result_target'):
@@ -380,6 +482,11 @@ def evaluation(offer):
         return 'scored'
     if offer['checks']:
         return 'target_checked'
+    scans = offer.get('grenade_scans', ())
+    if any(s['accepted_points'] for s in scans):
+        return 'scored'
+    if any(s['tested'] for s in scans):
+        return 'point_rejected'
     return 'no_recorded_evaluation'
 
 
@@ -393,11 +500,12 @@ def summarize(records, decisions, availability, conflicts, broken_after):
                                          'mission-report-v131', 'mission-report-v132',
                                          'mission-report-v133', 'mission-report-v134',
                                          'mission-report-v135', 'mission-report-v136',
-                                         'mission-report-v137', 'mission-report-v138', 'mission-report-v139', 'mission-report-v140'):
+                                         'mission-report-v137', 'mission-report-v138', 'mission-report-v139',
+                                         'mission-report-v140', GRENADE_REVISION):
             return None
     elif not any(r['event'] == 'equipment' for r in records):
         return None
-    replay = Replay(decisions)
+    replay = Replay(decisions, bool(start and start.get('revision') == GRENADE_REVISION))
     updates = availability.iter_updates(records, conflicts, broken_after)
     change = next(updates, None)
     for row in records:
@@ -410,6 +518,46 @@ def summarize(records, decisions, availability, conflicts, broken_after):
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
     return replay.summary(records)
+
+
+def grenade_line(offer):
+    """Distinguish a tested center from an area candidate, order or confirmed result."""
+    scans = offer.get('grenade_scans', ())
+    identity = {key: {-1: 'unknown', 0: 'no_ref'}.get(offer[key], offer[key]) for key in SOURCES}
+    line = (f"  {offer['ability']} unit={offer['unit']} ability_id={offer['ability_id']} "
+            f"weapon={identity['source_weapon_id']} ammo={identity['source_ammo_id']} "
+            f"evaluation={offer['evaluation']} candidates={len(offer['candidates'])} "
+            f"orders={len(offer['orders'])} results="
+            f"{sum(o['outcome']['status'] == 'matched_result' for o in offer['orders'])}")
+    if not scans:
+        return line + ' no recorded point scan'
+    last = scans[-1]
+    line += (f" scans={len(scans)} latest_decision={last['decision']} "
+             f"tested={last['tested']} accepted_points={last['accepted_points']}")
+    if 'best_point' in last:
+        line += f" best_point={last['best_point']} score={last['best_score']}"
+    if 'rejected_point' in last:
+        line += (f" last_rejected_point={last['rejected_point']} "
+                 f"stage={last['stage']} reason={last['reason']}")
+    return line
+
+
+def grenade_lines(report):
+    """Bound the text preview. All distinct observations remain in the JSON offer states."""
+    offers = [o for o in report['offers'] if o['ability'].casefold() in ('launchgrenade', 'throwgrenade')]
+    merged = [i for i in report['items'] if any(obs['merged'] for obs in i['observations'])]
+    limits = sum(g['reason'] == 'grenade_offer_limit' for g in report['gaps'])
+    if not (offers or merged or limits):
+        return []
+    lines = [f"  Grenade offer states={len(offers)}, point rejections without a score="
+             f"{report['counts']['evaluations'].get('point_rejected', 0)}, truncated scans={limits}"]
+    lines.extend(grenade_line(o) for o in offers[:16])
+    if len(offers) > 16:
+        lines.append(f"  Additional grenade offer states in JSON={len(offers) - 16}")
+    if merged:
+        pairs = ', '.join(f"{i['unit']}/{i['item_id']}" for i in merged[:16])
+        lines.append(f"  Observed merged stock={len(merged)} (unit/item, up to 16) {pairs}")
+    return lines
 
 
 def summary_lines(report):

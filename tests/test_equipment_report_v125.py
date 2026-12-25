@@ -74,16 +74,22 @@ class EquipmentReportTests(unittest.TestCase):
     """Verify strict instance attribution and conservative interpretation of missing data."""
 
     def test_sweep_revisions_preserve_equipment_evidence(self):
-        """The subsequent revisions still resolve the same item, offer and result."""
+        """Check all revisions in one ZIP run with independent sessions sharing the same native IDs."""
         original = grenade_log()
-        _, legacy = cli(original)
-        for version in range(126, 141):
+        session_id = LOG.parse_record(original.splitlines()[0])['session']
+        versions = {}
+        for version in range(125, 142):
+            current = original.replace("mission-report-v125", f"mission-report-v{version}")
+            versions[str(version)] = current.replace(f"|session={session_id}|", f"|session={version}|")
+        _, result = cli(*versions.values())
+        sessions = {run['session']: run for run in result['sessions']}
+        self.assertEqual(versions.keys(), sessions.keys())
+        self.assertEqual(1, sessions['125']['equipment_evidence']['counts']['resolved'])
+        for version in range(126, 142):
             with self.subTest(version=version):
-                current = original.replace("mission-report-v125", f"mission-report-v{version}")
-                self.assertNotEqual(original, current)
-                _, updated = cli(current)
-                self.assertEqual(legacy["sessions"][0]["equipment_evidence"],
-                                 updated["sessions"][0]["equipment_evidence"])
+                run = sessions[str(version)]
+                self.assertEqual(f'mission-report-v{version}', run['records'][0]['revision'])
+                self.assertEqual(sessions['125']['equipment_evidence'], run['equipment_evidence'])
 
     def test_recorded_grenades_through_zip_and_duplicate_backup(self):
         """One selected grenade, two victims and two copies still give one outcome."""
@@ -129,6 +135,22 @@ class EquipmentReportTests(unittest.TestCase):
         self.assertEqual('eHit_Miss', current['orders'][0]['outcome']['hit'])
         self.assertEqual([53, 54], [i['item_id'] for i in data['items'] if not i['observed_offer']])
         self.assertTrue(data['items'][-1]['observations'][0]['merged'])
+
+        # A local rejection under the original ID now belongs only to its
+        # current source, even though the same ability used 51 earlier.
+        current_rows = [(d, line.replace('v125', 'v141')) for d, line in rows]
+        evidence = ('grenade_offer|unit=1|history=42|batch=11|ability_id=201|ability=LaunchGrenade'
+                    '|source_weapon_id=50|source_ammo_id=52|tested=2|accepted_points=1|best_point=2'
+                    '|best_score=38.5|rejected_point=1|stage=range|reason=outside_weapon_range|sealed=1')
+        current_rows.insert(12, (1, evidence))
+        observed = session(current_rows)
+        first, other, rebound = observed['equipment_evidence']['offers']
+        self.assertNotIn('grenade_scans', first)
+        self.assertNotIn('grenade_scans', other)
+        self.assertEqual(12, rebound['grenade_scans'][0]['offer_seq'])
+        self.assertEqual(52, rebound['source_ammo_id'])
+        self.assertEqual('eHit_Miss', rebound['orders'][0]['outcome']['hit'])
+        self.assertEqual({'range': 1, 'blast': 2}, observed['grenade_diagnostics']['totals'])
 
     def test_same_offer_used_twice_with_late_result(self):
         """Actual distinct dispatches survive grouping, using native clocks for a late reply."""

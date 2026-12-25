@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v140|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v141|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1520,6 +1520,42 @@ private function string EquipmentSources(int Index, int HistoryIndex, XComGameSt
     if (AmmoID == 0 && Ability.GetMyTemplate() != none && Ability.GetMyTemplate().bUseLaunchedGrenadeEffects)
         AmmoID = -1;
     return "|source_weapon_id=" $ WeaponID $ "|source_ammo_id=" $ AmmoID;
+}
+
+/** Link one free-aim scan to the owner's current availability batch.
+ * The batch may have been emitted in an earlier decision if unchanged.
+ * Revalidate the live objects and equipment frame without re-reading the
+ * cache. An empty payload marks the local offer limit once per scan.
+ */
+function RecordGrenadeOffer(XComGameState_Unit UnitState, XComGameState_Ability Ability,
+    int HistoryIndex, string PointFields)
+{
+    local int Index;
+    local name AbilityName;
+    local string Fields;
+
+    if (!bStarted || bFinished || bLimitReported || bRecordingEpochInvalid || Decision <= 0
+        || RecordedHistory == none || RecordedHistory != `XCOMHISTORY || HistoryIndex < 0
+        || HistoryIndex != RecordedHistory.GetCurrentHistoryIndex()
+        || UnitState == none || UnitState.GetAssociatedPlayerID() != OwnerPlayerID
+        || UnitState.GetTeam() != eTeam_XCom || RecordedHistory.GetGameStateForObjectID(UnitState.ObjectID) != UnitState
+        || Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID
+        || RecordedHistory.GetGameStateForObjectID(Ability.ObjectID) != Ability)
+        return;
+    Index = Units.Find('UnitID', UnitState.ObjectID);
+    if (Index == INDEX_NONE || Units[Index].AbilityBatch <= 0 || Units[Index].EquipmentHistory != HistoryIndex)
+        return;
+    AbilityName = Ability.GetMyTemplateName();
+    if (AbilityName != 'ThrowGrenade' && AbilityName != 'LaunchGrenade')
+        return;
+    Fields = "|unit=" $ UnitState.ObjectID $ "|history=" $ HistoryIndex $ "|batch=" $ Units[Index].AbilityBatch;
+    if (PointFields == "")
+    {
+        Emit("grenade_limit", Fields $ "|sealed=1");
+        return;
+    }
+    Emit("grenade_offer", Fields $ "|ability_id=" $ Ability.ObjectID $ "|ability=" $ AbilityName
+        $ EquipmentSources(Index, HistoryIndex, Ability) $ PointFields $ "|sealed=1");
 }
 
 /** One comparison key and wire payload for one native ability instance.

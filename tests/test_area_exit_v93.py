@@ -407,7 +407,7 @@ class ExitContract(unittest.TestCase):
         """Keep the suspected exit decision-local and dispatch only through the stock branch."""
         decision = aid.DECISION
         self.assertIn("local APX_AreaExit AreaExits;", decision)
-        self.assertIn("CandidateLocations, CandidateAim, Score, AreaExits)", decision)
+        self.assertIn("CandidateLocations, CandidateAim, Score, AreaExits, MissionRecorder)", decision)
         self.assertNotRegex(EXIT, r"\.TileLocation\s*=(?!=)|GameStateMoveUnitSingle|ActivateAbility\s*\(.*Target")
         marker = function_body(aid.CONTROLLER, "ApplyAreaExit")
         self.assertIn('QueueRoutineOverwatchMarker("area_exit_review", Review.Describe())', marker)
