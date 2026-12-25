@@ -4042,6 +4042,10 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
     if (Mover == none || Mover.GetAssociatedPlayerID() != BestUnit.GetAssociatedPlayerID()
         || HasAmbushStationaryHazard(Mover))
         return false;
+    Timing.Driver = self;
+    Timing.Caster = BestUnit;
+    Timing.CastID = BestAction.AbilityObjectRef.ObjectID;
+    Timing.CastSlot = BestTargetIndex;
     Choice = Timing.Compare(BestUnit, Mover, Ability, BestAction, BestTargetIndex, BestScore,
         HistoryIndex, VisibleEnemies, ProposedPath, ProposedScore, ProposedEvidence);
     if (Timing.Reason == "")
@@ -4069,6 +4073,7 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
     }
     if (Choice != 1)
         return false;
+    Timing.TravelerID = Mover.ObjectID;
     BestUnit = Mover;
     BestPath = ProposedPath;
     BestScore = ProposedScore;
@@ -4420,7 +4425,7 @@ function MakeDecision(XComTacticalController PC)
     local APX_TargetAlternative TargetReview;
     local APX_FireOrder FireOrder;
     local APX_ContactApproach Approach;
-    local bool bCheckApproach;
+    local bool bCheckApproach, bCheckAid;
     local APX_RegenerationChoice RegenReview;
     local string RegenEvidence;
     local int PoisonExitOffers, PoisonExitUnitID;
@@ -6530,14 +6535,19 @@ function MakeDecision(XComTacticalController PC)
     }
     // Reject stale planning before preparing a receipt. A native refusal
     // remains distinct from this read-only decision boundary.
-    bCheckApproach = !bArea && ((!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
+    bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
+    bCheckApproach = !bArea && (bCheckAid || (!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
         || bContactReactionSelected || Approach.HasGap()))
         || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));
     if (bCheckApproach && (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+        || (bCheckAid && !AidTiming.CurrentCast(Approach, PlayerRef.ObjectID, FocusHistoryIndex,
+            BestAction, bMove, BestTargetIndex))
         || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,
             BestAction, BestTargetIndex) || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
     {
-        if (MissionRecorder != none)
+        if (MissionRecorder != none && bCheckAid)
+            MissionRecorder.QueueRoutineOverwatchMarker("aid_timing", "reason=order_changed");
+        else if (MissionRecorder != none)
             MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", "gate=order_changed");
         // A persistent, inconsistent native offer cannot cause an endless
         // retry. Pauses, OFF, a new frame or a new player never consume it.

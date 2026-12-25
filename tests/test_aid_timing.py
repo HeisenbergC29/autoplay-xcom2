@@ -18,7 +18,9 @@ DECISION = function_body(CONTROLLER, "MakeDecision")
 FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID CooldownTurns DefenseBonus " \
          "PointCost OtherValue OriginRisk EndRisk TransitRisk OtherBasis Reaction Reason " \
          "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \
-         "OriginPullID OriginBindID OtherPullID OtherBindID bRouteCompared"
+         "OriginPullID OriginBindID OtherPullID OtherBindID bRouteCompared " \
+         "Driver Caster CastID CastSlot TravelerID AttackID AttackTargetID AttackValue AfterCast AfterShot " \
+         "bCastBlocksMove bShotBlocksMove"
 OUTPUTS = "BestUnit,BestTargetIndex,BestScore,BestPath,BestMissionContactEvidence"
 
 
@@ -44,7 +46,6 @@ def bind(timing):
         "RiskAt": "Total=0; Worst=0;",
         "ReadRoute": "Visibility=NS();",
         "FindOther": "Basis='';",
-        "Compare": "AttackID=0; AttackTargetID=0; AttackValue=0;",
         "ApplyAidTiming": "Alternative=none; ProposedScore=0; ProposedEvidence='';",
     }
     source = SOURCE + "\n" + "\n".join(
@@ -75,6 +76,11 @@ def bind(timing):
             body = expose(body, "Basis")
         if name == "FindOther":
             body = body.replace("Risk = RemainingRisk(", "Risk,Basis = RemainingRisk(")
+        if name == "ReadSequence":
+            body = body.replace("Points = CastPoints;", "Points = UCArray(CastPoints);")
+            body = re.sub(r"if \(!APX_ActionEconomy.GetRetainedAttack\((.*?)\)\)",
+                          r"found,AttackID,AttackTargetID,AttackValue=APX_ActionEconomy.GetRetainedAttack(\1); if (!found)",
+                          body,flags=re.S)
         if name == "Compare":
             body = expose(body, "ProposedPath,ProposedScore,ProposedEvidence")
         if name == "ApplyAidTiming":
@@ -184,6 +190,8 @@ class AidChoice(unittest.TestCase):
         cost = function_body(mission.read_text(encoding="utf-8-sig"), "ReadDetonationPathAP")
         planner.ReadDetonationPathAP = compile_fragment("ReadDetonationPathAP", "Cache,Path,Mobility,MaxAP,CacheLimit=0", cost, {})
         economy = NS(ProjectAfterAction=lambda a, s, points: self.project(s, points),
+                     GetRetainedAttack=lambda *_: (False,0,0,0),
+                     PreparationSequenceScore=load_uc_function(CLASSES/"APX_ActionEconomy.uc","PreparationSequenceScore"),
                      HasVisibleRulerReaction=lambda *_: self.ruler, ScoreWithRetainedAttack=lambda s, a, value, *_: value)
         self.t = NS(NS=NS, UCArray=UCArray, string=str, INDEX_NONE=-1, FMin=min, FMax=max, eStat_HP="hp",
                     eHit_Success="success", eHostility_Offensive="offensive", bEnabled=True,
@@ -208,6 +216,9 @@ class AidChoice(unittest.TestCase):
         self.t.X2Effect_AidProtocol = lambda x: x
         self.t.X2Effect_AidProtocol.BASE_DEFENSE = 20
         vars(self.t).update(dict.fromkeys(FIELDS.split(), 0))
+        self.t.self = self.t
+        self.t.Driver = self.t.Caster = None
+        self.t.CastPoints = UCArray()
         self.t.Exposure = None
         self.t.bRouteCompared = False
         self.t.OtherBasis = self.t.Reaction = self.t.Reason = ""
@@ -226,7 +237,9 @@ class AidChoice(unittest.TestCase):
 
     def move_cache(self, soldier, cache):
         """Return a known or unavailable native movement cache for the alternative ally."""
-        cache.AvailableActions = self.move_actions
+        cache.UnitObjectRef = soldier
+        cache.LastUpdateHistoryIndex = self.h.GetCurrentHistoryIndex()
+        cache.AvailableActions = UCArray(self.move_actions or [])
         return self.move_actions is not None
 
     @staticmethod
@@ -438,6 +451,7 @@ class AidChoice(unittest.TestCase):
         self.source.ActionPoints.append("special")
         self.assertFalse(self.t.CanWait(self.source, self.source, self.aid))
         self.source.ActionPoints[1] = "standard"
+        self.t.APX_ActionEconomy.GetRetainedAttack = lambda *_:(True,77,50,44)
         self.assertFalse(self.choose(self.source, 60, False)[0])
         self.assertEqual("preserve_attack", self.t.Reason)
 

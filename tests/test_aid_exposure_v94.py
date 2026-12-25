@@ -197,6 +197,7 @@ class AidExposureTests(unittest.TestCase):
         self.assertEqual(sequence(42, 41), sequence(43.2, 41))
         for index in (1, 0):
             economy = self.t.APX_ActionEconomy
+            economy.GetRetainedAttack = lambda *_:(True,77,21,41)
             economy.ScoreWithRetainedAttack = Mock(side_effect=lambda s, a, value, *_: sequence(value, 41))
             winner, score = scan_support(f)
             self.assertEqual((index, 61), (winner, score))

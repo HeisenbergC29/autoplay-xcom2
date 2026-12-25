@@ -123,9 +123,15 @@ static function bool HasVisibleRulerReaction(XComGameState_Unit UnitState,
     return false;
 }
 
+/** Read the best legal stationary follow-up in the acting unit's current
+ * cache. A final comparison may supply its controller to exclude repeated
+ * orders. Current resource checks precede the projected typed AP check.
+ * The returned IDs and single attack value never authorize submission.
+ */
 static function bool GetRetainedAttack(XComGameState_Unit UnitState,
     XComGameState_Ability Preparation, const out array<StateObjectReference> VisibleEnemies,
-    out int FollowUpAbilityID, out int FollowUpTargetID, out float FollowUpValue)
+    out int FollowUpAbilityID, out int FollowUpTargetID, out float FollowUpValue,
+    optional APX_Controller Driver)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate;
@@ -135,7 +141,7 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
     local XComGameState_Unit TargetUnit;
     local array<name> RemainingPoints;
     local float Value;
-    local int ActionCount, TargetCount;
+    local int ActionCount, TargetCount, Slot;
 
     FollowUpAbilityID = 0;
     FollowUpTargetID = 0;
@@ -147,7 +153,9 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
         || VisibleEnemies.Length == 0 || `TACTICALRULES == none
         || HasVisibleRulerReaction(UnitState, VisibleEnemies)
         || !ProjectAfterAction(Preparation, UnitState, RemainingPoints)
-        || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache))
+        || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != UnitState.ObjectID
+        || Cache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
         return false;
     foreach Cache.AvailableActions(Candidate)
     {
@@ -158,12 +166,14 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
             || Candidate.bFreeAim)
             continue;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
-        if (Ability == none || Ability.ObjectID == Preparation.ObjectID
+        if (Ability == none || Ability.bRemoved || Ability.ObjectID != Candidate.AbilityObjectRef.ObjectID
+            || Ability.ObjectID == Preparation.ObjectID
             || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID
             || class'APX_CombatPlanner'.default.AttackAbilities.Find(Ability.GetMyTemplateName()) == INDEX_NONE)
             continue;
         Template = Ability.GetMyTemplate();
-        if (Template == none || Template.AbilityToHitCalc == none
+        if (Template == none || Template.AbilityToHitCalc == none || Template.AbilityCosts.Length > 16
+            || Template.CanAfford(Ability, UnitState) != 'AA_Success'
             || Template.AbilityToHitCalc.IsA('X2AbilityToHitCalc_StandardMelee')
             || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
             || (Template.AbilityTargetStyle != none && Template.AbilityTargetStyle.IsA('X2AbilityTarget_MovingMelee'))
@@ -173,17 +183,23 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
             && !Template.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_Volt')
             && !Template.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_BurstFire'))
             continue;
+        Slot = INDEX_NONE;
         foreach Candidate.AvailableTargets(Target)
         {
+            ++Slot;
             ++TargetCount;
             if (TargetCount > 32)
                 break;
+            if (Driver != none && !Driver.CanUseAction(UnitState, Candidate, Slot))
+                continue;
             TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Target.PrimaryTarget.ObjectID));
             if (!class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, TargetUnit, VisibleEnemies)
                 || !class'APX_CombatPlanner'.static.AdditionalTargetsAreSafe(UnitState, Target, VisibleEnemies))
                 continue;
             Value = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
-            if (Value > FollowUpValue)
+            if (Value > FollowUpValue || (Value > 0.0 && Value == FollowUpValue
+                && (Ability.ObjectID < FollowUpAbilityID || (Ability.ObjectID == FollowUpAbilityID
+                    && TargetUnit.ObjectID < FollowUpTargetID))))
             {
                 FollowUpAbilityID = Ability.ObjectID;
                 FollowUpTargetID = TargetUnit.ObjectID;
@@ -194,6 +210,9 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
     return FollowUpAbilityID != 0 && FollowUpValue > 0.0;
 }
 
+/** Combine one preparation value and at most one current attack without
+ * changing either the actor's points or the engine's active order.
+ */
 static function float ScoreWithRetainedAttack(XComGameState_Unit UnitState,
     XComGameState_Ability Preparation, float PreparationValue,
     const out array<StateObjectReference> VisibleEnemies,
