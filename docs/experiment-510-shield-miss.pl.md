@@ -38,7 +38,9 @@ i działa, także z tarczą oraz kolbą. W tej zmianie planista zachowuje
 ścieżki v143 oraz powody `shield` i `miss_damage` dla właściwych
 przypadków. Po przyszłej integracji trzeba porównać osobne prognozy
 ubytku HP i tarczy z tabelą sprzed decyzji. Jedno pudło nie wystarczy
-do sprawdzenia prawdopodobieństwa. Próba v142 z #4 pozostaje odrębna.
+do sprawdzenia prawdopodobieństwa.
+Scenariusz v142 wchodzi do [próby zbiorczej](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4#issuecomment-8074535794)
+po zakończeniu wszystkich zadań.
 
 ## Granica obliczeń
 

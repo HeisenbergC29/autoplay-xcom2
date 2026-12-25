@@ -243,6 +243,24 @@ private static function XComGameState_Item StockItem(XComGameStateHistory Histor
     return Item;
 }
 
+/** Resolve the weapon and all installed names once per action. A valid
+ * item with no matching stock proves a harmless miss. A null item means
+ * unavailable evidence. The caller checks frame and immunity per target.
+ */
+static function XComGameState_Item StockSource(XComGameStateHistory History, XComGameState_Unit Attacker,
+    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss, out X2WeaponUpgradeTemplate Stock)
+{
+    local XComGameState_Item Item;
+
+    Stock = none;
+    Item = StockItem(History, Attacker, Ability, Miss);
+    if (Item == none)
+        return none;
+    if (!ResolveInstalled(Item, Miss.DamageTag, true, Stock))
+        return none;
+    return Item;
+}
+
 /** Confirm a StandardShot miss against the equipped instance in the same
  * history frame. The caller still verifies ordinary hit, stable effects,
  * target legality and shooter piercing. Read the returned stock's raw
@@ -254,7 +272,6 @@ static function bool ReadStock(XComGameState_Unit Attacker, XComGameState_Unit E
 {
     local XComGameStateHistory History;
     local XComGameState Frame;
-    local XComGameState_Item Item;
     local X2WeaponUpgradeTemplate Match;
     local int HistoryIndex;
 
@@ -270,10 +287,7 @@ static function bool ReadStock(XComGameState_Unit Attacker, XComGameState_Unit E
     if (Frame == none || History.GetGameStateForObjectID(Attacker.ObjectID) != Attacker
         || History.GetGameStateForObjectID(Enemy.ObjectID) != Enemy)
         return false;
-    Item = StockItem(History, Attacker, Ability, Miss);
-    if (Item == none)
-        return false;
-    if (!ResolveInstalled(Item, Miss.DamageTag, true, Match))
+    if (StockSource(History, Attacker, Ability, Miss, Match) == none)
         return false;
     if ((Match != none && !CanAffectSource(Enemy, Miss, Match))
         || History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex

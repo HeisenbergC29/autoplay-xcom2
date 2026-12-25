@@ -165,7 +165,7 @@ class BindReleaseTests(unittest.TestCase):
                       ReadCache=lambda _:NS(AvailableActions=self.actions),
                       # No current equipment or aim inputs in the legacy attack fixture.
                       NewDirectShots=lambda:NS(BeginStandard=lambda *_:None, PriceStandard=lambda *_:False,
-                                               StandardFields="", StandardItemID=0, Frame=None,
+                                               StandardFields="", StandardItemID=0, StandardItem=None, Frame=None,
                                                StandardRaw=0, StandardMin=0, StandardMax=0),
                       ReadVisible=lambda:UCArray(self.visible),
                       MakeAction=lambda:NS(AbilityObjectRef=ref(0),AvailableTargets=UCArray()),
@@ -187,10 +187,13 @@ class BindReleaseTests(unittest.TestCase):
             body=function_body(miss_source,name).replace(
                 "class'X2AbilityTemplateManager'.default.AffectingEffectRedirectors","RedirectorsConfig")
             body=body.replace("class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped","Equipped")
-            if name in ("InstalledDamage", "ReadStock"):
-                body=re.sub(r"if \(!ResolveInstalled\(([^;]+?)\)\)",
-                            r"Known, Match = ResolveInstalled(\1); if (!Known)", "Match = none;" + body)
-            if name in ("ResolveInstalled", "ReadStock"):
+            if name in ("InstalledDamage", "StockSource"):
+                body=re.sub(r"if \(!ResolveInstalled\(([^;]+?), (Match|Stock)\)\)",
+                            r"Known, \2 = ResolveInstalled(\1, \2); if (!Known)", "Match = none;" + body)
+            if name == "ReadStock":
+                body=re.sub(r"if \(StockSource\((.*?)\) == none\)",
+                            r"Item, Match = StockSource(\1); if (Item == none)", "Match = none;" + body)
+            if name in ("ResolveInstalled", "ReadStock", "StockSource"):
                 output = "Match" if name == "ResolveInstalled" else "Stock"
                 body=re.sub(r"return ([^;]+);", r"return (\1, " + output + ");", body)
             self.bind(name,arguments,body)
@@ -202,7 +205,7 @@ class BindReleaseTests(unittest.TestCase):
                 ("ReadBindReleaseThreshold","Attacker,Enemy"),
                 ("BindSingleHitEffect","Template"),
                 ("IsStasisComparisonShot","Template"),
-                ("ScoreBindReleaseAttack","Attacker,Enemy,Ability,Target,Breakdown,HitChance,MinDamage,Armor"),
+                ("ScoreBindReleaseAttack","Attacker,Enemy,Ability,Target,Breakdown,HitChance,MinDamage,Armor,VerifiedShot=None"),
                 ("AbilityIgnoresArmor","AbilityTemplate"),
                 ("IsReclaimableControlledSquadmate","SourceUnit,TargetUnit"),
                 ("IsVisibleHostile","SourceUnit,TargetUnit,VisibleEnemies"),
@@ -219,7 +222,8 @@ class BindReleaseTests(unittest.TestCase):
         body=body.replace("GetKnownSourceBenefits(SourceUnit, TargetUnit, ReleasedAllies, LinkedEnemies);",
                           "ReleasedAllies, LinkedEnemies = GetKnownSourceBenefits(SourceUnit, TargetUnit);")
         body=body.replace("Result += ScoreBindReleaseAttack(", "{ ReleaseBonus, BindMissChance = ScoreBindReleaseAttack(")
-        body=body.replace("MinDamage, RawArmor, BindMissChance);","MinDamage, RawArmor); Result += ReleaseBonus; }")
+        body=body.replace("MinDamage, RawArmor, BindMissChance, VerifiedShot);",
+                          "MinDamage, RawArmor, VerifiedShot); Result += ReleaseBonus; }")
         body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance);",body)
         score=self.bind("ScoreAttackWithEvidence","Ability,Target,TargetUnit,bNativeBindRelease=False,"
                         "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None,DirectShots=None",body)

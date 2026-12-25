@@ -50,6 +50,7 @@ class StandardShotTests(unittest.TestCase):
         self.live.ResolveInstalled.__globals__["ItemTemplateManager"] = lambda: fixture.world.manager
         self.store.BeginStandard = self.live.BeginStandard
         self.store.PriceStandard = self.live.PriceStandard
+        self.store.StandardBindMiss = self.live.StandardBindMiss
         self.fx = attacks.BindReleaseTests()
         self.fx.setUp()
         self.fx.attacker = self.unit
@@ -58,8 +59,9 @@ class StandardShotTests(unittest.TestCase):
         self.fx.index = 7
         self.fx.defaults.AttackAbilities.append("StandardShot")
         self.fx.env.update(NewDirectShots=lambda: self.store, ReadCache=lambda _: self.cache)
-        self.fx.env["ScoreAttackWithEvidence"].__globals__.update(
-            {"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)})
+        for name in ("ScoreAttackWithEvidence", "ScoreBindReleaseAttack"):
+            self.fx.env[name].__globals__.update(
+                {"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)})
         self.view = evidence.TargetEvidence()
         self.view.install(self.fx)
         self.fx.history.GetGameStateFromHistory.return_value = self.s.frame
@@ -105,9 +107,13 @@ class StandardShotTests(unittest.TestCase):
         self.assertAlmostEqual(377 / 150, row["alt_shot_loss"])
         self.assertAlmostEqual(5 + 8 * 2.4 + 65 * 0.8 + 4 * 0.8, row["target_score"])
         self.assertAlmostEqual(5 + 8 * 377 / 150 + 65 * 0.66 + 4 * 0.98, row["alt_score"])
+        new_fields = ("shield", "shield_loss", *LOG.EVIDENCE.STOCK_FIELDS)
+        archived_fields = "|".join(part for part in self.recorder.Emit.call_args.args[1].split("|")
+                                   if part and part.split("=")[0].removeprefix("alt_").removeprefix("shot_")
+                                   not in new_fields)
         log = "\n".join((record(1, "start", "revision=mission-report-v143"),
                          record(2, "decision", "turn=2|history=7"),
-                         record(3, "chosen", self.recorder.Emit.call_args.args[1].lstrip("|"))))
+                         record(3, "chosen", archived_fields)))
         data = LOG.analyze_logs([("Launch.log", log)])
         report = data["sessions"][0]["decision_evidence"]["decisions"][0]["shot_comparison"]
         self.assertEqual((22, 0.66), (report["selected"]["target"], report["alternative"]["kill"]))
@@ -150,8 +156,17 @@ class StandardShotTests(unittest.TestCase):
         self.assertEqual(1, self.s.player.MissStreak)
         self.assertEqual(5 + 0.65 * 4, self.fx.env["ScoreDamage"](3, 5, 6, 65, 1, 0, True, 0, 0))
 
+    def install_stock(self, damage):
+        """Attach one numeric upgrade to the actual fixture weapon, retaining its native miss effect."""
+        self.item.upgrades[:] = ["MissDamageUpgrade_Bsc"]
+        upgrade = NS(DataName=self.item.upgrades[0], BonusDamage=miss.damage(damage), BonusAbilities=UCArray(),
+                     FreeKillFn=None, FreeFireCostFn=None)
+        upgrade.BonusDamage.BonusDamageInfo = UCArray()
+        self.scene.world.manager.FindItemTemplate.return_value = upgrade
+        return upgrade
+
     def test_d14_stock_and_unknown_upgrade(self):
-        """D14 is priced at 28% only for a plain cannon. A real stock keeps the legacy valuation."""
+        """Only verified installed damage yields a forecast. A basic stock raises loss but not lethality."""
         self.item.GetMyTemplate().BaseDamage.Damage = 5
         self.enemy.stats["eStat_HP"] = 2
         self.ability.tables[21] = shot(28, 0, 9)["Breakdown"]
@@ -163,14 +178,13 @@ class StandardShotTests(unittest.TestCase):
         self.assertIn("shot_gate=priced", self.store.StandardFields)
         self.item.upgrades.append("MissDamageUpgrade_Bsc")
         self.assertEqual("weapon_or_upgrade", self.live.StandardSource())
-        upgrade = NS(DataName=self.item.upgrades[0], BonusDamage=miss.damage(1), BonusAbilities=UCArray(),
-                     FreeKillFn=None, FreeFireCostFn=None)
-        self.scene.world.manager.FindItemTemplate.return_value = upgrade
-        self.assertEqual("miss_damage", self.begin())
-        self.assertEqual(score(self.ability, self.link, self.enemy, True),
-                         score(self.ability, self.link, self.enemy, True, DirectShots=self.store))
-        self.assertEqual("|shot_gate=miss_damage", self.store.StandardFields)
+        self.assertFalse(self.price())
         self.assertEqual((0, 0), (self.store.StandardLoss, self.store.StandardKill))
+        self.install_stock(1)
+        self.assertEqual("", self.begin())
+        _, kill, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        self.assertEqual((0.28, 1.28), (kill, self.store.StandardLoss))
+        self.assertIn("|shot_miss_damage=1|", self.store.StandardFields)
 
     def test_follow_on_benefits_and_nonlethal_graze(self):
         """Value a released ally once at the returned kill probability, even when that chance is zero."""
@@ -189,7 +203,7 @@ class StandardShotTests(unittest.TestCase):
         self.assertIn("shot_gate=priced", self.store.StandardFields)
 
     def test_defenses_and_fallback(self):
-        """Require one ordinary, unshielded target. Include soldier and weapon piercing once."""
+        """Require integral protection and include soldier and weapon piercing once."""
         self.unit.stats["eStat_ArmorPiercing"] = 1
         self.item.GetMyTemplate().BaseDamage.Pierce = 1
         self.assertEqual("", self.begin())
@@ -199,7 +213,7 @@ class StandardShotTests(unittest.TestCase):
         self.assertIn("shot_part=4/1/0/2/1", self.store.StandardFields)
         check = self.live.StandardDefense
         self.assertEqual("armor", check(self.enemy, self.link, 0.5))
-        with patch.dict(self.enemy.stats, eStat_ShieldHP=1):
+        with patch.dict(self.enemy.stats, eStat_ShieldHP=0.5):
             self.assertEqual("shield", check(self.enemy, self.link, 0))
             self.assertFalse(self.price())
             self.assertEqual("|shot_gate=shield", self.store.StandardFields)
@@ -238,7 +252,7 @@ class StandardShotTests(unittest.TestCase):
             with patch.object(obj, field, value):
                 self.assertFalse(self.price())
                 self.assertEqual("|shot_gate=stale", self.store.StandardFields)
-        calculate = self.reader.EstimateSingleShot
+        calculate = self.reader.EstimateProtectedShot
 
         def advance(*args):
             """Replace the frame with a different object carrying the same history index."""
@@ -246,7 +260,7 @@ class StandardShotTests(unittest.TestCase):
             self.s.frame = Mock(HistoryIndex=7)
             return result
 
-        with patch.object(self.reader, "EstimateSingleShot", side_effect=advance):
+        with patch.object(self.reader, "EstimateProtectedShot", side_effect=advance):
             self.assertFalse(self.price())
             self.assertEqual("|shot_gate=stale", self.store.StandardFields)
 
@@ -283,8 +297,8 @@ class StandardShotTests(unittest.TestCase):
         self.assertEqual({"target": 21, "gate": "shield"}, compare(row, 7)["alternative"])
 
     def test_partial_comparison_and_legacy_path(self):
-        """A shield on only one target preserves that target's old score and its reason."""
-        self.enemy.stats["eStat_ShieldHP"] = 1
+        """An unknown defense on one target preserves that target's old score and its reason."""
+        self.enemy.stats["eStat_ShieldHP"] = 1.5
         _, _, slot, _ = self.view.choose(ContactHistoryIndex=7)
         self.assertEqual(1, slot)
         row = self.view.event()
@@ -297,7 +311,7 @@ class StandardShotTests(unittest.TestCase):
     def test_stale_cache_falls_back_without_repricing(self):
         """A stale native cache can never supply an estimated distribution for a new frame."""
         self.cache.LastUpdateHistoryIndex = 6
-        with patch.object(self.reader, "EstimateSingleShot", side_effect=AssertionError("stale")):
+        with patch.object(self.reader, "EstimateProtectedShot", side_effect=AssertionError("stale")):
             self.view.choose(ContactHistoryIndex=7)
             row = self.view.event()
         self.assertEqual(("stale", "stale"), (row["shot_gate"], row["alt_shot_gate"]))

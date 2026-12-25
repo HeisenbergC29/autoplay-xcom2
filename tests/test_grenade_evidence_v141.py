@@ -352,21 +352,21 @@ class GrenadeReplayTests(unittest.TestCase):
         aggregate = 'marker|kind=grenade_scan|details=unit=1 evaluated=1 range=1'
         logs = [render([(d, e.replace('v141', version)) for d, e in BASE] + [(1, aggregate)], version)
                 for version in ('v111', 'v125', 'v140', 'v141')]
-        for version in ('v141', 'v142', 'v143'):
+        versions = ('v141', 'v142', 'v143', 'v144')
+        for version in versions:
             rows = [(d, e.replace('v141', version)) for d, e in BASE]
             logs.append(render(rows + [(1, SCAN)], 'observed-' + version))
         data = LOG.analyze_logs([('Launch.log', '\n'.join(logs))])
         sessions = {s['session']: s for s in data['sessions']}
         self.assertNotIn('equipment_evidence', sessions['v111'])
-        self.assertEqual(sessions['observed-v141']['equipment_evidence'],
-                         sessions['observed-v142']['equipment_evidence'])
-        self.assertEqual(sessions['observed-v141']['equipment_evidence'],
-                         sessions['observed-v143']['equipment_evidence'])
+        for version in versions[1:]:
+            self.assertEqual(sessions['observed-v141']['equipment_evidence'],
+                             sessions['observed-' + version]['equipment_evidence'])
         for version in ('v125', 'v140', 'v141'):
             offer, = sessions[version]['equipment_evidence']['offers']
             self.assertEqual('no_recorded_evaluation', offer['evaluation'])
             self.assertNotIn('grenade_scans', offer)
         text = LOG.human_summary(data)
         self.assertEqual(1, text.count('no recorded point scan'))
-        self.assertEqual(3, text.count('last_rejected_point=1'))
+        self.assertEqual(len(versions), text.count('last_rejected_point=1'))
         self.assertEqual([], LOG.EQUIPMENT.grenade_lines(dict(offers=[], items=[], gaps=[])))

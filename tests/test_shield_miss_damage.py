@@ -181,6 +181,10 @@ class InstalledStockTests(unittest.TestCase):
                                      (["RenamedPart", "RenamedPart"], False, None)):
             source.names[:] = names
             self.assertEqual((valid, result), self.fx.env["ResolveInstalled"](source.item, "Miss", True, object()))
+            resolved, stock = self.fx.env["StockSource"](self.fx.history, self.fx.attacker, self.fx.ability,
+                                                        self.fx.miss, object())
+            self.assertIs(source.item if valid else None, resolved)
+            self.assertIs(result, stock)
             self.assertEqual((valid, result), self.read())
 
     def test_stock_item_identity(self):

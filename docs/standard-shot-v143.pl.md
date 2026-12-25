@@ -28,7 +28,8 @@ obserwacje sprzed rozkazu dotyczą właściwego strzelca i celu. Porównać
 decyzję z nagrywaniem i bez niego na tym samym stanie. Wynik pojedynczego
 rzutu nie rozstrzyga o poprawności wyceny prawdopodobieństwa.
 
-Próba przypiętej paczki v142 w #4 pozostaje odrębna.
+Scenariusz v142 wchodzi do [próby zbiorczej](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4#issuecomment-8074535794)
+po zakończeniu wszystkich zadań.
 
 ## Reguły wyceny
 

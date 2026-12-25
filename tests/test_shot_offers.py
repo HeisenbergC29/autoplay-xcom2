@@ -21,7 +21,8 @@ SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
 FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
            "|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
-           "|StandardKill|StandardLoss|StandardFields")
+           "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
+           "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem")
 ref = attacks.ref
 
 
@@ -79,10 +80,13 @@ def adapt(name, body):
     body = re.sub(r"class'(\w+)'", r"'\1'", body)
     body = re.sub(r"(?<!\.)\b(" + FIELDS + r")\b", r"Store.\1", body)
     body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+    if name == "StandardLoadout":
+        body = body.replace("Item = APX_BindMiss.StockSource(", "Item, Store.StandardStock = APX_BindMiss.StockSource(")
     if name == "PriceStandard":
         body = body.replace('"|shot_gate=" $ ', '"|shot_gate=" + ')
-        body = re.sub(r"if \(!APX_RegenerationChoice.EstimateSingleShot\((.*?)\)\)",
-                      r"ok,Store.StandardKill,Store.StandardLoss=APX_RegenerationChoice.EstimateSingleShot(\1); if (!ok)",
+        body = re.sub(r"if \(!APX_RegenerationChoice.EstimateProtectedShot\((.*?)\)\)",
+                      r"ok,Store.StandardKill,Store.StandardLoss,Store.StandardShieldLoss="
+                      r"APX_RegenerationChoice.EstimateProtectedShot(\1); if (!ok)",
                       body, flags=re.S)
     body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
                         "for Cost in Ability.GetMyTemplate().AbilityCosts")
@@ -133,6 +137,9 @@ def bind_offers(world, reader):
                Replies=reply_inputs, APX_EnemyKnowledge=world.knowledge, APX_MissionPlanner=world.mission,
                FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
+               X2Effect_EnergyShield=lambda obj: obj, XComGameState_Item=lambda obj: obj,
+               MODOP_Addition="add", eGameRule_PlayerTurnEnd="end",
+               InStr=str.find, Chr=chr,
                DifficultyIndex=lambda: world.level, **{"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)},
                XComGameState_Player=lambda obj: obj,
                APX_RegenerationChoice=reader, APX_RepositionPlanner=reader,
@@ -165,6 +172,8 @@ def bind_offers(world, reader):
         "HasVisibleRulerReaction", "UnitState,VisibleEnemies", adapt("HasVisibleRulerReaction", ruler), env))
     for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
+        if name == "StableEffects":
+            params += "=0"
         env[name] = compile_fragment(name, params, adapt(name, function_body(SOURCE, name)), env)
     return NS(**env)
 
@@ -180,6 +189,8 @@ def rifle_effects():
     stock = effect("X2Effect_ApplyWeaponDamage", bApplyOnHit=False, bApplyOnMiss=True, bAppliesDamage=True,
                    bIgnoreBaseDamage=True, bAllowWeaponUpgrade=True, bAllowFreeKill=False, DamageTag="Miss",
                    TargetConditions=UCArray(), DamageTypes=UCArray(), EffectDamageValue=miss.damage(0, ""))
+    stock.EffectDamageValue.BonusDamageInfo = UCArray()
+    stock.bBypassShields = False
     condition = NS(Class="X2Condition_UnitEffectsOnSource", RequireEffects=UCArray([
         NS(EffectName="AdventStilettoRoundsEffect")]))
     bleed = effect("X2Effect_Persistent", "Bleeding", TargetConditions=UCArray([NS(), condition]))
@@ -223,6 +234,8 @@ def actor(scene, ability, targets):
     template = ability.GetMyTemplate()
     aim = template.AbilityToHitCalc
     vars(template).update(vars(attacks.ability_template(rifle_effects())))
+    template.bAllowAmmoEffects = template.bAllowBonusWeaponEffects = True
+    item.GetLoadedAmmoTemplate = lambda _: None
     template.AbilityTargetEffects[2].GRAZE_DMG_MULT = 0.5
     template.AbilityToHitCalc = aim
     template.AbilityCosts = UCArray([reload.ReloadReserveTests.cost(consume_all=True), NS(Class="X2AbilityCost_Ammo")])

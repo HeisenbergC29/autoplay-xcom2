@@ -96,6 +96,6 @@ Przy przyszłej integracji w Windows WOTC należy porównać w Gas Station
 zwykły strzał z karabinu i strzał z działa z ulepszeniem przeciwko
 Viperowi. Zapisać tabelę, stan obrony, modyfikatory i wycenę sprzed
 rozkazu lub powód odmowy. Pojedynczy wynik w grze nie mierzy częstości
-trafień. Bieżące źródła można sprawdzić pod kątem kompilacji i braku
-zmiany decyzji na tym samym zapisie. Nie zastępują one przypiętej próby
-v142 z #4.
+trafień.
+Scenariusz v142 wchodzi do [próby zbiorczej](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4#issuecomment-8074535794)
+po zakończeniu wszystkich zadań.

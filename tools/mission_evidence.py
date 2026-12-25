@@ -356,8 +356,45 @@ def find_result(order, following, frames, patrol, evidence):
     return result, None
 
 
-def shot_prediction(choice, prefix):
-    """Read one v143 slot. Keep refused estimates distinct from a measured zero."""
+STOCK_FIELDS = ('stock', 'miss_damage', 'miss_pierce', 'miss_ignore_armor', 'miss_bypass_shields')
+
+
+def protected_inputs(data):
+    """Validate the explicit v144 stock and shield evidence. Never infer a missing component."""
+    for key in ('shield', 'shield_loss'):
+        amount = data.get(key)
+        if type(amount) not in (int, float) or not 0 <= amount <= 2**24:
+            return False
+    if data['shield'] != int(data['shield']) or data['shield_loss'] > data['shield']:
+        return False
+    for key in STOCK_FIELDS[1:]:
+        if type(data.get(key)) is not int or not 0 <= data[key] <= 2**24:
+            return False
+    if data['miss_ignore_armor'] > 1 or data['miss_bypass_shields'] > 1:
+        return False
+    if data.get('stock') == '-':
+        return not any(data[key] for key in STOCK_FIELDS[1:])
+    return (isinstance(data.get('stock'), str) and re.fullmatch(r'[^|\r\n]{1,255}', data['stock']) is not None
+            and data['miss_damage'] > 0)
+
+
+def plausible_elimination(data):
+    """Only a lethal miss can raise kills above assisted aim. Allow native log rounding."""
+    # Both the mean and the fraction can be rounded independently to four decimals.
+    if data['loss'] + 0.00005 * (data['hp'] + 1) < data['hp'] * data['kill']:
+        return False
+    if data['kill'] <= data['hit'] / 100:
+        return True
+    damage = data['miss_damage']
+    if damage <= 0:
+        return False
+    armor = 0 if data['miss_ignore_armor'] else max(0, data['armor'] - data['pierce'] - data['miss_pierce'])
+    shield = 0 if data['miss_bypass_shields'] else data['shield']
+    return max(1, damage - armor) >= data['hp'] + shield
+
+
+def shot_prediction(choice, prefix, protected=False):
+    """Read one versioned slot. Keep refused estimates distinct from a measured zero."""
     data = {k.removeprefix(prefix): v for k, v in choice.items() if k.startswith(prefix)}
     gate = data.get('gate')
     if not isinstance(gate, str) or not re.fullmatch('[a-z_]{1,32}', gate):
@@ -374,14 +411,21 @@ def shot_prediction(choice, prefix):
     table = [int(value) for value in data['table'].split('/')]
     if not (type(data['raw']) is int and type(data['hit']) is int
             and sum(table) == 100 and table[-1] == 100 - min(data['raw'], 100)
-            and 0 <= data['kill'] <= data['hit'] / 100 and 0 <= data['loss'] <= data['hp'] and data['hp'] > 0
+            and 0 <= data['kill'] <= 1 and 0 <= data['loss'] <= data['hp'] and data['hp'] > 0
             and 0 <= min(data['raw'], 100) <= data['hit'] <= 100 and 0 < data['mult'] <= 1
             and min(data['armor'], data['pierce']) >= 0):
         return None
-    return {key: data[key] for key in ('gate', 'table', 'part', *numeric)}
+    fields = ('gate', 'table', 'part', *numeric)
+    if protected:
+        if not protected_inputs(data) or not plausible_elimination(data):
+            return None
+        fields += ('shield', 'shield_loss', *STOCK_FIELDS)
+    elif data['kill'] > data['hit'] / 100:
+        return None
+    return {key: data[key] for key in fields}
 
 
-def shot_comparison(choice, history):
+def shot_comparison(choice, history, protected=False):
     """Attach the two pre-action predictions only to the same unambiguous receipt."""
     if (str(choice.get('ability')).casefold() != 'standardshot' or choice.get('kind') != 'action'
             or history < 0 or type(choice.get('shot_history')) is not int or choice['shot_history'] != history
@@ -389,15 +433,18 @@ def shot_comparison(choice, history):
             or type(choice.get('target_index')) is not int or choice['target_index'] < 0
             or choice.get('alt_status') not in ('ranked', 'none')):
         return None
-    winner = shot_prediction(choice, 'shot_')
+    winner = shot_prediction(choice, 'shot_', protected)
     if not winner:
         return None
     result = dict(item=choice['shot_item'], selected=dict(target=choice['target'], **winner))
     if choice['alt_status'] == 'ranked':
-        other = shot_prediction(choice, 'alt_shot_')
+        other = shot_prediction(choice, 'alt_shot_', protected)
         if (not other or not positive(choice.get('alt_target')) or choice['alt_target'] == choice['target']
                 or type(choice.get('alt_index')) is not int or choice['alt_index'] < 0
                 or choice['alt_index'] == choice['target_index']):
+            return None
+        if (protected and winner['gate'] == other['gate'] == 'priced'
+                and any(winner[k] != other[k] for k in (*STOCK_FIELDS, 'part', 'pierce', 'mult'))):
             return None
         result['alternative'] = dict(target=choice['alt_target'], **other)
     return result
@@ -407,7 +454,9 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
-    standard = [r.get('revision') for r in records if r['event'] == 'start'] == ['mission-report-v143']
+    revisions = [r.get('revision') for r in records if r['event'] == 'start']
+    protected = revisions == ['mission-report-v144']
+    standard = protected or revisions == ['mission-report-v143']
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -462,7 +511,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if choice['seq'] in invalid:
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
-        if standard and item['history'] == history and (comparison := shot_comparison(choice, history)):
+        if standard and item['history'] == history and (comparison := shot_comparison(choice, history, protected)):
             item['shot_comparison'] = comparison
         if choice.get('accepted') is not True:
             yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
@@ -505,6 +554,18 @@ def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp)
                 death_notices=deaths, unexplained_net_hp=net_hp)
 
 
+def forecast_text(slot):
+    """Describe a decision-time estimate using only fields present in that recording."""
+    if slot['gate'] != 'priced':
+        return slot['gate']
+    detail = f"kill={slot['kill']:.2%} expected HP loss={slot['loss']:.3f}"
+    if 'shield_loss' in slot:
+        detail += (f" shield loss={slot['shield_loss']:.3f}/{slot['shield']:g} stock={slot['stock']}"
+                   f" miss damage={slot['miss_damage']} pierce={slot['miss_pierce']}"
+                   f" ignore armor={slot['miss_ignore_armor']} bypass shields={slot['miss_bypass_shields']}")
+    return detail
+
+
 def summary_lines(report):
     """Expose gaps for each mission while keeping positive observations in the detailed JSON."""
     unpaired = len(report['unpaired_friendly_result_seqs'])
@@ -520,11 +581,8 @@ def summary_lines(report):
                 if role not in comparison:
                     continue
                 slot = comparison[role]
-                detail = slot['gate']
-                if detail == 'priced':
-                    detail = f"kill={slot['kill']:.2%} expected HP loss={slot['loss']:.3f}"
                 lines.append(f"    D{row['decision']} StandardShot item={comparison['item']} "
-                             f"{role} target={slot['target']} forecast {detail}")
+                             f"{role} target={slot['target']} forecast {forecast_text(slot)}")
         if row['status'] not in ('matched_result', 'end_turn_requested'):
             unit = row.get('unit') or '?'
             turn = row['turn'] if row['turn'] >= 0 else '?'
