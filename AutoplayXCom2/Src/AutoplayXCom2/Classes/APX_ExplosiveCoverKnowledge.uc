@@ -15,6 +15,7 @@ struct ApproachRoute
 // Only the controller initializes tactical offers. Recorder-only calls cannot enable them.
 var APX_EnvironmentTarget Environment;
 var private XComGameStateHistory SnapshotHistory;
+var private XComGameState SnapshotFrame;
 var private int SnapshotIndex, SnapshotPlayerID;
 var private array<TTile> SnapshotBounds;
 
@@ -70,6 +71,7 @@ static function ReadDecisionExplosionBounds(XComGameState_Unit Observer,
     {
         Snapshot.SnapshotHistory = History;
         Snapshot.SnapshotIndex = History.GetCurrentHistoryIndex();
+        Snapshot.SnapshotFrame = History.GetGameStateFromHistory(Snapshot.SnapshotIndex);
         Snapshot.SnapshotPlayerID = PlayerID;
         Snapshot.RemainingPaths = 12;
         Snapshot.RemainingAbilities = 512;
@@ -630,6 +632,41 @@ static function int ObjectOpportunity(XComGameState_Unit Observer, int ObjectID,
         Snapshot.UnresolvedIDs.AddItem(ObjectID);
     else
         Snapshot.CheckedIDs.AddItem(ObjectID);
+    return Result;
+}
+
+/** Return one possible dormant trigger covering an already charged endpoint.
+ * The caller reads ready bounds first. Require the exact frame even after a
+ * reload at the same index. -2 invalid snapshot, -1 unresolved, 0 no witness.
+ * The authorized contact may be unrelated to the particular cone under study.
+ */
+static function int PossibleBlastSource(XComGameState_Unit Observer, TTile Tile,
+    APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local TTile Low, High;
+    local int Index, LastID, Result, Status;
+
+    if (Snapshot == none || Snapshot.SnapshotHistory == none || Snapshot.SnapshotHistory != `XCOMHISTORY
+        || Snapshot.SnapshotIndex != Snapshot.SnapshotHistory.GetCurrentHistoryIndex()
+        || Snapshot.SnapshotFrame == none || Snapshot.SnapshotPlayerID <= 0
+        || Snapshot.SnapshotPlayerID != ReadyExplosionPlayerID(Observer, Snapshot.SnapshotHistory)
+        || Snapshot.SnapshotHistory.GetGameStateFromHistory(Snapshot.SnapshotIndex) != Snapshot.SnapshotFrame)
+        return -2;
+    for (Index = 0; Index < Snapshot.FutureIDs.Length; ++Index)
+    {
+        if (Snapshot.FutureIDs[Index] == LastID)
+            continue;
+        Low = Snapshot.FutureBounds[Index * 2];
+        High = Snapshot.FutureBounds[Index * 2 + 1];
+        if (!BlastExtentsContain(Tile.X, Tile.Y, Tile.Z, Low.X, Low.Y, Low.Z, High.X, High.Y, High.Z))
+            continue;
+        LastID = Snapshot.FutureIDs[Index];
+        Status = ObjectOpportunity(Observer, LastID, Snapshot.FutureOrigins[Index], Snapshot);
+        if (Status == 1)
+            return LastID;
+        if (Status < 0)
+            Result = -1;
+    }
     return Result;
 }
 

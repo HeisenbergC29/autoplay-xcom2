@@ -18,7 +18,7 @@ from test_ui_gating import CLASSES, CHECKS, function_body
 from uc_math import load_uc_function
 
 SOURCE = CHECKS.without_comments((CLASSES / "APX_ConeReplies.uc").read_text())
-FIELDS = "History Frame Victim HistoryIndex PlayerID Health Shield Armor Contacts Hits bReady " \
+FIELDS = "History Frame Victim AssessedTile HistoryIndex PlayerID Health Shield Armor Contacts Hits bReady " \
          "Missing Outside Standing Approaching RawLow RawHigh LossLow LossHigh ShieldLow ShieldHigh"
 tile, ref = melee.tile, melee.ref
 
@@ -34,6 +34,8 @@ def compile_cones():
         body = body.replace("local X2WeaponTemplate Weapon;", "Weapon=none;")
         body = body.replace("local XComGameState_Unit Enemy;", "Enemy=none;")
         body = body.replace("local ConeHit Hit;", "Hit=NS();")
+        if name == "StrikeAt":
+            body = re.sub(r"return ([^;]+);", r"return (\1,Enemy,Weapon,Position);", body)
         body = body.replace("for (Mask = 1; Mask < Loss.Length; ++Mask)", "for Mask in range(1, Loss.Length)")
         body = body.replace("for (Index = 0; Index < Hits.Length; ++Index)", "for Index in range(Hits.Length)")
         body = body.replace("Reach = APX_MissionPlanner.GetMeleeThreatReach(Enemy, Ability, OuterTiles, MoveAP);",
