@@ -18,7 +18,7 @@ from test_ui_gating import CLASSES, CHECKS, function_body
 from uc_math import load_uc_function
 
 SOURCE = CHECKS.without_comments((CLASSES / "APX_ConeReplies.uc").read_text())
-FIELDS = "History Frame Victim AssessedTile HistoryIndex PlayerID Health Shield Armor Contacts Hits bReady " \
+FIELDS = "History Frame Victim AssessedTile OriginScan HistoryIndex PlayerID Health Shield Armor Contacts Hits bReady " \
          "Missing Outside Standing Approaching RawLow RawHigh LossLow LossHigh ShieldLow ShieldHigh"
 tile, ref = melee.tile, melee.ref
 
@@ -157,7 +157,9 @@ class ConeTests(unittest.TestCase):
                    APX_SquadPlanner=NS(IsLocalSoldier=self.local),
                    XComGameState_Effect=lambda x:x, eStat_HP="hp", eStat_ShieldHP="shield", NS=NS)
         for name, code in self.methods.items():
-            env[name] = FunctionType(code, env)
+            default = (0,) if name in ("OrderedLoss", "EndpointLoss") else (None,) if name == "Evaluate" else None
+            env[name] = FunctionType(code, env, argdefs=default)
+        env["Square"] = lambda value:value * value
         return view
 
     def scan(self, destination=None, *, valid=True):
@@ -343,6 +345,16 @@ class ConeTests(unittest.TestCase):
             case = self.scan()
             self.assertEqual(brute_force(case.Hits, hp, shield, armor), (case.LossLow,case.LossHigh))
             self.assertEqual((min(shield,9),min(shield,11)), (case.ShieldLow,case.ShieldHigh))
+            for hit in case.Hits:
+                # The remaining shield must be allocated anew after removing one source.
+                survivors = [row for row in case.Hits if row.SourceID != hit.SourceID]
+                self.assertEqual(brute_force(survivors, hp, shield, armor),
+                                 tuple(case.LossWithout(hit.SourceID, high) for high in (False,True)))
+        self.assertEqual(case.LossLow,case.LossWithout(999,False))
+        self.assertEqual(case.LossHigh,case.LossWithout(999,True))
+        self.assertEqual(-1,case.LossWithout(0,False))
+        self.frame = None
+        self.assertEqual(-1,case.LossWithout(63507,True))
 
     def test_scope_and_budget(self):
         """A contact list cannot count an outsider or grant a mixed kit a melee-only profile."""

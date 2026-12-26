@@ -184,6 +184,8 @@ class BindReleaseTests(unittest.TestCase):
         miss_source=(CLASSES/"APX_BindMiss.uc").read_text(encoding="utf-8-sig")
         for name,params in re.findall(r"\bfunction\s+\w+\s+(\w+)\s*\(([^)]*)\)\s*\{",miss_source):
             arguments=",".join(part.split()[-1] for part in params.split(","))
+            if name in ("StockItem", "StockSource"):
+                arguments += "=False"
             body=function_body(miss_source,name).replace(
                 "class'X2AbilityTemplateManager'.default.AffectingEffectRedirectors","RedirectorsConfig")
             body=body.replace("class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped","Equipped")

@@ -33,6 +33,7 @@ def install_reader(f):
         params = ",".join(arg.split()[-1] for arg in args.split(","))
         body = function_body(source, name)
         if name == "ReadAimModifiers":
+            params += "=False"
             body = body.replace("class'APX_RepositionPlanner'.static.", "")
             body = body.replace("class'X2AbilityToHitCalc_StandardAim'.default.", "AimDefaults.")
         if name in ("ReadAimSnapshot", "StandardChance"):
@@ -667,7 +668,7 @@ class FollowUpTests(unittest.TestCase):
         source = attacks.COMBAT.with_name("APX_RepositionPlanner.uc").read_text()
         supports = function_body(source, "SupportsForecast").replace(
             "class'X2AbilityToHitCalc_StandardAim'", '"X2AbilityToHitCalc_StandardAim"')
-        env["SupportsForecast"] = compile_fragment("SupportsForecast", "Ability", supports, env)
+        env["SupportsForecast"] = compile_fragment("SupportsForecast", "Ability,bStationary=False", supports, env)
         env.update({"eHit_" + name: index for index, name in enumerate(HIT_RESULTS)})
         env["eHit_MAX"] = len(HIT_RESULTS)
         _, cls.reader = install_reader(NS(env=env))

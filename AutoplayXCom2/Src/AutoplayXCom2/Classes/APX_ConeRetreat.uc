@@ -1,0 +1,393 @@
+/** One final comparison for the squad's winning stationary shot. It can
+ * recommend the same soldier's previously qualified route, never submit it.
+ * All references expire at the end of the current controller decision.
+ */
+class APX_ConeRetreat extends Object
+    dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures, XComWorldData);
+
+var private XComGameState_Unit Soldier;
+var private int ShotID;
+var private XComGameState_Ability WeaponAction;
+var private APX_ConeReplies Here, Away;
+var private APX_ConeTerrain HereTerrain, AwayTerrain;
+var private array<StateObjectReference> Visible;
+var private int DecisionIndex, TargetID, ItemID, ShotAP, MoveAP, MissKill;
+var private int SurvivingLow, SurvivingHigh;
+var private float ShotKill, MoveCost;
+var private name ShotName;
+var private string Reason, Detail;
+var privatewrite array<TTile> Path;
+var privatewrite float MoveScore;
+var privatewrite bool bCompared;
+var private bool bRanged;
+
+/** Preserve special rescues and linked kills, and decline the comparison
+ * when the current legal shot could retain an action, including a free one.
+ */
+private function bool SupportedShot(XComGameState_Ability Ability, XComGameState_Unit Target)
+{
+    local int Released, Linked;
+
+    if (Ability == none || Target == none || Target.bRemoved || Target.GetMyTemplate() == none
+        || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Target, Visible)
+        || Ability.GetMyTemplate() == none || Ability.bRemoved
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return false;
+    if (ShotName != 'StandardShot' && ShotName != 'PistolStandardShot' && ShotName != 'SniperStandardFire')
+        return false;
+    if (!class'APX_ShotOffers'.static.EndsAction(Soldier, Ability)
+        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(Soldier, Visible)
+        || class'APX_CombatPlanner'.static.ReadBindReleaseThreshold(Soldier, Target) > 0)
+        return false;
+    class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Soldier, Target, Released, Linked);
+    return Released == 0 && Linked == 0;
+}
+
+/** One bounded preview of the actual winning slot. Kill includes crit,
+ * graze and lethal stock misses. MissKill is the lethal miss percentage
+ * already included in that fraction. Regeneration cannot revive the dead.
+ */
+private function bool ReadShot(const out AvailableAction Action, int Slot)
+{
+    local XComGameState_Unit Target;
+    local APX_ShotOffers Shots;
+    local GameRulesCache_Unit Cache;
+    local ShotBreakdown Breakdown;
+    local WeaponDamageValue Low, High;
+    local int Chance, AllowsShield;
+    local float Armor;
+
+    Target = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
+    Reason = "protected_or_unsupported";
+    if (!SupportedShot(WeaponAction, Target) || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
+        return false;
+    ShotAP = Soldier.ActionPoints.Length;
+    Shots = new class'APX_ShotOffers';
+    Shots.BeginStandard(Soldier, WeaponAction, Cache, DecisionIndex, -1, true);
+    Chance = WeaponAction.GetShotBreakdown(Action.AvailableTargets[Slot], Breakdown);
+    WeaponAction.GetDamagePreview(Action.AvailableTargets[Slot].PrimaryTarget, Low, High, AllowsShield);
+    Armor = Target.GetArmorMitigationForUnitFlag();
+    Reason = "unpriced";
+    if (!Shots.PriceStandard(Soldier, WeaponAction, Target, Action.AvailableTargets[Slot], Breakdown,
+        Chance, Low, High, AllowsShield, Armor))
+    {
+        Detail = Repl(Shots.StandardFields, "|shot_gate=", "");
+        return false;
+    }
+    ShotKill = Shots.StandardKill;
+    MissKill = Shots.StandardBindMiss(FCeil(Target.GetCurrentStat(eStat_HP)), Armor);
+    return ShotKill >= 0.0 && ShotKill <= 1.0;
+}
+
+/** Compare the credible best result of the shot with the ordinary lower
+ * reply bound. A kill removes only that ID. A surviving target can still
+ * reply even with one HP. Never add mutually exclusive branches together.
+ */
+private function bool StillLethal()
+{
+    local int Health;
+
+    Health = int(Soldier.GetCurrentStat(eStat_HP));
+    SurvivingLow = Here.LossWithout(TargetID, false);
+    SurvivingHigh = Here.LossWithout(TargetID, true);
+    Reason = "shot_may_save";
+    if (SurvivingLow < 0 || SurvivingHigh < SurvivingLow)
+    {
+        Reason = "unknown_subset";
+        return false;
+    }
+    return Here.LossLow >= Health && (ShotKill == 0.0 || SurvivingLow >= Health);
+}
+
+/** Require at least two distinct cone sources with complete geometry.
+ * Decline before paying for the route if even one shot branch could
+ * remove the lethal threshold. All losses are capped at current HP.
+ */
+private function bool ReadOrigin(const out AvailableAction Action, int Slot,
+    APX_ExplosiveCoverKnowledge Snapshot, out int RemainingCover)
+{
+    Here = new class'APX_ConeReplies';
+    Reason = "unknown_origin";
+    if (!Here.Evaluate(Soldier, DecisionIndex, Visible, Soldier.TileLocation) || Here.Missing > 0)
+        return false;
+    Reason = "below_threshold";
+    if (Here.Standing + Here.Approaching < 2 || Here.Threat() != 2)
+        return false;
+    bCompared = true;
+    if (!ReadShot(Action, Slot) || !StillLethal())
+        return false;
+    Reason = "origin_terrain";
+    HereTerrain = new class'APX_ConeTerrain';
+    if (!HereTerrain.Evaluate(Soldier, Soldier.TileLocation, Here, Snapshot, RemainingCover))
+    {
+        HereTerrain = none;
+        return false;
+    }
+    return HereTerrain.Missing == 0 && HereTerrain.FloorKind >= 0 && HereTerrain.PossibleBlastID >= 0;
+}
+
+/** Keep an absent proposal separate from a known movement veto. The
+ * controller retained only normal combat routes above its action floor.
+ */
+private function bool ReadMove(APX_AidTiming Routes)
+{
+    Reason = "no_offer";
+    if (Routes == none || !Routes.ReadRetainedMove(Soldier.ObjectID, Path, MoveScore))
+    {
+        if (class'APX_AidTiming'.static.MoveRejected(Soldier))
+            Reason = "move_unavailable";
+        return false;
+    }
+    Reason = "route_shape";
+    return Path.Length >= 2 && Path.Length <= 32 && Path[0] == Soldier.TileLocation
+        && Path[Path.Length - 1] != Soldier.TileLocation && MoveScore > 2.0;
+}
+
+/** Use the exact native route and shared cost, AP, hazard and scenery
+ * checks. Ready blast boxes and occupation also veto intermediate tiles.
+ */
+private function bool VerifyRoute(APX_Controller Driver, APX_ExplosiveCoverKnowledge Snapshot,
+    out int RemainingConcealment, out int RemainingCover)
+{
+    local float ExtraRisk;
+    local int Step;
+    local array<TTile> Bounds;
+
+    Reason = "route_blocked";
+    if (!Driver.CanUseMove(Soldier, Path)
+        || !class'APX_ExplosiveCoverKnowledge'.static.ReadExitBounds(Soldier, Snapshot, Bounds))
+        return false;
+    if (!Driver.VerifyRetainedDetonationPath(Soldier, Path, RemainingConcealment, RemainingCover,
+        MoveAP, MoveCost, ExtraRisk, Reason, Snapshot, Detail))
+        return false;
+    Reason = "route_cost_or_risk";
+    if (!(MoveCost > 0.0 && ExtraRisk == 0.0) || MoveAP < 1 || MoveAP > ShotAP)
+        return false;
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        Reason = "occupied_or_blast";
+        if (`XWORLD.AreOtherUnitsOnTile(Path[Step], Soldier) || `XWORLD.IsTileBlockedByUnitFlag(Path[Step], Soldier)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Path[Step], Bounds))
+            return false;
+    }
+    return true;
+}
+
+/** A reduction in melee pressure cannot pay for increased ranged exposure
+ * or an observed armed reaction. Keep each known ranged lane independent.
+ */
+private function bool CheckRanged()
+{
+    local APX_LastSoldier Route;
+    local XComGameState_Unit Enemy;
+    local array<StateObjectReference> Ranged;
+    local array<int> Lanes;
+    local array<float> Reaches, Weights;
+    local StateObjectReference Ref;
+    local float StartRisk, Risk;
+    local int Step;
+
+    Reason = "other_threat";
+    foreach Visible(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || Enemy.GetMyTemplate() == none || Enemy.bRemoved || Enemy.bRemovedFromPlay
+            || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Visible))
+            return false;
+        if (!Enemy.IsMeleeOnly() && Lanes.Find(Ref.ObjectID) == INDEX_NONE)
+        {
+            Lanes.AddItem(Ref.ObjectID);
+            Ranged.AddItem(Ref);
+        }
+    }
+    if (Ranged.Length == 0)
+        return true;
+    bRanged = true;
+    if (class'APX_AidTiming'.static.SawArm(Soldier.GetAssociatedPlayerID(), DecisionIndex, Lanes))
+        return false;
+    Route = new class'APX_LastSoldier';
+    Route.Path = Path;
+    class'APX_MissionPlanner'.static.GetMeleeThreatReaches(Soldier, Ranged, Reaches);
+    class'APX_MissionPlanner'.static.GetThreatWeights(Soldier, Ranged, Weights);
+    StartRisk = Route.StepExposure(Soldier, 0, Ranged, Reaches, Weights);
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        Risk = Route.StepExposure(Soldier, Step, Ranged, Reaches, Weights);
+        if (!(Risk >= 0.0 && Risk <= StartRisk))
+            return false;
+    }
+    return true;
+}
+
+/** Test only contacts outside the already visible set. A current foe in
+ * LOS must not mask a newly exposed group behind it. Unknown is a veto.
+ */
+private function bool CheckContacts(const out array<StateObjectReference> Known, bool bComplete,
+    out int Detectors, out int Tiles, out int LOS)
+{
+    local array<StateObjectReference> Others, EmptyObjects;
+    local StateObjectReference Ref;
+    local int Status;
+
+    Reason = "contact_unknown";
+    if (!bComplete || Known.Length > 64)
+        return false;
+    foreach Known(Ref)
+    {
+        if (Visible.Find('ObjectID', Ref.ObjectID) == INDEX_NONE)
+            Others.AddItem(Ref);
+    }
+    // The mover is revealed. Interactive detectors apply only to concealed units.
+    Status = class'APX_ContactEnvelope'.static.AssessRoute(Soldier, Path, Others, EmptyObjects,
+        bComplete, "snapshot", 0, Detectors, Tiles, LOS, Detail, true);
+    if (Status > 0)
+        Reason = "new_contact";
+    return Status == 0;
+}
+
+/** Require a nonlethal upper endpoint and no new source. Unknown geometry,
+ * a threatened destructible landing or unresolved blasts never earn relief.
+ */
+private function bool ReadExit(APX_ExplosiveCoverKnowledge Snapshot, out int RemainingCover)
+{
+    local TTile EndTile;
+    local StateObjectReference Ref;
+
+    EndTile = Path[Path.Length - 1];
+    Away = new class'APX_ConeReplies';
+    Reason = "unknown_exit";
+    if (!Away.Evaluate(Soldier, DecisionIndex, Visible, EndTile, Here) || Away.Missing > 0)
+        return false;
+    AwayTerrain = new class'APX_ConeTerrain';
+    Reason = "exit_terrain";
+    if (!AwayTerrain.Evaluate(Soldier, EndTile, Away, Snapshot, RemainingCover))
+    {
+        AwayTerrain = none;
+        return false;
+    }
+    if (AwayTerrain.Missing > 0 || AwayTerrain.FloorKind < 0
+        || (bRanged && AwayTerrain.bExposedCover)
+        || (AwayTerrain.FloorKind == 1 && (AwayTerrain.FloorID <= 0 || AwayTerrain.bExposedFloor))
+        || AwayTerrain.bReadyBlast || AwayTerrain.PossibleBlastID != 0)
+        return false;
+    Reason = "reply_remains";
+    if (Away.Threat() != 0)
+        return false;
+    foreach Visible(Ref)
+    {
+        if (Away.PositionFor(Ref.ObjectID) > 0 && Here.PositionFor(Ref.ObjectID) <= 0)
+            return false;
+    }
+    return true;
+}
+
+/** Enter only for a winning ordinary shot. One comparison, one native
+ * path rebuild, at most eight visible contacts. All work shares controller
+ * budgets. False keeps the existing order subject to final revalidation.
+ */
+function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int HistoryIndex,
+    const out AvailableAction Action, int Slot, const out array<StateObjectReference> Enemies,
+    APX_AidTiming Routes, APX_ExplosiveCoverKnowledge Snapshot, bool bUrgent,
+    const out array<StateObjectReference> Known, bool bComplete,
+    out int RemainingConcealment, out int RemainingCover, out int Detectors, out int Tiles, out int LOS)
+{
+    if (Soldier != none || Driver == none || UnitState == none || Enemies.Length < 2 || Enemies.Length > 8)
+        return false;
+    Soldier = UnitState;
+    DecisionIndex = HistoryIndex;
+    Visible = Enemies;
+    ShotKill = -1.0;
+    MissKill = -1;
+    SurvivingLow = -1;
+    SurvivingHigh = -1;
+    Reason = "unknown_order";
+    if (!class'APX_LastSoldier'.static.IsShotCandidate(Soldier, Action, Slot, Visible))
+        return false;
+    ShotID = Action.AbilityObjectRef.ObjectID;
+    WeaponAction = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(ShotID));
+    if (WeaponAction == none || ShotID <= 0 || WeaponAction.ObjectID != ShotID)
+        return false;
+    ShotName = WeaponAction.GetMyTemplateName();
+    ItemID = WeaponAction.SourceWeapon.ObjectID;
+    TargetID = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    Reason = class'APX_LastSoldier'.static.PriorityReason(Soldier, bUrgent);
+    if (Reason != "clear")
+        return false;
+    Reason = "unsupported_order";
+    if (!Soldier.IsAbleToAct() || Soldier.IsConcealed() || class'APX_LastSoldier'.static.IsAlone(Soldier)
+        || Soldier.ReserveActionPoints.Length > 0
+        || !Driver.CanUseAction(Soldier, Action, Slot) || !Driver.IsCurrentAidDecision(DecisionIndex))
+        return false;
+    if (!ReadOrigin(Action, Slot, Snapshot, RemainingCover) || !ReadMove(Routes))
+        return false;
+    if (!VerifyRoute(Driver, Snapshot, RemainingConcealment, RemainingCover)
+        || !CheckRanged() || !CheckContacts(Known, bComplete, Detectors, Tiles, LOS)
+        || !ReadExit(Snapshot, RemainingCover))
+        return false;
+    Reason = "stale";
+    if (!Driver.IsCurrentAidDecision(DecisionIndex) || !Here.Matches(Soldier, Soldier.TileLocation))
+        return false;
+    Reason = "retreat";
+    return true;
+}
+
+/** Emit unique contact IDs with their #514 position codes and the clipped
+ * ordinary loss interval. A missing comparison has no numeric verdict.
+ */
+private function string ReplyFields(APX_ConeReplies Scan)
+{
+    local StateObjectReference Ref;
+    local array<int> Seen;
+    local string Result;
+
+    if (Scan == none || Scan.Threat() < 0)
+        return "unknown";
+    Result = string(Scan.LossLow) $ "-" $ Scan.LossHigh;
+    foreach Visible(Ref)
+    {
+        if (Seen.Find(Ref.ObjectID) != INDEX_NONE || Scan.PositionFor(Ref.ObjectID) < 0)
+            continue;
+        Seen.AddItem(Ref.ObjectID);
+        Result = Result $ "/" $ Ref.ObjectID $ "." $ Scan.PositionFor(Ref.ObjectID);
+    }
+    return Result;
+}
+
+/** Preserve positive floor, cover, blast and world-hit observations apart
+ * from the unit interval. The fields never represent a simulated collapse.
+ */
+private function string TerrainFields(APX_ConeTerrain Terrain)
+{
+    if (Terrain == none || Terrain.PossibleBlastID == -2)
+        return "unknown";
+    return string(Terrain.FloorKind) $ "/" $ Terrain.FloorID $ "/" $ Terrain.LowerZ
+        $ "/" $ int(Terrain.bExposedFloor) $ "/" $ int(Terrain.bExposedCover)
+        $ "/" $ int(Terrain.bReadyBlast) $ "/" $ Terrain.PossibleBlastID
+        $ "/" $ Terrain.MaxOnHit $ "/" $ Terrain.MaxOnMiss;
+}
+
+/** Freeze the pre-order comparison. The normal chosen/result events
+ * independently identify the accepted order and its actual outcome.
+ */
+function string Describe(float ShotScore)
+{
+    local TTile EndTile;
+    local string Destination;
+
+    Destination = "-";
+    if (Path.Length > 1)
+    {
+        EndTile = Path[Path.Length - 1];
+        Destination = string(EndTile.X) $ "/" $ EndTile.Y $ "/" $ EndTile.Z;
+    }
+    return "unit=" $ Soldier.ObjectID @ "history=" $ DecisionIndex @ "reason=" $ Reason
+        @ "shot=" $ ShotName @ "item=" $ ItemID @ "target=" $ TargetID @ "ability_id=" $ ShotID
+        @ "hp=" $ Soldier.GetCurrentStat(eStat_HP)
+        @ "origin=" $ Soldier.TileLocation.X $ "/" $ Soldier.TileLocation.Y $ "/" $ Soldier.TileLocation.Z
+        @ "destination=" $ Destination @ "shot_ap=" $ ShotAP @ "move_ap=" $ MoveAP @ "cost=" $ MoveCost
+        @ "shot_score=" $ ShotScore @ "move_score=" $ MoveScore @ "kill=" $ ShotKill
+        @ "miss_kill_pct=" $ MissKill @ "on_survival=" $ ReplyFields(Here)
+        @ "on_kill=" $ SurvivingLow $ "/" $ SurvivingHigh @ "after_move=" $ ReplyFields(Away)
+        @ "terrain_here=" $ TerrainFields(HereTerrain) @ "terrain_away=" $ TerrainFields(AwayTerrain)
+        @ "detail=" $ Detail;
+}

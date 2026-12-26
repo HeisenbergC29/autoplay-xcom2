@@ -215,7 +215,7 @@ class RevealedShooterSourceContracts(unittest.TestCase):
             self.assertTrue(statement.split(";", 1)[1].lstrip().startswith("BestMovePlanner = "))
         labels = ["poison_escape", "offensive_reposition", "mission", "contact_search", "rescue",
                   "medical_approach", "patrol_approach", "loot", "exploration", "ambush_preparation",
-                  "objective_recovery"]
+                  "objective_recovery", "cone_retreat"]
         for label in labels:
             self.assertIn(f' = "{label}";', main)
         fallback = main[main.index("&& SelectSquadSabotageRecovery("):]

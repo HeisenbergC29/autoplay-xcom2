@@ -224,12 +224,13 @@ static function bool CanAffectSource(XComGameState_Unit Enemy, X2Effect_ApplyWea
  * and built-in damage on the miss effect, even if a stock is present.
  */
 private static function XComGameState_Item StockItem(XComGameStateHistory History, XComGameState_Unit Attacker,
-    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss)
+    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss, optional bool bStationarySniper)
 {
     local XComGameState_Item Item;
     local X2WeaponTemplate Weapon;
 
-    if (Ability == none || Miss == none || Ability.GetMyTemplateName() != 'StandardShot'
+    if (Ability == none || Miss == none || (Ability.GetMyTemplateName() != 'StandardShot'
+        && (!bStationarySniper || Ability.GetMyTemplateName() != 'SniperStandardFire'))
         || MissEffect(Ability.GetMyTemplate()) != Miss || Miss.DamageTag != 'Miss'
         || Miss.EffectDamageValue.Crit != 0 || Miss.EffectDamageValue.Shred != 0
         || Miss.EffectDamageValue.BonusDamageInfo.Length != 0)
@@ -248,12 +249,13 @@ private static function XComGameState_Item StockItem(XComGameStateHistory Histor
  * unavailable evidence. The caller checks frame and immunity per target.
  */
 static function XComGameState_Item StockSource(XComGameStateHistory History, XComGameState_Unit Attacker,
-    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss, out X2WeaponUpgradeTemplate Stock)
+    XComGameState_Ability Ability, X2Effect_ApplyWeaponDamage Miss, out X2WeaponUpgradeTemplate Stock,
+    optional bool bStationarySniper)
 {
     local XComGameState_Item Item;
 
     Stock = none;
-    Item = StockItem(History, Attacker, Ability, Miss);
+    Item = StockItem(History, Attacker, Ability, Miss, bStationarySniper);
     if (Item == none)
         return none;
     if (!ResolveInstalled(Item, Miss.DamageTag, true, Stock))

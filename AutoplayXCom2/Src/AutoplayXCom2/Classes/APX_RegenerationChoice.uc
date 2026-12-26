@@ -163,13 +163,13 @@ static function int CountAimSoldiers(XComGameStateHistory History, int PlayerID,
  * used by the miss counter and unsupported calculators. Ignore Mods on failure.
  */
 private static function bool ReadAimModifiers(XComGameState_Ability Ability, int Living, int Levels,
-    out AimModifiers Mods)
+    out AimModifiers Mods, optional bool bStationary)
 {
     local X2AbilityTemplate Template;
     local X2AbilityToHitCalc_StandardAim Aim;
     local int Lost, PerLost;
 
-    if (!class'APX_RepositionPlanner'.static.SupportsForecast(Ability))
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(Ability, bStationary))
         return false;
     Template = Ability.GetMyTemplate();
     Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
@@ -276,7 +276,7 @@ static function int StandardChance(XComGameState_Ability Ability, int Living, in
 
     Levels = class'UIShellDifficulty'.default.TacticalIndexThresholds.Length - 1;
     if (Living < 1 || Difficulty < 0 || Difficulty >= Levels || Difficulty != `TacticalDifficultySetting
-        || Streak < 0 || Streak == MaxInt || RawChance < 0 || !ReadAimModifiers(Ability, Living, Levels, Mods))
+        || Streak < 0 || Streak == MaxInt || RawChance < 0 || !ReadAimModifiers(Ability, Living, Levels, Mods, true))
         return -1;
     return AssistedChance(Min(RawChance, 100), Streak, Mods);
 }

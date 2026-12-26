@@ -78,6 +78,7 @@ var private string StockName;
 var private int StandardLiving, StandardStreak, StandardLevel;
 var private float StandardGraze, StandardPierce, StandardShield;
 var private string StandardGate;
+var private bool bRetreatPreview;
 var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, StandardMax;
 var privatewrite XComGameState_Item StandardItem;
 var privatewrite float StandardKill, StandardLoss, StandardShieldLoss;
@@ -365,7 +366,8 @@ private function X2WeaponTemplate StandardLoadout()
     StandardMiss = class'APX_BindMiss'.static.MissEffect(StandardAbility.GetMyTemplate());
     if (StandardMiss == none)
         return CarriedWeapon(StandardShooter, StandardAbility);
-    Item = class'APX_BindMiss'.static.StockSource(History, StandardShooter, StandardAbility, StandardMiss, StandardStock);
+    Item = class'APX_BindMiss'.static.StockSource(History, StandardShooter, StandardAbility,
+        StandardMiss, StandardStock, bRetreatPreview);
     if (Item == none)
         return none;
     Weapon = X2WeaponTemplate(Item.GetMyTemplate());
@@ -392,7 +394,7 @@ private function string StandardSource()
 {
     local X2Effect_ApplyWeaponDamage Hit;
 
-    if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility))
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility, bRetreatPreview))
         return "calculator";
     Hit = OrdinaryEffects(StandardShooter, StandardAbility.GetMyTemplate());
     if (Hit == none || !StableEffects(StandardShooter, false))
@@ -411,10 +413,13 @@ private function string StandardSource()
 /** Bind one native StandardShot action to the controller's current frame.
  * A fresh reader is allocated per action, independent of recording. Only
  * this call enumerates living soldiers, never the loop over target slots.
+ * A separate final retreat preview admits two more stationary weapon actions.
+ * It reads immediate elimination only, never healing or a post-move shot.
  */
 function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability,
-    const out GameRulesCache_Unit Cache, int DecisionIndex, int CivilianMargin)
+    const out GameRulesCache_Unit Cache, int DecisionIndex, int CivilianMargin, optional bool bRetreat)
 {
+    bRetreatPreview = bRetreat;
     StandardGate = "stale";
     StandardItemID = Ability.SourceWeapon.ObjectID;
     StandardItem = none;
@@ -434,7 +439,9 @@ function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability
         || StandardPlayer.GetTeam() != eTeam_XCom || StandardPlayer.MissStreak < 0
         || !class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID)
         || Soldier.bRemoved || Soldier.IsMindControlled() || Ability.bRemoved
-        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.GetMyTemplateName() != 'StandardShot'
+        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || (Ability.GetMyTemplateName() != 'StandardShot' && (!bRetreatPreview
+            || (Ability.GetMyTemplateName() != 'SniperStandardFire' && Ability.GetMyTemplateName() != 'PistolStandardShot')))
         || Soldier.Abilities.Find('ObjectID', Ability.ObjectID) == INDEX_NONE
         || History.GetGameStateForObjectID(Ability.ObjectID) != Ability
         || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
@@ -487,7 +494,7 @@ private function string StandardDefense(XComGameState_Unit Enemy, const out Avai
     StandardShield = Enemy.GetCurrentStat(eStat_ShieldHP);
     if (!(StandardShield >= 0.0 && StandardShield < float(MaxInt)) || StandardShield != float(int(StandardShield)))
         return "shield";
-    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, false, StandardShield)
+    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, bRetreatPreview, StandardShield)
         || Enemy.IsImmuneToDamage(StandardWeapon.BaseDamage.DamageType))
         return "target_effect";
     if (StandardStock != none && !class'APX_BindMiss'.static.CanAffectSource(Enemy, StandardMiss, StandardStock))

@@ -22,7 +22,7 @@ FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|Ris
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
            "|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
-           "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem")
+           "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview")
 ref = attacks.ref
 
 
@@ -174,6 +174,8 @@ def bind_offers(world, reader):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
         if name == "StableEffects":
             params += "=0"
+        if name == "BeginStandard":
+            params += "=False"
         env[name] = compile_fragment(name, params, adapt(name, function_body(SOURCE, name)), env)
     return NS(**env)
 
