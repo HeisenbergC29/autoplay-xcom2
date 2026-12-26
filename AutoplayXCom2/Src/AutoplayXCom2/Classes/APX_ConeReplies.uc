@@ -11,11 +11,15 @@ class APX_ConeReplies extends Object
 struct ConeHit
 {
     var int SourceID, Position, Low, High, Pierce;
+    var XComGameState_Unit Enemy;
+    var XComGameState_Ability Ability;
+    var X2WeaponTemplate Weapon;
 };
 
 var private XComGameStateHistory History;
 var private XComGameState Frame;
 var private XComGameState_Unit Victim;
+var private TTile AssessedTile;
 var private int HistoryIndex, PlayerID, Health, Shield, Armor;
 var private array<ConeHit> Contacts;
 var private array<ConeHit> Hits;
@@ -152,6 +156,9 @@ private function bool ReadHit(XComGameState_Unit Enemy, XComGameState_Ability Ab
         Hit.Low, Hit.High, Hit.Pierce))
         return false;
     Hit.Pierce += int(UnitPierce);
+    Hit.Enemy = Enemy;
+    Hit.Ability = Ability;
+    Hit.Weapon = Weapon;
     return true;
 }
 
@@ -287,6 +294,7 @@ function bool Evaluate(XComGameState_Unit Soldier, int DecisionIndex,
     History = `XCOMHISTORY;
     HistoryIndex = DecisionIndex;
     Victim = Soldier;
+    AssessedTile = Destination;
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     Frame = History.GetGameStateFromHistory(HistoryIndex);
     if (!SameFrame() || !class'APX_SquadPlanner'.static.IsLocalSoldier(Victim, PlayerID)
@@ -304,6 +312,29 @@ function bool Evaluate(XComGameState_Unit Soldier, int DecisionIndex,
     LossHigh = EndpointLoss(true, RawHigh);
     bReady = SameFrame();
     return bReady;
+}
+
+/** Only combine observations of the same soldier and exact XYZ in one decision. */
+function bool Matches(XComGameState_Unit Soldier, TTile Destination)
+{
+    return bReady && Soldier == Victim && Destination == AssessedTile && SameFrame();
+}
+
+/** Reuse the validated binding for one distinct reachable contact. A missing
+ * weapon is legitimate for an unbound character ability. No second route query.
+ */
+function XComGameState_Ability StrikeAt(int Index, out XComGameState_Unit Enemy,
+    out X2WeaponTemplate Weapon, out int Position)
+{
+    Enemy = none;
+    Weapon = none;
+    Position = -1;
+    if (!bReady || Index < 0 || Index >= Hits.Length || !SameFrame())
+        return none;
+    Enemy = Hits[Index].Enemy;
+    Weapon = Hits[Index].Weapon;
+    Position = Hits[Index].Position;
+    return Hits[Index].Ability;
 }
 
 /** Return a source's geometry result or -1 without a current observation. */

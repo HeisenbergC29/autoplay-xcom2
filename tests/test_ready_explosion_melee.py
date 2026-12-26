@@ -116,6 +116,11 @@ class StockHistory:
         self.visits = {EFFECT_STATE: 0, DESTRUCTIBLE_STATE: 0}
         self.objects = {}
         self.index = 30
+        self.frame = object()
+
+    def GetGameStateFromHistory(self, index):
+        """Return the identity of this history frame even when its index is later reused."""
+        return self.frame if index == self.index else None
 
     def iter_rows(self, kind, return_type="reference", unlimited=False, index=-1):
         """Enforce current-epoch reference reads and count rows made available."""
