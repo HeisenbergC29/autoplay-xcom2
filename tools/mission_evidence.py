@@ -635,7 +635,7 @@ def matches_aid_proposal(fields, choice):
 
 
 def pull_comparison(markers, choice, history, geometry=False):
-    """Recover one v147 or v148 Aid comparison without borrowing a later Bind or treating it as available."""
+    """Recover one v147 or later Aid comparison without borrowing a later Bind or treating it as available."""
     if len(markers) != 1 or history < 0:
         return None
     fields = detail_fields(markers[0])
@@ -682,8 +682,55 @@ def pull_floor(sight, landing, position):
     return None
 
 
-def pull_position(fields, position, observation):
-    """Validate one v148 movement position, preserving separate raw risk and control floor."""
+def bind_damage(amount, armor, pierce, shield):
+    """Replay the SDK's signed piercing and mitigation cap before absorbing shields."""
+    reduction = max(0, armor - pierce) if armor else 0
+    return max(0, max(1, amount - reduction) - shield) if amount else 0
+
+
+def bind_impact(token, landing):
+    """Validate v149 evidence without interpreting a preview as an enemy order or death."""
+    if landing != 'bind_possible':
+        return dict(status=token) if token == 'not_applicable' else None
+    if token in ('hit_unknown', 'source_unknown', 'actions_unknown', 'defense_unknown', 'preview_unknown'):
+        return dict(status=token)
+    status, *raw = token.lower().split(',')
+    if (status not in ('immune', 'preview') or len(raw) != 11
+            or not all(re.fullmatch(r'0|-?[1-9][0-9]{0,9}', field) for field in raw)):
+        return None
+    hp, shield, armor, pierce, low, high, plus, zero, last, inputs, blocked = map(int, raw)
+    if (not 1 <= hp <= 10000 or not 0 <= shield <= 10000 or not 0 <= armor <= 10000
+            or not -10000 <= pierce <= 20000 or not 0 <= plus <= 100 or last not in (0, 1)
+            or not 0 <= blocked <= inputs <= 2147483647):
+        return None
+    if status == 'immune':
+        if any((low, high, plus, pierce)):
+            return None
+    elif not (1 <= low <= high <= 10000 and high == low + (plus > 0)):
+        return None
+    damage = [bind_damage(n, armor, pierce, shield) for n in (low, high)]
+    if zero != sum(weight for n, weight in zip(damage, (100 - plus, plus)) if n >= hp):
+        return None
+    return dict(status=status, hp=hp, effective_shield=shield, effective_armor=armor, pierce=pierce,
+                preview=[low, high], plus_pct=plus, hp_damage=damage, hp_loss=[min(hp, n) for n in damage],
+                zero_hp_pct=zero, last_able=bool(last), inputs_now=inputs, excluded=blocked,
+                movement='immobilized', future_inputs='unknown')
+
+
+def impact_summary(sample):
+    """Separate the conditional immediate result from any later native receipt."""
+    impact = sample.get('bind_impact')
+    if not impact:
+        return ''
+    if 'zero_hp_pct' not in impact:
+        return f" impact={impact['status']}"
+    return (f" if_bound={impact['status']} hp={impact['hp']} damage={impact['hp_damage']}"
+            f" hp_loss={impact['hp_loss']} zero_hp={impact['zero_hp_pct']}% last_able={impact['last_able']}"
+            f" immobilized inputs_now={impact['inputs_now']} excluded={impact['excluded']} future_inputs=unknown")
+
+
+def pull_position(fields, position, observation, with_impact=False):
+    """Validate one v148 or v149 movement position, preserving separate raw risk and control floor."""
     prefix = position + '_'
     raw = [fields.get(prefix + key, '') for key in ('x', 'y', 'z', 'enemy', 'pull', 'link')]
     if not all(re.fullmatch(r'0|[1-9]\d{0,9}', token) for token in raw):
@@ -697,6 +744,15 @@ def pull_position(fields, position, observation):
             or (landing in ('bind_possible', 'outside_bind', 'bind_unknown') and gate != 'declared')):
         return None
     expected = pull_floor(sight, landing, position)
+    extra = {}
+    if with_impact:
+        impact = bind_impact(fields.get(prefix + 'impact', '').lower(), landing)
+        if expected is None or not impact:
+            return None
+        extra['bind_impact'] = impact
+        if 'zero_hp_pct' in impact:
+            probability = impact['zero_hp_pct'] / 100
+            expected *= 1 + probability + (1 - probability) * impact['last_able'] / 2
     try:
         floor = float(fields[prefix + 'floor'])
         base = float(fields[prefix + 'base'])
@@ -707,10 +763,10 @@ def pull_position(fields, position, observation):
         return None
     return dict(tile=[x, y, z], enemy=enemy, pull=ability, linked_ability=link or None, gate=gate,
                 sight=sight, landing=landing, floor=floor,
-                ordinary=None if observation else base, adjusted=None if observation else max(base, floor))
+                ordinary=None if observation else base, adjusted=None if observation else max(base, floor), **extra)
 
 
-def movement_geometry(markers, history, start, choice):
+def movement_geometry(markers, history, start, choice, with_impact=False):
     """Attribute each proposal to its mover. A matching chosen endpoint still needs a native receipt."""
     samples, seen = [], set()
     for marker in markers:
@@ -722,10 +778,14 @@ def movement_geometry(markers, history, start, choice):
                 or not re.fullmatch(r'[1-9]\d{0,9}', fields.get('unit', ''))):
             return []
         actor = int(fields['unit'])
-        origin, end = (pull_position(fields, key, scope == 'observation') for key in ('origin', 'end'))
+        origin, end = (pull_position(fields, key, scope == 'observation', with_impact)
+                       for key in ('origin', 'end'))
         if (actor in seen or actor > 2147483647 or not origin or not end or origin['tile'] == end['tile']
                 or actor in (origin['enemy'], end['enemy'], origin['pull'], end['pull'])
                 or actor in (origin['linked_ability'], end['linked_ability'])
+                or (with_impact and origin['linked_ability'] and origin['linked_ability'] == end['linked_ability']
+                    and (origin['enemy'] != end['enemy'] or (origin['landing'] == end['landing'] == 'bind_possible'
+                         and origin['bind_impact'] != end['bind_impact'])))
                 or (origin['pull'] == end['pull'] and any(origin[k] != end[k]
                     for k in ('enemy', 'linked_ability', 'gate')))):
             return []
@@ -742,7 +802,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    geometry = revisions == ['mission-report-v148']
+    with_impact = revisions == ['mission-report-v149']
+    geometry = with_impact or revisions == ['mission-report-v148']
     aid = geometry or revisions == ['mission-report-v147']
     paired = aid or revisions == ['mission-report-v146']
     retreat = paired or revisions == ['mission-report-v145']
@@ -798,7 +859,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if not invalid and decision in movements and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
-                    and (review := movement_geometry(movements[decision], history, item['decision_seq'], proposal))):
+                    and (review := movement_geometry(movements[decision], history, item['decision_seq'],
+                                                    proposal, with_impact))):
                 item['pull_geometry'] = review
         if not choices:
             if submitted or decision in unresolved:
@@ -917,7 +979,7 @@ def summary_lines(report):
                              f"matches_choice={proposal['matches_choice']} tile={sample['tile']} "
                              f"enemy={sample['enemy']} ability={sample['pull']} sight={sample['sight']} "
                              f"landing={sample['landing']} floor={sample['floor']:g} readiness=unverified "
-                             f"link={sample['linked_ability'] or '-'} gate={sample['gate']}")
+                             f"link={sample['linked_ability'] or '-'} gate={sample['gate']}" + impact_summary(sample))
         if review := row.get('pull_control'):
             for sample in review['samples']:
                 lines.append(f"    D{row['decision']} Aid {sample['position']} recipient={sample['recipient']} "

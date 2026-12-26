@@ -1,5 +1,5 @@
 /** One decision view of aimed displacement for visible Aid contacts or known movement threats.
- * Use declarations and geometry only. No ability activation, enemy resources,
+ * Use declarations, geometry and conditional hit previews. No ability activation,
  * hidden orders or temporary edits to game history are needed.
  */
 class APX_AidExposure extends Object
@@ -25,6 +25,7 @@ var int PullID, BindID;
 var float Bonus;
 var name LandingGate;
 var private APX_PullGeometry Geometry;
+var private APX_BindImpact Impact;
 
 /** Store only the strongest lane per position. Keep the unadjusted risk for review. */
 struct PullPosition
@@ -33,6 +34,7 @@ struct PullPosition
     var int EnemyID, AbilityID, LinkID;
     var name SightGate, Landing, ChainGate;
     var float FloorValue, Ordinary;
+    var string ImpactDetail;
 };
 
 var private array<PullPosition> Positions;
@@ -439,6 +441,7 @@ static function APX_AidExposure CaptureMovement(XComGameState_Unit Observer, int
     }
     if (View.Lanes.Length == 0 || !View.Geometry.Current())
         return none;
+    View.Impact = new class'APX_BindImpact';
     return View;
 }
 
@@ -473,6 +476,7 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
     local XComGameState_Unit Enemy;
     local int Index;
     local float Value;
+    local string ImpactDetail;
 
     if (!Geometry.Owns(Soldier) || MoverID != Soldier.ObjectID)
         return Ordinary;
@@ -485,7 +489,13 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Lane.EnemyID));
         Value = Measure(Lane, Enemy, Soldier, Tile, true);
-        if (LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Current())
+        ImpactDetail = "not_applicable";
+        if (Value > 0.0 && LastLanding == 'bind_possible' && Lane.BindID > 0)
+        {
+            Value *= Impact.Factor(Soldier, Enemy, Lane.BindID);
+            ImpactDetail = Impact.Detail;
+        }
+        if (LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Owns(Soldier))
             return Ordinary;
         if (Sample.AbilityID <= 0 || Value > Sample.FloorValue
             || (Value == Sample.FloorValue && Lane.AbilityID < Sample.AbilityID))
@@ -497,6 +507,7 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
             Sample.SightGate = LastSight;
             Sample.Landing = LastLanding;
             Sample.FloorValue = Value;
+            Sample.ImpactDetail = ImpactDetail;
         }
     }
     Positions.AddItem(Sample);
@@ -510,7 +521,8 @@ private static function string DescribePosition(string Prefix, PullPosition Samp
         @ Prefix $ "_enemy=" $ Sample.EnemyID @ Prefix $ "_pull=" $ Sample.AbilityID
         @ Prefix $ "_link=" $ Sample.LinkID @ Prefix $ "_chain=" $ Sample.ChainGate
         @ Prefix $ "_sight=" $ Sample.SightGate @ Prefix $ "_landing=" $ Sample.Landing
-        @ Prefix $ "_floor=" $ Sample.FloorValue @ Prefix $ "_base=" $ Sample.Ordinary;
+        @ Prefix $ "_floor=" $ Sample.FloorValue @ Prefix $ "_base=" $ Sample.Ordinary
+        @ Prefix $ "_impact=" $ Sample.ImpactDetail;
 }
 
 /** Remember the first sample disqualified by the control adjustment alone.
