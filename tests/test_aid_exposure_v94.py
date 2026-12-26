@@ -20,6 +20,7 @@ FIELDS = ("Lanes,PullOnly,Defense,PullID,BindID,Bonus,LandingGate,Geometry,Posit
 def adapt(name, body):
     """Bridge class references, struct value copies and initialized UC locals."""
     body = body.replace("new class'APX_AidExposure'", "NewView()")
+    body = body.replace("new class'APX_BindImpact'", "NewImpact()")
     body = re.sub(r"class'APX_UnitStats'\.const\.(\w+)", r"Facts['\1']", body)
     body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
     body = re.sub(r"local array<int> (Candidates, IDs, Followups, Status);",
@@ -130,7 +131,11 @@ class AidExposureTests(unittest.TestCase):
 
     def view(self):
         """Construct a separate bounded UC exposure instance for every scan."""
-        return bind_view(NS(Positions=UCArray(), ComparedMovers=UCArray(), MoverID=0, int=int,
+        def fallback():
+            """Model absent damage data in legacy fixtures. v149 injects a loaded effect and preview."""
+            return NS(Factor=lambda *_:1, Detail="hit_unknown")
+
+        return bind_view(NS(NewImpact=getattr(self,"new_impact",fallback), Positions=UCArray(), ComparedMovers=UCArray(), MoverID=0, int=int,
             APX_PullGeometry=getattr(self, "geometry", None) or self.clear_geometry(), NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
             PullID=0, BindID=0, Bonus=0, DecisionIndex=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,
             XWORLD=self.t.XWORLD, XComGameState_Unit=lambda x:x, XComGameState_Ability=lambda x:x,

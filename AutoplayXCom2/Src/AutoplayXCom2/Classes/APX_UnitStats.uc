@@ -1489,7 +1489,7 @@ private static function int FindPullDeclaration(const out array<X2Effect> Effect
 /** Only deterministic on-hit declarations can support an aimed control
  * premium. Never invoke a chance delegate or condition to resolve a doubt.
  */
-private static function bool OnHitOnly(X2Effect Effect)
+static function bool OnHitOnly(X2Effect Effect)
 {
     return Effect != none && Effect.bApplyOnHit && !Effect.bApplyOnMiss
         && Effect.ApplyChanceFn == none && (Effect.ApplyChance == 0 || Effect.ApplyChance == 100)
