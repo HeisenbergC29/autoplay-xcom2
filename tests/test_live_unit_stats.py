@@ -57,12 +57,14 @@ def expression(source):
             ("class'X2Effect_ApplyPoisonToWorld'.default.Duration", "PoisonFieldDuration"),
             ("class'X2StatusEffects'.default.PoisonedName", "PoisonStatusName"),
             ("class'X2AbilityTemplateManager'.default.BoundName", "BoundStatusName"),
+            ("class'X2CharacterTemplateManager'.default.GOHBindActionPoint", "PullPoint"),
+            ("class'X2AbilityToHitCalc_DeadEye'", "'X2AbilityToHitCalc_DeadEye'"),
             ("class'X2Ability_CarryUnit'.default.CarryUnitEffectName", "CarryStatusName"),
             ("class'X2Effect_PersistentVoidConduit'.default.EffectName", "VoidConduitStatusName")):
         source = source.replace(native, fixture)
     for cls in ("X2Effect_ApplyPoisonToWorld", "X2Effect_PersistentStatChange",
                 "X2AbilityTarget_Cursor", "X2AbilityMultiTarget_Cylinder",
-                "X2Effect_GetOverHere", "X2Effect_ImmediateAbilityActivation",
+                "X2Effect_GetOverHere", "X2Effect_ImmediateAbilityActivation", "X2AbilityCost_ActionPoints",
                 "X2Effect_ViperBindSustained", "X2Effect_ApplyWeaponDamage",
                 "X2Effect_ApplyDirectionalWorldDamage", "X2Effect_GrantActionPoints",
                 "X2Effect_Knockback", "X2Condition_UnitProperty", "X2Condition_Visibility",
@@ -394,8 +396,9 @@ class LiveUnitStatsTests(unittest.TestCase):
         # never classify a unit or ability by a hardcoded name.
         clean = CHECKS.without_comments(self.source)
         self.assertEqual(1, clean.count("GetMyTemplateName("))
-        self.assertIn("Ability.GetMyTemplateName() != ExpectedName",
-                      function_body(clean, "CurrentPullTemplate"))
+        identity = function_body(clean, "CurrentPullTemplate")
+        self.assertIn("StoredName = Ability.GetMyTemplateName()", identity)
+        self.assertIn("StoredName != ExpectedName", identity)
         self.assertIn("private static function float ReadArmor(", self.source)
         self.assertIn("private static function PopulateFacts(", self.source)
 

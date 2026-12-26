@@ -566,15 +566,105 @@ def support_comparison(markers, choice, history):
     return support_forecast(fields,choice,result)
 
 
+# Names on the left of the lookup are distinct from a resolved follow-up
+# which failed a control or point check. Both can preserve displacement.
+PULL_NO_LINK = frozenset("""
+    immediate_absent immediate_unknown immediate_name immediate_callback immediate_source
+    immediate_target link_absent link_duplicate link_unverified link_self link_unloaded
+""".split())
+PULL_LINKED = frozenset("""
+    declared immediate_hit pull_target control_unreadable control_unknown control_absent
+    bound_class bound_name bound_hit bound_callback bound_limit bound_mobility bound_duplicate
+    bound_missing sustain_class sustain_hit sustain_name sustain_cleanup sustain_duplicate
+    sustain_missing control_target grant_unknown grant_ambiguous grant_missing grant_point
+    grant_conditional cost_shape cost_amount cost_point control_aim
+""".split())
+
+
+def pull_sample(fields, position, defense):
+    """Read one evaluated lane, distinguishing a link, a control premium and an actual attack."""
+    prefix = position + '_'
+    keys = ('enemy', 'pull', 'link', 'bind')
+    raw = [fields.get(prefix + k, '') for k in keys]
+    if not all(re.fullmatch(r'0|[1-9]\d{0,9}', value) for value in raw):
+        return None
+    enemy, pull, link, bind = map(int, raw)
+    gate = fields.get(prefix + 'chain', '').lower()
+    if (not enemy or not pull or enemy == pull or max(enemy, pull, link, bind) > 2147483647
+            or link in (enemy, pull) or gate not in (PULL_LINKED if link else PULL_NO_LINK)
+            or bind != (link if gate == 'declared' else 0)):
+        return None
+    try:
+        value = float(fields.get(prefix + 'control_value', ''))
+    except ValueError:
+        return None
+    expected = (36 if bind else 12) * min(40, defense) / 100
+    if not isfinite(value) or abs(value - expected) > 0.0001:
+        return None
+    return dict(position=position, enemy=enemy, pull=pull, linked_ability=link or None,
+                bind=bind or None, gate=gate, control_value=value)
+
+
+def matches_aid_proposal(fields, choice):
+    """Bind the comparison to its cast, redirected recipient or proposed mover."""
+    order = fields.get('order')
+    if order == '1':
+        return (choice.get('kind') == 'move' and choice.get('move_planner') == 'mission'
+                and fields.get('route_estimate', '').lower() == 'true'
+                and fields.get('recipient') == str(positive(choice.get('unit'))))
+    target = 'other' if order == '2' else 'recipient'
+    return (order in ('0', '2') and choice.get('kind') == 'action' and choice.get('ability') == 'AidProtocol'
+            and fields.get('source') == str(positive(choice.get('unit')))
+            and fields.get('pull_cast') == str(positive(choice.get('ability_id')))
+            and fields.get(target) == str(positive(choice.get('target'))))
+
+
+def pull_comparison(markers, choice, history):
+    """Recover one v147 Aid comparison without borrowing a later Bind or treating it as available."""
+    if len(markers) != 1 or history < 0:
+        return None
+    fields = detail_fields(markers[0])
+    if (fields.get('pull_history') != str(history) or fields.get('pull_ready') != 'unverified'
+            or fields.get('future_order') != 'unverified' or not matches_aid_proposal(fields, choice)
+            or not all(re.fullmatch(r'[1-9]\d{0,9}', fields.get(k, ''))
+                       for k in ('defense', 'source', 'recipient', 'pull_cast'))):
+        return None
+    samples, identities = [], {}
+    for position in ('origin', 'end', 'other'):
+        if fields.get(position + '_pull') == '0':
+            if (fields.get(position + '_bind') != '0'
+                    or any(position + suffix in fields for suffix in ('_chain','_link','_enemy'))
+                    or not re.fullmatch(r'0(?:\.0+)?', fields.get(position + '_control_value', ''))):
+                return None
+            continue
+        target = fields.get('other' if position == 'other' else 'recipient', '')
+        sample = pull_sample(fields, position, int(fields['defense']))
+        if (sample is None or not re.fullmatch(r'[1-9]\d{0,9}', target)
+                or (position == 'end' and fields.get('route_estimate', '').lower() != 'true')):
+            return None
+        identity = (sample['enemy'], sample['linked_ability'], sample['gate'])
+        if identities.setdefault(sample['pull'], identity) != identity:
+            return None
+        samples.append(dict(sample, recipient=int(target)))
+    if samples:
+        return dict(marker_seq=markers[0]['seq'], source=int(fields['source']), cast=int(fields['pull_cast']),
+                    defense=int(fields['defense']), readiness='unverified', samples=samples)
+    return None
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    protected = revisions in (['mission-report-v144'], ['mission-report-v145'], ['mission-report-v146'])
+    aid = revisions == ['mission-report-v147']
+    paired = aid or revisions == ['mission-report-v146']
+    retreat = paired or revisions == ['mission-report-v145']
+    protected = retreat or revisions == ['mission-report-v144']
     standard = protected or revisions == ['mission-report-v143']
     cones = defaultdict(list)
     support = defaultdict(list)
+    pulls = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -587,10 +677,12 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             receipts[decision].append(row)
         elif row['event'] == 'marker' and row.get('kind') == 'end_turn_requested':
             end_turns.add(decision)
-        elif revisions in (['mission-report-v145'], ['mission-report-v146']) and row['event'] == 'marker' and row.get('kind') == 'cone_retreat':
+        elif retreat and row['event'] == 'marker' and row.get('kind') == 'cone_retreat':
             cones[decision].append(row)
-        elif revisions == ['mission-report-v146'] and row['event'] == 'marker' and row.get('kind') == 'cone_support':
+        elif paired and row['event'] == 'marker' and row.get('kind') == 'cone_support':
             support[decision].append(row)
+        elif aid and row['event'] == 'marker' and row.get('kind') == 'aid_timing':
+            pulls[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -643,6 +735,10 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             if (support[decision][0]['seq'] > item['decision_seq']
                     and (review := support_comparison(support[decision], choice, history))):
                 item['cone_support'] = review
+        if not invalid and decision in pulls and item['history'] == history and starts[decision]:
+            if (pulls[decision][0]['seq'] > item['decision_seq']
+                    and (review := pull_comparison(pulls[decision], choice, history))):
+                item['pull_control'] = review
         if choice.get('accepted') is not True:
             yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
             continue
@@ -720,6 +816,11 @@ def summary_lines(report):
                 if review['best']['net_damage'] is None:
                     line += " post-turn damage unknown"
             lines.append(line)
+        if review := row.get('pull_control'):
+            for sample in review['samples']:
+                lines.append(f"    D{row['decision']} Aid {sample['position']} recipient={sample['recipient']} "
+                             f"enemy={sample['enemy']} pull={sample['pull']} link={sample['linked_ability'] or '-'} "
+                             f"gate={sample['gate']} control={sample['control_value']:g} readiness=unverified")
         if comparison := row.get('shot_comparison'):
             for role in ('selected', 'alternative'):
                 if role not in comparison:

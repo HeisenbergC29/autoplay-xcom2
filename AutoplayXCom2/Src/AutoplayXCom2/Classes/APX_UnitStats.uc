@@ -1485,54 +1485,80 @@ private static function int FindPullDeclaration(const out array<X2Effect> Effect
     return Found;
 }
 
-/** Confirm the stock bound-status declaration and its mobility multiplier.
- * A class/name alone is not sufficient when the loaded properties changed.
- * The callback must be installed, but we do not execute or identify it.
+/** Only deterministic on-hit declarations can support an aimed control
+ * premium. Never invoke a chance delegate or condition to resolve a doubt.
  */
-private static function bool HasDeclaredBoundStatus(X2Effect Effect)
+private static function bool OnHitOnly(X2Effect Effect)
+{
+    return Effect != none && Effect.bApplyOnHit && !Effect.bApplyOnMiss
+        && Effect.ApplyChanceFn == none && (Effect.ApplyChance == 0 || Effect.ApplyChance == 100)
+        && Effect.TargetConditions.Length == 0;
+}
+
+/** Identify the precise rejected property of the installed target status.
+ * The callback must be installed. No declaration executes it here.
+ */
+private static function name BoundStatusGate(X2Effect Effect)
 {
     local X2Effect_PersistentStatChange BoundStatus;
     local int Index;
 
-    if (Effect == none || Effect.Class != class'X2Effect_PersistentStatChange'
-        || !Effect.bApplyOnHit)
-        return false;
+    if (Effect == none || Effect.Class != class'X2Effect_PersistentStatChange')
+        return 'bound_class';
     BoundStatus = X2Effect_PersistentStatChange(Effect);
-    if (BoundStatus.EffectName != class'X2AbilityTemplateManager'.default.BoundName
-        || BoundStatus.EffectAddedFn == none || BoundStatus.m_aStatChanges.Length > 32)
-        return false;
+    if (BoundStatus.EffectName != class'X2AbilityTemplateManager'.default.BoundName)
+        return 'bound_name';
+    if (!OnHitOnly(Effect))
+        return 'bound_hit';
+    if (BoundStatus.EffectAddedFn == none)
+        return 'bound_callback';
+    if (BoundStatus.m_aStatChanges.Length > 32)
+        return 'bound_limit';
     for (Index = 0; Index < BoundStatus.m_aStatChanges.Length; ++Index)
     {
         if (BoundStatus.m_aStatChanges[Index].StatType == eStat_Mobility
             && BoundStatus.m_aStatChanges[Index].ModOp == MODOP_PostMultiplication
             && BoundStatus.m_aStatChanges[Index].StatAmount >= 0.0
             && BoundStatus.m_aStatChanges[Index].StatAmount < 1.0)
-            return true;
+            return 'declared';
     }
-    return false;
+    return 'bound_mobility';
 }
 
-/** Recognize the declared stock bound status plus exact sustained mechanism
- * that owns/removes it. The native status name is an effect identity, not an
- * ability name. Require one declaration of each identity, not merely one
- * valid match among duplicates. Derived/conflicting same-identity effects
- * are ambiguous. Unrelated unknown effects do not erase positive evidence.
- * This does not certify actual immobilization, activation, immunity or duration.
+/** Require target cleanup and a named continuation on the exact sustained
+ * effect. This says nothing about a later tick, its damage or its availability.
  */
-private static function int DeclaredBindControl(X2AbilityTemplate Template)
+private static function name SustainedGate(X2Effect Effect)
+{
+    local X2Effect_ViperBindSustained Sustain;
+
+    if (Effect == none || Effect.Class != class'X2Effect_ViperBindSustained')
+        return 'sustain_class';
+    Sustain = X2Effect_ViperBindSustained(Effect);
+    if (!OnHitOnly(Sustain))
+        return 'sustain_hit';
+    if (Sustain.SustainedAbilityName == '')
+        return 'sustain_name';
+    if (Sustain.EffectsToRemoveFromTarget.Length > 32
+        || Sustain.EffectsToRemoveFromTarget.Find(class'X2AbilityTemplateManager'.default.BoundName) == INDEX_NONE)
+        return 'sustain_cleanup';
+    return 'declared';
+}
+
+/** A unique target status and its unique sustained mechanism must agree.
+ * Opaque unrelated effects cannot hide a valid pair or certify absence.
+ */
+private static function name DeclaredBindControl(X2AbilityTemplate Template)
 {
     local X2Effect Effect;
     local X2Effect_Persistent Persistent;
-    local X2Effect_ViperBindSustained Sustain;
-    local int BoundCount, SustainedCount;
-    local bool bBound, bSustained, bIncomplete;
+    local name Bound, Sustained;
+    local bool bIncomplete;
 
     if (Template == none || Template.AbilityTargetEffects.Length > 32)
-        return EquipmentUnknown;
-    BoundCount = 0;
-    SustainedCount = 0;
-    bBound = false;
-    bSustained = false;
+        return 'control_unreadable';
+    Bound = '';
+    Sustained = '';
     bIncomplete = false;
     foreach Template.AbilityTargetEffects(Effect)
     {
@@ -1542,74 +1568,83 @@ private static function int DeclaredBindControl(X2AbilityTemplate Template)
             continue;
         }
         Persistent = X2Effect_Persistent(Effect);
-        if (Persistent != none
-            && Persistent.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
+        if (Persistent != none && Persistent.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
         {
-            ++BoundCount;
-            if (BoundCount > 1)
-                return EquipmentUnknown;
-            if (HasDeclaredBoundStatus(Effect))
-                bBound = true;
-            else
-                bIncomplete = true;
+            if (Bound != '')
+                return 'bound_duplicate';
+            Bound = BoundStatusGate(Effect);
         }
         if (Effect.IsA('X2Effect_ViperBindSustained'))
         {
-            ++SustainedCount;
-            if (SustainedCount > 1)
-                return EquipmentUnknown;
-            Sustain = X2Effect_ViperBindSustained(Effect);
-            if (Effect.Class == class'X2Effect_ViperBindSustained'
-                && Sustain != none && Sustain.bApplyOnHit && Sustain.SustainedAbilityName != ''
-                && Sustain.EffectsToRemoveFromTarget.Length <= 32
-                && Sustain.EffectsToRemoveFromTarget.Find(
-                    class'X2AbilityTemplateManager'.default.BoundName) != INDEX_NONE)
-                bSustained = true;
-            else
-                bIncomplete = true;
+            if (Sustained != '')
+                return 'sustain_duplicate';
+            Sustained = SustainedGate(Effect);
         }
-        if (!KnownOtherPullEffect(Effect)
-            && Effect.Class != class'X2Effect_GetOverHere'
+        if (!KnownOtherPullEffect(Effect) && Effect.Class != class'X2Effect_GetOverHere'
             && Effect.Class != class'X2Effect_ImmediateAbilityActivation')
             bIncomplete = true;
     }
-    if (BoundCount == 1 && SustainedCount == 1 && bBound && bSustained
-        && Template.AbilityTargetStyle != none
-        && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Single')
-        return EquipmentPresent;
-    if (bBound || bSustained || bIncomplete || Template.AbilityMultiTargetEffects.Length > 0)
-        return EquipmentUnknown;
-    return EquipmentAbsent;
+    return ControlPairGate(Template, Bound, Sustained, bIncomplete);
 }
 
-/** Resolve the explicit native reference only against the authorized installed
- * templates of this same subject. A duplicate name or unresolved row prevents
- * claiming which ability native FindAbility would choose.
+/** Classify partial pairs without turning an unknown property into a
+ * negative claim. A supported pair applies to one primary target.
  */
-private static function int FindInstalledPullFollowup(
-    const out array<X2AbilityTemplate> Templates, name FollowupName)
+private static function name ControlPairGate(X2AbilityTemplate Template, name Bound, name Sustained, bool bIncomplete)
 {
-    local X2AbilityTemplate Template;
+    if (Bound == '' && Sustained == '')
+    {
+        if (bIncomplete || Template.AbilityMultiTargetEffects.Length > 0)
+            return 'control_unknown';
+        return 'control_absent';
+    }
+    if (Bound == '')
+        return 'bound_missing';
+    if (Bound != 'declared')
+        return Bound;
+    if (Sustained == '')
+        return 'sustain_missing';
+    if (Sustained != 'declared')
+        return Sustained;
+    if (Template.AbilityTargetStyle == none || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+        return 'control_target';
+    return 'declared';
+}
+
+/** Preserve the public fact states independently of the diagnostic name. */
+private static function int ControlStatus(name Gate)
+{
+    if (Gate == 'declared')
+        return EquipmentPresent;
+    if (Gate == 'control_absent')
+        return EquipmentAbsent;
+    return EquipmentUnknown;
+}
+
+/** Native lookup uses the stored name. An unrelated unmaterialized
+ * template with a verified different name cannot shadow this link.
+ * Reject missing identities (-1), absent names (-2) and duplicates (-3).
+ */
+private static function int FindInstalledPullFollowup(const out array<name> VerifiedNames, name FollowupName)
+{
+    local name Installed;
     local int Index, Found;
     local bool bIncomplete;
 
-    if (FollowupName == '' || Templates.Length > 128)
+    if (FollowupName == '' || VerifiedNames.Length > 128)
         return -1;
     Found = -2;
     Index = -1;
     bIncomplete = false;
-    foreach Templates(Template)
+    foreach VerifiedNames(Installed)
     {
         ++Index;
-        if (Template == none || Template.DataName == '')
-        {
+        if (Installed == '')
             bIncomplete = true;
-            continue;
-        }
-        if (Template.DataName == FollowupName)
+        if (Installed == FollowupName)
         {
             if (Found >= 0)
-                return -1;
+                return -3;
             Found = Index;
         }
     }
@@ -1860,25 +1895,177 @@ private static function ReadPullTemplateConditions(X2AbilityTemplate Template, i
     }
 }
 
-/** Resolve one primary pull and its explicit immediate source-to-same-target
- * activation. FollowupName is the actual declared reference, not a whitelist.
- * No inferred AdditionalAbilities or recursion through sustained chains.
+/** Check the source's declared extra point, without inspecting its live
+ * resources. A conditional grant cannot stand in for the stock point.
  */
-private static function ReadPullMechanism(int Row,
+private static function name PullPointGate(X2AbilityTemplate Template)
+{
+    local X2Effect Effect;
+    local X2Effect_GrantActionPoints Grant;
+    local name Point;
+
+    Point = class'X2CharacterTemplateManager'.default.GOHBindActionPoint;
+    if (Point == '' || Template.AbilityShooterEffects.Length > 32)
+        return 'grant_unknown';
+    Grant = none;
+    foreach Template.AbilityShooterEffects(Effect)
+    {
+        if (Effect == none)
+            return 'grant_unknown';
+        if (!Effect.IsA('X2Effect_GrantActionPoints'))
+            continue;
+        if (Effect.Class != class'X2Effect_GrantActionPoints' || Grant != none)
+            return 'grant_ambiguous';
+        Grant = X2Effect_GrantActionPoints(Effect);
+    }
+    if (Grant == none)
+        return 'grant_missing';
+    if (Grant.PointType != Point || Grant.NumActionPoints != 1)
+        return 'grant_point';
+    if (!OnHitOnly(Grant) || Grant.bApplyOnlyWhenOut || Grant.SkipWithEffect.Length > 0)
+        return 'grant_conditional';
+    return 'declared';
+}
+
+/** The immediate ability must accept the point granted to the source.
+ * Its native availability and post-pull target list remain unobserved.
+ */
+private static function name BindCostGate(X2AbilityTemplate Template)
+{
+    local X2AbilityCost_ActionPoints Cost;
+
+    if (Template.AbilityCosts.Length != 1 || Template.AbilityCosts[0] == none
+        || Template.AbilityCosts[0].Class != class'X2AbilityCost_ActionPoints')
+        return 'cost_shape';
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    if (Cost.iNumPoints != 1 || Cost.bMoveCost || Cost.bFreeCost || Cost.bAddWeaponTypicalCost
+        || !Cost.bConsumeAllPoints)
+        return 'cost_amount';
+    if (Cost.AllowedTypes.Length > 32
+        || Cost.AllowedTypes.Find(class'X2CharacterTemplateManager'.default.GOHBindActionPoint) == INDEX_NONE)
+        return 'cost_point';
+    if (Template.AbilityToHitCalc == none || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye')
+        return 'control_aim';
+    return 'declared';
+}
+
+/** Mirror the source and target selectors used by OnFireImmediateAbility.
+ * Never call its event or treat the later sustained tick as the opener.
+ */
+private static function name ImmediateGate(X2Effect_ImmediateAbilityActivation Immediate)
+{
+    if (Immediate.AbilityName == '')
+        return 'immediate_name';
+    if (Immediate.EffectAddedFn == none)
+        return 'immediate_callback';
+    if (Immediate.ActivateAbilityOnTarget)
+        return 'immediate_source';
+    if (!Immediate.EffectTargetOnly)
+        return 'immediate_target';
+    return 'declared';
+}
+
+/** Retain a unique installed ID separately from its control and cost
+ * checks. An unrelated uncertain identity still vetoes resolution.
+ */
+private static function name ReadPullLink(int Row, int Followup, X2Effect_GetOverHere Pull,
+    X2Effect_ImmediateAbilityActivation Immediate, const out array<X2AbilityTemplate> Templates,
+    const out array<int> AbilityIDs, const out array<name> ControlGates,
+    out array<int> FollowupIDs, out array<float> Values, out array<int> Status)
+{
+    local int Start;
+    local name Gate;
+
+    Start = Row * PullFactCount;
+    if (Followup == -2)
+    {
+        Status[Start + PullInstalledFollowup] = EquipmentAbsent;
+        Status[Start + PullChainedControl] = EquipmentAbsent;
+        return 'link_absent';
+    }
+    if (Followup == -3)
+        return 'link_duplicate';
+    if (Followup < 0)
+        return 'link_unverified';
+    if (Followup == Row)
+        return 'link_self';
+    if (Templates[Followup] == none)
+        return 'link_unloaded';
+    FollowupIDs[Row] = AbilityIDs[Followup];
+    StoreFact(Values, Status, Start + PullInstalledFollowup, 1.0, true, false);
+    if (!OnHitOnly(Pull) || Status[Start + PullSingleTarget] != FactKnown)
+        return 'pull_target';
+    if (!OnHitOnly(Immediate))
+        return 'immediate_hit';
+    Gate = ControlGates[Followup];
+    if (Gate == 'declared')
+        Gate = PullPointGate(Templates[Row]);
+    if (Gate == 'declared')
+        Gate = BindCostGate(Templates[Followup]);
+    Status[Start + PullChainedControl] = ControlStatus(Gate);
+    if (Gate == 'declared')
+        Values[Start + PullChainedControl] = 1.0;
+    return Gate;
+}
+
+/** Record the immediate declaration even when the recipient or link
+ * cannot be confirmed. Missing and ambiguous declarations stay distinct.
+ */
+private static function name ReadImmediate(int Row, X2Effect_GetOverHere Pull,
     const out array<X2AbilityTemplate> Templates, const out array<int> AbilityIDs,
+    const out array<name> VerifiedNames, const out array<name> ControlGates,
+    out array<name> FollowupNames, out array<int> FollowupIDs,
+    out array<float> Values, out array<int> Status)
+{
+    local X2AbilityTemplate Template;
+    local X2Effect_ImmediateAbilityActivation Immediate;
+    local name Gate;
+    local int Start, Index, Followup;
+
+    Start = Row * PullFactCount;
+    Template = Templates[Row];
+    Index = FindPullDeclaration(Template.AbilityTargetEffects, true);
+    if (Index < 0)
+    {
+        if (Index != -2 || Template.AbilityMultiTargetEffects.Length > 0)
+            return 'immediate_unknown';
+        Status[Start + PullImmediate] = EquipmentAbsent;
+        Status[Start + PullInstalledFollowup] = EquipmentAbsent;
+        Status[Start + PullChainedControl] = EquipmentAbsent;
+        return 'immediate_absent';
+    }
+    Immediate = X2Effect_ImmediateAbilityActivation(Template.AbilityTargetEffects[Index]);
+    FollowupNames[Row] = Immediate.AbilityName;
+    StoreFact(Values, Status, Start + PullImmediateOnHit, 0.0, true, false);
+    if (Immediate.bApplyOnHit)
+        Values[Start + PullImmediateOnHit] = 1.0;
+    Gate = ImmediateGate(Immediate);
+    if (Gate != 'declared')
+        return Gate;
+    StoreFact(Values, Status, Start + PullImmediate, 1.0, true, false);
+    Followup = FindInstalledPullFollowup(VerifiedNames, Immediate.AbilityName);
+    return ReadPullLink(Row, Followup, Pull, Immediate, Templates, AbilityIDs, ControlGates,
+        FollowupIDs, Values, Status);
+}
+
+/** Price no action here. Record independent primary pull facts and one
+ * diagnostic per ability, reusing the direct control check for all links.
+ */
+private static function name ReadPullMechanism(int Row,
+    const out array<X2AbilityTemplate> Templates, const out array<int> AbilityIDs,
+    const out array<name> VerifiedNames, const out array<name> ControlGates,
     out array<name> FollowupNames, out array<int> FollowupIDs,
     out array<float> Values, out array<int> Status)
 {
     local X2AbilityTemplate Template;
     local X2Effect_GetOverHere Pull;
-    local X2Effect_ImmediateAbilityActivation Immediate;
-    local int Start, Index, Followup;
+    local int Start, Index;
 
     Start = Row * PullFactCount;
     Template = Templates[Row];
     if (Template == none)
-        return;
-    Status[Start + PullDirectBind] = DeclaredBindControl(Template);
+        return 'identity_unknown';
+    Status[Start + PullDirectBind] = ControlStatus(ControlGates[Row]);
     if (Status[Start + PullDirectBind] == EquipmentPresent)
         Values[Start + PullDirectBind] = 1.0;
     ReadPullTemplateConditions(Template, Start, Values, Status);
@@ -1890,7 +2077,7 @@ private static function ReadPullMechanism(int Row,
             Status[Start + PullEffect] = EquipmentAbsent;
             Status[Start + PullChainedControl] = EquipmentAbsent;
         }
-        return;
+        return 'no_pull';
     }
     Pull = X2Effect_GetOverHere(Template.AbilityTargetEffects[Index]);
     StoreFact(Values, Status, Start + PullEffect, 1.0, true, false);
@@ -1900,74 +2087,80 @@ private static function ReadPullMechanism(int Row,
     StoreFact(Values, Status, Start + PullOnHit, 0.0, true, false);
     if (Pull.bApplyOnHit)
         Values[Start + PullOnHit] = 1.0;
-
-    Index = FindPullDeclaration(Template.AbilityTargetEffects, true);
-    if (Index < 0)
-    {
-        if (Index == -2 && Template.AbilityMultiTargetEffects.Length == 0)
-        {
-            Status[Start + PullImmediate] = EquipmentAbsent;
-            Status[Start + PullInstalledFollowup] = EquipmentAbsent;
-            Status[Start + PullChainedControl] = EquipmentAbsent;
-        }
-        return;
-    }
-    Immediate = X2Effect_ImmediateAbilityActivation(Template.AbilityTargetEffects[Index]);
-    FollowupNames[Row] = Immediate.AbilityName;
-    StoreFact(Values, Status, Start + PullImmediateOnHit, 0.0, true, false);
-    if (Immediate.bApplyOnHit)
-        Values[Start + PullImmediateOnHit] = 1.0;
-    if (Immediate.AbilityName == '' || Immediate.EffectAddedFn == none
-        || Immediate.ActivateAbilityOnTarget || !Immediate.EffectTargetOnly)
-        return;
-    StoreFact(Values, Status, Start + PullImmediate, 1.0, true, false);
-    Followup = FindInstalledPullFollowup(Templates, Immediate.AbilityName);
-    if (Followup < 0)
-    {
-        if (Followup == -2)
-        {
-            Status[Start + PullInstalledFollowup] = EquipmentAbsent;
-            Status[Start + PullChainedControl] = EquipmentAbsent;
-        }
-        return;
-    }
-    if (Followup == Row)
-        return;
-    FollowupIDs[Row] = AbilityIDs[Followup];
-    StoreFact(Values, Status, Start + PullInstalledFollowup, 1.0, true, false);
-    if (!Pull.bApplyOnHit || !Immediate.bApplyOnHit
-        || Status[Start + PullSingleTarget] != FactKnown)
-        return;
-    Status[Start + PullChainedControl] = DeclaredBindControl(Templates[Followup]);
-    if (Status[Start + PullChainedControl] == EquipmentPresent)
-        Values[Start + PullChainedControl] = 1.0;
+    return ReadImmediate(Row, Pull, Templates, AbilityIDs, VerifiedNames, ControlGates,
+        FollowupNames, FollowupIDs, Values, Status);
 }
 
-/** Re-resolve installed rows from the same authorized snapshot. Missing
- * templates remain explicit nulls, never inferred from global template names.
+/** FindAbility matches the stored name, which survives a missing template.
+ * Such a row can rule out a competing identity, never provide the control.
+ * Ignore changed names, stale entries and other owners entirely.
  */
 private static function X2AbilityTemplate CurrentPullTemplate(XComGameStateHistory History,
-    int HistoryIndex, int SubjectID, int AbilityID, name ExpectedName)
+    int HistoryIndex, int SubjectID, int AbilityID, name ExpectedName, int Row, out array<name> VerifiedNames)
 {
     local XComGameState_Ability Ability;
     local X2AbilityTemplate Template;
+    local name StoredName;
 
     if (AbilityID <= 0 || !IsCurrentSnapshot(History, HistoryIndex))
         return none;
     Ability = XComGameState_Ability(History.GetGameStateForObjectID(
         AbilityID, eReturnType_Reference, HistoryIndex));
-    if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != SubjectID)
+    if (Ability == none || Ability.ObjectID != AbilityID || Ability.bRemoved
+        || Ability.OwnerStateObject.ObjectID != SubjectID)
         return none;
+    StoredName = Ability.GetMyTemplateName();
     Template = Ability.GetMyTemplate();
-    if (Template == none || Template.DataName != ExpectedName
-        || Ability.GetMyTemplateName() != ExpectedName
-        || !IsCurrentSnapshot(History, HistoryIndex))
+    if (!IsCurrentSnapshot(History, HistoryIndex) || StoredName == '')
         return none;
+    if (Template == none && ExpectedName == '')
+        VerifiedNames[Row] = StoredName;
+    if (Template == none || Template.DataName != ExpectedName || StoredName != ExpectedName)
+        return none;
+    VerifiedNames[Row] = StoredName;
     return Template;
 }
 
-/** Current authorized installed primary-target pull facts. Each identity and
- * follow-up array has one entry per ability, Values/Status PullFactCount per
+/** Resolve the authorized roster once. Cache each direct control declaration
+ * for both its own row and every pull that references it.
+ */
+private static function bool CapturePullTemplates(XComGameStateHistory History, int HistoryIndex, int SubjectID,
+    const out array<int> AbilityIDs, const out array<name> TemplateNames, const out array<int> Facts,
+    out array<X2AbilityTemplate> Templates, out array<name> VerifiedNames, out array<name> ControlGates)
+{
+    local int Index;
+
+    Templates.Length = AbilityIDs.Length;
+    VerifiedNames.Length = AbilityIDs.Length;
+    ControlGates.Length = AbilityIDs.Length;
+    for (Index = 0; Index < AbilityIDs.Length; ++Index)
+    {
+        if (!IsCurrentSnapshot(History, HistoryIndex))
+            return false;
+        VerifiedNames[Index] = '';
+        Templates[Index] = none;
+        if (Facts[Index * AbilityFactCount + AbilityPresence] == EquipmentPresent)
+            Templates[Index] = CurrentPullTemplate(History, HistoryIndex, SubjectID,
+                AbilityIDs[Index], TemplateNames[Index], Index, VerifiedNames);
+        ControlGates[Index] = DeclaredBindControl(Templates[Index]);
+    }
+    return IsCurrentSnapshot(History, HistoryIndex);
+}
+
+/** Clear all six parallel outputs together on entry and after a stale read. */
+private static function ClearPullFacts(out array<int> AbilityIDs, out array<name> FollowupNames,
+    out array<int> FollowupIDs, out array<float> Values, out array<int> Status, out array<name> ChainGates)
+{
+    AbilityIDs.Length = 0;
+    FollowupNames.Length = 0;
+    FollowupIDs.Length = 0;
+    Values.Length = 0;
+    Status.Length = 0;
+    ChainGates.Length = 0;
+}
+
+/** Current authorized installed primary-target pull facts. The identity,
+ * follow-up and gate arrays have one entry per ability, Values/Status PullFactCount per
  * row. A resolved follow-up ID is not a forecast of activation. False clears
  * every output. Existing 128-row cap, bounded 32-item scans; no enemy AP,
  * readiness, target delegates, action cache, state mutation or scoring.
@@ -1975,8 +2168,10 @@ private static function X2AbilityTemplate CurrentPullTemplate(XComGameStateHisto
 static function bool ReadUnitPullFacts(XComGameStateHistory History, int HistoryIndex,
     int ObserverID, int SubjectID, out array<int> AbilityIDs,
     out array<name> FollowupNames, out array<int> FollowupIDs,
-    out array<float> Values, out array<int> Status)
+    out array<float> Values, out array<int> Status, out array<name> ChainGates)
 {
+    local array<name> VerifiedNames;
+    local array<name> ControlGates;
     local array<name> TemplateNames;
     local array<int> SourceItemIDs;
     local array<name> AreaStyles;
@@ -1987,16 +2182,18 @@ static function bool ReadUnitPullFacts(XComGameStateHistory History, int History
     local array<X2AbilityTemplate> Templates;
     local int Index;
 
-    AbilityIDs.Length = 0;
-    FollowupNames.Length = 0;
-    FollowupIDs.Length = 0;
-    Values.Length = 0;
-    Status.Length = 0;
+    ClearPullFacts(AbilityIDs, FollowupNames, FollowupIDs, Values, Status, ChainGates);
     if (!ReadUnitAbilities(History, HistoryIndex, ObserverID, SubjectID, AbilityIDs,
         TemplateNames, SourceItemIDs, AreaStyles, Facts, UnknownAbilityIDs,
         UnknownScopes, UnknownClasses))
         return false;
-    Templates.Length = AbilityIDs.Length;
+    if (!CapturePullTemplates(History, HistoryIndex, SubjectID, AbilityIDs, TemplateNames,
+        Facts, Templates, VerifiedNames, ControlGates))
+    {
+        ClearPullFacts(AbilityIDs, FollowupNames, FollowupIDs, Values, Status, ChainGates);
+        return false;
+    }
+    ChainGates.Length = AbilityIDs.Length;
     FollowupNames.Length = AbilityIDs.Length;
     FollowupIDs.Length = AbilityIDs.Length;
     Values.Length = AbilityIDs.Length * PullFactCount;
@@ -2006,28 +2203,12 @@ static function bool ReadUnitPullFacts(XComGameStateHistory History, int History
         if (!IsCurrentSnapshot(History, HistoryIndex))
             break;
         FollowupNames[Index] = '';
-        Templates[Index] = none;
-        if (Facts[Index * AbilityFactCount + AbilityPresence] == EquipmentPresent
-            && Facts[Index * AbilityFactCount + AbilityTemplateStatus] == EquipmentPresent)
-            Templates[Index] = CurrentPullTemplate(History, HistoryIndex, SubjectID,
-                AbilityIDs[Index], TemplateNames[Index]);
-    }
-    if (IsCurrentSnapshot(History, HistoryIndex))
-    {
-        for (Index = 0; Index < AbilityIDs.Length; ++Index)
-        {
-            if (!IsCurrentSnapshot(History, HistoryIndex))
-                break;
-            ReadPullMechanism(Index, Templates, AbilityIDs, FollowupNames, FollowupIDs, Values, Status);
-        }
+        ChainGates[Index] = ReadPullMechanism(Index, Templates, AbilityIDs, VerifiedNames, ControlGates,
+            FollowupNames, FollowupIDs, Values, Status);
     }
     if (!IsCurrentSnapshot(History, HistoryIndex))
     {
-        AbilityIDs.Length = 0;
-        FollowupNames.Length = 0;
-        FollowupIDs.Length = 0;
-        Values.Length = 0;
-        Status.Length = 0;
+        ClearPullFacts(AbilityIDs, FollowupNames, FollowupIDs, Values, Status, ChainGates);
         return false;
     }
     return true;

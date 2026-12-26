@@ -13,16 +13,35 @@ from test_poison_field_facts import cast_as, effect
 from test_ui_gating import function_body
 
 
+def on_hit(**fields):
+    """Model the SDK deterministic on-hit defaults without calling any effect."""
+    return dict(bApplyOnHit=True, bApplyOnMiss=False, ApplyChance=0, ApplyChanceFn=None,
+                TargetConditions=UCArray()) | fields
+
+
+def grant(**overrides):
+    """Use one unconditional source grant of the dedicated native point."""
+    fields = on_hit(NumActionPoints=1, PointType="gohbind", bApplyOnlyWhenOut=False, SkipWithEffect=UCArray())
+    return effect("X2Effect_GrantActionPoints", **(fields | overrides))
+
+
+def bind_cost(**overrides):
+    """Allow the dedicated point alongside ordinary AP as in CreateBindAbility."""
+    fields = dict(iNumPoints=1, bMoveCost=False, bFreeCost=False, bAddWeaponTypicalCost=False,
+                  bConsumeAllPoints=True, AllowedTypes=UCArray(["standard","gohbind"]))
+    return effect("X2AbilityCost_ActionPoints", **(fields | overrides))
+
+
 def pull_effect(**overrides):
     """Exact stock displacement with independently loaded on-hit/landing properties."""
-    fields = dict(RequireVisibleTile=False, bApplyOnHit=True)
+    fields = on_hit(RequireVisibleTile=False)
     fields.update(overrides)
     return effect("X2Effect_GetOverHere", **fields)
 
 
 def immediate(name="Bind", **overrides):
     """Exact declared source-to-same-target immediate activation."""
-    fields = dict(AbilityName=name, ActivateAbilityOnTarget=False,
+    fields = on_hit(AbilityName=name, ActivateAbilityOnTarget=False,
                   EffectTargetOnly=True, bApplyOnHit=True, EffectAddedFn=object())
     fields.update(overrides)
     return effect("X2Effect_ImmediateAbilityActivation", **fields)
@@ -30,7 +49,7 @@ def immediate(name="Bind", **overrides):
 
 def bound(**overrides):
     """Bound-status declaration from the loaded stock stat-change mechanism."""
-    fields = dict(EffectName="Bind", bApplyOnHit=True, EffectAddedFn=object(),
+    fields = on_hit(EffectName="Bind", bApplyOnHit=True, EffectAddedFn=object(),
                   m_aStatChanges=UCArray([NS(StatType="eStat_Mobility",
                       ModOp="MODOP_PostMultiplication", StatAmount=0.0)]))
     fields.update(overrides)
@@ -39,7 +58,7 @@ def bound(**overrides):
 
 def sustained(**overrides):
     """The actual sustained effect links its target cleanup to the bound status."""
-    fields = dict(EffectName="BindSustained", SustainedAbilityName="ContinueHolding", bApplyOnHit=True,
+    fields = on_hit(EffectName="BindSustainedEffect", SustainedAbilityName="BindSustained", bApplyOnHit=True,
                   EffectsToRemoveFromTarget=UCArray(["Bind"]))
     fields.update(overrides)
     return effect("X2Effect_ViperBindSustained", "X2Effect_Sustained",
@@ -96,7 +115,7 @@ def pull_template(name="GetOverHere", followup="Bind", **kwargs):
     if followup is not None:
         target.append(immediate(followup))
     fields = dict(target=target,
-                  shooter=[effect("X2Effect_GrantActionPoints")],
+                  shooter=[grant()],
                   conditions=[properties(288, 1152), exclusions("Bind", "CarryUnit", "VoidConduit"),
                               visibility()],
                   shooter_conditions=[properties(), neighbor()])
@@ -112,7 +131,10 @@ def bind_template(name="Bind", **kwargs):
                               visibility(bCannotPeek=True, bRequireNotMatchCoverType=True)],
                   shooter_conditions=[properties()])
     fields.update(kwargs)
-    return template(name, **fields)
+    result = template(name, **fields)
+    result.AbilityCosts = UCArray([bind_cost()])
+    result.AbilityToHitCalc = NS(Class="X2AbilityToHitCalc_DeadEye")
+    return result
 
 
 class PullControlFactsTests(unittest.TestCase):
@@ -126,13 +148,13 @@ class PullControlFactsTests(unittest.TestCase):
         native_names = ("X2Effect_GetOverHere", "X2Effect_ImmediateAbilityActivation",
                         "X2Effect_ViperBindSustained", "X2Effect_PersistentStatChange",
                         "X2Effect_ApplyWeaponDamage", "X2Effect_ApplyDirectionalWorldDamage",
-                        "X2Effect_GrantActionPoints", "X2Effect_Knockback",
+                        "X2Effect_GrantActionPoints", "X2Effect_Knockback", "X2AbilityCost_ActionPoints",
                         "X2Effect_ApplyPoisonToWorld", "X2Condition_UnitProperty",
                         "X2Condition_Visibility", "X2Condition_UnitEffects",
                         "X2Condition_UnblockedNeighborTile", "X2AbilityTarget_Single")
         self.uc.update(NativeClasses={name: NS(Name=name) for name in native_names},
                        BoundStatusName="Bind", CarryStatusName="CarryUnit", VoidConduitStatusName="VoidConduit",
-                       eStat_Mobility="eStat_Mobility",
+                       eStat_Mobility="eStat_Mobility", PullPoint="gohbind",
                        MODOP_PostMultiplication="MODOP_PostMultiplication",
                        CT_Standing="CT_Standing", FMax=max, FMin=min)
         for name in native_names + ("X2Effect_Persistent",):
@@ -142,22 +164,24 @@ class PullControlFactsTests(unittest.TestCase):
         """Install one real ability reference and expose its stored native template name."""
         unit = self.fixture.enemy if unit is None else unit
         ability = self.fixture.install(unit, aid, tpl)
+        ability.ObjectID = aid
         ability.GetMyTemplateName = Mock(return_value=tpl.DataName if tpl is not None else "")
         return ability
 
     def read(self, index=None, subject=21, observer=11, arrays=None):
         """Run actual public reader and verify all parallel output dimensions."""
-        arrays = [UCArray() for _ in range(5)] if arrays is None else arrays
+        arrays = [UCArray() for _ in range(6)] if arrays is None else arrays
         history = self.fixture.history
         ok = self.uc["ReadUnitPullFacts"](history,
             history.index if index is None else index, observer, subject, *arrays)
-        ids, names, linked, values, statuses = arrays
+        ids, names, linked, values, statuses, gates = arrays
+        self.assertEqual(len(ids),len(gates))
         width = self.uc["PullFactCount"]
         self.assertEqual(len(ids), len(names))
         self.assertEqual(len(ids), len(linked))
         self.assertEqual(len(ids)*width, len(values))
         self.assertEqual(len(values), len(statuses))
-        rows = [NS(id=aid, name=names[i], followup=linked[i],
+        rows = [NS(id=aid, name=names[i], followup=linked[i], gate=gates[i],
                    values=values[i*width:(i+1)*width],
                    status=statuses[i*width:(i+1)*width]) for i, aid in enumerate(ids)]
         return ok, rows
@@ -188,18 +212,22 @@ class PullControlFactsTests(unittest.TestCase):
                 self.assertEqual(pull,find(UCArray(effects),False))
                 self.assertEqual(link,find(UCArray(effects),True))
 
+    def control_status(self, template):
+        """Check the same mapping from detailed reason to public state as the reader."""
+        return self.uc["ControlStatus"](self.uc["DeclaredBindControl"](template))
+
     def test_control_requires_actual_bound_properties(self):
         """A renamed native chain is supported, a hollow bind declaration is not."""
-        verify = self.uc["HasDeclaredBoundStatus"]
-        classify = self.uc["DeclaredBindControl"]
-        self.assertTrue(verify(bound()))
+        verify = self.uc["BoundStatusGate"]
+        classify = self.control_status
+        self.assertEqual("declared",verify(bound()))
         for candidate in (None, bound(EffectName="Other"), bound(bApplyOnHit=False),
                           bound(EffectAddedFn=None), bound(m_aStatChanges=UCArray()),
                           bound(m_aStatChanges=UCArray([NS(StatType="eStat_Mobility",
                                   ModOp="MODOP_PostMultiplication", StatAmount=1.0)])),
                           bound(m_aStatChanges=UCArray([NS(StatType="eStat_Offense",
                                   ModOp="MODOP_PostMultiplication", StatAmount=0.0)]))):
-            self.assertFalse(verify(candidate))
+            self.assertNotEqual("declared",verify(candidate))
         self.assertEqual(1,classify(bind_template("RenamedControl")))
         self.assertEqual(0,classify(bind_template("RenamedControl",
             target_style=effect("CustomSelfTarget"))))
@@ -242,7 +270,7 @@ class PullControlFactsTests(unittest.TestCase):
 
     def test_duplicate_and_conflicting_bind_declarations(self):
         """One valid match cannot hide a second declaration of the same identity."""
-        classify=self.uc["DeclaredBindControl"]
+        classify=self.control_status
         for label, entries in self.ambiguous_bind_declarations():
             for ordered in (entries, list(reversed(entries))):
                 with self.subTest(case=label, reversed=ordered is not entries):
@@ -343,11 +371,11 @@ class PullControlFactsTests(unittest.TestCase):
     def test_installed_link_resolution(self):
         """Unique current same-owner template only; ambiguity and missing rows differ."""
         resolve = self.uc["FindInstalledPullFollowup"]
-        control = bind_template("Renamed")
-        self.assertEqual(1,resolve(UCArray([pull_template(),control]),"Renamed"))
+        control = "Renamed"
+        self.assertEqual(1,resolve(UCArray(["Pull",control]),"Renamed"))
         self.assertEqual(-2,resolve(UCArray([control]),"Other"))
-        self.assertEqual(-1,resolve(UCArray([control,control]),"Renamed"))
-        self.assertEqual(-1,resolve(UCArray([control,None]),"Renamed"))
+        self.assertEqual(-3,resolve(UCArray([control,control]),"Renamed"))
+        self.assertEqual(-1,resolve(UCArray([control,""]),"Renamed"))
         self.assertEqual(-1,resolve(UCArray([control]),""))
         self.assertEqual(-1,resolve(UCArray([control]*129),"Renamed"))
 
@@ -505,9 +533,9 @@ class PullControlFactsTests(unittest.TestCase):
         self.install(101,pull_template())
         follow=self.install(102,bind_template())
         self.assertTrue(self.read()[0])
-        arrays=[UCArray([99,98]) for _ in range(5)]
+        arrays=[UCArray([99,98]) for _ in range(6)]
         self.assertEqual((False,[]),self.read(index=41,arrays=arrays))
-        self.assertEqual([[]]*5,arrays)
+        self.assertEqual([[]]*6,arrays)
         self.fixture.allowed=[]
         self.assertEqual((False,[]),self.read(arrays=arrays))
         self.fixture.allowed=[21,99]
@@ -521,7 +549,7 @@ class PullControlFactsTests(unittest.TestCase):
             return tpl
         follow.GetMyTemplate.side_effect=change
         self.assertEqual((False,[]),self.read(arrays=arrays))
-        self.assertEqual([[]]*5,arrays)
+        self.assertEqual([[]]*6,arrays)
 
     def test_read_only_contract(self):
         """Only Aid may consume the facts. Both reader and consumer must be observational."""

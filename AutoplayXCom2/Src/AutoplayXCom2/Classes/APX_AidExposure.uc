@@ -10,13 +10,15 @@ class APX_AidExposure extends Object
  */
 struct PullLane
 {
-    var int EnemyID, AbilityID, BindID, TargetMask;
+    var int EnemyID, AbilityID, FollowupID, BindID, TargetMask;
+    var name ChainGate;
     var float Minimum, Maximum;
 };
 
 var private array<PullLane> Lanes;
 var private array<int> PullOnly;
 var private int Defense;
+var privatewrite int DecisionIndex;
 var int PullID, BindID;
 var float Bonus;
 
@@ -102,6 +104,7 @@ function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, in
 {
     local array<int> Candidates, IDs, Followups, Status;
     local array<name> Names;
+    local array<name> ChainGates;
     local array<float> Values;
     local int ID, Row, Start, Before;
     local bool bOnly;
@@ -111,8 +114,9 @@ function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, in
     if (Candidates.Length == 0)
         return true;
     if (!class'APX_UnitStats'.static.ReadUnitPullFacts(`XCOMHISTORY, HistoryIndex,
-        Observer.ObjectID, Enemy.ObjectID, IDs, Names, Followups, Values, Status)
-        || IDs.Length != Followups.Length || Values.Length != IDs.Length * class'APX_UnitStats'.const.PullFactCount)
+        Observer.ObjectID, Enemy.ObjectID, IDs, Names, Followups, Values, Status, ChainGates)
+        || IDs.Length != Followups.Length || IDs.Length != ChainGates.Length
+        || Values.Length != IDs.Length * class'APX_UnitStats'.const.PullFactCount)
         return true;
     Before = Lanes.Length;
     foreach Candidates(ID)
@@ -128,9 +132,12 @@ function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, in
         Lane.Minimum = Values[Start + class'APX_UnitStats'.const.PullMinRange];
         Lane.Maximum = Values[Start + class'APX_UnitStats'.const.PullMaxRange];
         Lane.TargetMask = int(Values[Start + class'APX_UnitStats'.const.PullTargetFlags]);
+        Lane.ChainGate = ChainGates[Row];
+        Lane.FollowupID = Followups[Row];
         Lane.BindID = 0;
-        if (Status[Start + class'APX_UnitStats'.const.PullChainedControl] == 1 && Followups[Row] > 0)
-            Lane.BindID = Followups[Row];
+        if (Lane.ChainGate == 'declared' && Lane.FollowupID > 0
+            && Status[Start + class'APX_UnitStats'.const.PullChainedControl] == 1)
+            Lane.BindID = Lane.FollowupID;
         Lanes.AddItem(Lane);
     }
     if (bOnly && Lanes.Length - Before == Candidates.Length)
@@ -158,6 +165,7 @@ static function APX_AidExposure Capture(XComGameState_Unit Observer, XComGameSta
     HistoryIndex = `XCOMHISTORY.GetCurrentHistoryIndex();
     View = new class'APX_AidExposure';
     View.Defense = BonusPoints;
+    View.DecisionIndex = HistoryIndex;
     foreach Contacts(Ref)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
@@ -168,6 +176,22 @@ static function APX_AidExposure Capture(XComGameState_Unit Observer, XComGameSta
     if (View.Lanes.Length == 0 || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return none;
     return View;
+}
+
+/** Match a frozen risk sample to its original source. Leave a missing
+ * lane unpriced. A resolved follow-up can still fail the control checks.
+ */
+function string DescribePull(string Prefix, int AbilityID)
+{
+    local int Index;
+
+    if (AbilityID <= 0)
+        return "";
+    Index = Lanes.Find('AbilityID', AbilityID);
+    if (Index == INDEX_NONE)
+        return "";
+    return Prefix $ "_enemy=" $ Lanes[Index].EnemyID @ Prefix $ "_link=" $ Lanes[Index].FollowupID
+        @ Prefix $ "_chain=" $ Lanes[Index].ChainGate;
 }
 
 /** Check the target exclusions declared by this specific displacement.
