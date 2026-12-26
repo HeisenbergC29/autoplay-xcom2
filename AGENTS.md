@@ -82,38 +82,33 @@ and [program #120](https://github.com/HeisenbergC29/autoplay-xcom2/issues/120).
   requirements. The archived observed_v2 profile has documented rule differences;
   installed-rate observed_v3 also remains partial until parity and coverage are
   proven. Neither may be relabelled official wholesale. See docs/scoring-policy.pl.md.
-- The user confirmed full map and enemy-position knowledge on 6 November 2026.
-  `EnableFullIntel=true` is the default: local XCOM planning may know terrain and
-  positions of living, active hostiles outside LOS. `EnableFullIntel=false`
-  retains normal visibility-based knowledge. This narrow exception does not
-  grant native attack targets or make every distant contact an immediate threat.
-  On 11 November 2026 the user also authorized reading the currently selected
-  native patrol destination (`AIGroup.CurrentTargetLocation`) in full-intel mode.
-  On 14 November 2026 the user extended this permission to all available stored
-  patrol metadata, including a full route where one actually exists, current
-  waypoints, existing path segments, patrol corridors and detection information.
-  Typical stock patrols do not store a fixed multi-turn route. Distinguish a
-  selected waypoint, an existing segment (possibly already traversed), possible
-  graph corridors and unknown data. Validate native clock, freshness and epoch;
-  incomplete/stale data cannot certify a clear corridor or a guaranteed ambush.
-  This is observational knowledge, not permission to generate future AI choices.
-  Use bounded validation of active hostile members; do not read IsEngaged or
-  HasAbsoluteKnowledge to classify groups. The authorized map reveal changes
-  visual fog; it does not authorize other gameplay-state mutations.
-- No artificially granted AP/ammo outside normal legal ability effects, forced
-  hits/victory, RNG lookahead, or enemy current AP/ammo/cooldown/charge/private-intent
-  inspection beyond the explicit stored-patrol-data exception above.
-  Native bonus actions, free reloads and AP-granting abilities remain
-  legitimate when available. SDK template knowledge and player observations
-  remain legitimate inputs. Attacks must retain native LOS/targeting, available
-  actions and AP costs, including in full-intel mode.
-- Keep runtime game-state/history reads observational. Do not move a live history
-  unit temporarily to fake a shot preview. Label geometric forecasts as estimates.
-  Do not call patrol getters that mutate/refresh state or calculate a new route,
-  and do not sample future RNG. See docs/patrol-detection-and-tempo.pl.md.
-  docs/patrol-selection-algorithm.pl.md distinguishes selection of possible
-  destinations from a reachable path and follower formation. A bounded forecast
-  of alternatives is permitted; it does not certify one fixed future sequence.
+- The owner's 26 December 2026 instruction supersedes earlier limits on
+  information gathering and analysis. Autoplay may read and analyze all
+  available data about the map, enemies, patrols, reinforcements and every
+  other way enemies enter play. This includes data outside player LOS, enemy
+  AP, ammunition, charges, cooldowns, AI knowledge and engagement state,
+  recorded decisions, routes, spawn locations, schedules and trigger conditions.
+  The list is illustrative. Earlier visibility filters and scan budgets describe
+  implementations and performance choices, not limits on authorized information.
+- Issue only actions the player can legally take, only for units currently
+  under the player's control. Check the active player and turn, actor and
+  ability ownership, available actions, legal targets, native visibility,
+  path, costs and other prerequisites when issuing orders. Enemy units stay
+  under the game's normal AI. Never issue or alter their orders.
+- No cheats. Do not grant resources outside legitimate ability effects,
+  bypass targeting or costs, force hits or victories, reroll results, or
+  modify the live game to collect data. Keep observations read-only. For
+  example, do not move a live unit for a preview, force an AI route update,
+  trigger a spawn or advance the live RNG to test a prediction. Native
+  bonus actions, free reloads and AP-granting abilities remain legal when
+  available. The previously authorized visual map reveal grants no targets.
+- Distinguish observed state, predictions and unavailable evidence. Check
+  history, freshness and mission identity. A stored waypoint or path segment
+  may be historical and cannot establish a full future route. See
+  docs/patrol-detection-and-tempo.pl.md and docs/patrol-selection-algorithm.pl.md.
+  The existing default is `EnableFullIntel=true`. The optional visibility-based
+  mode remains available. Permission to use data does not establish that a
+  particular release already reads or scores it.
 - Preserve native legality, full-route hazards, collateral/objective protection,
   rescue/loot constraints, manual OFF/pause and mission/history cache boundaries.
 - Do not remove safety checks to silence a stop. Reject/replan invalid proposals
