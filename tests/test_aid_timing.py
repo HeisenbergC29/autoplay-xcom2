@@ -18,7 +18,7 @@ DECISION = function_body(CONTROLLER, "MakeDecision")
 FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID CooldownTurns DefenseBonus " \
          "PointCost OtherValue OriginRisk EndRisk TransitRisk OtherBasis Reaction Reason " \
          "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \
-         "OriginPullID OriginBindID OtherPullID OtherBindID bRouteCompared " \
+         "OriginPullID OriginBindID OtherPullID OtherBindID EndPullID EndBindID bRouteCompared " \
          "Driver Caster CastID CastSlot TravelerID AttackID AttackTargetID AttackValue AfterCast AfterShot " \
          "bCastBlocksMove bShotBlocksMove"
 OUTPUTS = "BestUnit,BestTargetIndex,BestScore,BestPath,BestMissionContactEvidence"
@@ -55,7 +55,7 @@ def bind(timing):
             ("ApplyAidTiming", "Timing,HistoryIndex,VisibleEnemies,BestUnit,BestAction,BestTargetIndex,"
                                "BestScore,BestPath,BestMissionContactEvidence")))
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{", source, re.S):
-        args = ",".join(part.split()[-1] for part in params.split(","))
+        args = ",".join(part.split()[-1] for part in params.split(",") if part.strip())
         body = function_body(source, name)
         body = re.sub(r"class'(\w+)'\.(?:static|default)\.", r"\1.", body)
         body = re.sub(r"class'(\w+)'", r"'\1'", body)

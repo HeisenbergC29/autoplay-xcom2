@@ -22,6 +22,7 @@ var string OtherBasis, Reaction, Reason;
 var APX_AidExposure Exposure;
 var float OriginControl, EndControl, OtherControl;
 var int OriginPullID, OriginBindID, OtherPullID, OtherBindID;
+var int EndPullID, EndBindID;
 var bool bRouteCompared;
 // This object belongs to one committed decision. No shot or target is queued.
 var APX_Controller Driver;
@@ -430,7 +431,11 @@ function ReadRoute(XComGameState_Unit Mover, const out array<TTile> Path, int Hi
     ReadOrigin(Mover);
     EndRisk = RiskAt(Mover, Path[Path.Length - 1]);
     if (Exposure != none)
+    {
         EndControl = Exposure.Bonus;
+        EndPullID = Exposure.PullID;
+        EndBindID = Exposure.BindID;
+    }
     Reaction = "no_aimed_lane";
     for (Step = 1; Step < Path.Length; ++Step)
     {
@@ -856,6 +861,19 @@ function bool CurrentCast(APX_ContactApproach Approach, int PlayerID, int Histor
     return !bMove || Approach.Ready(Driver, PlayerID, HistoryIndex, Caster, false, NoPath, Action, CastSlot);
 }
 
+/** Keep the three evaluated positions distinct. Resolve each stored ID
+ * against the captured lanes only, without re-reading history or the map.
+ */
+private function string PullEvidence()
+{
+    if (Exposure == none || (OriginPullID <= 0 && EndPullID <= 0 && OtherPullID <= 0))
+        return "";
+    return "pull_history=" $ Exposure.DecisionIndex @ "pull_cast=" $ CastID @ "pull_ready=unverified"
+        @ "end_pull=" $ EndPullID @ "end_bind=" $ EndBindID
+        @ Exposure.DescribePull("origin", OriginPullID) @ Exposure.DescribePull("end", EndPullID)
+        @ Exposure.DescribePull("other", OtherPullID);
+}
+
 /** Explain the comparison, separately from the controller's actual dispatch. */
 function string Describe(int SourceID, int MoverID, int Choice)
 {
@@ -871,5 +889,5 @@ function string Describe(int SourceID, int MoverID, int Choice)
         @ "origin_bind=" $ OriginBindID @ "origin_control_value=" $ OriginControl
         @ "end_control_value=" $ EndControl @ "other_pull=" $ OtherPullID
         @ "other_bind=" $ OtherBindID @ "other_control_value=" $ OtherControl
-        @ "future_order=unverified";
+        @ PullEvidence() @ "future_order=unverified";
 }

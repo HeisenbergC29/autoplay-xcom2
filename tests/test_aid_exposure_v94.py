@@ -116,7 +116,7 @@ class AidExposureTests(unittest.TestCase):
     def view(self):
         """Construct a separate bounded UC exposure instance for every scan."""
         return bind_view(NS(NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
-            PullID=0, BindID=0, Bonus=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,
+            PullID=0, BindID=0, Bonus=0, DecisionIndex=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,
             XWORLD=self.t.XWORLD, XComGameState_Unit=lambda x:x, XComGameState_Ability=lambda x:x,
             APX_AidTiming=self.t, APX_UnitStats=NS(ReadUnitPullFacts=self.read), Facts=self.facts.uc,
             APX_CombatPlanner=self.t.APX_CombatPlanner, APX_MissionPlanner=self.t.APX_MissionPlanner,
