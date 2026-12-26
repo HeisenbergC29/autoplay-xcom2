@@ -19,10 +19,11 @@ var int RemainingPairs;
 var int OtherIndex, OtherID, CooldownTurns, DefenseBonus, PointCost, UnknownMobility, PossibleCover;
 var float OtherValue, OriginRisk, EndRisk, TransitRisk, ProjectedValue;
 var string OtherBasis, Reaction, Reason;
-var APX_AidExposure Exposure;
+var APX_AidExposure Exposure, SharedPulls;
 var float OriginControl, EndControl, OtherControl;
 var int OriginPullID, OriginBindID, OtherPullID, OtherBindID;
 var int EndPullID, EndBindID;
+var name OriginLanding, EndLanding, OtherLanding;
 var bool bRouteCompared;
 // This object belongs to one committed decision. No shot or target is queued.
 var APX_Controller Driver;
@@ -435,6 +436,7 @@ function ReadRoute(XComGameState_Unit Mover, const out array<TTile> Path, int Hi
         EndControl = Exposure.Bonus;
         EndPullID = Exposure.PullID;
         EndBindID = Exposure.BindID;
+        EndLanding = Exposure.LandingGate;
     }
     Reaction = "no_aimed_lane";
     for (Step = 1; Step < Path.Length; ++Step)
@@ -655,6 +657,7 @@ function FindOther(XComGameState_Unit SourceUnit, AvailableAction Action, int Ta
                 OtherControl = Exposure.Bonus;
                 OtherPullID = Exposure.PullID;
                 OtherBindID = Exposure.BindID;
+                OtherLanding = Exposure.LandingGate;
             }
         }
     }
@@ -716,6 +719,7 @@ function ReadOrigin(XComGameState_Unit Mover)
         OriginControl = Exposure.Bonus;
         OriginPullID = Exposure.PullID;
         OriginBindID = Exposure.BindID;
+        OriginLanding = Exposure.LandingGate;
     }
 }
 
@@ -781,7 +785,7 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
     }
     if (Contacts.Length == 0)
         return 0;
-    Exposure = class'APX_AidExposure'.static.Capture(SourceUnit, Ability, Contacts);
+    Exposure = class'APX_AidExposure'.static.Capture(SourceUnit, Ability, Contacts, SharedPulls);
     ReadSequence(SourceUnit, Ability, VisibleEnemies);
     if (Mover == SourceUnit && RouteIndex != INDEX_NONE
         && (AttackValue >= Routes[RouteIndex].Score
@@ -870,8 +874,8 @@ private function string PullEvidence()
         return "";
     return "pull_history=" $ Exposure.DecisionIndex @ "pull_cast=" $ CastID @ "pull_ready=unverified"
         @ "end_pull=" $ EndPullID @ "end_bind=" $ EndBindID
-        @ Exposure.DescribePull("origin", OriginPullID) @ Exposure.DescribePull("end", EndPullID)
-        @ Exposure.DescribePull("other", OtherPullID);
+        @ Exposure.DescribePull("origin", OriginPullID, OriginLanding) @ Exposure.DescribePull("end", EndPullID, EndLanding)
+        @ Exposure.DescribePull("other", OtherPullID, OtherLanding);
 }
 
 /** Explain the comparison, separately from the controller's actual dispatch. */

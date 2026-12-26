@@ -279,7 +279,7 @@ class AidChainTests(unittest.TestCase):
         fields["order"] = "1"
         self.assertTrue(match(fields,dict(kind="move",unit=12,move_planner="mission")))
         self.assertFalse(match(fields,dict(kind="move",unit=11,move_planner="mission")))
-        self.assertEqual("",self.scene.capture().DescribePull("other",999))
+        self.assertEqual("",self.scene.capture().DescribePull("other",999,""))
 
 
 @unittest.skipUnless(os.environ.get("APX_SDK_SOURCE_ROOT"), "requires private WOTC SDK")

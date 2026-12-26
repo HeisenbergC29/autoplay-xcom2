@@ -4428,6 +4428,8 @@ function MakeDecision(XComTacticalController PC)
     local APX_TargetAlternative TargetReview;
     local APX_FireOrder FireOrder;
     local APX_ContactApproach Approach;
+    local APX_AidExposure PullView;
+    local string PullEvidence;
     local bool bCheckApproach, bCheckAid;
     local APX_RegenerationChoice RegenReview;
     local string RegenEvidence;
@@ -4822,6 +4824,12 @@ function MakeDecision(XComTacticalController PC)
             // One contact snapshot per controller decision, shared by all
             // own units and route candidates; unknown cannot certify Clear.
             bContactSnapshotReady = true;
+            if (IsCurrentAidDecision(FocusHistoryIndex))
+            {
+                PullView = class'APX_AidExposure'.static.CaptureMovement(UnitState, FocusHistoryIndex);
+                if (AidTiming != none)
+                    AidTiming.SharedPulls = PullView;
+            }
             PatrolScout = UnitState;
             if (bVisibleThreats && CivilianMargin < 0 && !bSquadUrgentHealAvailable
                 && RepeatRisk != none && IsCurrentAidDecision(FocusHistoryIndex))
@@ -4901,7 +4909,7 @@ function MakeDecision(XComTacticalController PC)
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
             RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview,
-            UnitShots)
+            UnitShots, PullView)
             && iConditionalPaidReload == 0)
         {
             if (ConeTeam != none)
@@ -5207,7 +5215,13 @@ function MakeDecision(XComTacticalController PC)
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
                 UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
-                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk);
+                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk, PullView);
+            if (PullView != none && MissionRecorder != none)
+            {
+                PullEvidence = PullView.MovementEvidence(UnitState, CandidatePath, bCandidateMove);
+                if (PullEvidence != "")
+                    MissionRecorder.Marker("pull_geometry", PullEvidence);
+            }
             if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " wounded_compare=") != INDEX_NONE)
                 MissionRecorder.Marker("wounded_move_comparison", MissionMoveDiagnostic);
             // Observation of a position cost precedes the final squad choice.
@@ -6588,7 +6602,9 @@ function MakeDecision(XComTacticalController PC)
     }
 
     // Reject a comparison that no longer belongs to this decision.
-    if (!bEnabled || (RepeatRisk != none && RepeatRisk.Delayed != none
+    if (!bEnabled || (PullView != none && (!PullView.CurrentDecision()
+        || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap()))
+        || (RepeatRisk != none && RepeatRisk.Delayed != none
         && (!IsCurrentAidDecision(FocusHistoryIndex) || !RepeatRisk.IsCurrent())))
     {
         UntilDecision = FMax(0.25, DecisionInterval);
@@ -6597,7 +6613,10 @@ function MakeDecision(XComTacticalController PC)
     // Reject stale planning before preparing a receipt. A native refusal
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
-    bCheckApproach = !bArea && (bCheckAid || (ConeReview != none && ConeReview.bCompared)
+    bCheckApproach = !bArea && (bCheckAid
+        || (bMove && BestMovePlanner == "mission" && PullView != none
+            && PullView.ComparedMovers.Find(BestUnit.ObjectID) != INDEX_NONE)
+        || (ConeReview != none && ConeReview.bCompared)
         || (!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
         || bContactReactionSelected || Approach.HasGap()))
         || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));

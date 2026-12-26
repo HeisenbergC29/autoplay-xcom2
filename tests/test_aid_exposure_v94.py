@@ -13,7 +13,8 @@ from test_routine_contact_budget_v55 import compile_fragment
 from test_ui_gating import CLASSES, function_body
 
 SOURCE = (CLASSES / "APX_AidExposure.uc").read_text(encoding="utf-8-sig")
-FIELDS = "Lanes,PullOnly,Defense,PullID,BindID,Bonus"
+FIELDS = ("Lanes,PullOnly,Defense,PullID,BindID,Bonus,LandingGate,Geometry,Positions,"
+          "LastSight,LastLanding,MoverID,RejectedIndex,ComparedMovers,bIncomplete")
 
 
 def adapt(name, body):
@@ -26,6 +27,8 @@ def adapt(name, body):
     body = body.replace("Lane.EnemyID = Enemy.ObjectID;", "Lane=NS(); Lane.EnemyID = Enemy.ObjectID;")
     defaults = {"CollectPulls": "bOther=false;", "Threatens": "Sight=NS(); bPossible=false;",
                 "RiskAt": "Total=0; Worst=0;"}
+    defaults["CaptureMovement"] = "Known=UCArray();"
+    defaults["MovementRisk"] = "Sample=NS(AbilityID=0,FloorValue=0);"
     return "global " + FIELDS + ";" + defaults.get(name, "") + body
 
 
@@ -34,8 +37,10 @@ def bind_view(view):
     env = vars(view)
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{", SOURCE, re.S):
         args = ",".join(part.split()[-1] for part in params.split(",") if part.strip())
+        if name == "Capture":
+            args += "=None"
         fn = compile_fragment(name, args, adapt(name, function_body(SOURCE, name)), env)
-        env[name] = FunctionType(fn.__code__, env)
+        env[name] = FunctionType(fn.__code__, env, argdefs=fn.__defaults__)
     return view
 
 
@@ -113,9 +118,20 @@ class AidExposureTests(unittest.TestCase):
         stored.index = index
         return self.facts.uc["ReadUnitPullFacts"](stored, index, observer, enemy, *arrays)
 
+    def clear_geometry(self):
+        """Keep older scalar-tile fixtures on an open landing with the original line and range."""
+        def line(enemy, soldier, tile, low, high):
+            """Supply the scalar fixture's distance and clear sight for legacy Aid-only tests."""
+            distance = abs(tile - enemy.TileLocation) * 96
+            return "current" if low <= distance <= high and tile in self.fx.sight else "blocked"
+
+        return NS(Open=lambda _:NS(PullLine=line, Landing=lambda *args:
+                  "bind_possible" if args[-1] >= 96 else "pull_only"), CanDisplace=lambda _:True)
+
     def view(self):
         """Construct a separate bounded UC exposure instance for every scan."""
-        return bind_view(NS(NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
+        return bind_view(NS(Positions=UCArray(), ComparedMovers=UCArray(), MoverID=0, int=int,
+            APX_PullGeometry=getattr(self, "geometry", None) or self.clear_geometry(), NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
             PullID=0, BindID=0, Bonus=0, DecisionIndex=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,
             XWORLD=self.t.XWORLD, XComGameState_Unit=lambda x:x, XComGameState_Ability=lambda x:x,
             APX_AidTiming=self.t, APX_UnitStats=NS(ReadUnitPullFacts=self.read), Facts=self.facts.uc,

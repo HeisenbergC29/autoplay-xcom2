@@ -1769,18 +1769,22 @@ static function float OffensivePositionScore(XComGameState_Unit UnitState, TTile
     return BestValue;
 }
 
+/** Subtract exposure exactly once. A caller pricing a candidate against
+ * the same snapshot can pass its measured risk and avoid a second scan.
+ */
 static function float PositionScore(XComGameState_Unit UnitState, TTile Tile,
     TTile GoalTile, bool bCombatGoal, array<StateObjectReference> VisibleEnemies,
     optional const out array<float> MeleeThreatReaches,
-    optional const out array<float> ThreatWeights)
+    optional const out array<float> ThreatWeights, optional float MeasuredRisk = -1.0)
 {
     local float Result;
     if (bCombatGoal)
         Result = OffensivePositionScore(UnitState, Tile, VisibleEnemies);
     else
         Result = -TileDistance(Tile, GoalTile) * 3.0;
-    return Result - ExposureRisk(UnitState, Tile, VisibleEnemies, MeleeThreatReaches, ThreatWeights)
-        + SquadPositionScore(UnitState, Tile);
+    if (MeasuredRisk < 0.0)
+        MeasuredRisk = ExposureRisk(UnitState, Tile, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    return Result - MeasuredRisk + SquadPositionScore(UnitState, Tile);
 }
 
 // Last-AP movement must remove a material threat, not chase a flank with no
@@ -6179,13 +6183,16 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional out float BudgetPreparationScore, optional out TTile BudgetPreparationGoal,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     optional out string BudgetPreparationObservation, optional out array<TTile> FailedSweepGoal,
-    optional out string FailedSweepReason, optional APX_RepeatGrenadeRisk PairRisk)
+    optional out string FailedSweepReason, optional APX_RepeatGrenadeRisk PairRisk,
+    optional APX_AidExposure PullView)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
     local array<TTile> ReadyExplosionBounds;
     local array<TTile> Tiles, CandidatePath, RiskyRoute, LocalFallbackPath, MemoryFallbackPath;
     local array<LocalRouteCandidate> LocalCandidates;
+    local bool bPricePull;
+    local float BaseOrigin, BaseEnd;
     local LocalRouteCandidate LocalCandidate;
     local AvailableAction ReadyObjectiveAction;
     local int ReadyObjectiveTarget;
@@ -6589,14 +6596,22 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         class'APX_PreContactPoison'.static.NotePreparationTrace(
             PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
             1, UnitState.ObjectID, "sample_limit");
+    CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    bPricePull = bCombatGoal && PullView != none && iEmergencyRoute == 0 && !bCoverUrgent
+        && !UnitState.IsConcealed() && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState)
+        && PullView.BeginMovement(UnitState, true);
+    if (bPricePull)
+    {
+        BaseOrigin = CurrentRisk;
+        CurrentRisk = PullView.MovementRisk(UnitState, UnitState.TileLocation, BaseOrigin);
+    }
     CurrentScore = PositionScore(UnitState, UnitState.TileLocation, GoalTile,
-        bCombatGoal, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+        bCombatGoal, VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk);
     // Only a verified reduction may justify a sideways step. Keep the
     // unpenalized progress threshold for the last-resort route.
     LocalFallbackScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
     CurrentScore -= StandingCoverRisk;
     BestScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
-    CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
     HealthFraction = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     // Apply the low-health band used by the objective risk policy to routine travel.
     // Keep legal exits from a hazardous origin, including a harmful poison cloud.
@@ -6633,8 +6648,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             ++GainRejected;
             continue;
         }
+        if (bPricePull)
+        {
+            BaseEnd = CandidateRisk;
+            CandidateRisk = PullView.MovementRisk(UnitState, Tile, BaseEnd);
+        }
         CandidateScore = PositionScore(UnitState, Tile, GoalTile, bCombatGoal,
-            VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+            VisibleEnemies, MeleeThreatReaches, ThreatWeights, CandidateRisk);
         if (Goal.bRangedFocusGoal && !bSabotageRush)
             CandidateScore += class'APX_RevealedFocus'.static.FocusPositionBonus(
                 TileDistance(UnitState.TileLocation, GoalTile),
@@ -6649,6 +6669,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         if (bCombatGoal && !IsUsefulReposition(CandidateScore - CurrentScore,
             CurrentRisk, CandidateRisk, UnitState.NumActionPoints(), default.MinimumPositionGain))
         {
+            if (bPricePull && IsUsefulReposition(CandidateScore - CurrentScore
+                + (CandidateRisk - BaseEnd) - (CurrentRisk - BaseOrigin),
+                BaseOrigin, BaseEnd, UnitState.NumActionPoints(), default.MinimumPositionGain))
+                PullView.NoteRejected(Tile);
             ++GainRejected;
             continue;
         }
@@ -6699,7 +6723,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         CandidatePath.Length = 0;
         if (!UnitVisualizer.m_kReachableTilesCache.BuildPathToTile(Tile, CandidatePath)
             || CandidatePath.Length < 2
-            || (bLimitLocalExposure && CandidatePath[CandidatePath.Length - 1] != Tile))
+            || ((bLimitLocalExposure || (bCombatGoal && bPricePull)) && CandidatePath[CandidatePath.Length - 1] != Tile))
         {
             ++NativePathRejected;
             continue;

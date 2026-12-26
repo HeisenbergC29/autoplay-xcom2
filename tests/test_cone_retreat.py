@@ -254,7 +254,7 @@ class RetreatTests(unittest.TestCase):
         approach = orders.comparison(self.f.world, XCOMHISTORY=c.history, TACTICALRULES=c.rules,
                                      Squad=NS(IsLocalSoldier=c.local))
         row = NS(self=self.driver, NewReview=lambda:self.review, Last=self.last, LastSoldier=None, ConeReview=None, ConeTeam=None,
-                 bEnabled=True, RepeatRisk=None, bMove=False, bArea=False, bPairedFire=False, bVisibleThreats=True,
+                 bEnabled=True, RepeatRisk=None, PullView=None, bMove=False, bArea=False, bPairedFire=False, bVisibleThreats=True,
                  bAnyReadyObjective=False, bSquadUrgentHealAvailable=False, CivilianMargin=-1, bPatrolActive=False,
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:False), bFocusedGoal=False, bNativeStrikeOnly=False,
                  bRangedFocusGoal=False, DetonationDecisionHistory=-1, INDEX_NONE=-1, bContactSnapshotComplete=True,

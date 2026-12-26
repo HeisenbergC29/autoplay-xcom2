@@ -481,7 +481,7 @@ class ControllerWindowTests(unittest.TestCase):
 
         mission = routes.MISSION.read_text(encoding="utf-8-sig")
         position = routes.compile_fragment(
-            "PositionScore", "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
+            "PositionScore", "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights,MeasuredRisk=-1",
             function_body(mission, "PositionScore"), dict(ExposureRisk=exposure,
                 TileDistance=lambda a, b: abs(a - b) / 96,
                 SquadPositionScore=lambda _, tile: current_cohesion if tile == path[0] else -7.3197))

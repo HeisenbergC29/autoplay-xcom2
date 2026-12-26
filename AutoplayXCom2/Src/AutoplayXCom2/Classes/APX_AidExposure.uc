@@ -1,4 +1,4 @@
-/** A short-lived view of defense-sensitive displacement from visible enemies.
+/** One decision view of aimed displacement for visible Aid contacts or known movement threats.
  * Use declarations and geometry only. No ability activation, enemy resources,
  * hidden orders or temporary edits to game history are needed.
  */
@@ -12,7 +12,9 @@ struct PullLane
 {
     var int EnemyID, AbilityID, FollowupID, BindID, TargetMask;
     var name ChainGate;
-    var float Minimum, Maximum;
+    var float Minimum, Maximum, BindRange;
+    var int ShooterMode, BindMask;
+    var bool bVisibleEffect;
 };
 
 var private array<PullLane> Lanes;
@@ -21,6 +23,23 @@ var private int Defense;
 var privatewrite int DecisionIndex;
 var int PullID, BindID;
 var float Bonus;
+var name LandingGate;
+var private APX_PullGeometry Geometry;
+
+/** Store only the strongest lane per position. Keep the unadjusted risk for review. */
+struct PullPosition
+{
+    var TTile Tile;
+    var int EnemyID, AbilityID, LinkID;
+    var name SightGate, Landing, ChainGate;
+    var float FloorValue, Ordinary;
+};
+
+var private array<PullPosition> Positions;
+var private name LastSight, LastLanding;
+var private bool bIncomplete;
+var private int MoverID, RejectedIndex;
+var array<int> ComparedMovers;
 
 /** Detect exact primary effects for which a miss prevents displacement.
  * Ignore custom chance functions instead of executing them in the planner.
@@ -97,7 +116,48 @@ static function bool Supported(int Start, const out array<float> Values, const o
         && Values[Start + class'APX_UnitStats'.const.PullMaxRange] > 0.0;
 }
 
-/** Resolve installed chains once per visible source, never once per tile.
+/** Reject ambiguous visibility declarations. The shooter predicate and the
+ * fallback flag on the displacement effect are independent SDK checks.
+ */
+private static function int NeighborMode(int Start, const out array<float> Values, const out array<int> Status)
+{
+    if (Status[Start + class'APX_UnitStats'.const.PullVisibilityFlags] != 1
+        || Values[Start + class'APX_UnitStats'.const.PullVisibilityFlags] != class'APX_UnitStats'.const.PullVisibilityGameplay
+        || Status[Start + class'APX_UnitStats'.const.PullVisibleLanding] != 1)
+        return -1;
+    if (Status[Start + class'APX_UnitStats'.const.PullNeighbor] == 2)
+        return 0;
+    if (Status[Start + class'APX_UnitStats'.const.PullNeighbor] != 1
+        || Status[Start + class'APX_UnitStats'.const.PullNeighborVisible] != 1)
+        return -1;
+    return 1 + int(Values[Start + class'APX_UnitStats'.const.PullNeighborVisible]);
+}
+
+/** A control declaration does not prove its range. Support the stock visibility
+ * and cover predicates only. Distances are loaded from the follow-up itself.
+ */
+private static function float FollowupRange(int Start, const out array<float> Values, const out array<int> Status)
+{
+    local int Expected;
+
+    Expected = class'APX_UnitStats'.const.PullVisibilityGameplay
+        | class'APX_UnitStats'.const.PullVisibilityCannotPeek | class'APX_UnitStats'.const.PullVisibilityNoHighCover;
+    if (Start < 0 || Start + class'APX_UnitStats'.const.PullFactCount > Status.Length
+        || Status[Start + class'APX_UnitStats'.const.PullWeaponRangeGate] != 1
+        || Values[Start + class'APX_UnitStats'.const.PullWeaponRangeGate] != 0.0
+        || Status[Start + class'APX_UnitStats'.const.PullVisibilityFlags] != 1
+        || Values[Start + class'APX_UnitStats'.const.PullVisibilityFlags] != Expected
+        || Status[Start + class'APX_UnitStats'.const.PullTargetUnmodeled] != 1
+        || Values[Start + class'APX_UnitStats'.const.PullTargetUnmodeled] != 0.0
+        || Status[Start + class'APX_UnitStats'.const.PullTargetFlags] != 1
+        || Status[Start + class'APX_UnitStats'.const.PullMinRange] != 2
+        || Status[Start + class'APX_UnitStats'.const.PullMaxRange] != 1
+        || Values[Start + class'APX_UnitStats'.const.PullMaxRange] <= 0.0)
+        return -1.0;
+    return Values[Start + class'APX_UnitStats'.const.PullMaxRange];
+}
+
+/** Resolve installed chains once per source, never once per tile.
  * Incomplete facts preserve ordinary risk. Overflow cancels special scoring.
  */
 function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, int HistoryIndex)
@@ -106,7 +166,7 @@ function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, in
     local array<name> Names;
     local array<name> ChainGates;
     local array<float> Values;
-    local int ID, Row, Start, Before;
+    local int ID, Row, Start, Before, Linked;
     local bool bOnly;
     local PullLane Lane;
 
@@ -134,10 +194,20 @@ function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, in
         Lane.TargetMask = int(Values[Start + class'APX_UnitStats'.const.PullTargetFlags]);
         Lane.ChainGate = ChainGates[Row];
         Lane.FollowupID = Followups[Row];
+        Lane.ShooterMode = NeighborMode(Start, Values, Status);
+        Lane.bVisibleEffect = Values[Start + class'APX_UnitStats'.const.PullVisibleLanding] > 0.0;
         Lane.BindID = 0;
+        Lane.BindRange = 0.0;
+        Lane.BindMask = 0;
         if (Lane.ChainGate == 'declared' && Lane.FollowupID > 0
             && Status[Start + class'APX_UnitStats'.const.PullChainedControl] == 1)
+        {
             Lane.BindID = Lane.FollowupID;
+            Linked = IDs.Find(Lane.BindID) * class'APX_UnitStats'.const.PullFactCount;
+            Lane.BindRange = FollowupRange(Linked, Values, Status);
+            if (Lane.BindRange > 0.0)
+                Lane.BindMask = int(Values[Linked + class'APX_UnitStats'.const.PullTargetFlags]);
+        }
         Lanes.AddItem(Lane);
     }
     if (bOnly && Lanes.Length - Before == Candidates.Length)
@@ -149,7 +219,7 @@ function bool AddEnemy(XComGameState_Unit Observer, XComGameState_Unit Enemy, in
  * Missing, stale or oversized evidence falls back to ordinary Aid scoring.
  */
 static function APX_AidExposure Capture(XComGameState_Unit Observer, XComGameState_Ability Ability,
-    const out array<StateObjectReference> Contacts)
+    const out array<StateObjectReference> Contacts, optional APX_AidExposure SharedPulls)
 {
     local APX_AidExposure View;
     local StateObjectReference Ref;
@@ -164,6 +234,25 @@ static function APX_AidExposure Capture(XComGameState_Unit Observer, XComGameSta
         return none;
     HistoryIndex = `XCOMHISTORY.GetCurrentHistoryIndex();
     View = new class'APX_AidExposure';
+    if (SharedPulls != none)
+    {
+        if (SharedPulls.DecisionIndex != HistoryIndex || !SharedPulls.Geometry.Owns(Observer))
+            return none;
+        View.Defense = BonusPoints;
+        View.DecisionIndex = HistoryIndex;
+        View.Geometry = SharedPulls.Geometry;
+        View.Lanes = SharedPulls.Lanes;
+        View.PullOnly = SharedPulls.PullOnly;
+        foreach Contacts(Ref)
+        {
+            if (View.Lanes.Find('EnemyID', Ref.ObjectID) != INDEX_NONE)
+                return View;
+        }
+        return none;
+    }
+    View.Geometry = class'APX_PullGeometry'.static.Open(HistoryIndex);
+    if (View.Geometry == none)
+        return none;
     View.Defense = BonusPoints;
     View.DecisionIndex = HistoryIndex;
     foreach Contacts(Ref)
@@ -181,7 +270,7 @@ static function APX_AidExposure Capture(XComGameState_Unit Observer, XComGameSta
 /** Match a frozen risk sample to its original source. Leave a missing
  * lane unpriced. A resolved follow-up can still fail the control checks.
  */
-function string DescribePull(string Prefix, int AbilityID)
+function string DescribePull(string Prefix, int AbilityID, name Landing)
 {
     local int Index;
 
@@ -191,7 +280,8 @@ function string DescribePull(string Prefix, int AbilityID)
     if (Index == INDEX_NONE)
         return "";
     return Prefix $ "_enemy=" $ Lanes[Index].EnemyID @ Prefix $ "_link=" $ Lanes[Index].FollowupID
-        @ Prefix $ "_chain=" $ Lanes[Index].ChainGate;
+        @ Prefix $ "_chain=" $ Lanes[Index].ChainGate
+        @ Prefix $ "_landing=" $ Landing;
 }
 
 /** Check the target exclusions declared by this specific displacement.
@@ -212,50 +302,84 @@ static function bool AllowsTarget(XComGameState_Unit Soldier, int Mask)
             && Soldier.IsUnitAffectedByEffectName(class'X2Effect_PersistentVoidConduit'.default.EffectName)));
 }
 
+/** Share the displacement and conditional control weights across both rankings. */
+private static function float Consequence(bool bChained)
+{
+    if (bChained)
+        return 36.0;
+    return 12.0;
+}
+
 /** Scale opportunity cost by the installed defense increment, capped at 40.
  * These are ranking weights for displacement and possible loss of actions,
  * not a prediction of the hit roll, native AP loss or mission points.
  */
 static function float ControlValue(int DefensePoints, bool bChained)
 {
-    local float Weight;
-
-    Weight = 12.0;
-    if (bChained)
-        Weight += 24.0;
-    return Weight * FClamp(float(DefensePoints), 0.0, 40.0) / 100.0;
+    return Consequence(bChained) * FClamp(float(DefensePoints), 0.0, 40.0) / 100.0;
 }
 
-/** A clear line between current tile centers estimates a possible pull.
- * Keep only the strongest consequence, even for multiple loaded variants.
+/** Price only a supported lane. For movement, retain the ordinary 35 percent
+ * uncertainty weight behind a broken line. Aid needs a positive line now.
  */
+private function float Measure(const out PullLane Lane, XComGameState_Unit Enemy,
+    XComGameState_Unit Soldier, TTile Tile, bool bMovement)
+{
+    local float Range, Weight;
+
+    LastLanding = 'not_checked';
+    LastSight = 'excluded';
+    if (!AllowsTarget(Soldier, Lane.TargetMask))
+        return 0.0;
+    LastSight = Geometry.PullLine(Enemy, Soldier, Tile, Lane.Minimum, Lane.Maximum);
+    Weight = 1.0;
+    if (LastSight != 'current' && LastSight != 'projected')
+    {
+        if (!bMovement || (LastSight != 'not_visible' && LastSight != 'blocked'
+            && LastSight != 'beyond_sight' && LastSight != 'sight_unknown'))
+            return 0.0;
+        Weight = 0.35;
+    }
+    Range = Lane.BindRange;
+    if (Range > 0.0 && !AllowsTarget(Soldier, Lane.BindMask))
+        Range = 0.0;
+    LastLanding = Geometry.Landing(Enemy, Soldier, Tile, Lane.ShooterMode, Lane.bVisibleEffect, Range);
+    if (!class'APX_PullGeometry'.static.CanDisplace(LastLanding))
+        return 0.0;
+    return Consequence(LastLanding == 'bind_possible') * Weight;
+}
+
+/** Keep the strongest verified consequence, even for multiple loaded variants. */
 function bool Threatens(XComGameState_Unit Enemy, XComGameState_Unit Soldier, TTile Tile)
 {
     local PullLane Lane;
-    local float Distance, Value;
-    local GameRulesCache_VisibilityInfo Sight;
+    local float Value;
     local bool bPossible;
 
-    if (Lanes.Find('EnemyID', Enemy.ObjectID) == INDEX_NONE)
-        return false;
-    if (`XWORLD.IsTileOutOfRange(Tile) || `XWORLD.IsTileOutOfRange(Enemy.TileLocation))
-        return false;
-    Distance = VSize(`XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation)
-        - `XWORLD.GetPositionFromTileCoordinates(Tile));
+    bIncomplete = false;
     foreach Lanes(Lane)
     {
-        if (Lane.EnemyID != Enemy.ObjectID || Distance < Lane.Minimum || Distance > Lane.Maximum
-            || !AllowsTarget(Soldier, Lane.TargetMask))
+        if (Lane.EnemyID != Enemy.ObjectID)
             continue;
-        if (!bPossible && !`XWORLD.CanSeeTileToTile(Enemy.TileLocation, Tile, Sight))
-            return false;
+        if (Measure(Lane, Enemy, Soldier, Tile, false) <= 0.0)
+        {
+            // Unknown inputs cannot justify erasing ordinary defensive risk.
+            bIncomplete = bIncomplete || LastSight == 'sight_unknown' || LastSight == 'stale'
+                || LastLanding == 'condition_unknown' || LastLanding == 'floor_unknown'
+                || LastLanding == 'vacancy_unknown' || LastLanding == 'occupancy_unknown'
+                || LastLanding == 'stale';
+            continue;
+        }
         bPossible = true;
-        Value = ControlValue(Defense, Lane.BindID > 0);
+        Value = ControlValue(Defense, LastLanding == 'bind_possible');
         if (Value > Bonus || (Value == Bonus && Lane.AbilityID < PullID))
         {
             Bonus = Value;
             PullID = Lane.AbilityID;
-            BindID = Lane.BindID;
+            LandingGate = LastLanding;
+            BindID = 0;
+            if (LastLanding == 'bind_possible')
+                BindID = Lane.BindID;
         }
     }
     return bPossible;
@@ -271,6 +395,7 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
     local float Total, Worst, Risk;
 
     Bonus = 0.0;
+    LandingGate = '';
     PullID = 0;
     BindID = 0;
     foreach Contacts(Ref)
@@ -278,7 +403,7 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Contacts)
             || Enemy.bRemovedFromPlay
-            || (!Threatens(Enemy, Soldier, Tile) && PullOnly.Find(Ref.ObjectID) != INDEX_NONE))
+            || (!Threatens(Enemy, Soldier, Tile) && !bIncomplete && PullOnly.Find(Ref.ObjectID) != INDEX_NONE))
             continue;
         Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(Soldier, Enemy, Tile);
         Total += Risk;
@@ -288,4 +413,150 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
     if (Bonus > 0.0)
         return FMax(6.0, Risk);
     return Risk;
+}
+
+/** Resolve known enemies once per squad decision, even outside squad sight
+ * in full-intel mode. Only the Aid view is restricted to visible contacts.
+ */
+static function APX_AidExposure CaptureMovement(XComGameState_Unit Observer, int HistoryIndex)
+{
+    local APX_AidExposure View;
+    local array<StateObjectReference> Known;
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+
+    View = new class'APX_AidExposure';
+    View.Geometry = class'APX_PullGeometry'.static.Open(HistoryIndex);
+    if (View.Geometry == none || !View.Geometry.Owns(Observer))
+        return none;
+    View.DecisionIndex = HistoryIndex;
+    class'APX_MissionPlanner'.static.GetVisibleThreats(Observer, Known);
+    foreach Known(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy != none && Observer.IsEnemyUnit(Enemy) && !View.AddEnemy(Observer, Enemy, HistoryIndex))
+            return none;
+    }
+    if (View.Lanes.Length == 0 || !View.Geometry.Current())
+        return none;
+    return View;
+}
+
+/** Start a fresh per-mover set of positions. Keep the shared source neighborhoods. */
+function bool BeginMovement(XComGameState_Unit Soldier, bool bRank)
+{
+    Positions.Length = 0;
+    MoverID = 0;
+    RejectedIndex = INDEX_NONE;
+    if (!Geometry.Owns(Soldier))
+        return false;
+    MoverID = Soldier.ObjectID;
+    if (bRank && ComparedMovers.Find(MoverID) == INDEX_NONE)
+        ComparedMovers.AddItem(MoverID);
+    return true;
+}
+
+/** Reject results from a different map, history object, turn owner or frame. */
+function bool CurrentDecision()
+{
+    return Geometry != none && Geometry.Current();
+}
+
+/** The movement model applies one lower bound to the existing exposure.
+ * No summation across variants, enemies, or an already higher ordinary risk.
+ * Repeated sampled destinations use the stored row for this mover.
+ */
+function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordinary)
+{
+    local PullLane Lane;
+    local PullPosition Sample;
+    local XComGameState_Unit Enemy;
+    local int Index;
+    local float Value;
+
+    if (!Geometry.Owns(Soldier) || MoverID != Soldier.ObjectID)
+        return Ordinary;
+    Index = Positions.Find('Tile', Tile);
+    if (Index != INDEX_NONE)
+        return FMax(Ordinary, Positions[Index].FloorValue);
+    Sample.Tile = Tile;
+    Sample.Ordinary = Ordinary;
+    foreach Lanes(Lane)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Lane.EnemyID));
+        Value = Measure(Lane, Enemy, Soldier, Tile, true);
+        if (LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Current())
+            return Ordinary;
+        if (Sample.AbilityID <= 0 || Value > Sample.FloorValue
+            || (Value == Sample.FloorValue && Lane.AbilityID < Sample.AbilityID))
+        {
+            Sample.EnemyID = Lane.EnemyID;
+            Sample.AbilityID = Lane.AbilityID;
+            Sample.LinkID = Lane.FollowupID;
+            Sample.ChainGate = Lane.ChainGate;
+            Sample.SightGate = LastSight;
+            Sample.Landing = LastLanding;
+            Sample.FloorValue = Value;
+        }
+    }
+    Positions.AddItem(Sample);
+    return FMax(Ordinary, Sample.FloorValue);
+}
+
+/** Serialize a frozen strongest source. The two positions can have different enemies. */
+private static function string DescribePosition(string Prefix, PullPosition Sample)
+{
+    return Prefix $ "_x=" $ Sample.Tile.X @ Prefix $ "_y=" $ Sample.Tile.Y @ Prefix $ "_z=" $ Sample.Tile.Z
+        @ Prefix $ "_enemy=" $ Sample.EnemyID @ Prefix $ "_pull=" $ Sample.AbilityID
+        @ Prefix $ "_link=" $ Sample.LinkID @ Prefix $ "_chain=" $ Sample.ChainGate
+        @ Prefix $ "_sight=" $ Sample.SightGate @ Prefix $ "_landing=" $ Sample.Landing
+        @ Prefix $ "_floor=" $ Sample.FloorValue @ Prefix $ "_base=" $ Sample.Ordinary;
+}
+
+/** Remember the first sample disqualified by the control adjustment alone.
+ * This is a sampled endpoint, not proof of a path or of an issued order.
+ */
+function NoteRejected(TTile Tile)
+{
+    if (RejectedIndex == INDEX_NONE)
+        RejectedIndex = Positions.Find('Tile', Tile);
+}
+
+/** Match a native proposal to both scored positions. Outside combat scoring
+ * record observations only, with -1 for no generic risk input. A rejected
+ * sample is explicitly separated from the native proposal.
+ */
+function string MovementEvidence(XComGameState_Unit Soldier, const out array<TTile> Path, bool bProposed)
+{
+    local int Index;
+    local string Scope;
+
+    if (!Geometry.Owns(Soldier))
+        return "";
+    if (!bProposed)
+    {
+        if (MoverID != Soldier.ObjectID || RejectedIndex <= 0)
+            return "";
+        Index = RejectedIndex;
+        Scope = "risk_veto";
+    }
+    else
+    {
+        if (Path.Length < 2 || Path[0] != Soldier.TileLocation || Path[0] == Path[Path.Length - 1])
+            return "";
+        Scope = "priced";
+        if (MoverID != Soldier.ObjectID)
+        {
+            if (!BeginMovement(Soldier, false))
+                return "";
+            Scope = "observation";
+            MovementRisk(Soldier, Path[0], -1.0);
+            MovementRisk(Soldier, Path[Path.Length - 1], -1.0);
+        }
+        Index = Positions.Find('Tile', Path[Path.Length - 1]);
+    }
+    if (Index <= 0 || Index >= Positions.Length || Positions[0].Tile != Soldier.TileLocation || !Geometry.Current())
+        return "";
+    return "unit=" $ MoverID @ "history=" $ DecisionIndex @ "ready=unverified scope=" $ Scope
+        @ DescribePosition("origin", Positions[0]) @ DescribePosition("end", Positions[Index]);
 }
