@@ -4369,6 +4369,7 @@ function MakeDecision(XComTacticalController PC)
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
     local APX_ConeRetreat ConeReview;
+    local APX_ConeSupport ConeTeam;
     local bool bPairedFire, bConeMove;
     local APX_StandingShot UnitShots;
     local float LastShotScore;
@@ -4735,6 +4736,10 @@ function MakeDecision(XComTacticalController PC)
 
     bVisibleThreats = RefreshContacts(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     FireOrder = BeginFireOrder(bVisibleThreats, DelayedThreatEnemies.Length);
+    // Same visible pair as FireOrder. A third active squadmate or a
+    // stationary sniper must not hide an otherwise legal partner.
+    if (FireOrder != none && class'APX_ConeSupport'.static.Relevant(DelayedThreatEnemies))
+        ConeTeam = new(self) class'APX_ConeSupport';
     if (MissionRecorder != none || FireOrder != none)
         TargetReview = new(self) class'APX_TargetAlternative';
     PruneObservedDefeats(PlayerRef.ObjectID);
@@ -4899,6 +4904,8 @@ function MakeDecision(XComTacticalController PC)
             UnitShots)
             && iConditionalPaidReload == 0)
         {
+            if (ConeTeam != none)
+                ConeTeam.Capture(self, TargetReview, UnitState, Candidate, TargetIndex, DelayedThreatEnemies);
             if (FireOrder != none)
                 FireOrder.Capture(self, TargetReview, UnitState, Candidate, TargetIndex);
             Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
@@ -6562,6 +6569,22 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = false;
             bSelectedFirstBlue = false;
         }
+        else if (ConeTeam != none && ConeReview.bSupportWindow)
+        {
+            if (ConeTeam.Evaluate(self, Approach, ConeReview, FocusHistoryIndex, BestUnit, BestAction, BestTargetIndex))
+            {
+                BestUnit = ConeTeam.Selected.Actor;
+                BestAction = ConeTeam.Selected.Action;
+                BestTargetIndex = ConeTeam.Selected.Slot;
+                BestScore = ConeTeam.Selected.Value;
+                BestLocations.Length = 0;
+                TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore);
+            }
+            if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap())
+                return;
+            if (MissionRecorder != none)
+                MissionRecorder.QueueRoutineOverwatchMarker("cone_support", ConeTeam.Describe(BestUnit, BestAction, BestTargetIndex));
+        }
     }
 
     // Reject a comparison that no longer belongs to this decision.
@@ -6579,6 +6602,7 @@ function MakeDecision(XComTacticalController PC)
         || bContactReactionSelected || Approach.HasGap()))
         || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));
     if (bCheckApproach && (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+        || (ConeTeam != none && !ConeTeam.Ready(self, Approach))
         || (bCheckAid && !AidTiming.CurrentCast(Approach, PlayerRef.ObjectID, FocusHistoryIndex,
             BestAction, bMove, BestTargetIndex))
         || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,

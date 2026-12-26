@@ -9,13 +9,18 @@ var private XComGameState_Unit Soldier;
 var private int ShotID;
 var private XComGameState_Ability WeaponAction;
 var private APX_ConeReplies Here, Away;
+var private APX_ShotOffers PricedShot;
+var private ShotBreakdown PricedTable;
+var privatewrite bool bSupportWindow;
 var private APX_ConeTerrain HereTerrain, AwayTerrain;
 var private array<StateObjectReference> Visible;
 var private int DecisionIndex, TargetID, ItemID, ShotAP, MoveAP, MissKill;
 var private int SurvivingLow, SurvivingHigh;
+var private int OtherSource, OtherLoss;
 var private float ShotKill, MoveCost;
 var private name ShotName;
-var private string Reason, Detail;
+var privatewrite string Reason;
+var private string Detail;
 var privatewrite array<TTile> Path;
 var privatewrite float MoveScore;
 var privatewrite bool bCompared;
@@ -47,7 +52,7 @@ private function bool SupportedShot(XComGameState_Ability Ability, XComGameState
  * graze and lethal stock misses. MissKill is the lethal miss percentage
  * already included in that fraction. Regeneration cannot revive the dead.
  */
-private function bool ReadShot(const out AvailableAction Action, int Slot)
+private function bool ReadShot(const out AvailableAction Action, int Slot, optional int KnownLiving)
 {
     local XComGameState_Unit Target;
     local APX_ShotOffers Shots;
@@ -63,7 +68,7 @@ private function bool ReadShot(const out AvailableAction Action, int Slot)
         return false;
     ShotAP = Soldier.ActionPoints.Length;
     Shots = new class'APX_ShotOffers';
-    Shots.BeginStandard(Soldier, WeaponAction, Cache, DecisionIndex, -1, true);
+    Shots.BeginStandard(Soldier, WeaponAction, Cache, DecisionIndex, -1, true, KnownLiving);
     Chance = WeaponAction.GetShotBreakdown(Action.AvailableTargets[Slot], Breakdown);
     WeaponAction.GetDamagePreview(Action.AvailableTargets[Slot].PrimaryTarget, Low, High, AllowsShield);
     Armor = Target.GetArmorMitigationForUnitFlag();
@@ -74,9 +79,61 @@ private function bool ReadShot(const out AvailableAction Action, int Slot)
         Detail = Repl(Shots.StandardFields, "|shot_gate=", "");
         return false;
     }
+    PricedShot = Shots;
+    PricedTable = Breakdown;
     ShotKill = Shots.StandardKill;
     MissKill = Shots.StandardBindMiss(FCeil(Target.GetCurrentStat(eStat_HP)), Armor);
     return ShotKill >= 0.0 && ShotKill <= 1.0;
+}
+
+/** Read a second qualified slot on a fresh instance. The caller has
+ * checked its cache, owner and repeat budget in the original decision.
+ */
+private function bool PriceSibling(APX_ConeVolley Row, APX_ConeRetreat Origin)
+{
+    Soldier = Row.Actor;
+    WeaponAction = Row.Ability;
+    ShotName = WeaponAction.GetMyTemplateName();
+    TargetID = Row.Enemy.ObjectID;
+    DecisionIndex = Origin.DecisionIndex;
+    Visible = Origin.Visible;
+    return ReadShot(Row.Action, Row.Slot, Origin.PricedShot.StandardLiving)
+        && PricedShot.ExportConeShot(Row, PricedTable);
+}
+
+/** Reuse the winner preview. Preserve each supported sibling's distinct
+ * table and leave the original shot, terrain and diagnostic untouched.
+ */
+function bool ExportShot(APX_ConeVolley Row)
+{
+    local APX_ConeRetreat Reader;
+
+    if (!bSupportWindow || Row == none || !Here.Matches(Soldier, Soldier.TileLocation)
+        || Here.PositionFor(Row.Enemy.ObjectID) <= 0)
+        return false;
+    if (Row.Actor == Soldier && Row.Ability == WeaponAction && Row.Enemy.ObjectID == TargetID)
+        return PricedShot.ExportConeShot(Row, PricedTable);
+    Reader = new class'APX_ConeRetreat';
+    return Reader.PriceSibling(Row, self);
+}
+
+/** Reuse the winner's already calculated surviving upper bound. Only
+ * the other contact can require a second subset calculation.
+ */
+function int RemainingAfter(int SourceID)
+{
+    if (!bSupportWindow || !Here.Matches(Soldier, Soldier.TileLocation))
+        return -1;
+    if (SourceID == TargetID)
+        return SurvivingHigh;
+    if (OtherSource == 0 && Here.PositionFor(SourceID) > 0)
+    {
+        OtherSource = SourceID;
+        OtherLoss = Here.LossWithout(SourceID, true);
+    }
+    if (OtherSource == SourceID && SourceID > 0)
+        return OtherLoss;
+    return -1;
 }
 
 /** Compare the credible best result of the shot with the ordinary lower
@@ -318,7 +375,10 @@ function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int H
         || Soldier.ReserveActionPoints.Length > 0
         || !Driver.CanUseAction(Soldier, Action, Slot) || !Driver.IsCurrentAidDecision(DecisionIndex))
         return false;
-    if (!ReadOrigin(Action, Slot, Snapshot, RemainingCover) || !ReadMove(Routes))
+    if (!ReadOrigin(Action, Slot, Snapshot, RemainingCover))
+        return false;
+    bSupportWindow = Here.Standing + Here.Approaching == 2 && Here.PositionFor(TargetID) > 0;
+    if (!ReadMove(Routes))
         return false;
     if (!VerifyRoute(Driver, Snapshot, RemainingConcealment, RemainingCover)
         || !CheckRanged() || !CheckContacts(Known, bComplete, Detectors, Tiles, LOS)
@@ -328,6 +388,7 @@ function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int H
     if (!Driver.IsCurrentAidDecision(DecisionIndex) || !Here.Matches(Soldier, Soldier.TileLocation))
         return false;
     Reason = "retreat";
+    bSupportWindow = false;
     return true;
 }
 

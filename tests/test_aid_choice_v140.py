@@ -350,7 +350,7 @@ def submission(case):
     t = case.t
     current = compile_fragment("CurrentFireDecision","HistoryIndex,PlayerID",
         function_body(aid.CONTROLLER,"CurrentFireDecision"),dict(vars(t),WorldInfo=case.pawn))
-    env = dict(vars(t),ConeReview=None,BestUnit=actor,BestAction=case.before,BestTargetIndex=slot,BestPath=path,
+    env = dict(vars(t),ConeReview=None,ConeTeam=None,BestUnit=actor,BestAction=case.before,BestTargetIndex=slot,BestPath=path,
         BestLocations=UCArray(),BestScore=score,BestMovePlanner="mission" if move else "",
         bArea=False,bMove=move,bSelectedRoute=False,bCoordinateOpening=False,bContactReactionSelected=False,
         AmbushOutcome="",PlayerRef=ref(1),FocusHistoryIndex=case.index,Approach=case.map,AidTiming=t,

@@ -481,6 +481,33 @@ private static function bool ReadSingleShotShares(const out ShotBreakdown Breakd
     return true;
 }
 
+/** Export raw rolls from an already verified stationary preview. Use
+ * unassisted shares here. Only the ordinary and miss shares can later
+ * change with the first shooter's observed result.
+ */
+static function bool ExportConeRolls(APX_ConeVolley Volley, const out ShotBreakdown Breakdown,
+    WeaponDamageValue Part, float GrazeMultiplier)
+{
+    local SingleShotTally Shares;
+    local array<DamageWeight> Outcomes;
+    local DamageWeight Roll;
+    local int Grazed;
+
+    if (Volley == none || !ReadSingleShotShares(Breakdown, Breakdown.FinalHitChance,
+        Min(100, Breakdown.FinalHitChance), Shares))
+        return false;
+    BuildHitOutcomes(Part, 0.0, Outcomes);
+    foreach Outcomes(Roll)
+    {
+        Grazed = int(Roll.Damage);
+        Grazed *= GrazeMultiplier;
+        Volley.AddHit(int(Roll.Damage), Roll.Weight, Shares.NormalShare, true);
+        Volley.AddHit(int(Roll.Damage) + Part.Crit, Roll.Weight, Shares.CritShare, false);
+        Volley.AddHit(Grazed, Roll.Weight, Shares.GrazeShare, false);
+    }
+    return Outcomes.Length > 0;
+}
+
 /** Validate one known damage component before constructing any outcomes.
  * The existing distribution stores integer damage as a float, so keep all
  * raw and critical amounts inside its consecutive integer range.
@@ -979,10 +1006,12 @@ private static function string TickGate(XComGameState_Unit Enemy, XComGameState_
 /** Resolve live target references once. Empty means no observed regeneration.
  * Only turn_begin authorizes Heal in HP. Keep any rejection detail local
  * to this candidate. Only a recording caller requests class references.
- * Missing or overlapping effects preserve the old score.
+ * A before-turn comparison alone can request timing_only. A verified
+ * owner and schedule with an unresolved delegate supplies no HP value.
+ * Keep scanning for conflicting effects even in this case.
  */
 static function string ReadTick(XComGameStateHistory History, XComGameState_Unit Enemy,
-    out int Heal, out string TickDetail, optional bool bTraceBinding)
+    out int Heal, out string TickDetail, optional bool bTraceBinding, optional bool bBeforeTurn)
 {
     local StateObjectReference Ref;
     local XComGameState_Effect EffectState;
@@ -1009,13 +1038,23 @@ static function string ReadTick(XComGameStateHistory History, XComGameState_Unit
         Regen = X2Effect_Regeneration(Effect);
         if (Regen == none)
             continue;
-        if (Heal > 0)
+        if (Heal != 0)
             return "multiple_effects";
         Gate = TickGate(Enemy, EffectState, Regen, TickDetail, bTraceBinding);
+        if (bBeforeTurn && Gate == "custom_tick" && Regen.EffectTickedFn != none
+            && Regen.ApplyOnTick.Length == 0 && Regen.TickTriggers.Length == 0
+            && Regen.EventToTriggerOnHeal == '' && Regen.HealAmount > 0
+            && (Regen.HealthRegeneratedName == '' || Regen.MaxHealAmount <= 0))
+        {
+            Heal = -1;
+            continue;
+        }
         if (Gate != "turn_begin")
             return Gate;
         Heal = Regen.HealAmount;
     }
+    if (Heal < 0)
+        return "timing_only";
     if (Heal > 0)
         return "turn_begin";
     return "";

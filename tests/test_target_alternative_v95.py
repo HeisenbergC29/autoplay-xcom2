@@ -111,7 +111,12 @@ class RecordingContract(unittest.TestCase):
         self.assertNotIn("TargetFields", function_body(RECORDER, "ChosenAction"))
         decision = function_body(CONTROLLER, "MakeDecision")
         self.assertEqual(1, decision.count("new(self) class'APX_TargetAlternative'"))
-        self.assertEqual(2, decision.count("TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore)"))
+        binding = "TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore)"
+        self.assertEqual(3, decision.count(binding))
+        switch = decision[decision.index("if (ConeTeam.Evaluate("):decision.index("TargetReview.Describe(")]
+        self.assertEqual(1, switch.count(binding))
+        for field in ("Actor", "Action", "Slot", "Value"):
+            self.assertLess(switch.index("= ConeTeam.Selected."+field+";"), switch.index(binding))
         self.assertLess(decision.index("TargetReview.Describe("), decision.index("MissionRecorder.PrepareChosenAction("))
         self.assertIn("BestScore, TargetFields, TargetReview);", decision)
         for forbidden in ("GetDamagePreview(", "GetShotBreakdown(", "HasRequiredMeleePath(",

@@ -193,7 +193,7 @@ def support(f):
 def validation():
     """Share the controller's actual pre-receipt decision between both native dispatch paths."""
     gate = MAIN.index("bCheckAid =")
-    return "AidTiming=none;ConeReview=none;" + MAIN[gate:MAIN.index("if (MissionRecorder != none)\n    {",gate)]
+    return "AidTiming=none;ConeReview=none;ConeTeam=none;" + MAIN[gate:MAIN.index("if (MissionRecorder != none)\n    {",gate)]
 
 
 class ConcealedComparison(unittest.TestCase):
