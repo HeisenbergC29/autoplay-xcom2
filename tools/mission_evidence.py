@@ -482,14 +482,99 @@ def cone_comparison(markers, choice, history):
     return dict(marker_seq=markers[0]['seq'], forecast=fields)
 
 
+def support_policy(value, offers):
+    """Decode a forecast against the logged shooter, target and optional partner IDs."""
+    parts = value.split('/')
+    if len(parts) != 6 or not all(re.fullmatch(r'\d{1,10}', p) for p in parts[:3]):
+        return None
+    actor, target, partner = map(int, parts[:3])
+    if ((actor, target) not in offers or partner == actor
+            or bool(partner) != any(unit != actor for unit, _ in offers)
+            or (partner and not any(unit == partner for unit, _ in offers))):
+        return None
+    try:
+        exposure, loss, damage = map(float,parts[3:])
+    except ValueError:
+        return None
+    if (not all(isfinite(x) and x >= 0 for x in (exposure, loss)) or exposure > 1.00001
+            or not isfinite(damage) or (damage < 0 and damage != -1)):
+        return None
+    return dict(unit=actor, target=target, partner=partner or None, lethal_exposure=min(1.,exposure),
+                ordinary_hp_loss=loss, net_damage=None if damage == -1 else damage)
+
+
+def support_offers(value):
+    """Require one stationary ability and item per shooter, up to four shooters and two targets."""
+    links = value.split('/')
+    if links[0] or not 2 <= len(links)-1 <= 8:
+        return None
+    offers = {}
+    weapons = {}
+    for link in links[1:]:
+        if not re.fullmatch(r'(?:[1-9]\d{0,9}\.){4}\d{1,3}', link):
+            return None
+        unit, ability, item, target, chance = map(int, link.split('.'))
+        if chance > 100 or (unit,target) in offers or weapons.setdefault(unit,(ability,item)) != (ability,item):
+            return None
+        offers[unit,target] = dict(unit=unit,ability_id=ability,item=item,target=target,chance=chance)
+    if len(weapons) > 4 or len({target for _,target in offers}) > 2:
+        return None
+    return offers
+
+
+def support_forecast(fields, choice, result):
+    """Only orders involving the exposed soldier can compete for the actual first shot."""
+    offers = support_offers(fields.get('offers',''))
+    if not offers or offers.get((choice['unit'],choice['target']),{}).get('ability_id') != choice['ability_id']:
+        return None
+    reason = result['reason']
+    result['offers'] = list(offers.values())
+    for key in ('baseline','partner_first','best'):
+        if key == 'partner_first' and fields.get(key) == '-' and len({u for u,_ in offers}) == 1:
+            continue
+        policy = support_policy(fields.get(key,''),offers)
+        if policy is None or result['subject'] not in (policy['unit'], policy['partner']):
+            return None
+        result[key] = policy
+    selected = result['baseline' if reason == 'keep' else 'best']
+    if (result['baseline']['unit'] != result['subject']
+            or selected['unit'] != choice['unit'] or selected['target'] != choice['target']
+            or ('partner_first' in result and result['partner_first']['partner'] != result['subject'])
+            or (reason == 'fresh_target' and selected['partner'] is not None)
+            or (reason == 'support' and selected['partner'] is None)):
+        return None
+    return result
+
+
+def support_comparison(markers, choice, history):
+    """Match one v146 comparison to the exact opening. Never synthesize a reply or result."""
+    if len(markers) != 1 or history < 0 or choice.get('kind') != 'action' or choice.get('ability') not in (
+            'StandardShot', 'SniperStandardFire', 'PistolStandardShot'):
+        return None
+    fields = detail_fields(markers[0])
+    if (fields.get('history') != str(history)
+            or any(not positive(choice.get(k)) or fields.get(k) != str(choice[k]) for k in ('unit','ability_id','target'))
+            or not re.fullmatch(r'[1-9]\d{0,9}', fields.get('subject',''))
+            or not re.fullmatch(r'[a-z_]{1,64}', fields.get('route',''))):
+        return None
+    reason = fields.get('reason')
+    result = dict(marker_seq=markers[0]['seq'], subject=int(fields['subject']), reason=reason, route=fields['route'])
+    if reason in ('no_partner','incomplete','unavailable','unpriced','missing_winner','inconsistent'):
+        return result if choice['unit'] == result['subject'] else None
+    if reason not in ('support','keep','fresh_target'):
+        return None
+    return support_forecast(fields,choice,result)
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    protected = revisions in (['mission-report-v144'], ['mission-report-v145'])
+    protected = revisions in (['mission-report-v144'], ['mission-report-v145'], ['mission-report-v146'])
     standard = protected or revisions == ['mission-report-v143']
     cones = defaultdict(list)
+    support = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -502,8 +587,10 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             receipts[decision].append(row)
         elif row['event'] == 'marker' and row.get('kind') == 'end_turn_requested':
             end_turns.add(decision)
-        elif revisions == ['mission-report-v145'] and row['event'] == 'marker' and row.get('kind') == 'cone_retreat':
+        elif revisions in (['mission-report-v145'], ['mission-report-v146']) and row['event'] == 'marker' and row.get('kind') == 'cone_retreat':
             cones[decision].append(row)
+        elif revisions == ['mission-report-v146'] and row['event'] == 'marker' and row.get('kind') == 'cone_support':
+            support[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -552,6 +639,10 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             if (cones[decision][0]['seq'] > item['decision_seq']
                     and (review := cone_comparison(cones[decision], choice, history))):
                 item['cone_retreat'] = review
+        if not invalid and decision in support and item['history'] == history and starts[decision]:
+            if (support[decision][0]['seq'] > item['decision_seq']
+                    and (review := support_comparison(support[decision], choice, history))):
+                item['cone_support'] = review
         if choice.get('accepted') is not True:
             yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
             continue
@@ -620,6 +711,15 @@ def summary_lines(report):
             lines.append(f"    D{row['decision']} cone forecast {fields['reason']} unit={row['unit']} "
                          f"{fields['shot']} target={fields['target']} on survival={fields['on_survival']} "
                          f"after move={fields['after_move']}")
+        if review := row.get('cone_support'):
+            line = (f"    D{row['decision']} support forecast {review['reason']} subject={review['subject']} "
+                    f"route={review['route']} opening={row['unit']}/{row['target']}")
+            if 'best' in review:
+                line += (f" lethal exposure baseline={review['baseline']['lethal_exposure']:.2%}"
+                         f" best={review['best']['lethal_exposure']:.2%}")
+                if review['best']['net_damage'] is None:
+                    line += " post-turn damage unknown"
+            lines.append(line)
         if comparison := row.get('shot_comparison'):
             for role in ('selected', 'alternative'):
                 if role not in comparison:

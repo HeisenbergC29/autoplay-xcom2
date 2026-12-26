@@ -80,6 +80,9 @@ def adapt(name, body):
     body = re.sub(r"class'(\w+)'", r"'\1'", body)
     body = re.sub(r"(?<!\.)\b(" + FIELDS + r")\b", r"Store.\1", body)
     body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+    if name == "ExportConeShot":
+        body = 'Heal=0; Detail="";' + body.replace("Gate = APX_RegenerationChoice.ReadTick(",
+            "Gate,Heal,Detail=APX_RegenerationChoice.ReadTick(")
     if name == "StandardLoadout":
         body = body.replace("Item = APX_BindMiss.StockSource(", "Item, Store.StandardStock = APX_BindMiss.StockSource(")
     if name == "PriceStandard":
@@ -175,7 +178,7 @@ def bind_offers(world, reader):
         if name == "StableEffects":
             params += "=0"
         if name == "BeginStandard":
-            params += "=False"
+            params = params.replace("bRetreat,KnownLiving", "bRetreat=False,KnownLiving=0")
         env[name] = compile_fragment(name, params, adapt(name, function_body(SOURCE, name)), env)
     return NS(**env)
 

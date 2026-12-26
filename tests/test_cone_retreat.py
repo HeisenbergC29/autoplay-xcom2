@@ -65,7 +65,7 @@ def controller():
     call = main.index("SubmittedContext = class'XComGameStateContext_Ability'", shot)
     body += "if (bMove) {" + main[move:end+1] + "} else {" + main[shot:main.index("if (FireOrder != none", shot)]
     body += main[call:main.index(";",call)+1].replace("class'XComGameStateContext_Ability'.static.", "Native.") + "}"
-    fields = ("bMove,BestPath,BestMovePlanner,BestScore,BestMissionContactEvidence,bSelectedRoute,"
+    fields = ("BestUnit,BestAction,BestTargetIndex,bMove,BestPath,BestMovePlanner,BestScore,BestMissionContactEvidence,bSelectedRoute,"
               "bSelectedFirstBlue,RejectedContactFrame,ConeReview")
     return compile_fragment("dispatch", "", "global " + fields + ";" + body, {}).__code__
 
@@ -125,6 +125,14 @@ class RetreatTests(unittest.TestCase):
         self.plan = NS(HasActiveMissionDeadline=lambda:False, ShouldEvacuate=lambda _:False,
                        HasBleedingSquadmate=lambda _:False)
         self.last = bind_priorities(c, self.plan, self.members)
+        self.bind_frame()
+        self.setup_path()
+        self.review = self.bind()
+        self.move, self.cast, self.marker = Mock(), Mock(), Mock()
+
+    def bind_frame(self):
+        """Bind the real controller history gates to one committed decision."""
+        c = self.c
         frame = dict(bEnabled=True, DetonationCaptureHistory=c.history, XCOMHISTORY=c.history,
                      DetonationCaptureFrame=c.frame, TACTICALRULES=c.rules, WorldInfo=NS(Pauser=None))
         frame["IsCurrentAidDecision"] = compile_fragment("IsCurrentAidDecision", "HistoryIndex",
@@ -133,9 +141,6 @@ class RetreatTests(unittest.TestCase):
             function_body(last.CONTROLLER,"CurrentFireDecision"), frame)
         self.driver = NS(CanUseMove=Mock(return_value=True), CanUseAction=Mock(return_value=True),
                          VerifyRetainedDetonationPath=self.verify, IsCurrentAidDecision=frame["IsCurrentAidDecision"])
-        self.setup_path()
-        self.review = self.bind()
-        self.move, self.cast, self.marker = Mock(), Mock(), Mock()
 
     def equip(self):
         """Join the #512 weapon fixture to the #514 history under the actual sniper and enemy IDs."""
@@ -230,7 +235,9 @@ class RetreatTests(unittest.TestCase):
                    NewConeReplies=c.reader, NewConeTerrain=self.ground, NewShotOffers=lambda:d.store,
                    APX_ShotOffers=d.live)
         for name, code in self.methods.items():
-            env[name] = FunctionType(code, env)
+            env[name] = FunctionType(code, env, argdefs=(0,) if name == "ReadShot" else None)
+        env["self"] = r
+        env["NewConeRetreat"] = self.bind
         return r
 
     def contacts(self, actor, path, *args):
@@ -246,7 +253,7 @@ class RetreatTests(unittest.TestCase):
         c, d = self.c, self.d
         approach = orders.comparison(self.f.world, XCOMHISTORY=c.history, TACTICALRULES=c.rules,
                                      Squad=NS(IsLocalSoldier=c.local))
-        row = NS(self=self.driver, NewReview=lambda:self.review, Last=self.last, LastSoldier=None, ConeReview=None,
+        row = NS(self=self.driver, NewReview=lambda:self.review, Last=self.last, LastSoldier=None, ConeReview=None, ConeTeam=None,
                  bEnabled=True, RepeatRisk=None, bMove=False, bArea=False, bPairedFire=False, bVisibleThreats=True,
                  bAnyReadyObjective=False, bSquadUrgentHealAvailable=False, CivilianMargin=-1, bPatrolActive=False,
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:False), bFocusedGoal=False, bNativeStrikeOnly=False,

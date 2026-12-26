@@ -58,6 +58,9 @@ def install_reader(f):
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
         if name == "HasSingleShotTable":
             body = body.replace("for (Index = 0; Index < eHit_MAX; ++Index)", "for Index in range(eHit_MAX)")
+        if name == "ExportConeRolls":
+            body = body.replace("local SingleShotTally Shares;", "Shares=MakeRow();")
+            body = body.replace("Grazed *= GrazeMultiplier;", "Grazed=int(Grazed*GrazeMultiplier);")
         if name == "AddSingleShotRoll":
             # WOTC's int *= float writes an integer back to the local operand.
             body = body.replace("Damage *= GrazeMultiplier;", "Damage = int(Damage * GrazeMultiplier);")
@@ -87,7 +90,7 @@ def install_reader(f):
         if name == "TickGate":
             body = re.sub(r"return ([^;]+);", r"return (\1, TickDetail);", body)
         if name == "ReadTick":
-            params += "=False"
+            params = params.replace("bTraceBinding,bBeforeTurn","bTraceBinding=False,bBeforeTurn=False")
             body = body.replace("Gate = TickGate(", "Gate, TickDetail = TickGate(")
             body = re.sub(r"return ([^;]+);", r"return (\1, Heal, TickDetail);", body)
         if name == "AdjustShot":

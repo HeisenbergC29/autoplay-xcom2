@@ -75,7 +75,8 @@ var private X2WeaponUpgradeTemplate StandardStock;
 var private int MissDamage, MissPierce;
 var private bool bIgnoreMissArmor, bBypassMissShields;
 var private string StockName;
-var private int StandardLiving, StandardStreak, StandardLevel;
+var privatewrite int StandardLiving;
+var private int StandardStreak, StandardLevel;
 var private float StandardGraze, StandardPierce, StandardShield;
 var private string StandardGate;
 var private bool bRetreatPreview;
@@ -415,9 +416,11 @@ private function string StandardSource()
  * this call enumerates living soldiers, never the loop over target slots.
  * A separate final retreat preview admits two more stationary weapon actions.
  * It reads immediate elimination only, never healing or a post-move shot.
+ * A sibling slot can reuse the same decision's positive roster count.
  */
 function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability,
-    const out GameRulesCache_Unit Cache, int DecisionIndex, int CivilianMargin, optional bool bRetreat)
+    const out GameRulesCache_Unit Cache, int DecisionIndex, int CivilianMargin, optional bool bRetreat,
+    optional int KnownLiving)
 {
     bRetreatPreview = bRetreat;
     StandardGate = "stale";
@@ -454,7 +457,9 @@ function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability
     StandardStreak = StandardPlayer.MissStreak;
     StandardLevel = `TacticalDifficultySetting;
     StandardGate = StandardSource();
-    if (StandardGate == "")
+    if (StandardGate == "" && bRetreatPreview && KnownLiving > 0)
+        StandardLiving = KnownLiving;
+    else if (StandardGate == "")
         StandardLiving = class'APX_RegenerationChoice'.static.CountAimSoldiers(
             History, PlayerID, Soldier.ObjectID, 0, true);
 }
@@ -568,6 +573,44 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
         return false;
     StandardFields = StandardInputs(Breakdown, RawChance, Health, Armor, StandardWeapon.BaseDamage);
     return true;
+}
+
+/** Freeze the just-priced slot for the two possible orders. The next
+ * XCOM attack sees a reset streak after a hit, an increment after an
+ * eligible miss, or the unchanged streak after a low-chance miss.
+ */
+function bool ExportConeShot(APX_ConeVolley Volley, const out ShotBreakdown Breakdown)
+{
+    local string Gate, Detail;
+    local int Heal;
+
+    if (Volley == none || !bRetreatPreview || StandardHit < 0 || StandardStreak == MaxInt
+        || !StandardCurrent(Volley.Actor, Volley.Ability, Volley.Enemy)
+        || Breakdown.FinalHitChance != StandardRaw)
+        return false;
+    Gate = class'APX_RegenerationChoice'.static.ReadTick(History, Volley.Enemy, Heal, Detail, false, true);
+    if (Gate != "" && Gate != "turn_begin" && Gate != "timing_only")
+        return false;
+    Volley.Heal = Heal;
+    Volley.Raw = Min(100, StandardRaw);
+    Volley.Chance = StandardHit;
+    Volley.AfterHit = class'APX_RegenerationChoice'.static.StandardChance(StandardAbility,
+        StandardLiving, StandardLevel, 0, StandardRaw);
+    Volley.AfterMiss = class'APX_RegenerationChoice'.static.StandardChance(StandardAbility,
+        StandardLiving, StandardLevel, StandardStreak + 1, StandardRaw);
+    if (Volley.AfterHit < 0 || Volley.AfterMiss < 0)
+        return false;
+    Volley.Health = Volley.Enemy.GetCurrentStat(eStat_HP);
+    Volley.Maximum = Volley.Enemy.GetMaxStat(eStat_HP);
+    Volley.Shield = StandardShield;
+    Volley.Armor = FMax(0.0, Volley.Enemy.GetArmorMitigationForUnitFlag() - StandardPierce);
+    Volley.HitPierce = StandardWeapon.BaseDamage.Pierce;
+    Volley.ItemID = StandardItemID;
+    Volley.SourceItem = StandardItem;
+    if (!class'APX_RegenerationChoice'.static.ExportConeRolls(Volley, Breakdown, StandardWeapon.BaseDamage, StandardGraze))
+        return false;
+    Volley.AddMiss(MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields);
+    return StandardCurrent(Volley.Actor, Volley.Ability, Volley.Enemy);
 }
 
 /** Reuse the just-priced target's stock and immunity proof for a verified
