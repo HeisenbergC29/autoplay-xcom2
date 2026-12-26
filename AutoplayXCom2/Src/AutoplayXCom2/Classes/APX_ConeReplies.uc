@@ -20,6 +20,7 @@ var private XComGameStateHistory History;
 var private XComGameState Frame;
 var private XComGameState_Unit Victim;
 var private TTile AssessedTile;
+var private APX_ConeReplies OriginScan;
 var private int HistoryIndex, PlayerID, Health, Shield, Armor;
 var private array<ConeHit> Contacts;
 var private array<ConeHit> Hits;
@@ -176,6 +177,13 @@ private function int Probe(XComGameState_Unit Enemy, TTile Destination, out Cone
     Reach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy, Ability, OuterTiles, MoveAP);
     if (Reach < 0.0 || !SupportedStrike(Enemy, Ability) || !ReadHit(Enemy, Ability, Hit))
         return -1;
+    // A height change alone gives no escape credit. For a strike already
+    // validated on the origin floor, XY alone may exceed its entire reach.
+    if (OriginScan != none && Enemy.TileLocation.Z != Destination.Z
+        && OriginScan.PositionFor(Enemy.ObjectID) > 0 && Reach >= OuterTiles && OuterTiles > 0.0
+        && Square(float(Destination.X - Enemy.TileLocation.X))
+            + Square(float(Destination.Y - Enemy.TileLocation.Y)) > Square(Reach))
+        return 0;
     return class'APX_MeleeReplies'.static.ConePosition(Victim, Enemy, Ability, HistoryIndex,
         Destination, Reach, OuterTiles, MoveAP);
 }
@@ -222,7 +230,7 @@ private function Observe(int SourceID, const out array<StateObjectReference> Vis
  * of a subset. Try each last attacker to bound HP loss without assuming
  * enemy order. At most 256 subsets and 1024 transitions per endpoint.
  */
-private function int OrderedLoss(bool bUpper)
+private function int OrderedLoss(bool bUpper, optional int ExcludeID)
 {
     local array<int> Loss;
     local array<int> Spent;
@@ -250,13 +258,20 @@ private function int OrderedLoss(bool bUpper)
         }
         Loss[Mask] = Min(Health, Best);
     }
-    return Loss[Loss.Length - 1];
+    Mask = Loss.Length - 1;
+    if (ExcludeID > 0)
+    {
+        Index = Hits.Find('SourceID', ExcludeID);
+        if (Index != INDEX_NONE)
+            Mask -= 1 << Index;
+    }
+    return Loss[Mask];
 }
 
 /** No ordering search is needed when shield or armor is absent. Armor
  * applies per impact and the remaining HP limit applies to the whole sum.
  */
-private function int EndpointLoss(bool bUpper, int Raw)
+private function int EndpointLoss(bool bUpper, int Raw, optional int ExcludeID)
 {
     local ConeHit Hit;
     local int Damage, Total;
@@ -264,10 +279,12 @@ private function int EndpointLoss(bool bUpper, int Raw)
     if (Armor == 0 || Shield >= Raw)
         return Min(Health, Max(0, Raw - Shield));
     if (Shield > 0)
-        return OrderedLoss(bUpper);
+        return OrderedLoss(bUpper, ExcludeID);
     Total = 0;
     foreach Hits(Hit)
     {
+        if (Hit.SourceID == ExcludeID)
+            continue;
         Damage = Hit.Low;
         if (bUpper)
             Damage = Hit.High;
@@ -276,12 +293,33 @@ private function int EndpointLoss(bool bUpper, int Raw)
     return Min(Health, Total);
 }
 
+/** Reprice the surviving subset at one endpoint. Removing one source may
+ * leave more shield for the others. Never subtract damage from clipped HP.
+ */
+function int LossWithout(int SourceID, bool bUpper)
+{
+    local int Index;
+
+    if (!bReady || !SameFrame() || Missing > 0 || SourceID <= 0)
+        return -1;
+    Index = Hits.Find('SourceID', SourceID);
+    if (Index == INDEX_NONE)
+    {
+        if (bUpper)
+            return LossHigh;
+        return LossLow;
+    }
+    if (bUpper)
+        return EndpointLoss(true, RawHigh - Hits[Index].High, SourceID);
+    return EndpointLoss(false, RawLow - Hits[Index].Low, SourceID);
+}
+
 /** Read one visible list, independent of squad size. False invalidates
  * the object. On success totals are the supported subtotal, never a
  * prediction of enemy action, aim, collateral damage or falling.
  */
 function bool Evaluate(XComGameState_Unit Soldier, int DecisionIndex,
-    const out array<StateObjectReference> VisibleEnemies, TTile Destination)
+    const out array<StateObjectReference> VisibleEnemies, TTile Destination, optional APX_ConeReplies Origin)
 {
     local StateObjectReference Ref;
 
@@ -295,6 +333,9 @@ function bool Evaluate(XComGameState_Unit Soldier, int DecisionIndex,
     HistoryIndex = DecisionIndex;
     Victim = Soldier;
     AssessedTile = Destination;
+    if (Origin != none && !Origin.Matches(Soldier, Soldier.TileLocation))
+        return false;
+    OriginScan = Origin;
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     Frame = History.GetGameStateFromHistory(HistoryIndex);
     if (!SameFrame() || !class'APX_SquadPlanner'.static.IsLocalSoldier(Victim, PlayerID)

@@ -51,6 +51,7 @@ OPTIONAL_CLASSES = {
     "APX_ComparisonScore": "Object",
     "APX_ConcealmentPlanner": "Object",
     "APX_ConeReplies": "Object",
+    "APX_ConeRetreat": "Object",
     "APX_ConeTerrain": "Object",
     "APX_ContactEnvelope": "Object",
     "APX_ControlledGrenadeThreat": "Object",

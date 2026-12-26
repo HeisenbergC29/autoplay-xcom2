@@ -82,14 +82,17 @@ static function float MoveAndShotScore(float NativeScore, float ProjectedScore,
     return ProjectedScore - 6.0 - FMin(8.0, PathCost * 0.2);
 }
 
-/** Admit only source-audited single-target native StandardShot or PistolStandardShot templates. */
-static function bool SupportsForecast(XComGameState_Ability Ability)
+/** Only a stationary preview may also admit SniperStandardFire. A current
+ * sniper shot never provides evidence of the same action after moving.
+ */
+static function bool SupportsForecast(XComGameState_Ability Ability, optional bool bStationary)
 {
     local X2AbilityTemplate Template;
     local X2AbilityToHitCalc_StandardAim Aim;
 
     if (Ability == none || (Ability.GetMyTemplateName() != 'StandardShot'
-        && Ability.GetMyTemplateName() != 'PistolStandardShot'))
+        && Ability.GetMyTemplateName() != 'PistolStandardShot'
+        && (!bStationary || Ability.GetMyTemplateName() != 'SniperStandardFire')))
         return false;
     Template = Ability.GetMyTemplate();
     if (Template == none || Template.AbilityToHitCalc == none

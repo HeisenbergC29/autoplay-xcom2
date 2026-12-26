@@ -450,13 +450,46 @@ def shot_comparison(choice, history, protected=False):
     return result
 
 
+def cone_comparison(markers, choice, history):
+    """Attach one pre-order observation to the exact action or route it describes.
+
+    Preserve the forecast as logged strings. No field proves a hit, collapse or cause of death.
+    The optional marker can be flushed after the receipt.
+    """
+    if len(markers) != 1 or history < 0 or not positive(choice.get('unit')):
+        return None
+    fields = detail_fields(markers[0])
+    if (fields.get('unit') != str(choice['unit']) or fields.get('history') != str(history)
+            or fields.get('shot') not in ('StandardShot', 'SniperStandardFire', 'PistolStandardShot')
+            or not re.fullmatch(r'[a-z_]{1,64}', fields.get('reason', ''))
+            or not all(re.fullmatch(r'[1-9]\d{0,9}', fields.get(k, '')) for k in ('target', 'item', 'ability_id'))
+            or not re.fullmatch(r'-?\d{1,10}/-?\d{1,10}/-?\d{1,10}', fields.get('origin', ''))):
+        return None
+    if fields['reason'] == 'retreat':
+        if (choice.get('kind') != 'move' or choice.get('move_planner') != 'cone_retreat'
+                or not all(type(choice.get(k)) is int for k in 'xyz')
+                or fields.get('destination') != '/'.join(str(choice[k]) for k in 'xyz')
+                or fields['destination'] == fields['origin']):
+            return None
+    elif (choice.get('kind') != 'action' or fields['shot'] != choice.get('ability')
+          or any(fields[k] != str(positive(choice.get(k))) for k in ('ability_id', 'target'))):
+        return None
+    interval = r'(?:unknown|\d{1,10}-\d{1,10}(?:/[1-9]\d{0,9}\.[012]){0,8})'
+    if not all(re.fullmatch(interval, fields.get(k, '')) for k in ('on_survival', 'after_move')):
+        return None
+    if fields['reason'] == 'retreat' and 'unknown' in (fields['on_survival'], fields['after_move']):
+        return None
+    return dict(marker_seq=markers[0]['seq'], forecast=fields)
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    protected = revisions == ['mission-report-v144']
+    protected = revisions in (['mission-report-v144'], ['mission-report-v145'])
     standard = protected or revisions == ['mission-report-v143']
+    cones = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -469,6 +502,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             receipts[decision].append(row)
         elif row['event'] == 'marker' and row.get('kind') == 'end_turn_requested':
             end_turns.add(decision)
+        elif revisions == ['mission-report-v145'] and row['event'] == 'marker' and row.get('kind') == 'cone_retreat':
+            cones[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -513,6 +548,10 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             continue
         if standard and item['history'] == history and (comparison := shot_comparison(choice, history, protected)):
             item['shot_comparison'] = comparison
+        if not invalid and decision in cones and item['history'] == history and starts[decision]:
+            if (cones[decision][0]['seq'] > item['decision_seq']
+                    and (review := cone_comparison(cones[decision], choice, history))):
+                item['cone_retreat'] = review
         if choice.get('accepted') is not True:
             yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
             continue
@@ -576,6 +615,11 @@ def summary_lines(report):
     if unpaired:
         lines.append(f"  Friendly results without a matched order={unpaired} (may include reactions or manual actions)")
     for row in report['decisions']:
+        if review := row.get('cone_retreat'):
+            fields = review['forecast']
+            lines.append(f"    D{row['decision']} cone forecast {fields['reason']} unit={row['unit']} "
+                         f"{fields['shot']} target={fields['target']} on survival={fields['on_survival']} "
+                         f"after move={fields['after_move']}")
         if comparison := row.get('shot_comparison'):
             for role in ('selected', 'alternative'):
                 if role not in comparison:

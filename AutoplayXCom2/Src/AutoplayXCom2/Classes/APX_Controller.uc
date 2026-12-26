@@ -4368,6 +4368,8 @@ function MakeDecision(XComTacticalController PC)
     local APX_AidTiming AidTiming;
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
+    local APX_ConeRetreat ConeReview;
+    local bool bPairedFire, bConeMove;
     local APX_StandingShot UnitShots;
     local float LastShotScore;
     local APX_BindReload BindReload, UnitBindReload;
@@ -6492,6 +6494,7 @@ function MakeDecision(XComTacticalController PC)
             BestUnit, BestAction, BestTargetIndex, BestScore))
         {
             BestUnit = FireOrder.ChosenUnit;
+            bPairedFire = true;
             BestAction = FireOrder.ChosenAction;
             BestTargetIndex = FireOrder.ChosenSlot;
             BestScore = FireOrder.ChosenValue;
@@ -6526,6 +6529,41 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
+    // Only the final stationary winner may yield to its own retained
+    // combat route. Do not disturb a partner plan or the last soldier.
+    if (!bMove && !bArea && !bPairedFire && LastSoldier == none && BestUnit != none
+        && bVisibleThreats && DelayedThreatEnemies.Length >= 2 && DelayedThreatEnemies.Length <= 8
+        && BestScore > 2.0 && RejectedContactFrame != DetonationCaptureFrame
+        && Ability != none && (Ability.GetMyTemplateName() == 'StandardShot'
+            || Ability.GetMyTemplateName() == 'SniperStandardFire' || Ability.GetMyTemplateName() == 'PistolStandardShot'))
+    {
+        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap())
+            return;
+        ConeReview = new(self) class'APX_ConeRetreat';
+        bConeMove = ConeReview.Compare(self, BestUnit, FocusHistoryIndex, BestAction, BestTargetIndex,
+            DelayedThreatEnemies, AidTiming, ExplosionSnapshot,
+            bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0 || bPatrolActive
+                || PatrolAmbushPlanner.HasActiveStaging() || bFocusedGoal || bNativeStrikeOnly
+                || bRangedFocusGoal || DetonationDecisionHistory != INDEX_NONE,
+            ContactSnapshotUnits, bContactSnapshotComplete, RemainingConcealmentChecks,
+            RemainingTempoCoverChecks, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS);
+        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap())
+            return;
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("cone_retreat", ConeReview.Describe(BestScore));
+        if (bConeMove)
+        {
+            BestPath = ConeReview.Path;
+            BestMovePlanner = "cone_retreat";
+            BestScore = ConeReview.MoveScore;
+            BestMissionContactEvidence = "";
+            BestLocations.Length = 0;
+            bMove = true;
+            bSelectedRoute = false;
+            bSelectedFirstBlue = false;
+        }
+    }
+
     // Reject a comparison that no longer belongs to this decision.
     if (!bEnabled || (RepeatRisk != none && RepeatRisk.Delayed != none
         && (!IsCurrentAidDecision(FocusHistoryIndex) || !RepeatRisk.IsCurrent())))
@@ -6536,7 +6574,8 @@ function MakeDecision(XComTacticalController PC)
     // Reject stale planning before preparing a receipt. A native refusal
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
-    bCheckApproach = !bArea && (bCheckAid || (!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
+    bCheckApproach = !bArea && (bCheckAid || (ConeReview != none && ConeReview.bCompared)
+        || (!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
         || bContactReactionSelected || Approach.HasGap()))
         || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));
     if (bCheckApproach && (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
