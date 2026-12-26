@@ -14,6 +14,28 @@ Historyczne zadania początkowe: [diagnostyka raportów #2](https://github.com/H
 i [macierz misji #3](https://github.com/HeisenbergC29/autoplay-xcom2/issues/3).
 Osobny dowód kompilacji/gry użytkownika: [próby bieżącej wersji #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4).
 
+## Wiedza i sterowanie od 26 grudnia 2026
+
+Właściciel projektu zezwala na nieograniczone zbieranie i analizę wszystkich
+dostępnych informacji o mapie, przeciwnikach, patrolach, posiłkach i innych
+sposobach pojawiania się wrogów. Obejmuje to również dane poza widocznością
+gracza, AP, amunicję, ładunki, odnowienie zdolności, stan i zapisane decyzje
+AI, trasy oraz warunki, miejsca i terminy pojawienia się jednostek.
+To ustalenie zastępuje wcześniejsze ograniczenia odczytu. Opisy starszych
+wersji zachowują znaczenie historyczne. Przy ocenie konkretnej wersji
+sprawdzamy, które informacje rzeczywiście odczytuje i wykorzystuje.
+
+Autoplay wydaje tylko legalne rozkazy jednostkom, którymi w danej chwili
+steruje gracz. Obowiązują zasady gry dotyczące tury, kontroli, celów,
+widoczności, drogi, kosztów i dostępności akcji. Przeciwnikami steruje
+zwykłe AI gry. Wiedza o wrogu za ścianą pozwala zaplanować zasadzkę.
+Strzał wymaga legalnego celu dla danej zdolności.
+
+Bez kodów i wymuszania wyników. Odczyt i analiza nie mogą zmieniać
+rozgrywki, uruchamiać decyzji AI, przesuwać jednostek, wywoływać posiłków
+ani zużywać losowań gry. W raportach oddzielamy odczytane fakty od
+przewidywań. Zachowujemy aktualny wybór trybu rozpoznania gracza.
+
 ## Wspólna próba v50
 
 LEAD scalił zmianę Hunker Down z pracą HELPERA nad rozstawieniem strzelców i wykorzystaniem AP w Blood Killer. Użytkownik wykonuje kompilację i próbę przypiętej paczki v50 wskazanej w #4. Nowe niezależne prace źródłowe nie zmieniają podstawy tej próby. Przy zerze błędów i ostrzeżeń wystarczy podać wynik kompilacji. [Próba #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4) · [Rozstawienie i ruch #115](https://github.com/HeisenbergC29/autoplay-xcom2/issues/115) · [Blood Killer #116](https://github.com/HeisenbergC29/autoplay-xcom2/issues/116)
@@ -197,9 +219,9 @@ timera nie oznaczają automatycznie porażki wymaganego celu. Użytkownik
 ten punkt z ograniczoną walidacją aktywnych wrogów, tylko w pełnym
 rozpoznaniu. Usunięto IsEngaged i pozostałe prywatne filtry AI. To dane
 do oceny, jeszcze nie gotowa sekwencja zasadzki ani cała przyszła trasa.
-Zgoda nie obejmuje AP, cooldownów, RNG i innych ukrytych zamiarów.
-Opis dotyczy zgody z 11 XI; rozszerzenie zapisanych danych patrolu z 14 XI
-jest opisane na początku tego dokumentu i w AGENTS.md.
+W listopadzie zgoda nie obejmowała m.in. AP i odnowienia umiejętności.
+Aktualne zasady odczytu opisuje sekcja „Wiedza i sterowanie od 26 grudnia
+2026” oraz projektowy AGENTS.md.
 #29 pozostaje następną pracą
 nad rzeczywistym obiektem i polem interakcji PlantBomb.
 
