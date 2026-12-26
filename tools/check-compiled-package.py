@@ -45,6 +45,7 @@ OPTIONAL_CLASSES = {
     "APX_BindMiss": "Object",
     "APX_BindReload": "Object",
     "APX_AidExposure": "Object",
+    "APX_PullGeometry": "Object",
     "APX_AreaExit": "Object",
     "APX_BerserkerFocus": "Object",
     "APX_CivilianRescueKnowledge": "Object",

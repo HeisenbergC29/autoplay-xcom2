@@ -116,6 +116,7 @@ const PullVisibilityBasic = 4;
 const PullVisibilityCannotPeek = 8;
 const PullVisibilityNoHighCover = 16;
 const PullVisibilitySquadsight = 32;
+const PullVisibilityOther = 64;
 
 /**
  * Classify a scalar independently of the unit's name or ID. Zero is known.
@@ -1744,6 +1745,12 @@ private static function int PullVisibilityMask(X2Condition_Visibility Visibility
         Mask = Mask | PullVisibilityNoHighCover;
     if (VisibilityCondition.bAllowSquadsight || VisibilityCondition.bActAsSquadsight)
         Mask = Mask | PullVisibilitySquadsight;
+    // These rules cannot be inferred from a tile ray and gameplay sight alone.
+    if (VisibilityCondition.bVisibleToAnyAlly || VisibilityCondition.bExcludeGameplayVisible
+        || VisibilityCondition.bDisablePeeksOnMovement || VisibilityCondition.bNoEnemyViewers
+        || VisibilityCondition.RequireGameplayVisibleTags.Length > 0 || VisibilityCondition.bRequireMatchCoverType
+        || (VisibilityCondition.bRequireNotMatchCoverType && VisibilityCondition.TargetCover != CT_Standing))
+        Mask = Mask | PullVisibilityOther;
     return Mask;
 }
 

@@ -581,7 +581,17 @@ PULL_LINKED = frozenset("""
 """.split())
 
 
-def pull_sample(fields, position, defense):
+PULL_LANDINGS = frozenset("""
+    bind_possible bind_unknown pull_only outside_bind wall peek high_cover mixed
+""".split())
+PULL_UNAVAILABLE = frozenset("""
+    floor_unknown wrong_floor occupied no_neighbor visible_required condition_unknown
+    vacancy_unknown occupancy_unknown no_space
+""".split())
+PULL_UNCERTAIN = frozenset(('not_visible', 'blocked', 'beyond_sight', 'sight_unknown'))
+
+
+def pull_sample(fields, position, defense, geometry=False):
     """Read one evaluated lane, distinguishing a link, a control premium and an actual attack."""
     prefix = position + '_'
     keys = ('enemy', 'pull', 'link', 'bind')
@@ -590,9 +600,14 @@ def pull_sample(fields, position, defense):
         return None
     enemy, pull, link, bind = map(int, raw)
     gate = fields.get(prefix + 'chain', '').lower()
+    landing = fields.get(prefix + 'landing', '').lower()
+    if geometry and (landing not in PULL_LANDINGS
+                     or (landing in ('bind_possible', 'outside_bind', 'bind_unknown') and gate != 'declared')):
+        return None
+    priced = gate == 'declared' and (not geometry or landing == 'bind_possible')
     if (not enemy or not pull or enemy == pull or max(enemy, pull, link, bind) > 2147483647
             or link in (enemy, pull) or gate not in (PULL_LINKED if link else PULL_NO_LINK)
-            or bind != (link if gate == 'declared' else 0)):
+            or bind != (link if priced else 0)):
         return None
     try:
         value = float(fields.get(prefix + 'control_value', ''))
@@ -602,7 +617,7 @@ def pull_sample(fields, position, defense):
     if not isfinite(value) or abs(value - expected) > 0.0001:
         return None
     return dict(position=position, enemy=enemy, pull=pull, linked_ability=link or None,
-                bind=bind or None, gate=gate, control_value=value)
+                bind=bind or None, gate=gate, control_value=value, **({'landing': landing} if geometry else {}))
 
 
 def matches_aid_proposal(fields, choice):
@@ -619,8 +634,8 @@ def matches_aid_proposal(fields, choice):
             and fields.get(target) == str(positive(choice.get('target'))))
 
 
-def pull_comparison(markers, choice, history):
-    """Recover one v147 Aid comparison without borrowing a later Bind or treating it as available."""
+def pull_comparison(markers, choice, history, geometry=False):
+    """Recover one v147 or v148 Aid comparison without borrowing a later Bind or treating it as available."""
     if len(markers) != 1 or history < 0:
         return None
     fields = detail_fields(markers[0])
@@ -633,12 +648,12 @@ def pull_comparison(markers, choice, history):
     for position in ('origin', 'end', 'other'):
         if fields.get(position + '_pull') == '0':
             if (fields.get(position + '_bind') != '0'
-                    or any(position + suffix in fields for suffix in ('_chain','_link','_enemy'))
+                    or any(position + suffix in fields for suffix in ('_chain','_link','_enemy','_landing'))
                     or not re.fullmatch(r'0(?:\.0+)?', fields.get(position + '_control_value', ''))):
                 return None
             continue
         target = fields.get('other' if position == 'other' else 'recipient', '')
-        sample = pull_sample(fields, position, int(fields['defense']))
+        sample = pull_sample(fields, position, int(fields['defense']), geometry)
         if (sample is None or not re.fullmatch(r'[1-9]\d{0,9}', target)
                 or (position == 'end' and fields.get('route_estimate', '').lower() != 'true')):
             return None
@@ -652,12 +667,83 @@ def pull_comparison(markers, choice, history):
     return None
 
 
+def pull_floor(sight, landing, position):
+    """Check that the recorded geometric possibility and line are compatible with the sample."""
+    if sight in ('excluded', 'too_close', 'too_far'):
+        return 0.0 if landing == 'not_checked' else None
+    valid = ('current', 'not_visible', 'sight_unknown') if position == 'origin' else (
+        'projected', 'blocked', 'beyond_sight', 'sight_unknown')
+    if sight not in valid:
+        return None
+    if landing in PULL_UNAVAILABLE:
+        return 0.0
+    if landing in PULL_LANDINGS:
+        return (36 if landing == 'bind_possible' else 12) * (0.35 if sight in PULL_UNCERTAIN else 1.0)
+    return None
+
+
+def pull_position(fields, position, observation):
+    """Validate one v148 movement position, preserving separate raw risk and control floor."""
+    prefix = position + '_'
+    raw = [fields.get(prefix + key, '') for key in ('x', 'y', 'z', 'enemy', 'pull', 'link')]
+    if not all(re.fullmatch(r'0|[1-9]\d{0,9}', token) for token in raw):
+        return None
+    x, y, z, enemy, ability, link = map(int, raw)
+    gate = fields.get(prefix + 'chain', '').lower()
+    sight = fields.get(prefix + 'sight', '').lower()
+    landing = fields.get(prefix + 'landing', '').lower()
+    if (not enemy or not ability or enemy == ability or max(x, y, z, enemy, ability, link) > 2147483647
+            or link in (enemy, ability) or gate not in (PULL_LINKED if link else PULL_NO_LINK)
+            or (landing in ('bind_possible', 'outside_bind', 'bind_unknown') and gate != 'declared')):
+        return None
+    expected = pull_floor(sight, landing, position)
+    try:
+        floor = float(fields[prefix + 'floor'])
+        base = float(fields[prefix + 'base'])
+    except (ValueError, KeyError):
+        return None
+    if (expected is None or not isfinite(base) or not isfinite(floor) or abs(expected - floor) > 0.0001
+            or (base != -1 if observation else base < 0)):
+        return None
+    return dict(tile=[x, y, z], enemy=enemy, pull=ability, linked_ability=link or None, gate=gate,
+                sight=sight, landing=landing, floor=floor,
+                ordinary=None if observation else base, adjusted=None if observation else max(base, floor))
+
+
+def movement_geometry(markers, history, start, choice):
+    """Attribute each proposal to its mover. A matching chosen endpoint still needs a native receipt."""
+    samples, seen = [], set()
+    for marker in markers:
+        fields = detail_fields(marker)
+        scope = fields.get('scope')
+        if (history < 0 or marker['seq'] <= start or (choice and marker['seq'] >= choice['seq'])
+                or fields.get('history') != str(history) or fields.get('ready') != 'unverified'
+                or scope not in ('priced', 'observation', 'risk_veto')
+                or not re.fullmatch(r'[1-9]\d{0,9}', fields.get('unit', ''))):
+            return []
+        actor = int(fields['unit'])
+        origin, end = (pull_position(fields, key, scope == 'observation') for key in ('origin', 'end'))
+        if (actor in seen or actor > 2147483647 or not origin or not end or origin['tile'] == end['tile']
+                or actor in (origin['enemy'], end['enemy'], origin['pull'], end['pull'])
+                or actor in (origin['linked_ability'], end['linked_ability'])
+                or (origin['pull'] == end['pull'] and any(origin[k] != end[k]
+                    for k in ('enemy', 'linked_ability', 'gate')))):
+            return []
+        seen.add(actor)
+        matched = (scope != 'risk_veto' and choice.get('kind') == 'move' and choice.get('move_planner') == 'mission'
+                   and positive(choice.get('unit')) == actor and [choice.get(k) for k in 'xyz'] == end['tile'])
+        samples.append(dict(marker_seq=marker['seq'], unit=actor, scope=scope, matches_choice=matched,
+                            readiness='unverified', origin=origin, end=end))
+    return samples
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    aid = revisions == ['mission-report-v147']
+    geometry = revisions == ['mission-report-v148']
+    aid = geometry or revisions == ['mission-report-v147']
     paired = aid or revisions == ['mission-report-v146']
     retreat = paired or revisions == ['mission-report-v145']
     protected = retreat or revisions == ['mission-report-v144']
@@ -665,6 +751,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     cones = defaultdict(list)
     support = defaultdict(list)
     pulls = defaultdict(list)
+    movements = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -683,6 +770,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             support[decision].append(row)
         elif aid and row['event'] == 'marker' and row.get('kind') == 'aid_timing':
             pulls[decision].append(row)
+        elif geometry and row['event'] == 'marker' and row.get('kind') == 'pull_geometry':
+            movements[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -706,6 +795,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in movements and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := movement_geometry(movements[decision], history, item['decision_seq'], proposal))):
+                item['pull_geometry'] = review
         if not choices:
             if submitted or decision in unresolved:
                 status = 'response_unverified'
@@ -737,7 +831,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 item['cone_support'] = review
         if not invalid and decision in pulls and item['history'] == history and starts[decision]:
             if (pulls[decision][0]['seq'] > item['decision_seq']
-                    and (review := pull_comparison(pulls[decision], choice, history))):
+                    and (review := pull_comparison(pulls[decision], choice, history, geometry))):
                 item['pull_control'] = review
         if choice.get('accepted') is not True:
             yield dict(item, status='rejected' if choice.get('accepted') is False else 'response_unverified')
@@ -816,11 +910,20 @@ def summary_lines(report):
                 if review['best']['net_damage'] is None:
                     line += " post-turn damage unknown"
             lines.append(line)
+        for proposal in row.get('pull_geometry', []):
+            for key in ('origin', 'end'):
+                sample = proposal[key]
+                lines.append(f"    D{row['decision']} pull {key} unit={proposal['unit']} {proposal['scope']} "
+                             f"matches_choice={proposal['matches_choice']} tile={sample['tile']} "
+                             f"enemy={sample['enemy']} ability={sample['pull']} sight={sample['sight']} "
+                             f"landing={sample['landing']} floor={sample['floor']:g} readiness=unverified "
+                             f"link={sample['linked_ability'] or '-'} gate={sample['gate']}")
         if review := row.get('pull_control'):
             for sample in review['samples']:
                 lines.append(f"    D{row['decision']} Aid {sample['position']} recipient={sample['recipient']} "
                              f"enemy={sample['enemy']} pull={sample['pull']} link={sample['linked_ability'] or '-'} "
-                             f"gate={sample['gate']} control={sample['control_value']:g} readiness=unverified")
+                             f"gate={sample['gate']} control={sample['control_value']:g} readiness=unverified"
+                             + (f" landing={sample['landing']}" if 'landing' in sample else ""))
         if comparison := row.get('shot_comparison'):
             for role in ('selected', 'alternative'):
                 if role not in comparison:

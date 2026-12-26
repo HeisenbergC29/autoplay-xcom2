@@ -398,7 +398,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         origin_cost = self.choose[self.choose.index("StandingCoverRisk = 0.0;"):
                                   self.choose.index("GetMeleeThreatReaches(UnitState, VisibleEnemies, MeleeThreatReaches);")]
         thresholds = self.choose[self.choose.index("LocalFallbackScore = CurrentScore", end):
-                                 self.choose.index("CurrentRisk = ExposureRisk(", end)]
+                                 self.choose.index("HealthFraction = UnitState.GetCurrentStat", self.choose.index("LocalFallbackScore = CurrentScore", end))]
         thresholds = thresholds.replace("default.MinimumPositionGain", "Defaults.MinimumPositionGain")
         local_origin = self.choose[self.choose.index("HealthFraction = UnitState.GetCurrentStat", end):
                                    self.choose.index("BestRisk = CurrentRisk;", end)]
@@ -810,7 +810,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                     return 8.1109 if tile == unit.TileLocation else destination_risk
 
                 position = compile_fragment("PositionScore",
-                    "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
+                    "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights,MeasuredRisk=-1",
                     function_body(MISSION.read_text(encoding="utf-8-sig"), "PositionScore"),
                     dict(ExposureRisk=exposure, TileDistance=lambda a, b: abs(a - b) / 96,
                          SquadPositionScore=lambda _, tile: current_support if tile == path[0] else 0))
@@ -908,7 +908,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         share=self.share if fair else lambda available,_:available
         run=compile_fragment("Budget",
             "bPatrolActive,RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RoutineUnitsRemaining,bVisibleThreats,bContactSearch",
-            budget_flow,dict(Choose=choose,Contact=NS(RoutineContactTileShare=share),
+            budget_flow,dict(PullView=None,Choose=choose,Contact=NS(RoutineContactTileShare=share),
                              RoutineBlockedEndpoints=UCArray(),UnitState=NS(ObjectID=1),
                              CollectRoutineBlockedEndpoints=lambda *_:None,
                              bPreContactPoisonPrepared=False,bCombatThreats=False,

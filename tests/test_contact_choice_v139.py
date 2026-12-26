@@ -364,7 +364,7 @@ class ApproachOrder(unittest.TestCase):
         slot = compile_fragment("RevealedOpeningSlot","Evidence",function_body(CONTROL,"RevealedOpeningSlot"),
             dict(InStr=lambda t,key:t.find(key),Len=len,Mid=lambda t,i:t[i:],Left=lambda t,n:t[:n],INDEX_NONE=-1))
         self.submit,self.stop,self.log = Mock(return_value=True),Mock(),Mock()
-        env = dict(Approach=self.api,self=self.driver,PC=NS(GameStateMoveUnitSingle=self.submit),XGUnit=lambda v:v,
+        env = dict(PullView=None,Approach=self.api,self=self.driver,PC=NS(GameStateMoveUnitSingle=self.submit),XGUnit=lambda v:v,
             bHavePlan=True,bMove=True,bArea=False,bSelectedRoute=True,bPreContactPoisonPrepared=False,
             bCombatThreats=False,bPatrolActive=False,PatrolAmbushPlanner=NS(HasActiveStaging=lambda:False),
             DetonationDecisionHistory=-1,INDEX_NONE=-1,bAnyReadyObjective=False,bSquadUrgentHealAvailable=False,

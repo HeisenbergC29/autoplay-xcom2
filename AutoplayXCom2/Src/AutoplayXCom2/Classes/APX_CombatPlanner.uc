@@ -161,7 +161,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional int FinalCivilianThreatID, optional const out array<TTile> RescueCivilianTiles,
     optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
     optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
-    optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots)
+    optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots,
+    optional APX_AidExposure SharedPulls)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -473,7 +474,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             class'APX_AidTiming'.static.ReadContacts(UnitState, VisibleEnemies, AidContacts, AidReactions);
             AidExposure = none;
             if (AbilityName == 'AidProtocol' && Candidate.AvailableTargets.Length <= 16)
-                AidExposure = class'APX_AidExposure'.static.Capture(UnitState, Ability, AidContacts);
+                AidExposure = class'APX_AidExposure'.static.Capture(UnitState, Ability, AidContacts, SharedPulls);
             Index = BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore);
             if (Index != INDEX_NONE)
             {

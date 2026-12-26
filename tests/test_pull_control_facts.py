@@ -82,7 +82,9 @@ def visibility(**overrides):
     fields = dict(bRequireGameplayVisible=True, bRequireLOS=False,
                   bRequireBasicVisibility=False, bCannotPeek=False,
                   bRequireNotMatchCoverType=False, TargetCover="CT_Standing",
-                  bAllowSquadsight=False, bActAsSquadsight=False)
+                  bAllowSquadsight=False, bActAsSquadsight=False, bVisibleToAnyAlly=False,
+                  bExcludeGameplayVisible=False, bDisablePeeksOnMovement=False, bNoEnemyViewers=False,
+                  RequireGameplayVisibleTags=UCArray(), bRequireMatchCoverType=False)
     fields.update(overrides)
     return effect("X2Condition_Visibility", **fields)
 
@@ -334,6 +336,10 @@ class PullControlFactsTests(unittest.TestCase):
         self.assertEqual(32,vis(visibility(bRequireGameplayVisible=False,bAllowSquadsight=True)))
         self.assertEqual(32,vis(visibility(bRequireGameplayVisible=False,bActAsSquadsight=True)))
         self.assertEqual(33,vis(visibility(bAllowSquadsight=True,bActAsSquadsight=True)))
+        for flag in ('bVisibleToAnyAlly','bExcludeGameplayVisible','bDisablePeeksOnMovement',
+                     'bNoEnemyViewers','bRequireMatchCoverType'):
+            self.assertEqual(65,vis(visibility(**{flag:True})))
+        self.assertEqual(65,vis(visibility(RequireGameplayVisibleTags=UCArray(['Concealment']))))
         opener=self.install(101,pull_template(conditions=[
             exclusions("BeingCarried"),visibility(bAllowSquadsight=True)]))
         self.assertEqual((0,1),self.fact(self.read()[1][0],"TargetFlags"))

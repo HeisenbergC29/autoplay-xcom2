@@ -207,7 +207,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
              ("return false;","return (false,Reason,QueryDiagnostic);"),
              ("return true;","return (true,Reason,QueryDiagnostic);")))
         self.position=compile_actual(source,"PositionScore",
-            "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights",
+            "UnitState,Tile,GoalTile,bCombatGoal,VisibleEnemies,MeleeThreatReaches,ThreatWeights,MeasuredRisk=-1",
             self.env)
         self.exposure=compile_actual(source,"BlueRouteExposureSafe",
             "UnitState,Path,VisibleEnemies,MeleeThreatReaches,ThreatWeights,StartRisk",self.env,
