@@ -78,7 +78,7 @@ class ProtectedShotTests(unittest.TestCase):
     def test_hits_then_miss(self):
         """One shared starting shield, independent piercing and no second armor floor."""
         tally = NS(Armor=2, Shield=1, Health=2, LethalWeight=0, LossWeight=0, ShieldWeight=0,
-                   NormalShare=50, CritShare=0, GrazeShare=0)
+                   NormalShare=50, CritShare=0, GrazeShare=0, DamageThreshold=0)
         case = protected(50, 0, 0, damage=3, spread=0, pierce=2)
         point = self.reader.AddShotHits(case["Part"], 0.5, tally)
         self.assertEqual((100, 5000, 10000, 5000), (point, tally.LethalWeight, tally.LossWeight, tally.ShieldWeight))

@@ -2263,6 +2263,38 @@ static function int ReadBindReleaseThreshold(XComGameState_Unit Attacker, XComGa
     return Threshold;
 }
 
+/** Resolve the source's own immobilization to the very same live Bind as
+ * the victim's two effects. Only this stock stat change may bypass the
+ * direct-shot tick and source-death exclusions. Never run its callbacks.
+ */
+static function XComGameState_Effect ReadBindingSource(XComGameState_Unit Attacker,
+    XComGameState_Unit Enemy, XComGameState_Effect Child)
+{
+    local XComGameState_Effect Link;
+    local X2Effect_ViperBindSustained Sustain;
+    local X2Effect_Persistent Effect;
+
+    if (Enemy == none || Child == none || Child.bRemoved
+        || Child.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID
+        || Child.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Enemy.ObjectID
+        || Enemy.AppliedEffects.Find('ObjectID', Child.ObjectID) == INDEX_NONE)
+        return none;
+    Effect = Child.GetX2Effect();
+    if (!IsActiveBindChild(Effect) || X2Effect_PersistentStatChange(Effect).m_aStatChanges.Length != 1
+        || !Effect.bCanTickEveryAction || !Effect.bInfiniteDuration || !Effect.bRemoveWhenSourceDies
+        || Effect.WatchRule != eGameRule_PlayerTurnBegin)
+        return none;
+    if (ReadBindReleaseThreshold(Attacker, Enemy, Link) <= 0
+        || Child.ApplyEffectParameters.AbilityStateObjectRef.ObjectID != Link.ApplyEffectParameters.AbilityStateObjectRef.ObjectID)
+        return none;
+    Sustain = X2Effect_ViperBindSustained(Link.GetX2Effect());
+    if (!Sustain.bInfiniteDuration || !Sustain.bRemoveWhenSourceDies
+        || Sustain.WatchRule != eGameRule_PlayerTurnBegin || Sustain.EffectsToRemoveFromSource.Length != 1
+        || Sustain.EffectsToRemoveFromSource[0] != Effect.EffectName)
+        return none;
+    return Link;
+}
+
 /** Confirm one normal primary hit damage effect. Stock Shredder implements
  * the ordinary rifle shot; the separate miss-only stock damage effect does
  * not contribute to the hit preview. Reject burst, custom damage preview,
@@ -2330,9 +2362,9 @@ static function float BindReleaseBonus(int Threshold, float MinDamage, float Arm
 }
 
 /** Shared by the native single-target scan and a read-only reload forecast.
- * Neither proof grants a target or issues a shot. Keep graze out of both
- * branches and expose the qualified miss share in percentage points for this target.
- * Only the just-priced native slot may supply its verified stock and assisted hit share.
+ * Only a verified native shot can include grazes and partial damage rolls.
+ * Retain the previous minimum-hit and qualified-miss calculation otherwise.
+ * The miss share is diagnostic and never a second bonus on the verified path.
  */
 static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     XComGameState_Unit Enemy, XComGameState_Ability Ability, AvailableTarget Target,
@@ -2341,7 +2373,7 @@ static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
 {
     local X2Effect_ApplyWeaponDamage DamageEffect;
     local int Threshold, FullHitChance;
-    local float Shield;
+    local float Shield, VerifiedBonus;
 
     BindMissChance = 0;
     if (Attacker == none || Enemy == none || Ability == none
@@ -2357,7 +2389,12 @@ static function float ScoreBindReleaseAttack(XComGameState_Unit Attacker,
     if (Threshold <= 0)
         return 0.0;
     if (VerifiedShot != none)
+    {
         BindMissChance = VerifiedShot.StandardBindMiss(Threshold, Armor);
+        VerifiedBonus = VerifiedShot.StandardBindValue(Threshold, Attacker, Ability, Enemy);
+        if (VerifiedBonus >= 0.0)
+            return VerifiedBonus;
+    }
     else
         BindMissChance = class'APX_BindMiss'.static.QualifiedShare(Attacker, Enemy, Ability,
             Breakdown, HitChance, Threshold, Armor, Shield);

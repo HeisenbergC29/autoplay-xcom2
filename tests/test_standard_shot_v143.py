@@ -51,6 +51,7 @@ class StandardShotTests(unittest.TestCase):
         self.store.BeginStandard = self.live.BeginStandard
         self.store.PriceStandard = self.live.PriceStandard
         self.store.StandardBindMiss = self.live.StandardBindMiss
+        self.store.StandardBindValue = self.live.StandardBindValue
         self.fx = attacks.BindReleaseTests()
         self.fx.setUp()
         self.fx.attacker = self.unit
@@ -59,7 +60,18 @@ class StandardShotTests(unittest.TestCase):
         self.fx.index = 7
         self.fx.defaults.AttackAbilities.append("StandardShot")
         self.fx.env.update(NewDirectShots=lambda: self.store, ReadCache=lambda _: self.cache)
-        for name in ("ScoreAttackWithEvidence", "ScoreBindReleaseAttack"):
+        # Preserve the optional active effect output alongside the numeric threshold.
+        self.fx.env.update(eGameRule_PlayerTurnBegin="begin")
+        body = function_body(self.fx.source, "ReadBindReleaseThreshold")
+        body = "ActiveBind=none;" + body.replace("return 0;", "return (0, none);").replace(
+            "return Threshold;", "return (Threshold, ActiveBind);")
+        self.fx.bind("ReadActiveBind", "Attacker,Enemy", body)
+        body = function_body(self.fx.source, "ReadBindingSource").replace(
+            "if (ReadBindReleaseThreshold(Attacker, Enemy, Link) <= 0",
+            "Threshold, Link = ReadActiveBind(Attacker, Enemy); if (Threshold <= 0")
+        self.live.APX_CombatPlanner.ReadBindingSource = self.fx.bind(
+            "ReadBindingSource", "Attacker,Enemy,Child", body)
+        for name in ("ScoreAttackWithEvidence", "ScoreBindReleaseAttack", "MissShare"):
             self.fx.env[name].__globals__.update(
                 {"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)})
         self.view = evidence.TargetEvidence()

@@ -22,7 +22,8 @@ FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|Ris
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
            "|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
-           "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview")
+           "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview"
+           "|StandardBind|StandardThreshold|StandardReached|PricedTarget")
 ref = attacks.ref
 
 
@@ -88,7 +89,7 @@ def adapt(name, body):
     if name == "PriceStandard":
         body = body.replace('"|shot_gate=" $ ', '"|shot_gate=" + ')
         body = re.sub(r"if \(!APX_RegenerationChoice.EstimateProtectedShot\((.*?)\)\)",
-                      r"ok,Store.StandardKill,Store.StandardLoss,Store.StandardShieldLoss="
+                      r"ok,Store.StandardKill,Store.StandardLoss,Store.StandardShieldLoss,Store.StandardReached="
                       r"APX_RegenerationChoice.EstimateProtectedShot(\1); if (!ok)",
                       body, flags=re.S)
     body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",
@@ -151,6 +152,7 @@ def bind_offers(world, reader):
                X2TacticalGameRulesetDataStructures=NS(InventorySlotIsEquipped=lambda slot: slot == "primary"),
                X2ItemTemplateManager=NS(GetItemTemplateManager=lambda: world.manager),
                X2StatusEffects=NS(BleedingName="Bleeding"), X2TacticalVisibilityHelpers=world.visibility,
+               X2AbilityTemplateManager=NS(BoundName="BoundStatus"),
                eTeam_Alien="Alien", eHostility_Offensive="offensive",
                X2AbilityCost_ActionPoints=lambda obj: obj if getattr(obj, "kind", "") == "AP" else None,
                MakePoints=reload.previous.RouteCandidateArray,
@@ -176,7 +178,7 @@ def bind_offers(world, reader):
     for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
         if name == "StableEffects":
-            params += "=0"
+            params = params.replace("DirectShield,bDirectTarget", "DirectShield=0,bDirectTarget=False")
         if name == "BeginStandard":
             params = params.replace("bRetreat,KnownLiving", "bRetreat=False,KnownLiving=0")
         env[name] = compile_fragment(name, params, adapt(name, function_body(SOURCE, name)), env)

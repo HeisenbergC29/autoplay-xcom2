@@ -174,6 +174,25 @@ private static function bool SameSlot(const out AvailableAction Before,
     return true;
 }
 
+/** Trigger a fresh order check even with no compared movement. Inspect
+ * the planned target in the original frame so a later change cannot
+ * silently remove this guard. A name alone never awards rescue points.
+ */
+function bool TargetsBind(const out AvailableAction Action, int Slot, int HistoryIndex)
+{
+    local XComGameState_Unit TargetUnit;
+    local int TargetID;
+
+    if (Slot < 0 || Slot >= Action.AvailableTargets.Length || HistoryIndex < 0 || `XCOMHISTORY == none)
+        return false;
+    TargetID = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    if (TargetID <= 0)
+        return false;
+    TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID,, HistoryIndex));
+    return TargetUnit != none && TargetUnit.AppliedEffectNames.Find(
+        class'X2Ability_Viper'.default.BindSustainedEffectName) != INDEX_NONE;
+}
+
 /** Bounded final read for the winning contact order only. Recheck the
  * actual player, owner, native success and repeat budget in the same frame.
  */
