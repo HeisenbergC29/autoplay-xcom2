@@ -65,6 +65,7 @@ def compile_fragment(name, params, body, env):
         env = dict(env)
         env.setdefault("PairOpening", None)
         env.setdefault("ContactOpening", None)
+        env.setdefault("ComparedRepeatArmID", 0)
         env.setdefault("CivilianDelay", None)
     if "new class'APX_WoundedShots'" in body:
         # Initialize the optional per-route view before the combat-only branch.

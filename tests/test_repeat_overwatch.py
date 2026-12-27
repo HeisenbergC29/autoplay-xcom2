@@ -114,6 +114,8 @@ class RepeatDecision(unittest.TestCase):
         self.contact = self.bind_contact()
         self.tempo = NS(PenaltyFor=Mock(return_value=0.0))
         self.support = {}
+        self.distance = lambda a, b: abs(a.X-b.X)
+        self.position = Mock(side_effect=lambda _, tile: self.support.get(tile, 0.0))
         self.delayed = set()
         self.plan = self.bind_planner()
         self.compare = self.bind_controller()
@@ -177,11 +179,11 @@ class RepeatDecision(unittest.TestCase):
                    Cover=NS(ReadDecisionExplosionBounds=Mock(), IsInReadyExplosionBounds=lambda *_: False),
                    Hazard=NS(HasBlockingHazard=lambda _, tile: tile in self.danger),
                    IsSweepLocalDelayedSafe=lambda _,tile: tile not in self.delayed, IsSupportedAdvanceStep=lambda *_: True,
-                   SquadPositionScore=lambda _,tile: self.support.get(tile, 0.0),
-                   INDEX_NONE=-1, default=NS(MinimumPositionGain=4), FMax=max, NewStep=NS,
+                   SquadPositionScore=self.position,
+                   INDEX_NONE=-1, default=NS(MinimumPositionGain=4), FMax=max, NewStep=lambda: NS(bScored=False, Outcome=""),
                    BlueRouteExplosiveSafe=lambda *_: True, Concealment=NS(InspectPathRisk=lambda *_: False),
                    ExposureRisk=lambda _, tile, *args: self.risks.get(tile, 1.0),
-                   TileDistance=lambda a, b: abs(a.X-b.X), IsKnownCombatTile=lambda _: True,
+                   TileDistance=lambda a, b: self.distance(a, b), IsKnownCombatTile=lambda _: True,
                    IsSupportedCombatDestination=lambda *_: True, IsSupportedAdvanceDestination=lambda *_: True,
                    NearestSupportDistance=lambda *_: 1.0)
         env["RoutineEndpointBlocked"] = bind("Blocked", "Destination,BlockedEndpoints,bPriority,EmergencyRoute",
@@ -204,16 +206,23 @@ class RepeatDecision(unittest.TestCase):
 
     def bind_steps(self, env):
         """Translate progress ranking and copy the native out values for the path comparison."""
-        body = function_body(MISSION, "NoteRepeatStep").replace("local LocalRouteCandidate Entry;", "Entry = NewStep();")
+        body = function_body(MISSION, "NoteRepeatStep").replace("local RepeatStep Entry;", "Entry = NewStep();")
         env["NoteRepeatStep"] = bind("NoteRepeatStep","Origin,Tile,Goal,Steps",body,env)
-        body = function_body(MISSION, "PrioritizeRoutineLocalCandidates")
-        body = body.replace("Candidates.Remove(BestIndex, 1)", "Candidates.pop(BestIndex)")
-        body = body.replace("Candidates.InsertItem(", "Candidates.insert(")
-        env["PrioritizeRoutineLocalCandidates"] = bind("SortSteps", "Candidates", body, env)
+        for name, args in (("RepeatSupport", "Soldier,Steps,Index"),
+                           ("PreferRepeatStep", "Candidate,Current"),
+                           ("RankRepeatSteps", "Soldier,Steps"),
+                           ("DescribeRepeatSteps", "Steps,Checked,Builds,bCutTie")):
+            body = function_body(MISSION, name)
+            body = body.replace("local bool bCutTie;", "bCutTie=false;")
+            for start in ("Rank", "Rank + 1"):
+                body = body.replace(f"for (Index = {start}; Index < Steps.Length; ++Index)",
+                                    f"for Index in range({start}, Steps.Length)")
+            body = body.replace("for (Index = 0; Index < Checked; ++Index)", "for Index in range(Checked)")
+            env[name] = bind(name, args, body, env)
         env["SweepLocalGain"] = bind("SweepLocalGain", "Progress,StartRisk,EndRisk,StartSquad,EndSquad,Cost,MemoryPenalty",
                                      function_body(MISSION, "SweepLocalGain"), env)
         body = function_body(MISSION, "CompareRepeatSteps")
-        body = 'CandidateEvidence = ""; StartRisk = 0; PeakRisk = 0;' + body
+        body = 'Checked = 0; Builds = 0; CandidateEvidence = ""; StartRisk = 0; PeakRisk = 0;' + body
         body = body.replace("for (Index = 0; Index < Min(4, Steps.Length); ++Index)", "for Index in range(Min(4, Steps.Length))")
         body = body.replace("LaneGroup = class'APX_ContactEnvelope'.static.RepeatLaneGroup",
                             "LaneGroup, RemainingContactDetectors, RemainingContactLOS = Contact.RepeatLaneGroup")
@@ -276,8 +285,8 @@ class RepeatDecision(unittest.TestCase):
         self.api.ChooseRepeatOverwatchMove = self.plan
         return bind("CompareRepeatOverwatch", "Soldier,Action,TargetIndex,Turn,HistoryIndex,bCombat,ContactUnits,"
                     "ContactInteractives,ExplosionSnapshot,RemainingDetectors,RemainingTiles,RemainingLOS,"
-                    "RemainingCover,RemainingConcealment,Path,Evidence,Sweep,ArmScore,ProgressGain",
-                    outputs(body, "Path,Evidence,ProgressGain"),
+                    "RemainingCover,RemainingConcealment,Path,Evidence,Sweep,ArmScore,ProgressGain,ComparedArmID",
+                    outputs(body, "Path,Evidence,ProgressGain,ComparedArmID"),
                     dict(Mission=self.api, RoutineOverwatch=NS(HadSilentOrder=self.f["HadSilentOrder"]),
                          XCOMHISTORY=self.c.history, XComGameState_Ability=lambda obj: obj,
                          MissionRecorder=self.fx.recorder, CanUseAction=self.fx.use_action, CanUseMove=self.fx.use_move,
@@ -407,7 +416,7 @@ class RepeatDecision(unittest.TestCase):
         start = controller.index("if (bHavePlan && !bMove && !bArea && BestUnit != none && BestScore <= 5.0")
         body = controller[start:controller.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner', start)]
         body = re.sub(r"if \(CompareRepeatOverwatch\((.*?)\)\)",
-                      r"Found, CandidatePath, CandidateContactEvidence, RepeatGain = CompareRepeatOverwatch(\1); if (Found)",
+                      r"Found, CandidatePath, CandidateContactEvidence, RepeatGain, ComparedRepeatArmID = CompareRepeatOverwatch(\1); if (Found)",
                       body, flags=re.S)
         body += ("if (bMove) { SendMove(BestUnit, BestPath); }"
                  "else { SendArm(BestUnit, BestAction); } return (bMove, BestScore, BestMissionContactEvidence);")
@@ -428,7 +437,7 @@ class RepeatDecision(unittest.TestCase):
                    RemainingTempoCoverChecks=20, RemainingConcealmentChecks=6, BestLocations=UCArray(),
                    RepeatSweep=sweep or NS(Soldier=None,FailedGoal=None,MarkerGoal=None),
                    SendMove=self.fx.moves, SendArm=self.fx.arms, FMax=max)
-        init = ('RepeatGain = 0; Found = false; CandidatePath = UCArray(); CandidateContactEvidence = "";'
+        init = ('ComparedRepeatArmID = 0; RepeatGain = 0; Found = false; CandidatePath = UCArray(); CandidateContactEvidence = "";'
                 'BestMissionContactEvidence = ""; bMove = false;')
         return bind("Decision", "BestScore", init + body, env)(score)
 
