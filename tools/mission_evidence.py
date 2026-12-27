@@ -1083,12 +1083,249 @@ def retreat_summary(review):
     return line + f" bind_source={review['bind_source']} readiness=unknown"
 
 
+def aid_int(token, low=0, high=2147483647):
+    """Read one bounded native ID, count or index from a marker."""
+    if not re.fullmatch(r'-?(0|[1-9][0-9]{0,9})', token) or not low <= int(token) <= high:
+        raise ValueError('invalid integer')
+    return int(token)
+
+
+def aid_number(token):
+    """Reject non-finite, malformed and overflowing UnrealScript floats."""
+    if not re.fullmatch(r'-?[0-9]+(?:\.[0-9]+)?', token) or not abs(float(token)) <= 3.403e38:
+        raise ValueError('invalid score')
+    return float(token)
+
+
+def aid_recipient(index, token):
+    """Validate a native slot against the v153 risk floor and the single control premium."""
+    target, reason, *values = token.split(',')
+    row = dict(index=index, target=aid_int(target, 0 if reason == 'missing' else 1), reason=reason)
+    if not values and reason in ('missing', 'dead', 'incapacitated', 'not_friendly', 'civilian', 'cosmetic', 'active'):
+        return row
+    hp, maximum, threats, ordinary, risk, bonus, pull, bind, score, defense = values
+    hp, maximum, ordinary, risk, bonus, score = map(aid_number, (hp, maximum, ordinary, risk, bonus, score))
+    threats, pull, bind, defense = map(aid_int, (threats, pull, bind, defense))
+    premium = (36 if bind else 12) * min(40, defense) / 100 if pull else 0
+    effective = max(6, ordinary) if premium else ordinary
+    # The native decision uses an unrounded float. A value just below six can print as six.
+    rejected = reason == 'below_threshold' and effective <= 6 and not premium
+    expected = 'no_threat' if not threats else 'below_threshold' if rejected or effective < 6 else 'qualified'
+    price = -10000
+    if expected == 'qualified':
+        price = 16 + min(20, effective * .4) + (1 - min(1, hp / max(1, maximum))) * 24
+    if (reason != expected or min(hp, maximum, ordinary) < 0 or (not threats and ordinary)
+            or (bind and (not pull or bind == pull))
+            or (pull and (not defense or not threats)) or abs(premium - bonus) > .0001
+            or abs(effective - risk) > .0001 or abs(price + premium - score) > .002):
+        raise ValueError('inconsistent recipient')
+    return dict(row, hp=hp, max_hp=maximum, threats=threats, ordinary=ordinary, risk=risk,
+                defense=defense or None, control=bonus, pull=pull or None, bind=bind or None, score=score)
+
+
+def aid_winner(fields, rows):
+    """Keep the original slot, including ties. Only one recipient gets a projected attack."""
+    best = aid_int(fields['best'], -1, len(rows) - 1)
+    priced = [r for r in rows if r['reason'] == 'qualified']
+    if not priced and best == -1 and not fields.keys() & {'retained', 'follow', 'follow_target', 'total'}:
+        return None
+    if best < 0 or rows[best] not in priced or any(r['score'] > rows[best]['score'] for r in priced):
+        raise ValueError('invalid winner')
+    winner = rows[best]
+    for row in priced:
+        row['reason'] = ('selected' if row is winner else
+                         'lower_score' if row['score'] < winner['score'] else 'same_displayed_score')
+    retained, total = map(aid_number, (fields['retained'], fields['total']))
+    ability, target = map(aid_int, (fields['follow'], fields['follow_target']))
+    expected = max(winner['score'], retained + min(20, winner['score'] * .5))
+    if (retained < 0 or bool(ability) != bool(retained) or bool(target) != bool(ability)
+            or abs(total - expected) > .0002):
+        raise ValueError('invalid retained attack')
+    return dict(index=best, target=winner['target'], retained=retained, follow=ability or None,
+                follow_target=target or None, total=total)
+
+
+def aid_chunks(parts):
+    """Require matching headers and unique contiguous groups of up to four slots."""
+    header, slots, offsets = None, {}, set()
+    for part in parts:
+        fixed = {k: v for k, v in part.items() if not k.startswith('slot_') and k != 'offset'}
+        if header is not None and fixed != header:
+            raise ValueError('different headers')
+        header = fixed
+        if fixed['gate'] != 'scored':
+            if len(parts) != 1 or fixed != part:
+                raise ValueError('unexpected slots')
+            continue
+        count = aid_int(fixed['targets'], 1, 16)
+        start = aid_int(part['offset'], 0, count - 1)
+        keys = {f'slot_{i}': i for i in range(start, min(start + 4, count))}
+        if start % 4 or start in offsets or part.keys() - fixed.keys() != keys.keys() | {'offset'}:
+            raise ValueError('invalid chunk')
+        offsets.add(start)
+        slots.update({index: part[k] for k, index in keys.items()})
+    return header, slots
+
+
+def aid_offer(parts):
+    """Classify missing, disabled and scored offers without filling in absent prices."""
+    fields, slots = aid_chunks(parts)
+    unit, ability, player = (aid_int(fields[k], 1) for k in ('unit', 'ability_id', 'player'))
+    gate = fields['gate']
+    result = dict(unit=unit, ability_id=ability, player=player, gate=gate)
+    if unit == ability or (gate != 'scored' and fields.keys() & {
+            'uncertain', 'best', 'total', 'retained', 'follow', 'follow_target'}):
+        raise ValueError('inconsistent offer')
+    if gate in ('interrupted', 'ambiguous', 'cache_missing'):
+        if len(fields) != 5:
+            raise ValueError('unexpected evidence')
+        return result
+    local = aid_int(fields['local_id'])
+    if not local and fields.keys() & {'local_score', 'local_slot'}:
+        raise ValueError('unexpected local choice')
+    result['local'] = (dict(ability_id=local, index=aid_int(fields['local_slot'], -1),
+                            score=aid_number(fields['local_score'])) if local else None)
+    if gate == 'offer_missing':
+        if 'code' in fields or 'targets' in fields or local == ability:
+            raise ValueError('contradictory offer')
+        return result
+    code, count = fields['code'], aid_int(fields['targets'])
+    flags = {'true': True, 'false': False}
+    triggered, free = flags[fields['input'].lower()], flags[fields['free'].lower()]
+    result.update(code=code, targets=count, input=triggered, free=free)
+    available = code.lower() == 'aa_success' and triggered and not free
+    expected = ('unavailable' if not available else 'no_targets' if not count else
+                'unexamined' if gate == 'unexamined' else 'limited' if count > 16 else 'scored')
+    if not code or gate != expected or (local == ability and gate not in ('scored', 'limited')):
+        raise ValueError('inconsistent native status')
+    if gate != 'scored':
+        return result
+    if len(slots) != count:
+        return dict(unit=unit, ability_id=ability, player=player, gate='incomplete')
+    rows = [aid_recipient(i, slots[i]) for i in range(count)]
+    winner = aid_winner(fields, rows)
+    if ((winner and (not local or result['local']['score'] < winner['total']))
+            or (local == ability and (not winner or result['local']['index'] != winner['index']
+                                      or result['local']['score'] != winner['total']))):
+        raise ValueError('invalid caster selection')
+    return dict(result, recipients=rows, uncertain=flags[fields['uncertain'].lower()], winner=winner)
+
+
+def aid_timing(fields, offers, history):
+    """Match the timing comparison to the caster's original positive slot in this frame."""
+    cast = aid_int(fields['timing_cast'], 1)
+    source = aid_int(fields['source'], 1)
+    offer, = [o for o in offers if o['ability_id'] == cast and o['unit'] == source]
+    order = aid_int(fields['order'], 0, 2)
+    recipient = aid_int(fields['recipient'], 1)
+    if (aid_int(fields['timing_history']) != history or not offer.get('winner')
+            or fields.get('pull_cast', str(cast)) != str(cast)
+            or fields.get('pull_history', str(history)) != str(history)
+            or offer['winner']['target'] != recipient or not offer['local'] or offer['local']['ability_id'] != cast
+            or not re.fullmatch(r'[a-zA-Z0-9_]+', fields['reason'])):
+        raise ValueError('inconsistent timing')
+    result = dict(ability_id=cast, unit=source, recipient=recipient, reason=fields['reason'],
+                  order=('keep', 'move_first', 'redirect')[order])
+    if order == 2:
+        other = aid_int(fields['other'], 1)
+        if other == recipient or not any(r['target'] == other and r.get('score', 0) > 0 for r in offer['recipients']):
+            raise ValueError('invalid redirect')
+        result['other'] = other
+    return result
+
+
+def aid_plan(fields, history, choice, offers):
+    """Keep the plan distinct from a possibly delayed or rejected dispatch receipt."""
+    kind = fields['plan']
+    unit, score = aid_int(fields['unit'], 1), aid_number(fields['score'])
+    if kind not in ('move', 'action', 'area') or aid_int(fields['history']) != history:
+        raise ValueError('invalid plan')
+    check = dict(unit=unit, kind=kind, score=score)
+    if kind != 'move':
+        check['ability_id'] = aid_int(fields['ability_id'], 1)
+    if kind == 'action':
+        check['target_index'] = aid_int(fields['target_index'], -1)
+    for offer in offers:
+        if check.get('ability_id') != offer['ability_id']:
+            continue
+        if unit != offer['unit'] or kind != 'action' or check['target_index'] < 0:
+            raise ValueError('invalid Aid plan')
+        if choice.get('ability', 'AidProtocol') != 'AidProtocol':
+            raise ValueError('conflicting ability')
+        if offer['gate'] == 'scored':
+            slot = check['target_index']
+            if slot >= offer['targets'] or offer['recipients'][slot].get('score', 0) <= 0:
+                raise ValueError('invalid planned slot')
+            check['target'] = offer['recipients'][slot]['target']
+        elif offer['gate'] in ('no_targets', 'offer_missing', 'unavailable'):
+            raise ValueError('unavailable plan')
+    if any(k in choice and choice[k] != value for k, value in check.items()):
+        raise ValueError('conflicting receipt')
+    return check
+
+
+def aid_review(markers, plans, timings, history, start, choice):
+    """Join deferred v153 records by pre-order decision and frame, never by nearest timestamp."""
+    grouped = defaultdict(list)
+    try:
+        if len(plans) > 1 or len(timings) > 1 or any(m['seq'] <= start for m in markers + plans + timings):
+            return None
+        for marker in markers:
+            fields = detail_fields(marker)
+            if aid_int(fields['history']) != history:
+                return None
+            grouped[fields['unit']].append(fields)
+        offers = [aid_offer(parts) for parts in grouped.values()]
+        if len({o['player'] for o in offers}) != 1 or len({o['ability_id'] for o in offers}) != len(offers):
+            return None
+        review = dict(offers=offers)
+        if plans:
+            review['plan'] = aid_plan(detail_fields(plans[0]), history, choice, offers)
+        if timings and all(o['gate'] not in ('limited', 'incomplete', 'ambiguous') for o in offers):
+            review['timing'] = aid_timing(detail_fields(timings[0]), offers, history)
+        return review
+    except (ValueError, KeyError):
+        return None
+
+
+def aid_summary(decision, review):
+    """Print the native status and every observed slot before timing, plan and separate receipt."""
+    prefix = f"    D{decision} Aid"
+    for offer in review['offers']:
+        line = f"{prefix} unit={offer['unit']} ability={offer['ability_id']} {offer['gate']}"
+        if 'code' in offer:
+            line += (f" code={offer['code']} input={offer['input']} free={offer['free']} targets={offer['targets']}")
+        if 'uncertain' in offer:
+            line += f" uncertain={offer['uncertain']}"
+        if local := offer.get('local'):
+            line += f" local={local['ability_id']} slot={local['index']} score={local['score']:g}"
+        elif 'local' in offer:
+            line += ' local=none'
+        yield line
+        for row in offer.get('recipients', ()):
+            line = f"      slot={row['index']} target={row['target']} {row['reason']}"
+            if 'score' in row:
+                line += (f" HP={row['hp']:g}/{row['max_hp']:g} threats={row['threats']}"
+                         f" defense={row['defense'] or 'unknown'}"
+                         f" ordinary={row['ordinary']:g} risk={row['risk']:g} control={row['control']:g}"
+                         f" pull={row['pull']} bind={row['bind']} protection={row['score']:g}")
+            if row['reason'] == 'selected':
+                best = offer['winner']
+                line += (f" retained={best['retained']:g} follow={best['follow']}/{best['follow_target']}"
+                         f" total={best['total']:g}")
+            yield line
+    for stage in ('timing', 'plan'):
+        if stage in review:
+            yield f"{prefix} {stage} " + ' '.join(f"{k}={v}" for k, v in review[stage].items())
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_last = revisions == ['mission-report-v152']
+    with_offers = revisions == ['mission-report-v153']
+    with_last = with_offers or revisions == ['mission-report-v152']
     with_bind = with_last or revisions == ['mission-report-v151']
     with_approach = with_bind or revisions == ['mission-report-v150']
     with_impact = with_approach or revisions == ['mission-report-v149']
@@ -1101,6 +1338,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     cones = defaultdict(list)
     support = defaultdict(list)
     pulls = defaultdict(list)
+    offers, plans = defaultdict(list), defaultdict(list)
     movements = defaultdict(list)
     last_routes = defaultdict(list)
     for row in records:
@@ -1121,6 +1359,10 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             support[decision].append(row)
         elif aid and row['event'] == 'marker' and row.get('kind') == 'aid_timing':
             pulls[decision].append(row)
+        elif with_offers and row['event'] == 'marker' and row.get('kind') == 'aid_offer':
+            offers[decision].append(row)
+        elif with_offers and row['event'] == 'marker' and row.get('kind') == 'aid_plan':
+            plans[decision].append(row)
         elif geometry and row['event'] == 'marker' and row.get('kind') == 'pull_geometry':
             movements[decision].append(row)
         elif with_last and row['event'] == 'marker' and row.get('kind') == 'last_soldier':
@@ -1157,6 +1399,12 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if not invalid and decision in last_routes and starts[decision]:
             if review := last_retreat(last_routes[decision], history, item['decision_seq']):
                 item['last_soldier'] = review
+        if not invalid and decision in offers and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := aid_review(offers[decision], plans[decision], pulls.get(decision, []),
+                                              history, item['decision_seq'], proposal))):
+                item['aid_review'] = review
         if not choices:
             if submitted or decision in unresolved:
                 status = 'response_unverified'
@@ -1272,6 +1520,8 @@ def summary_lines(report):
                 if review['best']['net_damage'] is None:
                     line += " post-turn damage unknown"
             lines.append(line)
+        if review := row.get('aid_review'):
+            lines.extend(aid_summary(row['decision'], review))
         if review := row.get('last_soldier'):
             lines.append(f"    D{row['decision']} {retreat_summary(review)}")
         for proposal in row.get('pull_geometry', []):

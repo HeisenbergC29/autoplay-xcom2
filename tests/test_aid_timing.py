@@ -224,10 +224,12 @@ class AidChoice(unittest.TestCase):
         self.t.OtherBasis = self.t.Reaction = self.t.Reason = ""
         self.t.Routes, self.t.Contacts, self.t.PossibleReactions = UCArray(), UCArray(), UCArray()
         bind(self.t)
+        combat.AidRecipientGate = compile_fragment("AidRecipientGate", "SourceUnit,TargetUnit",
+            function_body(COMBAT.read_text(encoding="utf-8-sig"), "AidRecipientGate"), {})
         support = function_body(COMBAT.read_text(encoding="utf-8-sig"), "ScoreSupport")
         support = support.replace("Risk = DefensiveRisk(", "Risk,RangedThreats,NearbyMelee = DefensiveRisk(")
-        combat.ScoreSupport = compile_fragment("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None",
-            "RangedThreats=0; NearbyMelee=0;" + support, dict(ScoreAidDefense=combat.ScoreAidDefense,
+        combat.ScoreSupport = compile_fragment("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None,AidReview=None,RecipientID=0",
+            "RangedThreats=0; NearbyMelee=0;" + support, dict(ScoreAidDefense=combat.ScoreAidDefense, AidRecipientGate=combat.AidRecipientGate,
             FMax=max, eStat_HP="hp", DefensiveRisk=lambda s, refs, *_: (self.t.RiskAt(s, s.TileLocation), len(refs), 0)))
 
     def visibility(self, player, targets, cursor):
@@ -429,9 +431,9 @@ class AidChoice(unittest.TestCase):
         self.t.ReadContacts(self.source, self.visible, self.t.Contacts, self.t.PossibleReactions)
         self.assertEqual([50], self.t.PossibleReactions)
         code = function_body(COMBAT.read_text(encoding="utf-8-sig"), "ChooseAction")
-        self.assertIn("BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore)", code)
+        self.assertIn("BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore, AidReview)", code)
         selection = function_body(COMBAT.read_text(encoding="utf-8-sig"), "BestSupportTarget")
-        self.assertIn("ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure)", selection)
+        self.assertIn("ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure, AidReview,", selection)
 
     def test_still_exposed_destination_and_close_scores(self):
         """Do not switch on a nominal improvement or an alternative only slightly better."""

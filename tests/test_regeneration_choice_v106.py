@@ -130,8 +130,9 @@ def install_defense(f, name, risk=12):
         "return (Mission.CombinedExposure(TotalRisk, WorstRisk, 1.0), RangedThreats, NearbyMelee);")
     f.bind("DefensiveRisk", "UnitState,VisibleEnemies,RangedThreats,NearbyMelee",
            "TotalRisk = 0; WorstRisk = 0;" + body)
-    for fn, args in (("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None"),
-                     ("BestSupportTarget", "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue"),
+    f.bind("AidRecipientGate", "SourceUnit,TargetUnit")
+    for fn, args in (("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None,AidReview=None,RecipientID=0"),
+                     ("BestSupportTarget", "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue,AidReview=None"),
                      ("FindSelfTarget", "Action,UnitID"),
                      ("ScoreSelfAction", "UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,"
                                          "bRecentContact,bRoutineReloadPolicy,iConditionalPaidReload")):
