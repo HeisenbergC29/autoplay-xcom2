@@ -36,6 +36,7 @@ def convert_out_calls(body):
                   r'ReadArm(\g<0>)', body)
     body = body.replace('ArmAction = CandidateAction;', 'ArmAction = ArmProbe.action;').replace('ArmIndex = SelfIndex;', 'ArmIndex = ArmProbe.index;')
     body = re.sub(r'CollectAmbushMoveShots\([^;]+\);', r'MoveShots, Role = \g<0>', body)
+    body = body.replace('ProbeStatus = ReadAmbushVisibility(', 'ProbeStatus, RemainingLOS = ReadAmbushVisibility(')
     body = body.replace('Shot = ReadAmbushMoveLane(', 'Shot, RemainingLOS, ProbeStatus = ReadAmbushMoveLane(')
     body = re.sub(r'if \(!((?:ChoosePreparationMove)\(.*?MoveReason\))\s*\|\|',
                   r'Moved, PreparedPath, RemainingConcealmentChecks, RemainingLOS, MoveReason = \1; if (!Moved ||',
@@ -179,10 +180,12 @@ class AmbushFixture:
             ('SingleAmbushTargetID', 'Action,TargetIndex', ()),
             ('ReadAmbushTarget', 'Opener,OpeningAction,OpeningTargetIndex', ()),
             ('ReadAmbushCurrentRole', 'Soldier,Opener,Enemy,Cache', ()),
-            ('FindOverwatch', 'Soldier,Action,TargetIndex,PointCost,Enemy=None,bContactPreview=False,RemainingLOS=0,ReactionValue=0.0',
+            ('FindOverwatch', 'Soldier,Action,TargetIndex,PointCost,Enemy=None,Opening=None,ReactionValue=0.0,WeaponID=0',
              ('Action', 'TargetIndex', 'PointCost')),
             ('AmbushMoveTargetAllowed', 'Shot,Soldier,Enemy', ()),
             ('CollectAmbushMoveShots', 'Soldier,Enemy,Cache,bCanArm,Shots,Reason', ('Shots', 'Reason')),
+            ('ReadAmbushVisibility', 'Soldier,Enemy,Tile,RemainingLOS', ('RemainingLOS',)),
+            ('AmbushRangeBlock', 'Shot,Soldier,Enemy,Tile', ()),
             ('ReadAmbushMoveLane', 'Soldier,Enemy,Tile,Shots,RemainingLOS,ProbeStatus', ('RemainingLOS', 'ProbeStatus')),
             ('PreparationRiskAllowed', 'CurrentRisk,CandidateRisk', ()),
             ('ReadAmbushReactionConcealment', 'Soldier', ()),

@@ -2723,56 +2723,55 @@ static function int RevealedOpeningSlot(string Evidence)
     return int(SlotText);
 }
 
-/** Return a single legal support order only when two distinct partners cover
- * the same contact. This comparison spends no AP and does not request a wait. */
+/** Compare the existing scout route against one stationary self order.
+ * A fresh, decision-local planner owns the read-only offers and diagnostics. */
 private function bool ChooseRevealedContactReaction(XComGameState_Unit Opener,
     const out array<StateObjectReference> ContactUnits, int ContactSlot, int HistoryIndex,
-    out int RemainingLOS, out XComGameState_Unit Supporter, out AvailableAction ArmAction,
-    out int ArmTarget, out int ReadySupport, out int ArmCost, out float ArmValue)
+    out int RemainingLOS, APX_SquadPlanner Opening)
 {
     local XComGameState_Unit Enemy, Soldier;
-    local AvailableAction Candidate;
-    local int SelfIndex, PointCost, Probes, LocalLOS, Scanned;
-    local float Value;
+    local int Scanned;
 
-    Supporter = none;
-    ReadySupport = 0;
-    ArmCost = 0;
-    ArmValue = 0.0;
-    if (ContactSlot < 1 || ContactSlot > ContactUnits.Length || RemainingLOS <= 0
-        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+    Opening.ContactDriver = self;
+    Opening.ContactHistory = HistoryIndex;
+    Opening.ContactOwner = Opener.GetAssociatedPlayerID();
+    Opening.ContactBudget = Max(0, Min(12, RemainingLOS));
+    Opening.ContactGate = "contact";
+    if (ContactSlot < 1 || ContactSlot > ContactUnits.Length)
         return false;
-    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(ContactUnits[ContactSlot - 1].ObjectID));
+    Opening.ContactEnemy = ContactUnits[ContactSlot - 1].ObjectID;
+    if (bRevealedContactPrepared)
+    {
+        Opening.ContactGate = "spent";
+        return false;
+    }
+    if (!CurrentFireDecision(HistoryIndex, Opening.ContactOwner))
+    {
+        Opening.ContactGate = "changed";
+        return false;
+    }
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Opening.ContactEnemy));
     if (Enemy == none || !Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.bRemoved || Enemy.bRemovedFromPlay
         || Enemy.IsCivilian() || !Opener.IsEnemyUnit(Enemy)
         || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Opener, Enemy))
         return false;
-    LocalLOS = Min(12, RemainingLOS);
-    Probes = LocalLOS;
+    if (Opening.ContactBudget == 0)
+    {
+        Opening.ContactGate = "budget";
+        return false;
+    }
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)
     {
-        if (++Scanned > 96 || LocalLOS <= 0)
-            break;
-        if (!class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, Opener.GetAssociatedPlayerID())
-            || Soldier.ObjectID == Opener.ObjectID || !Soldier.IsAbleToAct() || Soldier.IsConcealed()
-            || Soldier.NumActionPoints() <= 0 || Soldier.NumAllReserveActionPoints() > 0
-            || HasAmbushStationaryHazard(Soldier))
-            continue;
-        if (!class'APX_SquadPlanner'.static.FindOverwatch(Soldier, Candidate, SelfIndex, PointCost,
-            Enemy, true, LocalLOS, Value) || !CanUseAction(Soldier, Candidate, SelfIndex))
-            continue;
-        ++ReadySupport;
-        if (Value > ArmValue)
+        if (++Scanned > 96)
         {
-            Supporter = Soldier;
-            ArmAction = Candidate;
-            ArmTarget = SelfIndex;
-            ArmCost = PointCost;
-            ArmValue = Value;
+            Opening.IncompleteContactRoster();
+            return false;
         }
+        if (class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, Opening.ContactOwner)
+            && Soldier.ObjectID != Opener.ObjectID)
+            Opening.CollectContactPartner(Soldier, Enemy);
     }
-    RemainingLOS -= Probes - LocalLOS;
-    return ReadySupport >= 2 && Supporter != none && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex;
+    return Opening.CompareContactArms(Enemy, RemainingLOS);
 }
 
 /** Flag a current native hazard or known delayed damage on the soldier tile. */
@@ -4558,7 +4557,8 @@ function MakeDecision(XComTacticalController PC)
     local bool bNativeStrikeOnly;
     local bool bRoutineOverwatchContext, bCaptureRoutineArm;
     local bool bRoutineOverwatchHold, bContactReactionSelected;
-    local int RevealedContactSlot, ReadyContactSupport, ContactArmCost;
+    local int RevealedContactSlot;
+    local APX_SquadPlanner ContactOpening;
     local float ContactArmValue;
     local int RoutinePositionChoice;
     local string RoutinePositionEvidence;
@@ -6491,7 +6491,7 @@ function MakeDecision(XComTacticalController PC)
     // A single stationary support order may precede the selected contact route.
     // Emergency and safe pre-contact moves have already had their comparison.
     if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"
-        && bContactSnapshotComplete && !bPreContactChoice && !bRevealedContactPrepared
+        && bContactSnapshotComplete && !bPreContactChoice
         && bSquadOverwatchSafe && !bCombatThreats && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging()
         && !bAnyReadyObjective && !bSquadUrgentHealAvailable
         && class'APX_CivilianRescueKnowledge'.static.RescueObjectivePhase(FocusBattle) == 0
@@ -6503,16 +6503,16 @@ function MakeDecision(XComTacticalController PC)
         RevealedContactSlot = RevealedOpeningSlot(BestMissionContactEvidence);
         if (RevealedContactSlot > 0 && CanUseMove(BestUnit, BestPath))
         {
+            ContactOpening = new(self) class'APX_SquadPlanner';
             bContactReactionSelected = ChooseRevealedContactReaction(BestUnit, ContactSnapshotUnits,
-                RevealedContactSlot, FocusHistoryIndex, RemainingContactLOS, AmbushUnit, AmbushAction,
-                AmbushTargetIndex, ReadyContactSupport, ContactArmCost, ContactArmValue);
+                RevealedContactSlot, FocusHistoryIndex, RemainingContactLOS, ContactOpening);
             if (MissionRecorder != none)
                 MissionRecorder.QueueRoutineOverwatchMarker("revealed_contact_preparation",
-                    "scout=" $ BestUnit.ObjectID @ "route_score=" $ BestScore @ "support_lanes=" $ ReadyContactSupport
-                    @ "arm_ap=" $ ContactArmCost @ "nominal_damage_per_ap=" $ ContactArmValue
-                    @ "prepared=" $ string(bContactReactionSelected));
+                    ContactOpening.DescribeContact(BestUnit.ObjectID, BestPath[BestPath.Length - 1],
+                        BestScore, bContactReactionSelected));
             if (bContactReactionSelected)
             {
+                ContactOpening.GetContactOrder(AmbushUnit, AmbushAction, AmbushTargetIndex, ContactArmValue);
                 BestUnit = AmbushUnit;
                 BestAction = AmbushAction;
                 BestTargetIndex = AmbushTargetIndex;
@@ -6751,7 +6751,7 @@ function MakeDecision(XComTacticalController PC)
     // Reject stale planning before preparing a receipt. A native refusal
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
-    bCheckApproach = !bArea && (bCheckAid
+    bCheckApproach = !bArea && (bCheckAid || (bMove && ContactOpening != none)
         || (!bMove && CivilianDelay != none && CivilianMargin == 0)
         || (bMove && (BestMovePlanner == "civilian_rescue" || BestMovePlanner == "civilian_progress")
             && CivilianMargin == 0)

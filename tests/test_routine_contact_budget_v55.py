@@ -64,6 +64,7 @@ def compile_fragment(name, params, body, env):
         # Older fragments have no optional pair or civilian comparison.
         env = dict(env)
         env.setdefault("PairOpening", None)
+        env.setdefault("ContactOpening", None)
         env.setdefault("CivilianDelay", None)
     if "new class'APX_WoundedShots'" in body:
         # Initialize the optional per-route view before the combat-only branch.
