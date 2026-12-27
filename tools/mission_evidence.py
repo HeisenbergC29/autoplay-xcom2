@@ -425,7 +425,63 @@ def shot_prediction(choice, prefix, protected=False):
     return {key: data[key] for key in fields}
 
 
-def shot_comparison(choice, history, protected=False):
+def bind_shot_fractions(shot, threshold):
+    """Recount the disjoint aim and damage weights for one protected v151 shot."""
+    normal, crit, graze, _ = map(int, shot['table'].split('/'))
+    base, spread, plus, bonus, pierce = map(int, shot['part'].split('/'))
+    hit = min(100, shot['raw'])
+    if (crit < 0 or not 0 <= graze <= hit or (hit == 100 and graze)
+            or spread > 3 or base <= spread or plus > 100 or pierce > 2**24
+            or base + spread + int(plus > 0) + bonus > 2**24
+            or any(shot[k] != int(shot[k]) for k in ('armor', 'pierce'))):
+        return None
+    counts = max(0, normal) + shot['hit'] - hit, min(crit, hit - graze), graze
+    armor = max(0, shot['armor'] - shot['pierce'])
+    miss = bind_damage(shot['miss_damage'], 0 if shot['miss_ignore_armor'] else armor,
+                       shot['miss_pierce'], 0 if shot['miss_bypass_shields'] else shot['shield'])
+    weight = 100 * (2 * spread + 1)
+    outcomes = [(miss, (100 - shot['hit']) * weight)]
+    for raw in range(base - spread, base + spread + 1):
+        for value, share in ((raw, 100 - plus), (raw + 1, plus)):
+            amounts = (value, value + bonus, int(value * shot['mult']))
+            outcomes.extend((bind_damage(n, armor, pierce, shot['shield']), count * share)
+                            for n, count in zip(amounts, counts))
+    reached, kill = (sum(w for n, w in outcomes if n >= limit) / (100 * weight)
+                     for limit in (threshold, shot['hp']))
+    return reached, kill, 100 - shot['hit'] if miss >= threshold else 0
+
+
+def bind_shot_prediction(choice, prefix, slot):
+    """Validate a slot's optional rescue evidence separately from order acceptance and actual removal."""
+    key = prefix + 'shot_bind_'
+    data = {k.removeprefix(key): v for k, v in choice.items() if k.startswith(key)}
+    if not data:
+        return True
+    if slot['gate'] != 'priced':
+        return False
+    if data == {'gate': 'source_unverified'}:
+        slot['bind'] = data
+        return True
+    if (data.get('gate') != 'priced' or not all(positive(data.get(k)) for k in ('victim', 'effect', 'threshold'))
+            or data['threshold'] > 2**24 or len({data['effect'], data['victim'], choice['unit'], slot['target']}) != 4
+            or any(type(data.get(k)) not in (int, float) or not 0 <= data[k] <= 1 for k in ('release', 'reached'))):
+        return False
+    fractions = bind_shot_fractions(slot, data['threshold'])
+    if fractions is None:
+        return False
+    reached, kill, miss_pct = fractions
+    recorded = choice.get(prefix + 'bind_miss_pct', 0)
+    if (type(recorded) is not int or recorded != miss_pct
+            or abs(reached - data['reached']) > 0.000051 or abs(kill - slot['kill']) > 0.000051
+            or abs(max(kill, reached) - data['release']) > 0.000051):
+        return False
+    slot['bind'] = dict(gate='priced', effect=data['effect'], victim=data['victim'],
+                        threshold=data['threshold'], reached=data['reached'], release=data['release'],
+                        miss_pct=miss_pct)
+    return True
+
+
+def shot_comparison(choice, history, protected=False, with_bind=False):
     """Attach the two pre-action predictions only to the same unambiguous receipt."""
     if (str(choice.get('ability')).casefold() != 'standardshot' or choice.get('kind') != 'action'
             or history < 0 or type(choice.get('shot_history')) is not int or choice['shot_history'] != history
@@ -447,6 +503,14 @@ def shot_comparison(choice, history, protected=False):
                 and any(winner[k] != other[k] for k in (*STOCK_FIELDS, 'part', 'pierce', 'mult'))):
             return None
         result['alternative'] = dict(target=choice['alt_target'], **other)
+    if with_bind:
+        if not protected or not bind_shot_prediction(choice, '', result['selected']):
+            return None
+        if 'alternative' in result:
+            if not bind_shot_prediction(choice, 'alt_', result['alternative']):
+                return None
+        elif any(k.startswith('alt_shot_bind_') for k in choice):
+            return None
     return result
 
 
@@ -826,7 +890,7 @@ def approach_summary(sample):
 
 
 def pull_position(fields, position, observation, with_impact=False, with_approach=False):
-    """Validate one v148 through v150 movement position, preserving separate raw risk and control floor."""
+    """Validate one v148 through v151 movement position, preserving separate raw risk and control floor."""
     prefix = position + '_'
     raw = [fields.get(prefix + key, '') for key in ('x', 'y', 'z', 'enemy', 'pull', 'link')]
     if not all(re.fullmatch(r'0|[1-9]\d{0,9}', token) for token in raw):
@@ -922,7 +986,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_approach = revisions == ['mission-report-v150']
+    with_bind = revisions == ['mission-report-v151']
+    with_approach = with_bind or revisions == ['mission-report-v150']
     with_impact = with_approach or revisions == ['mission-report-v149']
     geometry = with_impact or revisions == ['mission-report-v148']
     aid = geometry or revisions == ['mission-report-v147']
@@ -1002,7 +1067,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if choice['seq'] in invalid:
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
-        if standard and item['history'] == history and (comparison := shot_comparison(choice, history, protected)):
+        if standard and item['history'] == history and (comparison := shot_comparison(choice, history, protected, with_bind)):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']
@@ -1066,6 +1131,11 @@ def forecast_text(slot):
         detail += (f" shield loss={slot['shield_loss']:.3f}/{slot['shield']:g} stock={slot['stock']}"
                    f" miss damage={slot['miss_damage']} pierce={slot['miss_pierce']}"
                    f" ignore armor={slot['miss_ignore_armor']} bypass shields={slot['miss_bypass_shields']}")
+    if bind := slot.get('bind'):
+        if bind['gate'] != 'priced':
+            return detail + f" Bind={bind['gate']}"
+        detail += (f" Bind victim={bind['victim']} threshold={bind['threshold']} reached={bind['reached']:.2%}"
+                   f" release={bind['release']:.2%} qualifying misses={bind['miss_pct']}%")
     return detail
 
 

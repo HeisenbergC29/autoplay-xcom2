@@ -32,6 +32,7 @@ struct SingleShotTally
     var int NormalShare, CritShare, GrazeShare;
     var float Health, Armor, Shield;
     var int Pierce, LethalWeight;
+    var int DamageThreshold, ThresholdWeight;
     var float LossWeight, ShieldWeight;
 };
 
@@ -534,6 +535,9 @@ private static function AddSingleShotDamage(int Damage, int Weight, out SingleSh
         return;
     Tally.ShieldWeight += FMin(Tally.Shield, float(Damage)) * float(Weight);
     Loss = class'APX_BindMiss'.static.PostShieldDamage(Damage, Tally.Armor, float(Tally.Pierce), Tally.Shield);
+    // LastEffectDamage precedes the HP cap. Shield-only damage never qualifies.
+    if (Tally.DamageThreshold > 0 && Loss >= float(Tally.DamageThreshold))
+        Tally.ThresholdWeight += Weight;
     if (Loss >= Tally.Health)
         Tally.LethalWeight += Weight;
     Tally.LossWeight += FMin(Tally.Health, Loss) * float(Weight);
@@ -605,14 +609,17 @@ private static function AddShotMiss(int MissDamage, int MissPierce, bool bIgnore
  * Pass each component's own pierce and the miss effect's own flags. Use
  * zero for a confirmed harmless miss and negative amounts for unknowns.
  * Returns kill probability (0..1) and expected immediate HP and shield
- * losses, each capped at the original stat. Failure clears all outputs.
+ * losses, each capped at the original stat. A positive damage threshold
+ * also measures the fraction meeting it in this one event, before the HP
+ * cap and without assuming prior damage. Failure clears all outputs.
  */
 static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, int RawChance,
     int EffectiveChance, bool bEffectsConfirmed, WeaponDamageValue Part,
     const out WeaponDamageValue Low, const out WeaponDamageValue High, int AllowsShield,
     float Health, float Shield, float Armor, int MissDamage, int MissPierce,
     bool bIgnoreMissArmor, bool bBypassMissShields, float GrazeMultiplier,
-    out float KillChance, out float ExpectedLoss, out float ExpectedShieldLoss)
+    out float KillChance, out float ExpectedLoss, out float ExpectedShieldLoss,
+    optional int DamageThreshold, optional out float ThresholdChance)
 {
     local SingleShotTally Tally;
     local int PointWeight, TotalWeight;
@@ -620,6 +627,9 @@ static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, in
     KillChance = 0.0;
     ExpectedLoss = 0.0;
     ExpectedShieldLoss = 0.0;
+    ThresholdChance = 0.0;
+    if (DamageThreshold < 0 || DamageThreshold > ExactDamageLimit)
+        return false;
     if (!bEffectsConfirmed || !(Health > 0.0 && Health <= ExactDamageLimit)
         || !ValidShotDefense(Armor, Shield, MissDamage, MissPierce)
         || !(GrazeMultiplier > 0.0 && GrazeMultiplier <= 1.0)
@@ -628,6 +638,7 @@ static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, in
         return false;
 
     Tally.Health = Health;
+    Tally.DamageThreshold = DamageThreshold;
     Tally.Armor = Armor;
     Tally.Shield = Shield;
     PointWeight = AddShotHits(Part, GrazeMultiplier, Tally);
@@ -637,6 +648,7 @@ static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, in
         PointWeight * (100 - EffectiveChance), Tally);
     TotalWeight = PointWeight * 100;
     KillChance = float(Tally.LethalWeight) / float(TotalWeight);
+    ThresholdChance = float(Tally.ThresholdWeight) / float(TotalWeight);
     ExpectedLoss = FMin(Health, Tally.LossWeight / float(TotalWeight));
     ExpectedShieldLoss = FMin(Shield, Tally.ShieldWeight / float(TotalWeight));
     return true;

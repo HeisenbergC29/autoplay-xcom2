@@ -84,6 +84,11 @@ var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, Stan
 var privatewrite XComGameState_Item StandardItem;
 var privatewrite float StandardKill, StandardLoss, StandardShieldLoss;
 var privatewrite string StandardFields;
+/** Slot-local sustain and fraction reaching its threshold in one damage event. */
+var private XComGameState_Effect StandardBind;
+var private XComGameState_Unit PricedTarget;
+var private int StandardThreshold;
+var private float StandardReached;
 
 /** Discard a failed comparison while allowing another query on a valid scan. */
 private function ClearComparison()
@@ -148,10 +153,11 @@ private static function bool EnergyShieldMatches(XComGameState_Effect Active, X2
         && Energy.m_aStatChanges[0].StatAmount == Active.StatChanges[0].StatAmount;
 }
 
-/** Only the direct target supplies remaining shield points. The pair scan
- * can admit regeneration instead. Never broaden either gate for subclasses.
+/** Only a direct native target can supply a verified source-side Bound.
+ * The pair and retreat scans retain their own effect restrictions.
  */
-private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget, optional float DirectShield)
+private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
+    optional float DirectShield, optional bool bDirectTarget)
 {
     local StateObjectReference Ref;
     local XComGameState_Effect Active;
@@ -178,8 +184,20 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget, 
             && Effect.Class != class'X2Effect_EnergyShield')
             return false;
         if (Effect.EffectTickedFn != none || Effect.ApplyOnTick.Length != 0 || Effect.TickTriggers.Length != 0
-            || Effect.bCanTickEveryAction || Effect.bRemoveWhenSourceDamaged
+            || Effect.bRemoveWhenSourceDamaged
             || Effect.bEffectForcesBleedout || Effect.EffectName == 'AdventStilettoRoundsEffect')
+            return false;
+        if (bDirectTarget && Effect.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
+        {
+            if (StandardBind != none)
+                return false;
+            StandardBind = class'APX_CombatPlanner'.static.ReadBindingSource(StandardShooter, UnitState, Active);
+            if (StandardBind == none)
+                return false;
+            StandardThreshold = X2Effect_ViperBindSustained(StandardBind.GetX2Effect()).FragileAmount;
+            continue;
+        }
+        if (Effect.bCanTickEveryAction)
             return false;
         if (Effect.Class == class'X2Effect_EnergyShield')
         {
@@ -499,7 +517,7 @@ private function string StandardDefense(XComGameState_Unit Enemy, const out Avai
     StandardShield = Enemy.GetCurrentStat(eStat_ShieldHP);
     if (!(StandardShield >= 0.0 && StandardShield < float(MaxInt)) || StandardShield != float(int(StandardShield)))
         return "shield";
-    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, bRetreatPreview, StandardShield)
+    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, bRetreatPreview, StandardShield, !bRetreatPreview)
         || Enemy.IsImmuneToDamage(StandardWeapon.BaseDamage.DamageType))
         return "target_effect";
     if (StandardStock != none && !class'APX_BindMiss'.static.CanAffectSource(Enemy, StandardMiss, StandardStock))
@@ -538,6 +556,10 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     local string Gate;
 
     StandardKill = 0.0;
+    PricedTarget = none;
+    StandardBind = none;
+    StandardThreshold = 0;
+    StandardReached = 0.0;
     StandardLoss = 0.0;
     StandardShieldLoss = 0.0;
     StandardHit = -1;
@@ -566,12 +588,13 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     if (!class'APX_RegenerationChoice'.static.EstimateProtectedShot(Breakdown, RawChance, StandardHit, true,
         StandardWeapon.BaseDamage, Low, High, AllowsShield, Health, StandardShield,
         FMax(0.0, Armor - StandardPierce), MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields,
-        StandardGraze, StandardKill, StandardLoss, StandardShieldLoss))
+        StandardGraze, StandardKill, StandardLoss, StandardShieldLoss, StandardThreshold, StandardReached))
         return false;
     StandardFields = "|shot_gate=stale";
     if (!StandardCurrent(Soldier, Ability, Enemy))
         return false;
     StandardFields = StandardInputs(Breakdown, RawChance, Health, Armor, StandardWeapon.BaseDamage);
+    PricedTarget = Enemy;
     return true;
 }
 
@@ -611,6 +634,33 @@ function bool ExportConeShot(APX_ConeVolley Volley, const out ShotBreakdown Brea
         return false;
     Volley.AddMiss(MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields);
     return StandardCurrent(Volley.Actor, Volley.Ability, Volley.Enemy);
+}
+
+/** Score the current direct slot once. Both death and reaching FragileAmount
+ * remove this sustain. The two events are nested damage thresholds, so take
+ * their maximum. Return -1 for the prior estimate when evidence is incomplete.
+ * Record the separate fractions before the next slot reuses this reader.
+ */
+function float StandardBindValue(int Threshold, XComGameState_Unit Soldier,
+    XComGameState_Ability Ability, XComGameState_Unit Enemy)
+{
+    local float ReleaseChance;
+
+    if (PricedTarget != Enemy || StandardBind == none || StandardBind.bRemoved
+        || Threshold <= 0 || Threshold != StandardThreshold
+        || !StandardCurrent(Soldier, Ability, Enemy)
+        || StandardBind.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID
+        || History.GetGameStateForObjectID(StandardBind.ObjectID) != StandardBind)
+    {
+        StandardFields = StandardFields $ "|shot_bind_gate=source_unverified";
+        return -1.0;
+    }
+    ReleaseChance = FMax(StandardReached, StandardKill);
+    StandardFields = StandardFields $ "|shot_bind_gate=priced|shot_bind_effect=" $ StandardBind.ObjectID
+        $ "|shot_bind_victim=" $ StandardBind.ApplyEffectParameters.TargetStateObjectRef.ObjectID
+        $ "|shot_bind_threshold=" $ Threshold $ "|shot_bind_reached=" $ StandardReached
+        $ "|shot_bind_release=" $ ReleaseChance;
+    return 40.0 * ReleaseChance;
 }
 
 /** Reuse the just-priced target's stock and immunity proof for a verified

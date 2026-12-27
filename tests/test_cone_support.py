@@ -82,7 +82,7 @@ def fresh_shots(offers):
     for key,fn in vars(offers).items():
         if isinstance(fn,FunctionType) and "Store" in fn.__globals__:
             env[key] = FunctionType(fn.__code__,env,argdefs=fn.__defaults__)
-    for key in ("BeginStandard","PriceStandard","StandardBindMiss","ExportConeShot"):
+    for key in ("BeginStandard","PriceStandard","StandardBindMiss","StandardBindValue","ExportConeShot"):
         setattr(store,key,env[key])
     return store
 

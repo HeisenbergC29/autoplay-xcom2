@@ -67,9 +67,12 @@ def install_reader(f):
         if name == "AddSingleShotDamage":
             body = body.replace("class'APX_BindMiss'.static.", "")
         if name == "EstimateProtectedShot":
+            params = params.replace("DamageThreshold,ThresholdChance", "DamageThreshold=0,ThresholdChance=None")
+            body = "Requested = ThresholdChance != none;" + body
             body = body.replace("local SingleShotTally Tally;",
-                                "Tally = MakeRow(LethalWeight=0, LossWeight=0.0, ShieldWeight=0.0);")
-            body = re.sub(r"return ([^;]+);", r"return (\1, KillChance, ExpectedLoss, ExpectedShieldLoss);", body)
+                                "Tally = MakeRow(LethalWeight=0, ThresholdWeight=0, LossWeight=0.0, ShieldWeight=0.0);")
+            body = re.sub(r"return ([^;]+);", r"return (\1, KillChance, ExpectedLoss, ExpectedShieldLoss,"
+                          r" ThresholdChance)[:4 + int(Requested)];", body)
         if name == "EstimateSingleShot":
             body = "UnusedShieldLoss = 0;" + body.replace("UnusedShieldLoss);", "UnusedShieldLoss)[:3];")
         if name == "BuildHitOutcomes":

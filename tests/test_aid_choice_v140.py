@@ -333,7 +333,7 @@ class AidSequence(unittest.TestCase):
         self.assertEqual(0,case.t.AfterShot)
 
 
-def submission(case):
+def submission(case, player_id=1):
     """Run MakeDecision's joint recheck and actual selected call, with the engine replaced."""
     begin = MAIN.index("bCheckAid =")
     gate = MAIN[begin:MAIN.index("if (MissionRecorder != none)\n    {",begin)]
@@ -353,7 +353,7 @@ def submission(case):
     env = dict(vars(t),ConeReview=None,ConeTeam=None,BestUnit=actor,BestAction=case.before,BestTargetIndex=slot,BestPath=path,
         BestLocations=UCArray(),BestScore=score,BestMovePlanner="mission" if move else "",
         bArea=False,bMove=move,bSelectedRoute=False,bCoordinateOpening=False,bContactReactionSelected=False,
-        AmbushOutcome="",PlayerRef=ref(1),FocusHistoryIndex=case.index,Approach=case.map,AidTiming=t,
+        AmbushOutcome="",PlayerRef=ref(player_id),FocusHistoryIndex=case.index,Approach=case.map,AidTiming=t,
         DecisionInterval=0.1,CurrentFireDecision=current,PC=NS(GameStateMoveUnitSingle=case.move),
         Native=NS(ActivateAbility_ReturnContext=case.cast))
     return compile_fragment("Submit","RejectedContactFrame",gate+dispatch,env)(None)

@@ -50,6 +50,11 @@ def comparison(world=None, **inputs):
     for name,args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg.strip())
         body = function_body(SOURCE, name).replace("class'APX_MissionPlanner'.static.", "Mission.")
+        if name == "TargetsBind":
+            body = body.replace("XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID,, HistoryIndex))",
+                                "PlannedTarget(TargetID, HistoryIndex)")
+            body = body.replace("class'X2Ability_Viper'.default.BindSustainedEffectName", "'BindSustainedEffect'")
+            vars(obj).setdefault("PlannedTarget", lambda *_: None)
         body = body.replace("class'APX_SquadPlanner'.static.", "Squad.")
         shared = "global World,Rebuilds,ShortScore,ShortGoal,ShortEvidence,OriginalScore,Gate;"
         fn = compile_fragment(name, params, shared + with_outputs(name, body), vars(obj))
