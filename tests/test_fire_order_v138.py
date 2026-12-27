@@ -1,4 +1,4 @@
-"""#490 and #548. Exercise actual UC qualification, comparison and controller fragments.
+"""#490, #548 and #550. Exercise actual UC qualification, comparison and controller fragments.
 Native caches, committed results, action submission and mission priorities are doubles.
 """
 from types import FunctionType, SimpleNamespace as NS
@@ -558,13 +558,16 @@ class FireOrderTests(unittest.TestCase):
         with patch.dict(self.offers.PriceReplies.__globals__, PriceReply=partial):
             self.assertEqual(22, self.d.Decide(self.o.a, self.action(1), 1, 90)[2])
         self.assertEqual("unpriced", order.Gate)
+        row = self.decode(order.Describe(9, 9), 9)
+        self.assertEqual(('fresh_reply', 'reply', 'price'),
+                         (row['source'], row['price_stop']['stage'], row['price_stop']['reason']))
         self.assertEqual([], self.world.store.Plans)
         self.assertFalse(self.o.recommend()[0])
 
     @staticmethod
     def decode(detail, history=7):
         """Read the actual marker in the one-player, one-frame analyzer boundary."""
-        return LOG.EVIDENCE.fire_order([dict(seq=3, details=detail)], history, 2, 9)
+        return LOG.EVIDENCE.fire_order([dict(seq=3, details=detail)], history, 2, 9, with_price=True)
 
     def test_scope_and_missing_actor(self):
         """An actor with no local winner is different from a missing prior receipt."""
@@ -709,3 +712,112 @@ class FireOrderTests(unittest.TestCase):
             self.assertIsNone(LOG.EVIDENCE.fire_order(markers, 7, 2, 9))
         for suffix in (' ' * 4097, ' shot=bad', ' shot=1/11/21/5' * 5):
             self.assertIsNone(self.decode(detail + suffix))
+
+    def price_attempt(self, enabled):
+        """Pass one complete pair through the real forecast, submission boundary and deferred queue.
+
+        As in the controller tests, the engine and its acceptance are doubles. Emit the
+        selected action independently so a rejected forecast cannot stand in for its result.
+        """
+        recorder = recording.RecorderBudgetTests()
+        recorder.setUp()
+        logs, state = recorder.install_recorder(100)
+        self.d.MissionRecorder = recorder.recorder if enabled else None
+        state['Emit']('start', '|player=9|revision=mission-report-v160')
+        state['Emit']('decision', '|turn=2|history=7')
+        calls = (self.d.Submit, self.world.rules.GetGameRulesCache_Unit,
+                 self.s.first.GetDamagePreview, self.s.second.GetDamagePreview,
+                 self.s.first.GetShotBreakdown, self.s.second.GetShotBreakdown,
+                 self.s.first.CanActivateAbility, self.s.second.CanActivateAbility)
+        for fn in calls:
+            fn.reset_mock()
+        order = self.prepare()
+        choice = self.d.Decide(self.o.a, self.action(1), 1, 90)
+        self.assertEqual((1, 11, 22, 1, 90), choice)
+        self.assertEqual(('complete', 'unpriced', 3), (order.EntryReason, order.Gate, len(order.Rows)))
+        self.assertEqual(1, self.d.Submit.call_count)
+        self.assertIsNone(self.d.FireContext)
+        self.assertEqual(2, len(logs))
+        state['Emit']('chosen', '|kind=action|unit=1|target=22|ability=StandardShot|ability_id=11'
+                      '|accepted=True|turn=2|history_before=7')
+        recorder.recorder.FlushRoutineOverwatchMarkers()
+        self.assertEqual(4 if enabled else 3, len(logs))
+        return '\n'.join(logs), tuple(fn.call_count for fn in calls)
+
+    def test_ten_unpriced_inputs(self):
+        """Distinguish all #550 inputs without a second preview, cache read or order."""
+        ability, actor = self.s.first, self.o.a
+        cost = ability.GetMyTemplate().AbilityCosts[0]
+        item = ability.GetSourceWeapon()
+        cases = (
+            (ability, 'GetDamagePreview', Mock(return_value=shots.bounds(3, 6)), 'damage_preview', (2, 1)),
+            (cost, 'bFreeCost', True, 'free_cost', (0, 1)),
+            (cost, 'GetPointCost', lambda *_: 3, 'ap_projection', (0, 1)),
+            (actor, 'HasSoldierAbility', {'Shredder'}.__contains__, 'effects', (0, 1)),
+            (actor, 'HasSoldierAbility', {'DeathFromAbove'}.__contains__, 'action_perk', (0, 1)),
+            (item, 'InventorySlot', 'backpack', 'weapon_slot', (0, 1)),
+            (item, 'OwnerStateObject', shots.ref(2), 'weapon_owner', (0, 1)),
+            (self.o.x, 'IsImmuneToDamage', lambda *_: True, 'immunity', (1, 0)),
+            (ability.tables[21], 'FinalHitChance', 150, 'hit_preview', (1, 1)),
+            (self.s.caches[1], 'LastUpdateHistoryIndex', 6, 'cache_history', (0, 0)),
+        )
+        for obj, key, value, reason, previews in cases:
+            with self.subTest(reason=reason), patch.object(obj, key, value):
+                text, counts = self.price_attempt(True)
+                quiet, other = self.price_attempt(False)
+                self.assertEqual(counts, other)
+                self.assertEqual(previews, counts[2:4])
+                stale = reason == 'cache_history'
+                self.assertEqual(1 if stale else 2, counts[1])
+                self.assertEqual(0 if stale else 3, len(self.world.store.Offers))
+                row, human = self.report(text)
+                order = row['fire_order']
+                stage = 'scan' if stale else 'shot'
+                ids = (0, 0, 0) if stale else (11, 31, 21)
+                self.assertEqual(dict(stage=stage, reason=reason, unit=1,
+                                      ability_id=ids[0], weapon_id=ids[1], target=ids[2]), order['price_stop'])
+                self.assertIn(f'price_stop={stage}/{reason} unit=1', human)
+                self.assertNotIn('result_seq', row)
+                self.assertNotIn('fire_order', self.report(quiet)[0])
+
+    def test_reply_context_before_new_price(self):
+        """A missing committed result must not inherit a failure from the opening forecast."""
+        self.open()
+        self.advance(3)
+        order = self.prepare()
+        order.Previous.InterruptionStatus = 1
+        self.assertEqual(22, self.d.Decide(self.o.a, self.action(1), 1, 90)[2])
+        row = self.decode(order.Describe(9, 9), 9)
+        self.assertEqual(('reply_pending', 'context'), (row['source'], row['price_stop']['reason']))
+        self.assertEqual(2, self.d.Submit.call_count)
+        self.assertEqual(3, self.world.rules.GetGameRulesCache_Unit.call_count)
+
+    def test_row_mismatch_is_not_a_bad_price(self):
+        """An unmatched original action cannot be silently replaced by the rescan."""
+        order = self.prepare()
+        order.Rows[0].AbilityID = 77
+        self.assertEqual(22, self.d.Decide(self.o.a, self.action(1), 1, 90)[2])
+        row = self.decode(order.Describe(7, 9))
+        self.assertEqual(dict(stage='match', reason='row', unit=1, ability_id=77, weapon_id=31, target=21),
+                         row['price_stop'])
+        self.assertFalse(order.bCompared)
+        self.assertIsNone(self.d.FireContext)
+
+    def test_pair_risk_and_price_validation(self):
+        """Invalid or older price fields cannot reinterpret a confirmed action or earlier gate."""
+        with patch.object(self.world.mission.ThreatRiskAtTile, 'side_effect', lambda *_: -1):
+            text, _ = self.price_attempt(True)
+        row, _ = self.report(text)
+        price = 'pair/risk/0/0/0/0'
+        self.assertIn('price_stop=' + price, text)
+        self.assertEqual('risk', row['fire_order']['price_stop']['reason'])
+        invalid = ('pair/risk/1/11/31/21', 'pair/unknown/0/0/0/0', 'reply/context/0/0/0/0',
+                   'match/row/1/99/31/21', 'shot/immunity/3/11/31/21', 'scan/cache_history/1/11/31/21',
+                   'shot/immunity/1/11/31/-1', 'shot/aim/1/11', 'x'*113)
+        for changed in [text.replace('v160', 'v159'), *(text.replace(price, token) for token in invalid)]:
+            other, human = self.report(changed)
+            self.assertEqual('unpriced', other['fire_order']['gate'])
+            self.assertEqual(row['status'], other['status'])
+            self.assertNotIn('price_stop', other['fire_order'])
+            self.assertNotIn('price_stop=', human)
+        self.assertIsNone(LOG.EVIDENCE.fire_price_stop(price, dict(gate='priority')))

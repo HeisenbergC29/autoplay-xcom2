@@ -1807,8 +1807,67 @@ def fire_entry(fields, row):
         'priority', 'unpriced', 'recheck', 'tie', 'unknown', 'already_best', 'focus_priority', 'small_gain', 'change'}
 
 
-def fire_order(markers, history, start, owner):
-    """Join one deferred v159 scan to its decision frame and owner, independent of dispatch."""
+# The five stages describe different evidence. In particular a pair failure
+# carries no per-target claim and an unverified receipt has no fresh prices.
+FIRE_STOPS = {
+    'scan': {'inputs', 'frame', 'player', 'visible_limit', 'spent_actor', 'ruler', 'actor', 'cache',
+             'cache_history', 'cache_count', 'ability_list', 'availability', 'ability', 'ability_binding',
+             'input', 'target_count', 'activation', 'duplicate_target', 'target', 'target_check'},
+    'shot': {'actor_effect', 'aim', 'ap_limit', 'concealed', 'action_perk', 'cost_missing',
+             'cost_shape', 'free_cost', 'ap_projection', 'ap_remaining', 'effects', 'ammo', 'weapon_link',
+             'weapon_owner', 'weapon_slot', 'weapon_profile', 'upgrade', 'multiple', 'weapon_missing',
+             'defense', 'immunity', 'hit_preview', 'damage_preview', 'pierce'},
+    'pair': {'frame', 'links', 'risk', 'policies'},
+    'reply': {'context', 'frame', 'price'},
+    'match': {'row'},
+}
+
+
+def fire_stop_matches(order, stop):
+    """Check only known identities. The rescan can legitimately find different actions."""
+    stage, reason = stop['stage'], stop['reason']
+    actor, ability, weapon, target = (stop[key] for key in ('unit', 'ability_id', 'weapon_id', 'target'))
+    actors = {row['unit'] for row in order['offers']}
+    if stage in ('pair', 'reply'):
+        source = 'opening' if stage == 'pair' else ('reply_pending' if reason == 'context' else 'fresh_reply')
+        return order['source'] == source and not any((actor, ability, weapon, target))
+    if order['source'] == 'reply_pending':
+        return False
+    if stage == 'match':
+        return any((r['unit'], r['ability_id'], r['target']) == (actor, ability, target) for r in order['shots'])
+    if stage == 'shot':
+        return actor in actors and bool(ability and target)
+    if reason == 'spent_actor':
+        return (order['source'] == 'fresh_reply' and actor not in actors and actor > 0
+                and not any((ability, weapon, target)))
+    if reason in ('inputs', 'frame', 'player', 'visible_limit', 'ruler'):
+        return not any((actor, ability, weapon, target))
+    if actor not in actors:
+        return False
+    if reason in ('actor', 'cache', 'cache_history', 'cache_count'):
+        return not any((ability, weapon, target))
+    if reason in ('ability_list', 'availability', 'ability'):
+        return not (weapon or target)
+    return bool(ability) and (not target or reason in ('duplicate_target', 'target', 'target_check'))
+
+
+def fire_price_stop(token, order):
+    """Accept one bounded v160 rejection. Malformed detail cannot invalidate an independent order."""
+    if order['gate'] != 'unpriced' or not token or len(token) > 112:
+        return None
+    try:
+        stage, reason, unit, ability, weapon, target = token.split('/')
+        if reason not in FIRE_STOPS.get(stage, ()):
+            return None
+        stop = dict(stage=stage, reason=reason, unit=marker_int(unit), ability_id=marker_int(ability),
+                    weapon_id=marker_int(weapon), target=marker_int(target))
+        return stop if fire_stop_matches(order, stop) else None
+    except ValueError:
+        return None
+
+
+def fire_order(markers, history, start, owner, with_price=False):
+    """Join one deferred v159 or v160 scan to its decision frame and owner, independent of dispatch."""
     if len(markers) != 1 or markers[0]['seq'] <= start:
         return None
     detail = str(markers[0].get('details', ''))
@@ -1829,7 +1888,11 @@ def fire_order(markers, history, start, owner):
             row['after'] = marker_int(fields['after'], 0, history - 1 if row['source'] == 'fresh_reply' else history)
         elif row['source'] != 'opening' or 'after' in fields:
             return None
-        return row if fire_entry(fields, row) else None
+        if not fire_entry(fields, row):
+            return None
+        if with_price and (stop := fire_price_stop(fields.get('price_stop'), row)):
+            row['price_stop'] = stop
+        return row
     except (ValueError, KeyError, IndexError):
         return None
 
@@ -1839,6 +1902,9 @@ def fire_summary(row):
     order = row['fire_order']
     offers = ' '.join(f"{o['unit']}/{o['ability_id']}/{o['family']} slot={o['slot']} "
                       f"target={o['target']} reason={o['reason']}" for o in order['offers'])
+    if stop := order.get('price_stop'):
+        offers += (f" price_stop={stop['stage']}/{stop['reason']} unit={stop['unit']} "
+                   f"ability={stop['ability_id']} weapon={stop['weapon_id']} target={stop['target']}")
     return (f"    D{row['decision']} fire_order {order['source']} gate={order['gate']} entry={order['entry']} "
             f"actors={order['actors']} targets={order['targets']} winners={order['winners']} "
             f"qualified={order['qualified']} {offers} response={row['status']}")
@@ -1849,7 +1915,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_fire = revisions == ['mission-report-v159']
+    with_price = revisions == ['mission-report-v160']
+    with_fire = with_price or revisions == ['mission-report-v159']
     with_delay = with_fire or revisions == ['mission-report-v158']
     with_reserve = with_delay or revisions == ['mission-report-v157']
     with_pair = with_reserve or revisions == ['mission-report-v156']
@@ -1940,7 +2007,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if not invalid and decision in fire and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
-                    and (review := fire_order(fire[decision], history, item['decision_seq'], owner))):
+                    and (review := fire_order(fire[decision], history, item['decision_seq'], owner, with_price))):
                 item['fire_order'] = review
         if not invalid and decision in civilian and starts[decision]:
             proposal = choices[0] if choices else {}

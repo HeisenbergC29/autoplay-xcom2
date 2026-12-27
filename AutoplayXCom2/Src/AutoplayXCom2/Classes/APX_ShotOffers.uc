@@ -90,6 +90,33 @@ var private XComGameState_Unit PricedTarget;
 var private int StandardThreshold;
 var private float StandardReached;
 
+// Only scalar evidence survives cleanup of a failed scan. Reset on every ScanActors.
+var private string ScanFailure, ComparisonFailure;
+
+/** Keep the earliest rejection, even if later rows fail for other reasons.
+ * Zero IDs mean unavailable. Never keep a game object in the diagnostic.
+ */
+private function bool BlockScan(string Stage, string Reason, int SoldierID, int AbilityID, int ItemID, int TargetID)
+{
+    local string Detail;
+
+    if (ScanFailure == "")
+    {
+        Detail = Stage $ "/" $ Reason $ "/" $ Max(0, SoldierID) $ "/" $ Max(0, AbilityID)
+            $ "/" $ Max(0, ItemID) $ "/" $ Max(0, TargetID);
+        ScanFailure = Detail;
+    }
+    return false;
+}
+
+/** Report the first observed problem for the current attempt only. */
+function string FailureDetail()
+{
+    if (ScanFailure != "")
+        return ScanFailure;
+    return ComparisonFailure;
+}
+
 /** Discard a failed comparison while allowing another query on a valid scan. */
 private function ClearComparison()
 {
@@ -211,10 +238,10 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
     return true;
 }
 
-/** Confirm one paid, stationary attack with no remaining points. Native
- * availability checks ammo and charges. ProjectAfterAction spends a private copy.
+/** Read the first reason a shot cannot be modeled as a paid, final action.
+ * Native availability checks ammo and charges. Projection spends a private copy.
  */
-static function bool EndsAction(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+private static function string FinalShotBlock(XComGameState_Unit Soldier, XComGameState_Ability Ability)
 {
     local X2AbilityCost Cost;
     local X2AbilityCost_ActionPoints PointCost;
@@ -222,26 +249,44 @@ static function bool EndsAction(XComGameState_Unit Soldier, XComGameState_Abilit
     local bool bPaid;
 
     if (Ability.GetMyTemplate().AbilityCosts.Length > 8 || Soldier.ActionPoints.Length == 0
-        || Soldier.ActionPoints.Length > 8 || Soldier.IsConcealed()
-        || Soldier.HasSoldierAbility('DeathFromAbove') || Soldier.HasSoldierAbility('Implacable')
+        || Soldier.ActionPoints.Length > 8)
+        return "ap_limit";
+    if (Soldier.IsConcealed())
+        return "concealed";
+    if (Soldier.HasSoldierAbility('DeathFromAbove') || Soldier.HasSoldierAbility('Implacable')
         || Soldier.HasSoldierAbility('Serial') || Soldier.HasSoldierAbility('Quickdraw'))
-        return false;
+        return "action_perk";
     bPaid = false;
     foreach Ability.GetMyTemplate().AbilityCosts(Cost)
     {
         if (Cost == none)
-            return false;
+            return "cost_missing";
         if (Cost.Class == class'X2AbilityCost_Ammo' || Cost.Class == class'X2AbilityCost_Charges')
             continue;
         PointCost = X2AbilityCost_ActionPoints(Cost);
-        if (PointCost == none || bPaid || PointCost.bFreeCost || PointCost.bMoveCost
+        if (PointCost == none || bPaid)
+            return "cost_shape";
+        if (PointCost.bFreeCost)
+            return "free_cost";
+        if (PointCost.bMoveCost
             || (Cost.Class != class'X2AbilityCost_ActionPoints' && Cost.Class != class'X2AbilityCost_QuickdrawActionPoints')
             || PointCost.AllowedTypes.Length > 16 || PointCost.GetPointCost(Ability, Soldier) <= 0)
-            return false;
+            return "cost_shape";
         bPaid = true;
     }
-    return bPaid && class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, Soldier, Points, false, true)
-        && Points.Length == 0;
+    if (!bPaid)
+        return "cost_missing";
+    if (!class'APX_ActionEconomy'.static.ProjectAfterAction(Ability, Soldier, Points, false, true))
+        return "ap_projection";
+    if (Points.Length != 0)
+        return "ap_remaining";
+    return "";
+}
+
+/** Preserve the boolean contract for the final native recheck and cone retreat. */
+static function bool EndsAction(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    return FinalShotBlock(Soldier, Ability) == "";
 }
 
 /** No second damage roll, armor change or rupture, even on a miss. */
@@ -347,24 +392,46 @@ private static function bool SimpleBase(X2WeaponTemplate Weapon)
         && class'APX_RegenerationChoice'.static.ValidSpreadShot(Weapon.BaseDamage, 100);
 }
 
-/** Resolve one equipped weapon without alternative ammo, extra damage
- * sources, bonus effects, or a modifier that can change the next attack.
+/** Check the live weapon binding in native lookup order. A reference is
+ * evidence of the claimed source only, even when it names another owner's item.
  */
-private function X2WeaponTemplate CarriedWeapon(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+private function string WeaponBlock(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Item Item)
+{
+    if (Ability.SourceAmmo.ObjectID != 0)
+        return "ammo";
+    if (Item == none || Item.bRemoved || Item.ObjectID <= 0
+        || Item.ObjectID != Ability.SourceWeapon.ObjectID || History.GetGameStateForObjectID(Item.ObjectID) != Item
+        || Soldier.InventoryItems.Find('ObjectID', Item.ObjectID) == INDEX_NONE)
+        return "weapon_link";
+    if (Item.OwnerStateObject.ObjectID != Soldier.ObjectID)
+        return "weapon_owner";
+    if (Item.HasLoadedAmmo())
+        return "ammo";
+    if (!class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot))
+        return "weapon_slot";
+    return "";
+}
+
+/** Resolve one equipped weapon once. The pair scan also requests the first veto. */
+private function X2WeaponTemplate CarriedWeapon(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    optional out string Reason)
 {
     local XComGameState_Item Item;
     local X2WeaponTemplate Weapon;
 
     Item = Ability.GetSourceWeapon();
-    if (Ability.SourceAmmo.ObjectID != 0 || Item == none || Item.bRemoved || Item.ObjectID <= 0
-        || Item.ObjectID != Ability.SourceWeapon.ObjectID || History.GetGameStateForObjectID(Item.ObjectID) != Item
-        || Soldier.InventoryItems.Find('ObjectID', Item.ObjectID) == INDEX_NONE
-        || Item.OwnerStateObject.ObjectID != Soldier.ObjectID || Item.HasLoadedAmmo()
-        || !class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot))
+    Reason = WeaponBlock(Soldier, Ability, Item);
+    if (Reason != "")
         return none;
     Weapon = X2WeaponTemplate(Item.GetMyTemplate());
-    if (!SimpleBase(Weapon) || !SafeUpgrades(Item))
+    Reason = "weapon_profile";
+    if (!SimpleBase(Weapon))
         return none;
+    Reason = "upgrade";
+    if (!SafeUpgrades(Item))
+        return none;
+    Reason = "";
     return Weapon;
 }
 
@@ -704,37 +771,43 @@ private function bool ReadDefense(XComGameState_Unit Enemy, out DirectShotOffer 
         && Row.Armor >= 0.0 && Row.Armor == float(int(Row.Armor));
 }
 
-/** Read one matching target's native previews at most once. Failed rows
- * still identify a real alternative but cannot supply numbers to a plan.
+/** Return an empty reason only for a usable target price. Preserve the
+ * original short circuit and at most one hit and damage preview per slot.
  */
-private function bool ReadPrice(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
+private function string ReadPrice(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
     X2WeaponTemplate Weapon, AvailableTarget Target, out DirectShotOffer Row)
 {
     local WeaponDamageValue Low, High;
     local int AllowsShield;
     local float Pierce;
 
-    if (Weapon == none || !ReadDefense(Enemy, Row) || Enemy.IsImmuneToDamage(Weapon.BaseDamage.DamageType))
-        return false;
+    if (Weapon == none)
+        return "weapon_missing";
+    if (!ReadDefense(Enemy, Row))
+        return "defense";
+    if (Enemy.IsImmuneToDamage(Weapon.BaseDamage.DamageType))
+        return "immunity";
     Row.RawChance = Row.Ability.GetShotBreakdown(Target, Row.Preview);
     if (class'APX_RegenerationChoice'.static.OrdinaryHitChance(Row.Preview, Row.RawChance) < 0)
-        return false;
+        return "hit_preview";
     Row.Ability.GetDamagePreview(Target.PrimaryTarget, Low, High, AllowsShield);
     Pierce = Soldier.GetCurrentStat(eStat_ArmorPiercing);
-    if (!class'APX_RegenerationChoice'.static.MatchesPreview(Weapon.BaseDamage, Low, High, AllowsShield)
-        || Pierce < 0.0 || Pierce >= float(MaxInt) || Pierce != float(int(Pierce))
+    if (!class'APX_RegenerationChoice'.static.MatchesPreview(Weapon.BaseDamage, Low, High, AllowsShield))
+        return "damage_preview";
+    if (Pierce < 0.0 || Pierce >= float(MaxInt) || Pierce != float(int(Pierce))
         || int(Pierce) > MaxInt - Weapon.BaseDamage.Pierce)
-        return false;
+        return "pierce";
     Row.Part = Weapon.BaseDamage;
     Row.Part.Pierce += int(Pierce);
-    return true;
+    return "";
 }
 
 /** Tie one cache entry to the actual visible hostile. Never turn a broken
  * reference, failed revalidation or a partial target list into a missing shot.
  */
 private function bool AddOffer(XComGameState_Unit Soldier, XComGameState_Ability Ability, X2WeaponTemplate Weapon,
-    const out AvailableAction Action, int Index, const out array<StateObjectReference> Visible)
+    const out AvailableAction Action, int Index, const out array<StateObjectReference> Visible,
+    optional string SourceReason)
 {
     local DirectShotOffer Row;
     local XComGameState_Unit Enemy;
@@ -743,18 +816,47 @@ private function bool AddOffer(XComGameState_Unit Soldier, XComGameState_Ability
     Target = Action.AvailableTargets[Index];
     Row.TargetID = Target.PrimaryTarget.ObjectID;
     if (Row.TargetID <= 0 || Visible.Find('ObjectID', Row.TargetID) == INDEX_NONE)
-        return false;
+        return BlockScan("scan", "target", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, Row.TargetID);
     Enemy = XComGameState_Unit(History.GetGameStateForObjectID(Row.TargetID));
     if (Enemy == none || Enemy.ObjectID != Row.TargetID || Enemy.bRemoved || Enemy.bRemovedFromPlay
         || Enemy.GetMyTemplate() == none || Enemy.IsMindControlled()
         || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Visible)
         || Ability.GetMyTemplate().CheckTargetConditions(Ability, Soldier, Enemy) != 'AA_Success')
-        return false;
+        return BlockScan("scan", "target_check", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, Row.TargetID);
     Row.SoldierID = Soldier.ObjectID;
     Row.Ability = Ability;
-    Row.bPriced = Target.AdditionalTargets.Length == 0 && ReadPrice(Soldier, Enemy, Weapon, Target, Row);
+    if (SourceReason == "")
+    {
+        if (Target.AdditionalTargets.Length != 0)
+            SourceReason = "multiple";
+        else
+            SourceReason = ReadPrice(Soldier, Enemy, Weapon, Target, Row);
+    }
+    Row.bPriced = SourceReason == "";
+    if (!Row.bPriced)
+        BlockScan("shot", SourceReason, Row.SoldierID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, Row.TargetID);
     Offers.AddItem(Row);
     return true;
+}
+
+/** Classify actor, aim, AP and effect gates before looking up the weapon. */
+private function string SourceBlock(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    X2AbilityTemplate Template, bool bStable)
+{
+    local string Reason;
+
+    if (!bStable)
+        return "actor_effect";
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(Ability)
+        || X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bHitsAreCrits
+        || X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bMultiTargetOnly)
+        return "aim";
+    Reason = FinalShotBlock(Soldier, Ability);
+    if (Reason != "")
+        return Reason;
+    if (OrdinaryEffects(Soldier, Template) == none)
+        return "effects";
+    return "";
 }
 
 /** Only StandardShot and PistolStandardShot can be priced. Preserve other
@@ -768,33 +870,40 @@ private function bool ReadAction(XComGameState_Unit Soldier, const out Available
     local X2WeaponTemplate Weapon;
     local int Index, TargetID;
     local array<int> SeenTargets;
+    local string Reason;
 
     if (Action.AvailableCode == '' || Action.AvailableCode == 'AA_UnknownError')
-        return false;
+        return BlockScan("scan", "availability", Soldier.ObjectID, Action.AbilityObjectRef.ObjectID, 0, 0);
     Ability = XComGameState_Ability(History.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
-    if (Ability == none || Ability.bRemoved || Ability.ObjectID != Action.AbilityObjectRef.ObjectID
-        || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.GetMyTemplate() == none)
-        return false;
+    if (Ability == none || Ability.bRemoved || Ability.ObjectID != Action.AbilityObjectRef.ObjectID)
+        return BlockScan("scan", "ability", Soldier.ObjectID, Action.AbilityObjectRef.ObjectID, 0, 0);
+    if (Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.GetMyTemplate() == none)
+        return BlockScan("scan", "ability_binding", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, 0);
     if (Action.AvailableCode != 'AA_Success')
         return true;
     Template = Ability.GetMyTemplate();
     // The WOTC subclass MovingMelee requires a path and is not a direct shot.
     if (!Action.bInputTriggered || Action.bFreeAim || Template.Hostility != eHostility_Offensive
         || Template.AbilityTargetStyle == none || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
-        return Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot';
-    if (Action.AvailableTargets.Length == 0 || Offers.Length + Action.AvailableTargets.Length > 16
-        || Ability.CanActivateAbility(Soldier) != 'AA_Success')
-        return false;
+    {
+        if (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot')
+            return true;
+        return BlockScan("scan", "input", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, 0);
+    }
+    if (Action.AvailableTargets.Length == 0 || Offers.Length + Action.AvailableTargets.Length > 16)
+        return BlockScan("scan", "target_count", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, 0);
+    if (Ability.CanActivateAbility(Soldier) != 'AA_Success')
+        return BlockScan("scan", "activation", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, 0);
     Weapon = none;
-    if (bStable && class'APX_RepositionPlanner'.static.SupportsForecast(Ability)
-        && !X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bHitsAreCrits
-        && !X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bMultiTargetOnly
-        && EndsAction(Soldier, Ability) && OrdinaryEffects(Soldier, Template) != none)
-        Weapon = CarriedWeapon(Soldier, Ability);
+    Reason = SourceBlock(Soldier, Ability, Template, bStable);
+    if (Reason == "")
+        Weapon = CarriedWeapon(Soldier, Ability, Reason);
     for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
     {
         TargetID = Action.AvailableTargets[Index].PrimaryTarget.ObjectID;
-        if (SeenTargets.Find(TargetID) != INDEX_NONE || !AddOffer(Soldier, Ability, Weapon, Action, Index, Visible))
+        if (SeenTargets.Find(TargetID) != INDEX_NONE)
+            return BlockScan("scan", "duplicate_target", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, TargetID);
+        if (!AddOffer(Soldier, Ability, Weapon, Action, Index, Visible, Reason))
             return false;
         SeenTargets.AddItem(TargetID);
     }
@@ -815,22 +924,52 @@ private function bool ReadSoldier(XComGameState_Unit Soldier, const out array<St
     if (!class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID) || Soldier.bRemoved
         || Soldier.ObjectID <= 0 || !Soldier.IsAbleToAct() || Soldier.IsMindControlled()
         || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier
-        || Soldier.Abilities.Length == 0 || Soldier.Abilities.Length > 128
-        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
-        || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex
-        || Cache.AvailableActions.Length != Soldier.Abilities.Length)
-        return false;
+        || Soldier.Abilities.Length == 0 || Soldier.Abilities.Length > 128)
+        return BlockScan("scan", "actor", Soldier.ObjectID, 0, 0, 0);
+    if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID)
+        return BlockScan("scan", "cache", Soldier.ObjectID, 0, 0, 0);
+    if (Cache.LastUpdateHistoryIndex != HistoryIndex)
+        return BlockScan("scan", "cache_history", Soldier.ObjectID, 0, 0, 0);
+    if (Cache.AvailableActions.Length != Soldier.Abilities.Length)
+        return BlockScan("scan", "cache_count", Soldier.ObjectID, 0, 0, 0);
     bStable = StableEffects(Soldier, false);
     foreach Cache.AvailableActions(Action)
     {
         AbilityID = Action.AbilityObjectRef.ObjectID;
         if (AbilityID <= 0 || Seen.Find(AbilityID) != INDEX_NONE
             || Soldier.Abilities.Find('ObjectID', AbilityID) == INDEX_NONE)
-            return false;
+            return BlockScan("scan", "ability_list", Soldier.ObjectID, AbilityID, 0, 0);
         Seen.AddItem(AbilityID);
         if (!ReadAction(Soldier, Action, Visible, bStable))
             return false;
     }
+    return true;
+}
+
+/** Require the original active pair or the already spent partner.
+ * Do not refresh the cache or forecast a ruler action to diagnose a stop.
+ */
+private function bool ReadActors(XComGameState_Unit First, XComGameState_Unit Second,
+    const out array<StateObjectReference> Visible, bool bSpent)
+{
+    if (Visible.Length > 128)
+        return BlockScan("scan", "visible_limit", 0, 0, 0, 0);
+    if (!ReadSoldier(First, Visible))
+        return false;
+    if (bSpent)
+    {
+        if (!class'APX_SquadPlanner'.static.IsLocalSoldier(Second, PlayerID)
+            || Second.bRemoved || Second.IsMindControlled() || Second.ActionPoints.Length != 0
+            || History.GetGameStateForObjectID(Second.ObjectID) != Second)
+            return BlockScan("scan", "spent_actor", Second.ObjectID, 0, 0, 0);
+    }
+    else if (!ReadSoldier(Second, Visible))
+        return false;
+    if (class'APX_ActionEconomy'.static.HasVisibleRulerReaction(First, Visible))
+        return BlockScan("scan", "ruler", 0, 0, 0, 0);
+    if (!Current())
+        return BlockScan("scan", "frame", 0, 0, 0, 0);
     return true;
 }
 
@@ -843,29 +982,26 @@ private function bool ScanActors(XComGameState SourceFrame, XComGameState_Unit F
     local array<StateObjectReference> Visible;
     local XComGameState_Player PlayerState;
 
+    ScanFailure = "";
+    ComparisonFailure = "";
     ClearOffers();
     if (SourceFrame == none || `TACTICALRULES == none || First == none || Second == none
         || First.ObjectID == Second.ObjectID)
-        return false;
+        return BlockScan("scan", "inputs", 0, 0, 0, 0);
     Frame = SourceFrame;
     History = `XCOMHISTORY;
     HistoryIndex = Frame.HistoryIndex;
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     if (!Current())
-        return false;
+        return BlockScan("scan", "frame", 0, 0, 0, 0);
     PlayerState = XComGameState_Player(History.GetGameStateForObjectID(PlayerID));
     if (PlayerState == none || PlayerState.bRemoved || PlayerState.ObjectID != PlayerID || PlayerState.GetTeam() != eTeam_XCom)
     {
         ClearOffers();
-        return false;
+        return BlockScan("scan", "player", 0, 0, 0, 0);
     }
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(PlayerID, Visible);
-    if (Visible.Length > 128 || !ReadSoldier(First, Visible)
-        || (bSpent && (!class'APX_SquadPlanner'.static.IsLocalSoldier(Second, PlayerID)
-            || Second.bRemoved || Second.IsMindControlled() || Second.ActionPoints.Length != 0
-            || History.GetGameStateForObjectID(Second.ObjectID) != Second))
-        || (!bSpent && !ReadSoldier(Second, Visible))
-        || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(First, Visible) || !Current())
+    if (!ReadActors(First, Second, Visible, bSpent))
     {
         ClearOffers();
         return false;
@@ -1184,12 +1320,16 @@ private function bool PriceReplies(XComGameState_Ability Spent, int XID, int YID
 function bool CompareReply(XComGameState SourceFrame, XComGameState_Unit Active,
     XComGameState_Unit SpentUnit, XComGameState_Ability Spent, int XID, int YID)
 {
-    if (!ScanActors(SourceFrame, Active, SpentUnit, true) || !PriceReplies(Spent, XID, YID) || !Current())
-    {
-        ClearComparison();
+    if (!ScanActors(SourceFrame, Active, SpentUnit, true))
         return false;
-    }
-    return true;
+    if (!PriceReplies(Spent, XID, YID))
+        ComparisonFailure = "reply/price/0/0/0/0";
+    else if (!Current())
+        ComparisonFailure = "reply/frame/0/0/0/0";
+    else
+        return true;
+    ClearComparison();
+    return false;
 }
 
 /** Disable only the excluded continuation on a private copy. Zero benefit
@@ -1296,13 +1436,21 @@ private function bool PriceOpenings()
 function bool ComparePair(int XID, int YID)
 {
     ClearComparison();
-    if (!Current() || !ReadyPair(XID, YID) || !CaptureRisks(XID, YID)
-        || !PriceOpenings() || !Current())
-    {
-        ClearComparison();
-        return false;
-    }
-    return true;
+    ComparisonFailure = "";
+    if (!Current())
+        ComparisonFailure = "pair/frame/0/0/0/0";
+    else if (!ReadyPair(XID, YID))
+        ComparisonFailure = "pair/links/0/0/0/0";
+    else if (!CaptureRisks(XID, YID))
+        ComparisonFailure = "pair/risk/0/0/0/0";
+    else if (!PriceOpenings())
+        ComparisonFailure = "pair/policies/0/0/0/0";
+    else if (!Current())
+        ComparisonFailure = "pair/frame/0/0/0/0";
+    else
+        return true;
+    ClearComparison();
+    return false;
 }
 
 /** Get the raw exposure for one soldier from one enemy before either

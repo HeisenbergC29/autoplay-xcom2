@@ -9,7 +9,7 @@ class APX_FireOrder extends Object
  */
 struct QualifiedShot
 {
-    var int SoldierID, AbilityID, TargetID;
+    var int SoldierID, AbilityID, TargetID, WeaponID;
     var float Value;
 };
 
@@ -23,6 +23,7 @@ var private string Gate;
 var private string FirstOffer, SecondOffer, LinkBlock, EntryReason;
 var private int TargetCount;
 var private bool bVerifiedReply;
+var private string PriceStop;
 
 // Receipt of one accepted action. No previous target choice or odds.
 var XComGameStateContext_Ability Previous;
@@ -91,6 +92,7 @@ private function bool Qualify(APX_Controller Driver, APX_TargetAlternative Revie
         LinkBlock = "duplicate";
         return false;
     }
+    Row.WeaponID = Ability.SourceWeapon.ObjectID;
     Rows.AddItem(Row);
     return true;
 }
@@ -203,6 +205,7 @@ private function bool AfterOpening(XComGameState Frame)
     local int ResultIndex;
     local XComGameState_Ability Spent;
 
+    bVerifiedReply = false;
     if (Previous == none || Previous.AssociatedState == none || PartnerID != First.ObjectID
         || (Previous.InterruptionStatus != eInterruptionStatus_None
             && Previous.InterruptionStatus != eInterruptionStatus_Resume))
@@ -222,19 +225,34 @@ private function bool AfterOpening(XComGameState Frame)
 private function bool Compare(XComGameState Frame)
 {
     local QualifiedShot Row;
+    local string Detail;
 
     Offers = new(self) class'APX_ShotOffers';
     if (ActorCount == 2)
     {
         if (!Offers.Scan(Frame, First, Second) || !Offers.ComparePair(XID, YID))
+        {
+            PriceStop = Offers.FailureDetail();
             return false;
+        }
     }
     else if (!AfterOpening(Frame))
+    {
+        if (bVerifiedReply)
+            PriceStop = Offers.FailureDetail();
+        else
+            PriceStop = "reply/context/0/0/0/0";
         return false;
+    }
     foreach Rows(Row)
     {
         if (!Offers.MatchesShot(Rows.Length, Row.SoldierID, Row.AbilityID, Row.TargetID))
+        {
+            // The IDs describe the original row that could not be confirmed.
+            Detail = "match/row/" $ Row.SoldierID $ "/" $ Row.AbilityID $ "/" $ Row.WeaponID $ "/" $ Row.TargetID;
+            PriceStop = Detail;
             return false;
+        }
     }
     return true;
 }
@@ -414,6 +432,7 @@ function bool Evaluate(APX_Controller Driver, APX_TargetAlternative Review, XCom
     local int Choice;
     local QualifiedShot SelectedShot;
 
+    PriceStop = "";
     ProposedRow = -1;
     BaseRow = Baseline(Soldier, Action, Slot, Value);
     Gate = "scope";
@@ -507,6 +526,8 @@ function string Describe(int HistoryIndex, int LocalID)
     }
     else
         Detail = Detail @ "source=opening";
+    if (Gate == "unpriced" && PriceStop != "")
+        Detail = Detail @ "price_stop=" $ PriceStop;
     if (ActorCount == 1 || ActorCount == 2)
         Detail = Detail @ "first=" $ OfferDetail(First, FirstOffer);
     if (ActorCount == 2)
