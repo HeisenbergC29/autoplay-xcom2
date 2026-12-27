@@ -52,6 +52,7 @@ OPTIONAL_CLASSES = {
     "APX_AreaExit": "Object",
     "APX_BerserkerFocus": "Object",
     "APX_CivilianRescueKnowledge": "Object",
+    "APX_CivilianDelay": "Object",
     "APX_ComparisonScore": "Object",
     "APX_ConcealmentPlanner": "Object",
     "APX_ConeReplies": "Object",

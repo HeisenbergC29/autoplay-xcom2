@@ -255,7 +255,7 @@ class ReloadReserveTests(unittest.TestCase):
                               "UnitCache = ReadCache(UnitState); if (UnitCache == none)")
         prefix=prefix.replace("class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(\n        UnitState.ControllingPlayer.ObjectID, VisibleEnemies);","VisibleEnemies = ReadVisible();")
         start=source.index("SelfIndex = FindSelfTarget(")
-        end=source.rindex("return bFound;")
+        end=source.index("if (bFound && CivilianDelay")
         branch=source[start:end].rstrip()
         branch=branch[:branch.rfind("}")].rstrip()
         branch=branch[:branch.rfind("}")].rstrip()

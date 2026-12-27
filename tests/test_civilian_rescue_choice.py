@@ -112,10 +112,10 @@ class CivilianChoiceTests(unittest.TestCase):
                 ("IsSweepLocalDelayedSafe","Hazards,Tile"),
                 ("CheckSupportedBlueSteps","Soldier,Cache,Path,MaxCost,StartSupport,Hazards"),
                 ("CheckCivilianRoute", "Soldier,Visualizer,Tile,StartSupport,Margin,Memo,RemainingConcealment,RemainingCover,Path,Hazards,MaxCost"),
-                ("ScoreCivilianPath", "Soldier,Visualizer,Civilian,Tile,Margin,RetainedAP,StartSupport,RemainingConcealment,RemainingCover,Path,Memo,Hazards=None,MaxCost=0"),
+                ("ScoreCivilianPath", "Soldier,Visualizer,Civilian,Tile,Margin,RetainedAP,StartSupport,RemainingConcealment,RemainingCover,Path,Memo,Hazards=None,MaxCost=0,CivilianDelay=None"),
                 ("ChooseCivilianMove", "Soldier,Civilians,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Result"),
                 ("CivilianAlternateTile","Origin,Civilians,Tiles,Tried,Margin,RetainedAP"),
-                ("ChooseCivilianAlternative","Soldier,Civilians,Tried,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Path,Hazards")):
+                ("ChooseCivilianAlternative","Soldier,Civilians,Tried,Margin,HistoryIndex,RemainingProbes,RemainingConcealment,RemainingCover,Path,Hazards,CivilianDelay=None")):
             self.env[name] = self.bind(MISSION, name, args)
 
     @staticmethod
@@ -241,13 +241,13 @@ class CivilianChoiceTests(unittest.TestCase):
             body = re.sub(r"return (false|Score > 0.0);",
                           r"return (\1, RemainingConcealment, RemainingCover, Path, Score, Reason);", body)
         if name == "ChooseCivilianMove":
-            args += ",Tried=None"
+            args += ",Tried=None,CivilianDelay=None"
             body = "if (Tried == none) Tried = UCArray();" + body
             body = body.replace("|| !ActionPointsAfterBlueMove(Soldier, RemainingPoints)", "")
             body = body.replace("Visualizer = XGUnit", "Affordable, RemainingPoints = ActionPointsAfterBlueMove(Soldier);"
                                 "if (!Affordable) return false; Visualizer = XGUnit")
             body = body.replace("if (!ScoreCivilianPath(", "Found, RemainingConcealment, RemainingCover, Path, CandidateScore, Reason = ScoreCivilianPath(")
-            body = body.replace("Path, CandidateScore, Reason, Memo))", "Path, Memo); if (!Found)")
+            body = body.replace("Path, CandidateScore, Reason, Memo, ExplosionSnapshot, none, 0.0, CivilianDelay))", "Path, Memo, none, 0.0, CivilianDelay); if (!Found)")
             body = re.sub(r"return (.*?)\;", r"return (\1, RemainingProbes, RemainingConcealment, RemainingCover, Result, Score, CivilianID, Kind);",
                           body)
         if name == "ChooseCivilianAlternative":
@@ -258,8 +258,8 @@ class CivilianChoiceTests(unittest.TestCase):
             body = body.replace("Civilian = CivilianAlternateTile(Origin, Civilians, Tiles, Tried, Margin, RemainingPoints.Length, Destination);",
                                 "Civilian, Destination = CivilianAlternateTile(Origin, Civilians, Tiles, Tried, Margin, RemainingPoints.Length);")
             body = body.replace("if (!ScoreCivilianPath(", "Found, RemainingConcealment, RemainingCover, Path, Score, Reason = ScoreCivilianPath(")
-            body = body.replace("Path, Score, Reason, Memo, ExplosionSnapshot, Hazards, MaxCost))",
-                                "Path, Memo, Hazards, MaxCost); if (!Found)")
+            body = body.replace("Path, Score, Reason, Memo, ExplosionSnapshot, Hazards, MaxCost, CivilianDelay))",
+                                "Path, Memo, Hazards, MaxCost, CivilianDelay); if (!Found)")
             body = re.sub(r"return (true|false);",r"return (\1,RemainingProbes,RemainingConcealment,RemainingCover,Path,Score,CivilianID,Reason);",body)
         return compile_fragment(name, args, body, self.env)
 
@@ -306,13 +306,13 @@ class CivilianChoiceTests(unittest.TestCase):
         body = body.replace("class'APX_SquadPlanner'.static.", "")
         body = body.replace("bFound = ChooseCivilianAlternative(",
             "bFound, Probes, Concealment, CoverChecks, Proposal, Value, TargetID, Outcome = ChooseCivilianAlternative(")
-        body = body.replace("Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot);",
-                            "Proposal, DetonationHazards);")
+        body = body.replace("Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot, CivilianDelay);",
+                            "Proposal, DetonationHazards, CivilianDelay);")
         body = body.replace("Path = Proposal;", "Path = UCArray(Proposal);")
         result = "Probes,Concealment,CoverChecks,Rescuer,Path,Score,CivilianID,Reason"
         body = re.sub(r"return ([^;]+);",rf"return (\1,{result});",body)
         self.find_alternate = compile_fragment("FindCivilianAlternative",
-            "Options,Civilians,Margin,HistoryIndex,PlayerID,Probes,Concealment,CoverChecks,Path",body,env)
+            "Options,Civilians,Margin,HistoryIndex,PlayerID,Probes,Concealment,CoverChecks,Path,CivilianDelay=None",body,env)
         env["FindCivilianAlternative"] = self.find_alternate
         return env
 
@@ -329,15 +329,15 @@ class CivilianChoiceTests(unittest.TestCase):
             "if (class'APX_MissionPlanner'.static.ChooseCivilianMove(",
             "Found, CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
             " CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind = ChooseCivilianMove(")
-        step = re.sub(r"CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind, CivilianOption.Tried,\s*ExplosionSnapshot\) && CanUseMove\(",
-                      "CandidatePath, CivilianOption.Tried); if (Found && CanUseMove(",step)
+        step = re.sub(r"CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind, CivilianOption.Tried,\s*ExplosionSnapshot, CivilianDelay\) && CanUseMove\(",
+                      "CandidatePath, CivilianOption.Tried, CivilianDelay); if (Found && CanUseMove(",step)
         step = ("foreach Soldiers(UnitState) { CivilianOption = MakeOption();" + step + "}"
                 + body[late:body.index("if (ExploreUnseenMap",late)])
         step = step.replace("if (FindCivilianAlternative(",
             "Found, CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks,"
             " CivilianRescuer, CandidatePath, Score, CivilianCandidateID, CivilianRetryReason = FindCivilianAlternative(")
-        step = step.replace("CivilianRescuer,\n                CandidatePath, Score, CivilianCandidateID, CivilianRetryReason, ExplosionSnapshot))",
-                            "CandidatePath); if (Found)")
+        step = step.replace("CivilianRescuer,\n                CandidatePath, Score, CivilianCandidateID, CivilianRetryReason, ExplosionSnapshot, CivilianDelay))",
+                            "CandidatePath, CivilianDelay); if (Found)")
         step = step.replace("CivilianOffer = PreferCivilianOffer(",
             "CivilianOffer, CivilianMedicalComparisons, CivilianMedicalChecks, CivilianMedicalEvidence,"
             " BestAction, BestTargetIndex, BestScore = PreferCivilianOffer(")
@@ -353,7 +353,7 @@ class CivilianChoiceTests(unittest.TestCase):
                    "CivilianOptions = OptionList(); CivilianMedicalEvidence = ''; Detail = CivilianEvidence;")
         return compile_fragment("Compare",
             "Soldiers,CivilianMargin,RescueCivilians,FocusHistoryIndex,BestScore,Competing,CivilianEvidence,"
-            "bSquadUrgentHealAvailable=False,bAnyReadyObjective=False,Concealment=6,CoverChecks=24",
+            "bSquadUrgentHealAvailable=False,bAnyReadyObjective=False,Concealment=6,CoverChecks=24,CivilianDelay=None",
             initial + step + "if (!bMove && CivilianOffer == 2) BestMovePlanner = 'civilian_self_heal';"
             "return (BestMovePlanner, BestScore, CivilianApproachID, BestUnit, BestPath, CivilianProbes, Detail);",env)
 
@@ -410,7 +410,7 @@ class CivilianChoiceTests(unittest.TestCase):
         allowed,margin,_,evidence,civilians,_ = self.options()
         run = self.bind_decision(medical)
         return run(self.squad_units,margin if allowed else -1,civilians,self.history.index,
-                   score,None,evidence,urgent,ready,concealment,cover)
+                   score,None,evidence,urgent,ready,concealment,cover,getattr(self, "delay", None))
 
     def test_alternate_five_soldiers_spend_only_the_four_unused_probes(self):
         """D48-like synthetic case. Only the fourth cache has a new safe blue step."""
@@ -894,7 +894,7 @@ class CivilianChoiceTests(unittest.TestCase):
         outside = self.compare(2.0)
         self.first.RescueRingRadius = 2.3 * 96.0
         inside = self.compare(2.0)
-        self.assertEqual(("civilian_rescue", 20), (outside[0], outside[2]))
+        self.assertEqual(("civilian_progress", 20), (outside[0], outside[2]))
         self.assertEqual(("civilian_rescue", 20), (inside[0], inside[2]))
         self.assertGreater(inside[1], outside[1])
 
@@ -910,7 +910,7 @@ class CivilianChoiceTests(unittest.TestCase):
         self.assertEqual(("existing_rank", 2.0, 0), self.compare(2.0))
         self.add_path(tile(3), tile(1), 1)
         mode, _, civilian = self.compare(2.0)
-        self.assertEqual(("civilian_rescue", 20), (mode, civilian))
+        self.assertEqual(("civilian_progress", 20), (mode, civilian))
 
     def test_e2e_finish_vs_rescue_and_native_attack_availability(self):
         """With six living, a lethal legal shot wins; a graze-heavy or illegal shot yields to rescue."""

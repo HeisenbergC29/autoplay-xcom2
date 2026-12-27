@@ -255,7 +255,7 @@ class RetreatTests(unittest.TestCase):
                                      Squad=NS(IsLocalSoldier=c.local))
         row = NS(self=self.driver, NewReview=lambda:self.review, Last=self.last, LastSoldier=None, ConeReview=None, ConeTeam=None,
                  bEnabled=True, RepeatRisk=None, PullView=None, bMove=False, bArea=False, bPairedFire=False, bVisibleThreats=True,
-                 bAnyReadyObjective=False, bSquadUrgentHealAvailable=False, CivilianMargin=-1, bPatrolActive=False,
+                 bAnyReadyObjective=False, bSquadUrgentHealAvailable=False, CivilianMargin=-1, CivilianDelay=None, bPatrolActive=False,
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:False), bFocusedGoal=False, bNativeStrikeOnly=False,
                  bRangedFocusGoal=False, DetonationDecisionHistory=-1, INDEX_NONE=-1, bContactSnapshotComplete=True,
                  ContactSnapshotUnits=c.f.visible, DelayedThreatEnemies=c.f.visible, AidTiming=self.routes, PairOpening=None,

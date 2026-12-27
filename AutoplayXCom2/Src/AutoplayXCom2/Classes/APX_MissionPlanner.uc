@@ -2998,7 +2998,7 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
     XComGameState_Unit Civilian, TTile Tile, int Margin, int RetainedAP, float StartSupport,
     out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score,
     out string Reason, out CivilianPathMemo Memo, optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
-    optional APX_HazardKnowledge Hazards, optional float MaxCost)
+    optional APX_HazardKnowledge Hazards, optional float MaxCost, optional APX_CivilianDelay CivilianDelay)
 {
     local TTile Origin;
     local float Before, After, Radius, Cost, ExtraRisk;
@@ -3031,6 +3031,8 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
         return false;
 
     Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
+    if (Margin == 0 && CivilianDelay != none && Score > 0.0)
+        Score = CivilianDelay.PriceRoute(Soldier, Civilian, bInRing, Before, After, Score, Path);
     Reason = "progress";
     if (bInRing)
         Reason = "ring";
@@ -3046,7 +3048,7 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
     const out array<StateObjectReference> Civilians, int Margin, int HistoryIndex,
     out int RemainingProbes, out int RemainingConcealment, out int RemainingCover,
     out array<TTile> Result, out float Score, out int CivilianID, out string Kind, out array<TTile> Tried,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional APX_CivilianDelay CivilianDelay)
 {
     local XGUnit Visualizer;
     local XComGameState_Unit Civilian;
@@ -3098,7 +3100,7 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
             Tried.AddItem(Tile);
             if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Tile, Margin,
                 RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover,
-                Path, CandidateScore, Reason, Memo, ExplosionSnapshot))
+                Path, CandidateScore, Reason, Memo, ExplosionSnapshot, none, 0.0, CivilianDelay))
                 continue;
             if (CandidateScore > Score)
             {
@@ -3169,7 +3171,8 @@ static function bool ChooseCivilianAlternative(XComGameState_Unit Soldier,
     const out array<StateObjectReference> Civilians, const out array<TTile> Tried,
     int Margin, int HistoryIndex, out int RemainingProbes, out int RemainingConcealment,
     out int RemainingCover, out array<TTile> Path, out float Score, out int CivilianID,
-    out string Reason, APX_HazardKnowledge Hazards, APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    out string Reason, APX_HazardKnowledge Hazards, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    APX_CivilianDelay CivilianDelay)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
@@ -3219,7 +3222,7 @@ static function bool ChooseCivilianAlternative(XComGameState_Unit Soldier,
     CivilianID = Civilian.ObjectID;
     if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Destination, Margin, RemainingPoints.Length,
         NearestSupportDistance(Soldier, Origin), RemainingConcealment, RemainingCover,
-        Path, Score, Reason, Memo, ExplosionSnapshot, Hazards, MaxCost))
+        Path, Score, Reason, Memo, ExplosionSnapshot, Hazards, MaxCost, CivilianDelay))
         return false;
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex || !Soldier.IsAbleToAct()
         || !HasLegalMove(Soldier) || !class'APX_CivilianRescueKnowledge'.static.IsVisibleRescueCivilian(Civilian))
@@ -3301,7 +3304,7 @@ static function float CivilianNominalHit(int Damage, int Spread, int PlusOne, in
  * 0 means no observed direct hit opportunity, -1 unsupported metadata.
  * A zero is NOT proof against movement, AoE, abilities or unseen hostiles.
  */
-private static function float CivilianThreatHit(XComGameState_Unit Enemy, X2WeaponTemplate Weapon,
+static function float CivilianThreatHit(XComGameState_Unit Enemy, X2WeaponTemplate Weapon,
     XComGameState_Unit Subject, TTile Tile, float MeleeReach)
 {
     local float Range, Distance;

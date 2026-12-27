@@ -1635,6 +1635,77 @@ def civilian_probes(markers, history, start, owner):
         return None
 
 
+def civilian_intervention(fields, prefix):
+    """Check one nominal intervention and its own actor's wait, independent of the squad's best wait."""
+    keys = ['actor', 'civ', 'source', 'count', 'wait']
+    if prefix == 'counter':
+        keys.append('ability')
+    row = {key: marker_int(fields[f'{prefix}_{key}']) for key in keys}
+    row['ap'] = marker_int(fields[f'{prefix}_ap'], -1, 1)
+    for key in ('credit', 'value'):
+        row[key] = marker_number(fields[f'{prefix}_{key}'])
+    active = bool(row['actor'])
+    if (any(bool(row[key]) != active for key in keys if key != 'wait') or row['count'] > 16
+            or not 0 <= row['credit'] <= min(30, row['value']) or row['value'] and not active
+            or not active and (row['wait'] or row['ap']) or active and not row['wait'] and row['ap'] != -1):
+        raise ValueError('inconsistent intervention')
+    if prefix == 'counter':
+        row['kill'] = marker_number(fields['counter_kill'])
+        if (not 0 <= row['kill'] <= 1 or not active and row['kill']
+                or row['credit'] * row['count'] > 30 * row['kill'] + 0.003):
+            raise ValueError('invalid nominal removal credit')
+    else:
+        row['kind'] = fields['route_kind'].lower()
+        if (row['kind'] not in ('none', 'progress', 'ring') or active == (row['kind'] == 'none')
+                or row['kind'] == 'progress' and row['ap'] != 0 and row['credit']):
+            raise ValueError('invalid approach credit')
+    row['lost_credit'] = None if row['ap'] < 0 else (0 if row['ap'] else row['credit'])
+    return row if active else None
+
+
+def civilian_delay(marker):
+    """Decode v158 only after the parent has verified the unique frame, actor and native zero margin."""
+    fields = detail_fields(marker)
+    try:
+        gate, plan = fields['delay_gate'], fields['delay_plan']
+        if (gate not in ('no_sources', 'unknown', 'no_markers', 'budget', 'priority', 'no_direct',
+                         'compared', 'no_intervention', 'final_target')
+                or plan not in ('no_order', 'other', 'counter', 'reload', 'overwatch', 'priority', 'last_hostile',
+                                'civilian_rescue', 'civilian_progress')):
+            return None
+        row = dict(gate=gate, plan=plan, civilian=marker_int(fields['at_risk']),
+                   source=marker_int(fields['risk_source']), count=marker_int(fields['risk_count'], 0, 16))
+        wait = dict(kind=fields['wait_kind'].lower(), actor=marker_int(fields['wait_actor']),
+                    ability=marker_int(fields['wait_ability']), value=marker_number(fields['wait_value']))
+        if (wait['kind'] not in ('reload', 'overwatch', 'none') or wait['value'] < 0
+                or any(bool(wait[key]) != (wait['kind'] != 'none') for key in ('actor', 'ability', 'value'))):
+            return None
+        row['wait'] = wait if wait['actor'] else None
+        row['counter'] = civilian_intervention(fields, 'counter')
+        row['route'] = civilian_intervention(fields, 'route')
+        if (any(bool(row[key]) != (gate in ('compared', 'no_intervention', 'final_target')) for key in ('civilian', 'source', 'count'))
+                or gate != 'final_target' and bool(row['counter'] or row['route']) != (gate == 'compared')
+                or gate == 'final_target' and plan != 'last_hostile'
+                or plan == 'counter' and not row['counter']
+                or plan in ('reload', 'overwatch') and not row['wait']):
+            return None
+        return row
+    except (ValueError, KeyError):
+        return None
+
+
+def civilian_delay_summary(row):
+    """Keep the plan, alternative costs and actual native response separately labelled."""
+    delay = row['civilian_delay']
+    parts = [f"D{row['decision']} civilian delay {delay['gate']} plan={delay['plan']}",
+             f"civilian={delay['civilian']} source={delay['source']} count={delay['count']}"]
+    for name in ('wait', 'counter', 'route'):
+        if delay[name]:
+            parts.extend(f'{name}_{key}={value}' for key, value in delay[name].items())
+    parts.append(f"order={row.get('ability', 'unrecorded')} response={row['status']}")
+    return '    ' + ' '.join(parts)
+
+
 def civilian_summary(row):
     """Keep resource usage and the attempted approach separate from the order's actual response."""
     probe = row['civilian_probes']
@@ -1651,7 +1722,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_reserve = revisions == ['mission-report-v157']
+    with_delay = revisions == ['mission-report-v158']
+    with_reserve = with_delay or revisions == ['mission-report-v157']
     with_pair = with_reserve or revisions == ['mission-report-v156']
     with_hunker = with_pair or revisions == ['mission-report-v155']
     owner = next((positive(r.get('player')) for r in records if r['event'] == 'start'), None) if with_hunker else None
@@ -1739,6 +1811,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
                     and (review := civilian_probes(civilian[decision], history, item['decision_seq'], owner))):
                 item['civilian_probes'] = review
+                if with_delay and review['margin'] == 0 and (delay := civilian_delay(civilian[decision][0])):
+                    item['civilian_delay'] = delay
         if not invalid and decision in pairs and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -1888,6 +1962,8 @@ def summary_lines(report):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
         if 'civilian_probes' in row:
             lines.append(civilian_summary(row))
+        if 'civilian_delay' in row:
+            lines.append(civilian_delay_summary(row))
         if 'pair_opening' in row:
             lines.append(pair_summary(row))
         for offer in row.get('hunker_offers', []):
