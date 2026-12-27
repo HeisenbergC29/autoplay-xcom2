@@ -6660,7 +6660,7 @@ function MakeDecision(XComTacticalController PC)
             BestLocations.Length = 0;
         }
         if (MissionRecorder != none)
-            MissionRecorder.QueueRoutineOverwatchMarker("fire_order", FireOrder.Describe(FocusHistoryIndex));
+            MissionRecorder.QueueRoutineOverwatchMarker("fire_order", FireOrder.Describe(FocusHistoryIndex, PlayerRef.ObjectID));
         if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || FireOrder.NeedsRetry())
         {
             if (FireOrder.NeedsRetry())

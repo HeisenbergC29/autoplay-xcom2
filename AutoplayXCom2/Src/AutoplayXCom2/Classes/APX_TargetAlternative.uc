@@ -113,24 +113,51 @@ function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float 
     Rows.AddItem(Row);
 }
 
-/** Return the existing single-shot score for an exact, stationary slot.
- * The pair comparison must never restore a rejected, truncated or ambiguous
- * candidate. A nonpositive result vetoes the comparison for both soldiers.
+/** First exclusion for a matching ledger slot. Rejected slots do not
+ * retain the primary target, so test the veto before inspecting the ID.
  */
-function float DirectValue(int AbilityID, int Slot, int TargetID)
+private function string DirectBlock(const out AttackSlot Row, int TargetID)
+{
+    if (Row.Gate != "")
+        return "rejected_" $ Row.Gate;
+    if (Row.bMoved)
+        return "moving";
+    if (Row.Value <= 2.0)
+        return "low_value";
+    if (Row.BindMissChance > 0)
+        return "bind";
+    if (Row.Target.PrimaryTarget.ObjectID != TargetID)
+        return "target";
+    if (Row.Target.AdditionalTargets.Length != 0)
+        return "multiple";
+    return "";
+}
+
+/** Read the original stationary score or -1. The optional explanation
+ * identifies the first veto without a second scan or a new preview.
+ */
+function float DirectValue(int AbilityID, int Slot, int TargetID, optional out string Rejection)
 {
     local AttackSlot Row;
     local float Value;
 
-    if (bIncomplete || AbilityID <= 0 || Slot < 0 || TargetID <= 0)
+    Rejection = "ledger_limit";
+    if (bIncomplete)
+        return -1.0;
+    Rejection = "identity";
+    if (AbilityID <= 0 || Slot < 0 || TargetID <= 0)
         return -1.0;
     Value = -1.0;
+    Rejection = "no_value";
     foreach Rows(Row)
     {
         if (Row.AbilityID != AbilityID || Row.Slot != Slot)
             continue;
-        if (Value > 0.0 || Row.Gate != "" || Row.bMoved || Row.Value <= 2.0 || Row.BindMissChance > 0
-            || Row.Target.PrimaryTarget.ObjectID != TargetID || Row.Target.AdditionalTargets.Length != 0)
+        Rejection = "duplicate";
+        if (Value > 0.0)
+            return -1.0;
+        Rejection = DirectBlock(Row, TargetID);
+        if (Rejection != "")
             return -1.0;
         Value = Row.Value;
     }

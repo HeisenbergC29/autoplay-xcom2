@@ -1717,12 +1717,140 @@ def civilian_summary(row):
             f"target={probe['approach_target']} response={row['status']}")
 
 
+def fire_offer(token):
+    """Decode one local winner or its first failing slot, never a second command."""
+    unit, ability, family, slot, target, reason = token.split('/')
+    row = dict(unit=marker_int(unit, 1), ability_id=marker_int(ability), family=family,
+               slot=marker_int(slot, -1), target=marker_int(target), reason=reason)
+    if not re.fullmatch(r'[A-Za-z0-9_]{1,64}', family) or reason not in {
+            'no_offer', 'no_ledger', 'no_ability', 'unsupported_family', 'input', 'slot', 'limit', 'skipped',
+            'ledger_limit', 'identity', 'no_value', 'duplicate', 'moving', 'low_value',
+            'bind', 'target', 'multiple', 'unavailable', 'repeat', 'qualified',
+            'rejected_visibility_or_safety', 'rejected_melee_gate', 'rejected_blast_zone',
+            'rejected_multi_gate', 'rejected_attack_gate', 'rejected_objective_gate'}:
+        raise ValueError('unknown fire offer')
+    if reason == 'no_offer' and (row['ability_id'], family, row['slot'], row['target']) != (0, 'unknown', -1, 0):
+        raise ValueError('unexpected action on missing offer')
+    if reason == 'qualified' and (not row['ability_id'] or row['slot'] not in (0, 1) or not row['target']
+                                  or family.lower() not in ('standardshot', 'pistolstandardshot')):
+        raise ValueError('invalid qualifying slot')
+    return row
+
+
+def fire_links(chunks):
+    """Preserve at most four approved links, distinct from diagnostic offers and policy forecasts."""
+    if len(chunks) > 4:
+        raise ValueError('too many links')
+    rows = []
+    for chunk in chunks:
+        link, *policies = chunk.split()
+        if [part.partition('=')[0] for part in policies] not in ([], ['flexible'], ['focus', 'split', 'flexible']):
+            raise ValueError('unexpected fields after shot')
+        unit, ability, target, value = link.split('/')
+        row = dict(unit=marker_int(unit, 1), ability_id=marker_int(ability, 1),
+                   target=marker_int(target, 1), score=marker_number(value))
+        if row['score'] < 2 or any(all(r[k] == row[k] for k in ('unit', 'ability_id', 'target')) for r in rows):
+            raise ValueError('invalid approved shot')
+        rows.append(row)
+    return rows
+
+
+def fire_counts_match(row):
+    """Require the advertised observations and each approved winner to agree with its link."""
+    actors, winners, count = row['actors'], row['winners'], row['qualified']
+    offers = row['offers']
+    if (count != len(row['shots']) or winners > min(actors, count, 2)
+            or len(offers) != (actors if actors <= 2 else 0)
+            or len({o['unit'] for o in offers}) != len(offers)):
+        return False
+    if offers and sum(o['reason'] == 'qualified' for o in offers) != winners:
+        return False
+    for offer in offers:
+        if offer['reason'] == 'qualified' and not any(
+                all(link[key] == offer[key] for key in ('unit', 'ability_id', 'target')) for link in row['shots']):
+            return False
+    return True
+
+
+def fire_entry(fields, row):
+    """Validate the original scope and first incomplete gate using the recorded counts."""
+    actors, winners, count = row['actors'], row['winners'], row['qualified']
+    offers, entry, gate = row['offers'], row['entry'], row['gate']
+    if not fire_counts_match(row):
+        return False
+    if row['source'] == 'fresh_reply' and gate in ('scope', 'incomplete', 'priority'):
+        return False
+    if gate == 'scope':
+        return (entry == 'frame' or (entry == 'targets' and row['targets'] != 2)
+                or (entry == 'actors' and actors not in (1, 2))
+                or (entry == 'no_receipt' and actors == 1 and row['source'] == 'opening'))
+    if actors not in (1, 2) or row['targets'] != 2 or (actors == 1 and row['source'] == 'opening'):
+        return False
+    interrupted = False
+    for offer in offers:
+        reason = offer['reason']
+        if (reason == 'skipped' and not interrupted) or (reason == 'qualified' and interrupted):
+            return False
+        if reason not in ('no_offer', 'qualified'):
+            interrupted = True
+    if interrupted:
+        return gate == 'incomplete' and entry == 'interrupted'
+    if winners != actors:
+        return gate == 'incomplete' and entry == 'winner'
+    if count < actors + 1:
+        return gate == 'incomplete' and entry == 'rows'
+    if marker_int(fields['base'], -1, count - 1) == -1:
+        return gate == 'incomplete' and entry == 'baseline'
+    if row['source'] == 'reply_pending' and gate not in ('priority', 'unpriced'):
+        return False
+    return entry == 'complete' and gate in {
+        'priority', 'unpriced', 'recheck', 'tie', 'unknown', 'already_best', 'focus_priority', 'small_gain', 'change'}
+
+
+def fire_order(markers, history, start, owner):
+    """Join one deferred v159 scan to its decision frame and owner, independent of dispatch."""
+    if len(markers) != 1 or markers[0]['seq'] <= start:
+        return None
+    detail = str(markers[0].get('details', ''))
+    if len(detail) > 4096:
+        return None
+    header, *chunks = detail.split(' shot=')
+    fields = detail_fields(dict(details=header))
+    try:
+        row = dict(marker_seq=markers[0]['seq'], history=marker_int(fields['history']),
+                   owner=marker_int(fields['owner'], 1), gate=fields['gate'], entry=fields['entry'],
+                   source=fields['source'], actors=marker_int(fields['actors']), targets=marker_int(fields['targets']),
+                   winners=marker_int(fields['winners'], 0, 2), qualified=marker_int(fields['qualified'], 0, 4),
+                   offers=[fire_offer(fields[k]) for k in ('first', 'second') if k in fields],
+                   shots=fire_links(chunks))
+        if row['history'] != history or row['owner'] != owner or ('second' in fields and 'first' not in fields):
+            return None
+        if row['source'] in ('fresh_reply', 'reply_pending') and row['actors'] == 1:
+            row['after'] = marker_int(fields['after'], 0, history - 1 if row['source'] == 'fresh_reply' else history)
+        elif row['source'] != 'opening' or 'after' in fields:
+            return None
+        return row if fire_entry(fields, row) else None
+    except (ValueError, KeyError, IndexError):
+        return None
+
+
+def fire_summary(row):
+    """Name the observed action and blocked target without treating either as a receipt."""
+    order = row['fire_order']
+    offers = ' '.join(f"{o['unit']}/{o['ability_id']}/{o['family']} slot={o['slot']} "
+                      f"target={o['target']} reason={o['reason']}" for o in order['offers'])
+    return (f"    D{row['decision']} fire_order {order['source']} gate={order['gate']} entry={order['entry']} "
+            f"actors={order['actors']} targets={order['targets']} winners={order['winners']} "
+            f"qualified={order['qualified']} {offers} response={row['status']}")
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_delay = revisions == ['mission-report-v158']
+    with_fire = revisions == ['mission-report-v159']
+    with_delay = with_fire or revisions == ['mission-report-v158']
     with_reserve = with_delay or revisions == ['mission-report-v157']
     with_pair = with_reserve or revisions == ['mission-report-v156']
     with_hunker = with_pair or revisions == ['mission-report-v155']
@@ -1749,6 +1877,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     hunker = defaultdict(list)
     pairs = defaultdict(list)
     civilian = defaultdict(list)
+    fire = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1783,6 +1912,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             pairs[decision].append(row)
         elif with_reserve and owner and row['event'] == 'marker' and row.get('kind') == 'civilian_choice':
             civilian[decision].append(row)
+        elif with_fire and owner and row['event'] == 'marker' and row.get('kind') == 'fire_order':
+            fire[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -1806,6 +1937,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in fire and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := fire_order(fire[decision], history, item['decision_seq'], owner))):
+                item['fire_order'] = review
         if not invalid and decision in civilian and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -1960,6 +2096,8 @@ def summary_lines(report):
             lines.append(line)
         for shot in row.get('wounded_shots', []):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
+        if 'fire_order' in row:
+            lines.append(fire_summary(row))
         if 'civilian_probes' in row:
             lines.append(civilian_summary(row))
         if 'civilian_delay' in row:

@@ -1,4 +1,4 @@
-"""#490. Exercise actual UC qualification, comparison and controller fragments.
+"""#490 and #548. Exercise actual UC qualification, comparison and controller fragments.
 Native caches, committed results, action submission and mission priorities are doubles.
 """
 from types import FunctionType, SimpleNamespace as NS
@@ -7,6 +7,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_shot_offers as shots
+import test_routine_overwatch_evidence as recording
+from test_mission_log import LOG
 import test_target_alternative_v95 as evidence
 from test_live_unit_stats import UCArray
 from test_routine_contact_budget_v55 import compile_fragment
@@ -40,6 +42,8 @@ def adapt_order(name, body):
     body = re.sub(r"for \(Index = 0; Index < ([\w.]+).Length; \+\+Index\)", r"for Index in range(\1.Length)", body)
     body = body.replace("APX_CombatPlanner.GetKnownSourceBenefits(First, Enemy, Released, Linked);",
                         "Released,Linked=APX_CombatPlanner.GetKnownSourceBenefits(First,Enemy,0,0);")
+    if name == "Qualify":
+        body = body.replace("Row.Value = Review.DirectValue", "Row.Value,LinkBlock = Review.DirectValue")
     if name in ("ReadNetScore", "Outcome"):
         body = "KillX=0; KillY=0; Loss=0; Risk=0; Score=0;" + body
         body = re.sub(r"(?:if \(!|return )Offers.ReadPlan\((.*?)\)(?:\)|;)",
@@ -56,7 +60,9 @@ def adapt_order(name, body):
 
 def new_order(case):
     """Compile the real order class with the 9G/H suite's installed shot readers."""
-    obj = NS(UCArray=UCArray, New=NS, Abs=abs, NewOffers=lambda: case.offers,
+    obj = NS(UCArray=UCArray, New=NS, Abs=abs, NewOffers=lambda: case.offers, string=str,
+             Left=lambda value, length: value[:length], FirstOffer="", SecondOffer="", LinkBlock="",
+             EntryReason="", TargetCount=0, bVerifiedReply=False,
              XCOMHISTORY=case.world.history, TACTICALRULES=case.world.rules,
              XComGameState_Ability=lambda value: value, XComGameState_Unit=lambda value: value,
              APX_ShotOffers=case.offers, APX_CombatPlanner=case.combat, APX_MissionPlanner=case.mission,
@@ -143,14 +149,20 @@ class FireOrderTests(unittest.TestCase):
         """Read the current cache for one local actor."""
         return self.s.caches[owner].AvailableActions[0]
 
-    def prepare(self, values=(70, 90, 80)):
-        """Feed the real attack ledger and the per-soldier controller calls in order."""
+    def begin_scan(self):
+        """Start the actual controller comparison, before any actor offers are known."""
         d = self.d
         d.FocusHistoryIndex = self.s.frame.HistoryIndex
         d.DetonationCaptureFrame = self.s.frame
         d.DelayedThreatEnemies = UCArray(self.o.visible)
         d.FireOrder = d.BeginFireOrder(True, len(self.o.visible))
         d.TargetReview = evidence.bind_review(self.fx, NS())
+        return d.FireOrder
+
+    def prepare(self, values=(70, 90, 80)):
+        """Feed the real attack ledger and the per-soldier controller calls in order."""
+        self.begin_scan()
+        d = self.d
         for unit in (self.o.a, self.o.b):
             if not unit.ActionPoints:
                 if d.FireOrder:
@@ -205,6 +217,9 @@ class FireOrderTests(unittest.TestCase):
                       "focus=", "split=", "flexible=", "gain=", "lead="):
             self.assertIn(field, detail)
         self.assertEqual(3, detail.count("shot="))
+        row = self.decode(detail)
+        self.assertEqual(('complete', 2, 3), (row['entry'], row['winners'], len(row['shots'])))
+        self.assertEqual([22, 21], [offer['target'] for offer in row['offers']])
 
     def regeneration_case(self, health, want, shield=0):
         """Use the 9H inputs and choose again with no saved second shot or potential damage."""
@@ -223,7 +238,10 @@ class FireOrderTests(unittest.TestCase):
         self.assertEqual(2, len(self.world.store.Offers))
         self.assertEqual(shield, self.world.store.Offers[0].Shield)
         self.assertEqual(0, order.PartnerFor(1))
-        self.assertIn("source=fresh_reply after=7", self.d.MissionRecorder.QueueRoutineOverwatchMarker.call_args.args[1])
+        detail = self.d.MissionRecorder.QueueRoutineOverwatchMarker.call_args.args[1]
+        self.assertIn("source=fresh_reply after=7", detail)
+        row = self.decode(detail, 9)
+        self.assertEqual((7, 1, 2), (row['after'], row['actors'], row['qualified']))
         self.assertFalse(self.o.plan(1, 21, "focus")[0])
         tick.assert_not_called()
 
@@ -287,15 +305,22 @@ class FireOrderTests(unittest.TestCase):
         self.assertEqual(90, read(11, 1, 22))
         for args in ((0, 1, 22), (11, -1, 22), (11, 0, 22), (12, 1, 22)):
             self.assertLess(read(*args), 0)
-        for key, value in (("bMoved", True), ("Gate", "unsafe"), ("Value", 2), ("BindMissChance", 30)):
+        for key, value, why in (("bMoved", True, "moving"), ("Gate", "blast_zone", "rejected_blast_zone"),
+                                ("Value", 2, "low_value"), ("BindMissChance", 30, "bind")):
             with patch.object(review.Rows[1], key, value):
-                self.assertLess(read(11, 1, 22), 0)
+                self.assertEqual((-1, why), read(11, 1, 22, ""))
+        self.assertEqual((-1, "identity"), read(11, 1, 0, ""))
+        self.assertEqual((-1, "target"), read(11, 1, 21, ""))
+        self.assertEqual((-1, "no_value"), read(11, 2, 22, ""))
+        with patch.object(review.Rows[1].Target, "AdditionalTargets", UCArray([shots.ref(25)])):
+            self.assertEqual((-1, "multiple"), read(11, 1, 22, ""))
         review.bIncomplete = True
-        self.assertLess(read(11, 1, 22), 0)
+        self.assertEqual((-1, "ledger_limit"), read(11, 1, 22, ""))
         review.bIncomplete = False
         review.Rows.append(review.Rows[1])
-        self.assertLess(read(11, 1, 22), 0)
-        self.assertFalse(order.Qualify(self.d, review, self.o.a, self.action(1), 0))
+        self.assertEqual((-1, "duplicate"), read(11, 1, 22, ""))
+        self.assertFalse(order.Qualify(self.d, review, self.o.a, self.action(1), 0, self.s.first))
+        self.assertEqual("duplicate", order.LinkBlock)
         self.assertEqual(-1, order.Baseline(self.o.a, self.action(1), 1, 91))
 
     def test_real_choose_action_ledger(self):
@@ -332,6 +357,8 @@ class FireOrderTests(unittest.TestCase):
         order.CountActor(NS(ActionPoints=UCArray(["standard"])))
         self.assertEqual(22, d.Decide(self.o.a, self.action(1), 1, 90)[2])
         self.assertEqual("scope", order.Gate)
+        row = self.decode(order.Describe(7, 9))
+        self.assertEqual(("actors", 3, []), (row['entry'], row['actors'], row['offers']))
         self.world.rules.GetGameRulesCache_Unit.assert_not_called()
 
     def test_repeat_and_unpriced_offer(self):
@@ -340,6 +367,9 @@ class FireOrderTests(unittest.TestCase):
         order = self.prepare()
         self.assertTrue(order.bIncomplete)
         self.assertEqual(22, self.d.Decide(self.o.a, self.action(1), 1, 90)[2])
+        row = self.decode(order.Describe(7, 9))
+        self.assertEqual(["repeat", "skipped"], [o["reason"] for o in row["offers"]])
+        self.assertEqual((0, 21), (row["offers"][0]["slot"], row["offers"][0]["target"]))
         self.d.ActionUses.clear()
         self.s.first.GetDamagePreview.return_value = shots.bounds(3, 6)
         order = self.prepare()
@@ -475,6 +505,8 @@ class FireOrderTests(unittest.TestCase):
         order = self.prepare()
         self.assertEqual((1, 11, 21, 0, 70), self.d.Decide(self.o.a, self.action(1), 0, 70))
         self.assertEqual("incomplete", order.Gate)
+        row = self.decode(order.Describe(9, 9), 9)
+        self.assertEqual(("rows", "reply_pending"), (row['entry'], row['source']))
         self.assertEqual(2, self.d.Submit.call_count)
         self.assertIsNone(self.d.FireContext)
 
@@ -528,3 +560,152 @@ class FireOrderTests(unittest.TestCase):
         self.assertEqual("unpriced", order.Gate)
         self.assertEqual([], self.world.store.Plans)
         self.assertFalse(self.o.recommend()[0])
+
+    @staticmethod
+    def decode(detail, history=7):
+        """Read the actual marker in the one-player, one-frame analyzer boundary."""
+        return LOG.EVIDENCE.fire_order([dict(seq=3, details=detail)], history, 2, 9)
+
+    def test_scope_and_missing_actor(self):
+        """An actor with no local winner is different from a missing prior receipt."""
+        order = self.begin_scan()
+        self.assertEqual("frame", order.ScopeBlock(None))
+        self.assertEqual("targets", order.ScopeBlock(self.s.frame))
+        order.TargetCount = 2
+        self.assertEqual("actors", order.ScopeBlock(self.s.frame))
+        order.CountActor(self.o.a)
+        self.assertEqual("no_receipt", order.ScopeBlock(self.s.frame))
+        action = self.action(2)
+        self.d.TargetReview.NoteAttackScore(12, 0, action.AvailableTargets[0], 80, False, "")
+        self.d.Scan(self.o.b, action, 0)
+        self.assertEqual((2, 12, 21, 0, 80), self.d.Decide(self.o.b, action, 0, 80))
+        row = self.decode(order.Describe(7, 9))
+        self.assertEqual(("winner", 1), (row['entry'], row['qualified']))
+        self.assertEqual(["no_offer", "qualified"], [o['reason'] for o in row['offers']])
+
+    def test_missing_baseline(self):
+        """A changed team score cannot stand in for the recorded single-shot score."""
+        order = self.prepare()
+        self.assertEqual((1, 11, 22, 1, 91), self.d.Decide(self.o.a, self.action(1), 1, 91))
+        self.assertEqual("baseline", self.decode(order.Describe(7, 9))['entry'])
+        self.s.first.GetDamagePreview.assert_not_called()
+
+    def test_offer_boundary(self):
+        """Keep budget, index, input and unavailable metadata failures distinct."""
+        order = self.begin_scan()
+        action, ability, review = self.action(1), self.s.first, self.d.TargetReview
+        self.assertEqual("no_ledger", order.OfferBlock(None, ability, action, 0))
+        self.assertEqual("no_ability", order.OfferBlock(review, None, action, 0))
+        for slot in (-1, 2):
+            self.assertEqual("slot", order.OfferBlock(review, ability, action, slot))
+        for key, value, expected in (("bFreeAim", True, "input"), ("bInputTriggered", False, "input"),
+                                     ("AvailableTargets", UCArray([0] * 3), "limit")):
+            with patch.object(action, key, value):
+                self.assertEqual(expected, order.OfferBlock(review, ability, action, 0))
+        action.AvailableCode = "AA_CannotAfford_Ammo"
+        review.NoteAttackScore(11, 0, action.AvailableTargets[0], 70, False, "")
+        self.assertFalse(order.Qualify(self.d, review, self.o.a, action, 0, ability))
+        self.assertEqual("unavailable", order.LinkBlock)
+
+    def test_partial_ledger(self):
+        """Retain the first approved link if a later target is too weak or missing."""
+        for expected in ('low_value', 'no_value', 'rejected_visibility_or_safety'):
+            order = self.begin_scan()
+            action = self.action(1)
+            self.d.TargetReview.NoteAttackScore(11, 0, action.AvailableTargets[0], 80, False, "")
+            if expected.startswith('rejected_'):
+                self.d.TargetReview.Reject(11, 1, "visibility_or_safety")
+            if expected == 'low_value':
+                self.d.TargetReview.NoteAttackScore(11, 1, action.AvailableTargets[1], 2, False, "")
+            self.d.Scan(self.o.a, action, 0)
+            self.d.Scan(self.o.b, self.action(2), 0)
+            self.d.Decide(self.o.a, action, 0, 80)
+            row = self.decode(order.Describe(7, 9))
+            self.assertEqual((1, 0, 21), (row['qualified'], row['winners'], row['shots'][0]['target']))
+            first, second = row['offers']
+            self.assertEqual((expected, 1, 22, 'skipped'),
+                             (first['reason'], first['slot'], first['target'], second['reason']))
+
+    def gas_station(self, families, enabled=True):
+        """Drive two local winners through Capture, Decide, deferred recording and the public analyzer.
+
+        Supply the action families, native targets, scores and game acceptance as doubles.
+        Keep the real order selection, repeat checks, marker queue and receipt reconciliation.
+        """
+        budget = recording.RecorderBudgetTests()
+        budget.setUp()
+        logs, state = budget.install_recorder(100)
+        self.d.MissionRecorder = budget.recorder if enabled else None
+        state['Emit']('start', '|player=9|revision=mission-report-v159')
+        state['Emit']('decision', '|turn=2|history=7')
+        order = self.begin_scan()
+        for i, unit in enumerate((self.o.a, self.o.b)):
+            family = families[i]
+            ability = self.s.objects[11+i]
+            ability.GetMyTemplateName = lambda name=family: name
+            target = 21+i if family in ('StandardShot', 'SniperStandardFire') else unit.ObjectID
+            action = self.action(unit.ObjectID)
+            action.AvailableTargets = UCArray([NS(PrimaryTarget=shots.ref(target), AdditionalTargets=UCArray())])
+            value = dict(StandardShot=(33.08, 105.109)[i], SniperStandardFire=45.84, Reload=35, Overwatch=5)[family]
+            if target >= 21:
+                self.d.TargetReview.NoteAttackScore(11+i, 0, action.AvailableTargets[0], value, False, "")
+            self.d.Scan(unit, action, 0)
+        submitted = self.d.Submit.call_count
+        choice = self.d.Decide(self.o.b, self.action(2), 0, value)
+        self.assertEqual((2, 12, target, 0, value), choice)
+        self.assertEqual(submitted + 1, self.d.Submit.call_count)
+        self.assertFalse(order.bCompared)
+        self.assertEqual(2, len(logs))
+        state['Emit']('chosen', f'|kind=action|unit=2|target={target}|ability={families[1]}|ability_id=12'
+                      '|accepted=True|turn=2|history_before=7')
+        budget.recorder.FlushRoutineOverwatchMarkers()
+        self.assertEqual(4 if enabled else 3, len(logs))
+        self.s.first.GetDamagePreview.assert_not_called()
+        self.s.second.GetDamagePreview.assert_not_called()
+        self.world.rules.GetGameRulesCache_Unit.assert_not_called()
+        return choice, '\n'.join(logs)
+
+    @staticmethod
+    def report(text):
+        """Read both user-facing representations of one controlled decision."""
+        report = LOG.analyze_logs([('Launch.log', text)])
+        row, = report['sessions'][0]['decision_evidence']['decisions']
+        return row, LOG.human_summary(report)
+
+    def test_gas_station_deferred_evidence(self):
+        """D15, D20 and D22 have different omissions despite the same incomplete gate."""
+        for families, reasons, count in (
+                (('StandardShot', 'SniperStandardFire'), ('qualified', 'unsupported_family'), 1),
+                (('Overwatch', 'Reload'), ('unsupported_family', 'unsupported_family'), 0),
+                (('Reload', 'StandardShot'), ('unsupported_family', 'skipped'), 0)):
+            with self.subTest(families=families):
+                choice, text = self.gas_station(families)
+                row, human = self.report(text)
+                order = row['fire_order']
+                self.assertEqual(('interrupted', 'incomplete', count),
+                                 (order['entry'], order['gate'], order['qualified']))
+                self.assertEqual(families, tuple(o['family'] for o in order['offers']))
+                self.assertEqual(reasons, tuple(o['reason'] for o in order['offers']))
+                self.assertIn(f"2/12/{families[1]} slot=0 target={choice[2]} reason={reasons[1]}", human)
+                self.assertNotIn('result_seq', row)
+                other, quiet = self.gas_station(families, False)
+                self.assertEqual(choice, other)
+                self.assertNotIn('fire_order', self.report(quiet)[0])
+
+    def test_invalid_or_archived_fire_marker(self):
+        """Omit stale, ambiguous, malformed and pre-v159 evidence without losing the choice."""
+        _, text = self.gas_station(('Reload', 'StandardShot'))
+        for before, after in (('v159', 'v158'), ('details=history=7', 'details=history=6'),
+                              ('owner=9', 'owner=8'), ('owner=9', 'owner=9 owner=9'),
+                              ('qualified=0', 'qualified=1'), ('winners=0', 'winners=1'),
+                              ('/skipped', '/qualified'), ('/skipped', '/bogus'),
+                              ('second=2/', 'second=1/'), ('history_before=7', 'history_before=8')):
+            self.assertIn(before, text)
+            row, _ = self.report(text.replace(before, after))
+            self.assertNotIn('fire_order', row, after)
+        detail = text.split('details=')[-1]
+        marker = dict(seq=3, details=detail)
+        for markers in ([marker, marker], [dict(marker, seq=2)]):
+            self.assertIsNone(LOG.EVIDENCE.fire_order(markers, 7, 2, 9))
+        for suffix in (' ' * 4097, ' shot=bad', ' shot=1/11/21/5' * 5):
+            self.assertIsNone(self.decode(detail + suffix))

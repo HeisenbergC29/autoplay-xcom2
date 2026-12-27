@@ -20,6 +20,9 @@ var private bool bIncomplete, bCompared;
 var private APX_ShotOffers Offers;
 var private float Gain, Lead;
 var private string Gate;
+var private string FirstOffer, SecondOffer, LinkBlock, EntryReason;
+var private int TargetCount;
+var private bool bVerifiedReply;
 
 // Receipt of one accepted action. No previous target choice or odds.
 var XComGameStateContext_Ability Previous;
@@ -59,51 +62,114 @@ private function int FindRow(int SoldierID, int AbilityID, int TargetID)
     return -1;
 }
 
-/** Join the exact slot checked by ChooseAction to the per-target use budget. */
+/** Join the exact stationary slot to the per-target use budget. Save
+ * the first veto for Capture. No rejected row enters the model.
+ */
 private function bool Qualify(APX_Controller Driver, APX_TargetAlternative Review,
-    XComGameState_Unit Soldier, const out AvailableAction Action, int Slot)
+    XComGameState_Unit Soldier, const out AvailableAction Action, int Slot, XComGameState_Ability Ability)
 {
     local QualifiedShot Row;
 
     Row.SoldierID = Soldier.ObjectID;
     Row.AbilityID = Action.AbilityObjectRef.ObjectID;
     Row.TargetID = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
-    Row.Value = Review.DirectValue(Row.AbilityID, Slot, Row.TargetID);
-    if (Row.Value <= 2.0 || !Driver.CanUseAction(Soldier, Action, Slot)
-        || FindRow(Row.SoldierID, Row.AbilityID, Row.TargetID) >= 0)
+    Row.Value = Review.DirectValue(Row.AbilityID, Slot, Row.TargetID, LinkBlock);
+    if (Row.Value <= 2.0)
         return false;
+    if (!Driver.CanUseAction(Soldier, Action, Slot))
+    {
+        // For these two input-triggered shots only the repeat gate remains
+        // once availability and ownership have been verified.
+        LinkBlock = "unavailable";
+        if (Action.AvailableCode == 'AA_Success' && Ability != none
+            && Ability.OwnerStateObject.ObjectID == Row.SoldierID)
+            LinkBlock = "repeat";
+        return false;
+    }
+    if (FindRow(Row.SoldierID, Row.AbilityID, Row.TargetID) >= 0)
+    {
+        LinkBlock = "duplicate";
+        return false;
+    }
     Rows.AddItem(Row);
     return true;
 }
 
-/** Collect at most four links from the winning ordinary ability of each
- * active soldier. No new previews, path searches or scoring here.
+/** Classify the winning action before any per-target lookups. */
+private function string OfferBlock(APX_TargetAlternative Review, XComGameState_Ability Ability,
+    const out AvailableAction Action, int Slot)
+{
+    if (Review == none)
+        return "no_ledger";
+    if (Ability == none)
+        return "no_ability";
+    if (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot')
+        return "unsupported_family";
+    if (!Action.bInputTriggered || Action.bFreeAim)
+        return "input";
+    if (Slot < 0 || Slot >= Action.AvailableTargets.Length)
+        return "slot";
+    if (Action.AvailableTargets.Length > 2 || Rows.Length + Action.AvailableTargets.Length > 4)
+        return "limit";
+    if (bIncomplete)
+        return "skipped";
+    return "";
+}
+
+/** Record one offer per actor. For a failed link the slot identifies
+ * the vetoed target. Otherwise it identifies the ordinary local winner.
+ * These diagnostic strings cannot be used to resolve an action.
+ */
+private function Observe(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    const out AvailableAction Action, int Slot, string Reason)
+{
+    local string Detail, Family;
+    local int TargetID;
+
+    Family = "unknown";
+    if (Ability != none)
+        Family = Left(string(Ability.GetMyTemplateName()), 64);
+    TargetID = 0;
+    if (Slot >= 0 && Slot < Action.AvailableTargets.Length)
+        TargetID = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    Detail = Soldier.ObjectID $ "/" $ Action.AbilityObjectRef.ObjectID $ "/" $ Family
+        $ "/" $ Slot $ "/" $ TargetID $ "/" $ Reason;
+    if (Soldier == First)
+        FirstOffer = Detail;
+    else if (Soldier == Second)
+        SecondOffer = Detail;
+}
+
+/** Collect at most four approved links. After a veto keep observing
+ * the other winner, without looking up scores or qualifying further rows.
  */
 function Capture(APX_Controller Driver, APX_TargetAlternative Review, XComGameState_Unit Soldier,
     const out AvailableAction Action, int Slot)
 {
     local XComGameState_Ability Ability;
     local int Index;
+    local string Reason;
 
-    if (bIncomplete || ActorCount > 2 || Soldier.ActionPoints.Length == 0)
+    if (ActorCount > 2 || Soldier.ActionPoints.Length == 0)
         return;
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
-    if (Review == none || Ability == none || (Ability.GetMyTemplateName() != 'StandardShot'
-        && Ability.GetMyTemplateName() != 'PistolStandardShot') || !Action.bInputTriggered || Action.bFreeAim
-        || Slot < 0 || Slot >= Action.AvailableTargets.Length || Action.AvailableTargets.Length > 2
-        || Rows.Length + Action.AvailableTargets.Length > 4)
+    Reason = OfferBlock(Review, Ability, Action, Slot);
+    if (Reason != "")
     {
+        Observe(Soldier, Ability, Action, Slot, Reason);
         bIncomplete = true;
         return;
     }
     for (Index = 0; Index < Action.AvailableTargets.Length; ++Index)
     {
-        if (!Qualify(Driver, Review, Soldier, Action, Index))
+        if (!Qualify(Driver, Review, Soldier, Action, Index, Ability))
         {
+            Observe(Soldier, Ability, Action, Index, LinkBlock);
             bIncomplete = true;
             return;
         }
     }
+    Observe(Soldier, Ability, Action, Slot, "qualified");
     ++Winners;
 }
 
@@ -146,6 +212,7 @@ private function bool AfterOpening(XComGameState Frame)
         || `XCOMHISTORY.GetGameStateFromHistory(ResultIndex) != Previous.AssociatedState
         || Previous.AssociatedState.GetContext() != Previous)
         return false;
+    bVerifiedReply = true;
     Second = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Previous.InputContext.SourceObject.ObjectID));
     Spent = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Previous.InputContext.AbilityRef.ObjectID));
     return Offers.CompareReply(Frame, First, Second, Spent, XID, YID);
@@ -309,6 +376,34 @@ private function int Baseline(XComGameState_Unit Soldier, const out AvailableAct
     return Index;
 }
 
+/** Check the original actor/target scope before indexing Visible. */
+private function string ScopeBlock(XComGameState Frame)
+{
+    if (Frame == none)
+        return "frame";
+    if (TargetCount != 2)
+        return "targets";
+    if (ActorCount < 1 || ActorCount > 2)
+        return "actors";
+    if (ActorCount == 1 && Previous == none)
+        return "no_receipt";
+    return "";
+}
+
+/** Distinguish a stopped scan from a complete but insufficient set. */
+private function string MissingBlock()
+{
+    if (bIncomplete)
+        return "interrupted";
+    if (Winners != ActorCount)
+        return "winner";
+    if (Rows.Length < ActorCount + 1)
+        return "rows";
+    if (BaseRow < 0)
+        return "baseline";
+    return "";
+}
+
 /** Run once after the ordinary squad winner is known. False leaves that
  * order untouched. A changed history always requires a new decision.
  */
@@ -322,14 +417,17 @@ function bool Evaluate(APX_Controller Driver, APX_TargetAlternative Review, XCom
     ProposedRow = -1;
     BaseRow = Baseline(Soldier, Action, Slot, Value);
     Gate = "scope";
-    if (Frame == none || Visible.Length != 2 || ActorCount < 1 || ActorCount > 2
-        || (ActorCount == 1 && Previous == none))
+    TargetCount = Visible.Length;
+    EntryReason = ScopeBlock(Frame);
+    if (EntryReason != "")
         return false;
     XID = Visible[0].ObjectID;
     YID = Visible[1].ObjectID;
     Gate = "incomplete";
-    if (bIncomplete || Winners != ActorCount || Rows.Length < ActorCount + 1 || BaseRow < 0)
+    EntryReason = MissingBlock();
+    if (EntryReason != "")
         return false;
+    EntryReason = "complete";
     Gate = "priority";
     if (bPriority || ProtectedActor(Driver, First) || (ActorCount == 2 && ProtectedActor(Driver, Second))
         || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
@@ -379,10 +477,18 @@ private function string Outcome(const out QualifiedShot Row, name Policy)
     return Score $ "/" $ Risk;
 }
 
+/** A counted actor can lack a local combat winner. Never invent a slot. */
+private function string OfferDetail(XComGameState_Unit Soldier, string Observed)
+{
+    if (Observed == "")
+        return Soldier.ObjectID $ "/0/unknown/-1/0/no_offer";
+    return Observed;
+}
+
 /** Emit at most four approved links, indexed in capture order. The chosen
  * record separately reports what the engine actually received and accepted.
  */
-function string Describe(int HistoryIndex)
+function string Describe(int HistoryIndex, int LocalID)
 {
     local string Detail;
     local QualifiedShot Row;
@@ -390,10 +496,21 @@ function string Describe(int HistoryIndex)
     Detail = "history=" $ HistoryIndex @ "actors=" $ ActorCount @ "gate=" $ Gate
         @ "x=" $ XID @ "y=" $ YID @ "base=" $ BaseRow @ "proposal=" $ ProposedRow
         @ "gain=" $ Gain @ "lead=" $ Lead;
+    Detail = Detail @ "owner=" $ LocalID @ "targets=" $ TargetCount @ "winners=" $ Winners
+        @ "qualified=" $ Rows.Length @ "entry=" $ EntryReason;
     if (ActorCount == 1 && Previous != none)
-        Detail = Detail @ "source=fresh_reply after=" $ BeforeIndex;
+    {
+        if (bVerifiedReply)
+            Detail = Detail @ "source=fresh_reply after=" $ BeforeIndex;
+        else
+            Detail = Detail @ "source=reply_pending after=" $ BeforeIndex;
+    }
     else
         Detail = Detail @ "source=opening";
+    if (ActorCount == 1 || ActorCount == 2)
+        Detail = Detail @ "first=" $ OfferDetail(First, FirstOffer);
+    if (ActorCount == 2)
+        Detail = Detail @ "second=" $ OfferDetail(Second, SecondOffer);
     foreach Rows(Row)
     {
         Detail = Detail @ "shot=" $ Row.SoldierID $ "/" $ Row.AbilityID $ "/" $ Row.TargetID $ "/" $ Row.Value;
