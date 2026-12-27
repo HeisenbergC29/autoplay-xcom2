@@ -4370,6 +4370,8 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_BattleData FocusBattle;
     local APX_ExplosiveCoverKnowledge ExplosionSnapshot;
     local APX_AidTiming AidTiming;
+    local APX_PairOpening PairOpening;
+    local string PairDetail;
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
     local APX_ConeRetreat ConeReview;
@@ -4795,6 +4797,11 @@ function MakeDecision(XComTacticalController PC)
     }
     BestScore = -10000.0;
     // Start the squad decision with empty immediate and deferred preparation candidates.
+    if (AidTiming != none && RejectedContactFrame != DetonationCaptureFrame)
+    {
+        PairOpening = new(self) class'APX_PairOpening';
+        PairOpening.Begin(self, Approach, AidTiming, FocusHistoryIndex, PlayerRef.ObjectID);
+    }
     PreContactUnit = none;
     PreContactPath.Length = 0;
     PreContactScore = 0.0;
@@ -4820,6 +4827,8 @@ function MakeDecision(XComTacticalController PC)
             RoutineOverwatch.ExcludeFromStreak();
         if (!UnitState.IsAbleToAct())
             continue;
+        if (PairOpening != none)
+            PairOpening.ObserveActor(UnitState);
         if (FireOrder != none)
             FireOrder.CountActor(UnitState);
         UnitOverwatchPosition.UnitID = 0;
@@ -4918,7 +4927,7 @@ function MakeDecision(XComTacticalController PC)
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
             RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview,
-            UnitShots, PullView, AidReview, MissionRecorder)
+            UnitShots, PullView, AidReview, MissionRecorder, PairOpening)
             && iConditionalPaidReload == 0)
         {
             if (ConeTeam != none)
@@ -4939,6 +4948,8 @@ function MakeDecision(XComTacticalController PC)
             Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(Score,
                 class'APX_SquadPlanner'.static.UnsupportedOpeningPenaltyForAction(
                     UnitState, Candidate, TargetIndex));
+            if (PairOpening != none)
+                PairOpening.NoteWinner(UnitState, Candidate, TargetIndex, Score);
             // A previous actor may have outscored this reload while the
             // wounded actor's own movement has yet to compete.
             if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && IsCurrentAidDecision(FocusHistoryIndex)
@@ -5229,7 +5240,7 @@ function MakeDecision(XComTacticalController PC)
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
                 UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
-                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk, PullView);
+                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk, PullView, PairOpening);
             if (PullView != none && MissionRecorder != none)
             {
                 PullEvidence = PullView.MovementEvidence(UnitState, CandidatePath, bCandidateMove);
@@ -5913,6 +5924,34 @@ function MakeDecision(XComTacticalController PC)
         BestLocations.Length = 0;
     }
 
+    // A movement or firearm winner never enters ApplyAidTiming's cast comparison.
+    if (PairOpening != none && bHavePlan && !bArea && BestUnit != none)
+    {
+        if (PairOpening.Evaluate(bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0
+            || bPatrolActive || PatrolAmbushPlanner.HasActiveStaging() || bFocusedGoal || bNativeStrikeOnly
+            || bSelectedRoute || DetonationDecisionHistory != INDEX_NONE || BindChoice > 0,
+            DelayedThreatEnemies, BestUnit, BestAction, BestTargetIndex, BestScore, bMove, BestMovePlanner, BestPath))
+        {
+            BestUnit = PairOpening.SelectedUnit;
+            BestAction = PairOpening.SelectedAction;
+            BestTargetIndex = PairOpening.SelectedSlot;
+            BestScore = PairOpening.SelectedScore;
+            BestLocations.Length = 0;
+            BestPath.Length = 0;
+            BestMovePlanner = "";
+            BestMissionContactEvidence = "";
+            bMove = false;
+            bSelectedFirstBlue = false;
+            if (TargetReview != none)
+                TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore);
+        }
+        if (MissionRecorder != none)
+        {
+            PairDetail = PairOpening.Describe();
+            if (PairDetail != "")
+                MissionRecorder.QueueRoutineOverwatchMarker("pair_opening", PairDetail);
+        }
+    }
     if (AidTiming != none && !IsCurrentAidDecision(FocusHistoryIndex))
         return;
 
@@ -6629,6 +6668,7 @@ function MakeDecision(XComTacticalController PC)
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
     bCheckApproach = !bArea && (bCheckAid
+        || (PairOpening != none && PairOpening.Tracks(BestUnit, BestAction, BestTargetIndex, bMove, BestMovePlanner))
         || (PullView != none && PullView.RetreatMoverID == BestUnit.ObjectID)
         || (bMove && BestMovePlanner == "mission" && PullView != none
             && PullView.ComparedMovers.Find(BestUnit.ObjectID) != INDEX_NONE)
@@ -6639,6 +6679,8 @@ function MakeDecision(XComTacticalController PC)
         || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));
     if (bCheckApproach && (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
         || (ConeTeam != none && !ConeTeam.Ready(self, Approach))
+        || (!bMove && PairOpening != none && PairOpening.Matches(BestUnit, BestAction, BestTargetIndex)
+            && !PairOpening.Ready())
         || (bCheckAid && !AidTiming.CurrentCast(Approach, PlayerRef.ObjectID, FocusHistoryIndex,
             BestAction, bMove, BestTargetIndex))
         || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,

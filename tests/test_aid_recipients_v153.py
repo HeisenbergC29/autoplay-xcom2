@@ -37,7 +37,7 @@ def observer(case, ability=99):
     return view.Open(case.t, unit, case.index)
 
 
-def scan(case, view, competing=None):
+def scan(case, view, competing=None, pair=None):
     """Execute the production cache, input filters, support loop and final local selection."""
     f, t = case.f, case.t
     t.ReadContacts(f.source, f.visible, t.Contacts, t.PossibleReactions)
@@ -55,7 +55,7 @@ def scan(case, view, competing=None):
     tail = tail.replace('return bFound;', 'return (Action.AbilityObjectRef.ObjectID,TargetIndex,Score);')
     env = dict(vars(t), UnitState=f.source, UnitCache=NS(), Visible=lambda: f.visible, APX_AidTiming=t,
                AidReview=view, EmptyAction=orders.offer(0), StandingShots=None, SupportAbilities=UCArray(['AidProtocol']),
-               bRoutineReloadPolicy=False, ScoreSupport=t.APX_CombatPlanner.ScoreSupport)
+               bRoutineReloadPolicy=False, ScoreSupport=t.APX_CombatPlanner.ScoreSupport, PairOpening=pair)
     env['BestSupportTarget'] = exposure.bind_selection(env)
     defaults = ('bFound=false; CandidateScore=0; AidContacts=UCArray(); AidReactions=UCArray();'
                 'FollowUpAbilityID=0; FollowUpTargetID=0; RetainedAttackValue=0;')

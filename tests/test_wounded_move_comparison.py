@@ -208,7 +208,7 @@ class WoundedMoveTests(unittest.TestCase):
         self.assertGreater(score(62, 16, 2, 0.5, 49, 28, -1), score(62, 16, 2, 1, 49, 28, 18))
         self.assertEqual(62, score(62, 16, 2, 1, 0, 0, -1))
 
-    def bind_route_score(self, current_shot=None, options=None, create=None):
+    def bind_route_score(self, current_shot=None, options=None, create=None, pair=None):
         """Use ChooseMove's actual combat branch with a known native attack offer."""
         body = function_body(MISSION.read_text(), "ChooseMove")
         start = body.index("Score = ScoreCombatReposition(BestScore - CurrentScore, CurrentRisk, BestRisk,")
@@ -220,7 +220,7 @@ class WoundedMoveTests(unittest.TestCase):
             'HealthFraction = 2.0 / 5.0; BestScore = 40; CurrentScore = 0; iEmergencyRoute = 0; MoveDiagnostic = "";'
             + branch + "return (Score, MoveDiagnostic);", dict(self.own_stat,
                 ScoreCombatReposition=load_uc_function(MISSION, "ScoreCombatReposition"),
-                NewWoundedShots=create or (lambda:self.lines),
+                NewWoundedShots=create or (lambda:self.lines), PairOpening=pair,
                 ReadOptions=options or (lambda *_:(current_shot, current_shot)),
                 Reposition=NS(CompareWoundedMove=self.compare_with_lines)))
 

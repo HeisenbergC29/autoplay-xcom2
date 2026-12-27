@@ -6200,7 +6200,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     optional out string BudgetPreparationObservation, optional out array<TTile> FailedSweepGoal,
     optional out string FailedSweepReason, optional APX_RepeatGrenadeRisk PairRisk,
-    optional APX_AidExposure PullView)
+    optional APX_AidExposure PullView, optional APX_PairOpening PairOpening)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -7061,6 +7061,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             Score = class'APX_RepositionPlanner'.static.CompareWoundedMove(UnitState,
                 Path[Path.Length - 1], VisibleEnemies, Score, CurrentRisk, BestRisk,
                 BestAttackNow, BestAttackAfterMove, WoundedShots, WoundedMoveEvidence);
+            if (PairOpening != none)
+                PairOpening.NoteLine(UnitState, Path[Path.Length - 1], CurrentRisk - BestRisk,
+                    BestAttackAfterMove, WoundedShots);
             if (WoundedMoveEvidence != "")
                 MoveDiagnostic = MoveDiagnostic @ WoundedMoveEvidence;
         }

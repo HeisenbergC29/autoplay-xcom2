@@ -20,6 +20,9 @@ var private XComGameState_Unit Shooter;
 var private array<ShotPair> Pairs;
 var private int HistoryIndex, Selected, Blocked, Filtered, Invalid, Projected;
 var private bool bStale, bPartial, bLimited;
+// Final inputs to the already priced route. An empty basis means no completed comparison.
+var string Basis;
+var float CurrentValue, LineValue, PriceCredit;
 
 /** Pin the exact decision frame and map before reading AP-qualified pairs. */
 function Begin(XComGameState_Unit Soldier, const out GameRulesCache_Unit Cache)

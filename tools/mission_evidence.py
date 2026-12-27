@@ -1496,12 +1496,111 @@ def hunker_summary(row):
             f"burning={row['burning']} concealed={row['concealed']} sources=[{', '.join(sources)}]")
 
 
+def pair_matches(row, choice):
+    """Match the proposed first order by owner, native slot and target or by the full move endpoint."""
+    kind = row['initial'] if row['plan'] == 'keep' else row['plan']
+    if kind == 'move':
+        return (choice.get('kind') == 'move' and choice.get('unit') == row['partner']
+                and choice.get('move_planner') == 'mission' and 'tile' in row
+                and row['tile'] == [choice.get(axis) for axis in 'xyz'])
+    actor = row['medic'] if kind in ('aid', 'medic_shot') else row['partner']
+    if choice.get('kind') != 'action' or choice.get('unit') != actor:
+        return False
+    if kind == 'hunker':
+        return (choice.get('ability') == 'HunkerDown' and choice.get('ability_id') == row['hunker_id']
+                and choice.get('target') in (actor, 0, None))
+    if kind == 'aid':
+        ability, target, slot = row['cast'], row['partner'], row['patient_slot']
+        if choice.get('ability') != 'AidProtocol':
+            return False
+    else:
+        prefix = 'medic' if kind == 'medic_shot' else 'shot'
+        ability, target, slot = row[kind], row[prefix + '_target'], row[prefix + '_slot']
+        if choice.get('ability') not in ('StandardShot', 'PistolStandardShot', 'SniperStandardFire'):
+            return False
+    return (choice.get('ability_id') == ability and choice.get('target') == target
+            and choice.get('target_index', slot) == slot)
+
+
+def pair_prices(fields, row):
+    """Decode only completed comparisons. Disabled or unknown alternatives stay explicit."""
+    row['tile'] = [marker_int(fields[axis], -2147483648) for axis in 'xyz']
+    for key in ('move origin transit end pull_now pull_end self_aid stand_aid transit_aid end_aid '
+                'opportunity stand_gain route_gain shot_plan move_plan margin now after_ap geometry '
+                'credit relief follow').split():
+        row[key] = marker_number(fields[key])
+    for key in ('move_ap', 'shot_ap', 'cast_ap', 'follow_ap', 'defense', 'cooldown', 'selected', 'selected_slot'):
+        row[key] = marker_int(fields[key], -1 if key in ('shot_ap', 'follow_ap') else 0)
+    row['line'], row['reaction'], row['coverage'] = fields['line'], fields['reaction'], fields['coverage']
+    row['lanes'] = marker_int(fields['lanes'], 0, 16)
+    if (row['line'] not in ('unavailable', 'unknown', 'excluded', 'nominal_geometry', 'no_current_shot_retained_by_ap')
+            or row['coverage'] not in ('unavailable', 'partial', 'complete', 'limited', 'empty')
+            or row['reaction'] not in ('unknown', 'no_aimed_lane', 'observed_arm')
+            or (row['reaction'] == 'no_aimed_lane') != (row['lanes'] == 0)
+            or (row['reaction'] == 'observed_arm' and row['lanes'] != 1)
+            or row['patient_slot'] < 0 or row['patient_slot'] == row['self_slot']
+            or row['defense'] <= 0 or row['cooldown'] <= 0 or row['move'] <= 2 or row['margin'] <= 0
+            or bool(row['shot']) != (row['shot_ap'] >= 0)
+            or (row['reaction'] != 'observed_arm' and row['transit_aid'] != 0)):
+        raise ValueError('inconsistent route or cast')
+    expected = {'keep': (0, 0), 'shot': (row['shot'], row['shot_slot']), 'aid': (row['cast'], row['patient_slot'])}
+    if (expected[row['plan']] != (row['selected'], row['selected_slot'])
+            or (row['plan'] != 'keep' and row['initial'] != 'move')
+            or (row['plan'] == 'aid' and row['reaction'] != 'observed_arm')
+            or (row['plan'] == 'shot' and (not row['shot'] or row['local_winner'] != row['shot']))):
+        raise ValueError('inconsistent first order')
+
+
+def pair_opening(markers, history, start, owner, choice):
+    """Read one deferred v156 forecast, even when the game later refused or superseded the proposal."""
+    if len(markers) != 1 or markers[0]['seq'] <= start:
+        return None
+    fields = detail_fields(markers[0])
+    skipped = {'priority', 'contacts', 'cast', 'route', 'shot'}
+    complete = {'observe_action_first', 'critical_retreat', 'uncertain_transit', 'keep_move',
+                'protectable_position', 'protect_crossing'}
+    try:
+        row = dict(marker_seq=markers[0]['seq'], history=marker_int(fields['frame']),
+                   initial=fields['initial'], gate=fields['gate'], plan=fields['plan'])
+        for key in ('owner', 'medic', 'partner', 'cast'):
+            row[key] = marker_int(fields[key], 1)
+        for key in ('shot', 'shot_target', 'medic_shot', 'medic_target', 'hunker_id', 'local_winner'):
+            row[key] = marker_int(fields[key])
+        for key in ('initial_value', 'shot_value', 'medic_value', 'medic_hunker', 'hunker'):
+            row[key] = marker_number(fields[key])
+        for key in ('shot_slot', 'medic_slot', 'patient_slot', 'self_slot'):
+            row[key] = marker_int(fields[key], -1, 1) if key in ('patient_slot', 'self_slot') else marker_int(fields[key], 0, 15)
+        plan = {'protectable_position': 'shot', 'protect_crossing': 'aid'}.get(row['gate'], 'keep')
+        if (row['history'] != history or row['owner'] != owner or row['medic'] == row['partner']
+                or row['gate'] not in skipped | complete or row['plan'] != plan
+                or row['initial'] not in ('move', 'shot', 'medic_shot', 'hunker')
+                or bool(row['shot']) != bool(row['shot_target']) or bool(row['medic_shot']) != bool(row['medic_target'])
+                or (row['initial'] != 'move' and not row['hunker_id' if row['initial'] == 'hunker' else row['initial']])):
+            return None
+        if row['gate'] in complete:
+            pair_prices(fields, row)
+        elif 'move' in fields or 'selected' in fields:
+            return None
+        return dict(row, matches_choice=pair_matches(row, choice))
+    except (ValueError, KeyError):
+        return None
+
+
+def pair_summary(row):
+    """Show the frozen ranking and the independent response without inferring the next command."""
+    review = row['pair_opening']
+    parts = [f"{key}={value:g}" if isinstance(value, float) else f"{key}={value}"
+             for key, value in review.items() if key != 'marker_seq']
+    return f"    D{row['decision']} pair opening " + ' '.join(parts) + f" response={row['status']}"
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_hunker = revisions == ['mission-report-v155']
+    with_pair = revisions == ['mission-report-v156']
+    with_hunker = with_pair or revisions == ['mission-report-v155']
     owner = next((positive(r.get('player')) for r in records if r['event'] == 'start'), None) if with_hunker else None
     with_wounded = with_hunker or revisions == ['mission-report-v154']
     with_offers = with_wounded or revisions == ['mission-report-v153']
@@ -1523,6 +1622,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     last_routes = defaultdict(list)
     wounded = defaultdict(list)
     hunker = defaultdict(list)
+    pairs = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1553,6 +1653,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             wounded[decision].append(row)
         elif owner and row['event'] == 'marker' and row.get('kind') == 'hunker_offer':
             hunker[decision].append(row)
+        elif with_pair and owner and row['event'] == 'marker' and row.get('kind') == 'pair_opening':
+            pairs[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -1576,6 +1678,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in pairs and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := pair_opening(pairs[decision], history, item['decision_seq'], owner, proposal))):
+                item['pair_opening'] = review
         if not invalid and decision in hunker and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -1718,6 +1825,8 @@ def summary_lines(report):
             lines.append(line)
         for shot in row.get('wounded_shots', []):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
+        if 'pair_opening' in row:
+            lines.append(pair_summary(row))
         for offer in row.get('hunker_offers', []):
             lines.append(f"    D{row['decision']} {hunker_summary(offer)}")
         if review := row.get('aid_review'):

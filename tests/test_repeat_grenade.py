@@ -372,7 +372,7 @@ class RepeatDecisionTests(unittest.TestCase):
         choice=function_body(PLANNER,"ChooseMove")
         decision=function_body(CONTROLLER,"MakeDecision")
         self.assertLess(decision.index("RepeatRisk.Refresh("),decision.index("RepeatRisk.Prepare("))
-        self.assertLess(decision.index("RepeatRisk.Prepare("),decision.index("FailedSweepReason, RepeatRisk, PullView)"))
+        self.assertLess(decision.index("RepeatRisk.Prepare("),decision.index("FailedSweepReason, RepeatRisk, PullView, PairOpening)"))
         self.assertLess(choice.index("GetMoveAttackOptions("),choice.index("CompareRepeatGrenadeMove("))
         self.assertIn("bCombatGoal && PairRisk != none && iEmergencyRoute == 0 && !bCoverUrgent",choice)
         self.assertIn('QueueRoutineOverwatchMarker("repeat_grenade"',decision)

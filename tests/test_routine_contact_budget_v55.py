@@ -60,6 +60,10 @@ def compile_fragment(name, params, body, env):
     # Both sides of the tuple are derived from the production argument list.
     body = re.sub(r"((?:Poison\.)?NotePreparation(?:Trace|Budget))\(\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+),",
                   r"\2, \3, \4, \5 = \1(\2, \3, \4, \5,", body)
+    if "PairOpening" in body:
+        # Legacy single-actor fragments have no optional two-actor comparison.
+        env = dict(env)
+        env.setdefault("PairOpening", None)
     if "new class'APX_WoundedShots'" in body:
         # Initialize the optional per-route view before the combat-only branch.
         body = "WoundedShots=none;" + body.replace("new class'APX_WoundedShots'", "NewWoundedShots()")

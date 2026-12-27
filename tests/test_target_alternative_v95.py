@@ -112,7 +112,11 @@ class RecordingContract(unittest.TestCase):
         decision = function_body(CONTROLLER, "MakeDecision")
         self.assertEqual(1, decision.count("new(self) class'APX_TargetAlternative'"))
         binding = "TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore)"
-        self.assertEqual(3, decision.count(binding))
+        self.assertEqual(4, decision.count(binding))
+        pair = decision[decision.index("if (PairOpening.Evaluate("):decision.index("PairDetail =")]
+        self.assertEqual(1, pair.count(binding))
+        for field in ("Unit", "Action", "Slot", "Score"):
+            self.assertLess(pair.index("= PairOpening.Selected"+field+";"), pair.index(binding))
         switch = decision[decision.index("if (ConeTeam.Evaluate("):decision.index("TargetReview.Describe(")]
         self.assertEqual(1, switch.count(binding))
         for field in ("Actor", "Action", "Slot", "Value"):

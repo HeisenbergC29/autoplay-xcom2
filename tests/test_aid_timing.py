@@ -20,7 +20,7 @@ FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID Co
          "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \
          "OriginPullID OriginBindID OtherPullID OtherBindID EndPullID EndBindID bRouteCompared OriginLanding EndLanding OtherLanding " \
          "Driver Caster CastID CastSlot TravelerID AttackID AttackTargetID AttackValue AfterCast AfterShot " \
-         "bCastBlocksMove bShotBlocksMove"
+         "bCastBlocksMove bShotBlocksMove ReactionLanes"
 OUTPUTS = "BestUnit,BestTargetIndex,BestScore,BestPath,BestMissionContactEvidence"
 
 
@@ -538,7 +538,7 @@ class AidChoice(unittest.TestCase):
         finish = finish.replace("&& ApplyAidTiming(", ") { Replace," + OUTPUTS + " = ApplyAidTiming(")
         finish = finish.replace("BestMissionContactEvidence))", "BestMissionContactEvidence); if (Replace)")
         finish = finish.replace("if (AidTiming != none && !IsCurrentAidDecision", "} if (AidTiming != none && !IsCurrentAidDecision")
-        body = ('AidTiming=none; BestUnit=Source; BestTargetIndex=0; BestScore=32.8; BestPath=UCArray();'
+        body = ('AidTiming=none; BestUnit=Source; BestAction=Offer; BestTargetIndex=0; BestScore=32.8; BestPath=UCArray();'
                 'BestMissionContactEvidence=""; bMove=false; BestMovePlanner="";'
                 + init + remember + finish + 'return (bMove,BestMovePlanner,' + OUTPUTS + ');')
         for blocked in ("", "bPenalizedMissionMove", "bSquadUrgentHealAvailable",
@@ -551,7 +551,7 @@ class AidChoice(unittest.TestCase):
                             bCandidateMove=True, MissionMovePlanner="mission", iCandidateRoutine=0,
                             iCandidateEmergencyRoute=0, bPenalizedMissionMove=False, bPatrolActive=False,
                             CandidatePath=UCArray([10, 30, 11]), Score=26, CandidateContactEvidence="route",
-                            bHavePlan=True, bArea=False, bAnyReadyObjective=False, BestAction=self.action,
+                            bHavePlan=True, bArea=False, bAnyReadyObjective=False, Offer=self.action,
                             PatrolAmbushPlanner=NS(HasActiveStaging=lambda: False), BestLocations=UCArray())
                 if blocked:
                     args[blocked] = True
