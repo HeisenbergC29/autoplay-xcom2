@@ -237,7 +237,7 @@ static function bool FindProbeActions(XComGameState_Unit OwnUnit, XComGameState_
 }
 
 /** Evaluate only public stock exclusions without calling the condition's callbacks. */
-private static function int ReadShotEffectCondition(X2Condition_UnitEffects Condition,
+static function int ReadShotEffectCondition(X2Condition_UnitEffects Condition,
     XComGameState_Unit Subject)
 {
     local name EffectName;

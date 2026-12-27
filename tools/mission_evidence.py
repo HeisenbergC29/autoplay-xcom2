@@ -729,8 +729,104 @@ def impact_summary(sample):
             f" immobilized inputs_now={impact['inputs_now']} excluded={impact['excluded']} future_inputs=unknown")
 
 
-def pull_position(fields, position, observation, with_impact=False):
-    """Validate one v148 or v149 movement position, preserving separate raw risk and control floor."""
+APPROACH_GAPS = frozenset(('tile_unconfirmed', 'path_missing', 'path_unconfirmed', 'move_cost', 'exhausted'))
+APPROACH_STOPS = frozenset(('source_unknown', 'budget_unknown', 'insufficient_ap', 'immobile', 'move_unknown',
+                            'pull_unknown', 'cooldown', 'cost_unknown', 'source_effect'))
+APPROACH_LINES = PULL_UNAVAILABLE | frozenset(('too_close', 'too_far', 'blocked', 'beyond_sight', 'sight_unknown',
+                                               'path_conflict', 'exhausted'))
+
+
+def read_approach_route(parts, data, target, gate):
+    """Check one witnessed path and its ordinary AP price against a conditional budget."""
+    if len(parts) != 11 or data['routes'] == 0:
+        return None
+    if not all(re.fullmatch(r'0|[1-9][0-9]{0,9}', parts[i]) for i in (0, 1, 2, 4, 6, 7, 8, 9)):
+        return None
+    destination = list(map(int, parts[:3]))
+    source = list(map(int, parts[7:10]))
+    spent, move, landing = int(parts[4]), int(parts[6]), parts[5]
+    try:
+        cost, mobility = float(parts[3]), float(parts[10])
+    except ValueError:
+        return None
+    if (max(*source, *destination, move) > 2147483647 or source[2] != destination[2]
+            or destination in (source, target) or not move or not 0 < cost <= 32
+            or not isfinite(mobility) or mobility <= 0 or spent < 1
+            or spent + data['pull_ap'] > data['fresh_ap'] or cost > spent * mobility + 0.001
+            or (spent > 1 and cost < (spent - 1) * mobility - 0.001) or landing not in PULL_LANDINGS
+            or (landing in ('bind_possible', 'outside_bind', 'bind_unknown') and gate != 'declared')
+            or (landing in ('bind_possible', 'outside_bind') and data['bind_wait'] != 0)):
+        return None
+    return dict(data, source=source, tile=destination, cost=cost, spent=spent, move=move,
+                mobility=mobility, landing=landing, ap_after_move=data['fresh_ap'] - spent)
+
+
+def read_approach(token, target, gate, skip):
+    """Preserve unknown paths separately from current cooldowns and supported alternatives."""
+    if skip:
+        return dict(status=token) if token == 'not_checked' else None
+    parts = token.split(',')
+    if len(parts) not in (7, 10, 21) or not all(re.fullmatch(r'-1|0|[1-9][0-9]{0,9}', n) for n in parts[1:7]):
+        return None
+    status = parts[0]
+    now, fresh, need, personal, shared, wait = map(int, parts[1:7])
+    if (now < 0 or max(now, fresh, need, personal, shared, wait) > 2147483647
+            or (gate != 'declared' and wait != -1)):
+        return None
+    data = dict(status=status, current_ap=now, fresh_ap=fresh, pull_ap=need, local_cooldown=personal,
+                global_cooldown=shared, bind_wait=wait)
+    if status in APPROACH_STOPS:
+        if len(parts) != 7 or (status == 'cooldown' and not (min(personal, shared) >= 0 and max(personal, shared) > 0)):
+            return None
+        return data
+    if (len(parts) < 10 or not 1 <= need < fresh <= 8 or personal != 0 or shared != 0
+            or not all(re.fullmatch(r'0|[1-9][0-9]?', n) for n in parts[7:9])):
+        return None
+    reads, routes = map(int, parts[7:9])
+    gap = parts[9]
+    if not 0 <= routes <= reads <= 24 or gap not in APPROACH_GAPS | {'none_seen'}:
+        return None
+    data.update(path_reads=reads, routes=routes, first_gap=gap, exhaustive=False)
+    if status == 'possible':
+        return read_approach_route(parts[10:], data, target, gate)
+    if len(parts) != 10 or (status != 'sample_empty' if not routes else status not in APPROACH_LINES):
+        return None
+    return data
+
+
+def movement_floors(direct, landing, approach, impact):
+    """Reconstruct two competing floors. Only a verified binding lane can use the impact premium."""
+    factor = 1.0
+    if 'zero_hp_pct' in impact:
+        probability = impact['zero_hp_pct'] / 100
+        factor += probability + (1 - probability) * impact['last_able'] / 2
+    if landing == 'bind_possible':
+        direct *= factor
+    future = 0.0
+    if approach.get('status') == 'possible':
+        future = 0.60 * (36 * factor if approach['landing'] == 'bind_possible' else 12)
+    return direct, future
+
+
+def approach_summary(sample):
+    """Label the sampled direction without attributing a choice to the AI."""
+    plan = sample.get('approach')
+    if not plan:
+        return ''
+    text = f" approach={plan['status']}"
+    if 'current_ap' in plan:
+        text += (f" ap_now={plan['current_ap']} conditional_ap={plan['fresh_ap']}"
+                 f" cooldowns={plan['local_cooldown']}/{plan['global_cooldown']} bind_wait={plan['bind_wait']}")
+    if 'path_reads' in plan:
+        text += f" paths={plan['routes']}/{plan['path_reads']} first_gap={plan['first_gap']} exhaustive=False"
+    if 'tile' in plan:
+        text += (f" potential_source={plan['tile']} cost={plan['cost']:g} ap_left={plan['ap_after_move']}"
+                 f" potential_landing={plan['landing']} floors={sample['direct_floor']:g}/{sample['approach_floor']:g}")
+    return text
+
+
+def pull_position(fields, position, observation, with_impact=False, with_approach=False):
+    """Validate one v148 through v150 movement position, preserving separate raw risk and control floor."""
     prefix = position + '_'
     raw = [fields.get(prefix + key, '') for key in ('x', 'y', 'z', 'enemy', 'pull', 'link')]
     if not all(re.fullmatch(r'0|[1-9]\d{0,9}', token) for token in raw):
@@ -744,21 +840,30 @@ def pull_position(fields, position, observation, with_impact=False):
             or (landing in ('bind_possible', 'outside_bind', 'bind_unknown') and gate != 'declared')):
         return None
     expected = pull_floor(sight, landing, position)
-    extra = {}
+    if expected is None:
+        return None
+    extra, approach = {}, {}
+    if with_approach:
+        skip = sight == 'excluded' or (landing == 'bind_possible' and sight in ('current', 'projected'))
+        approach = read_approach(fields.get(prefix + 'approach', '').lower(), [x,y,z], gate, skip)
+        if not approach or approach.get('move') in (enemy, ability, link):
+            return None
     if with_impact:
-        impact = bind_impact(fields.get(prefix + 'impact', '').lower(), landing)
-        if expected is None or not impact:
+        effective = 'bind_possible' if approach.get('landing') == 'bind_possible' else landing
+        impact = bind_impact(fields.get(prefix + 'impact', '').lower(), effective)
+        if not impact:
             return None
         extra['bind_impact'] = impact
-        if 'zero_hp_pct' in impact:
-            probability = impact['zero_hp_pct'] / 100
-            expected *= 1 + probability + (1 - probability) * impact['last_able'] / 2
+        direct, future = movement_floors(expected, landing, approach, impact)
+        expected = max(direct, future)
+        if with_approach:
+            extra.update(approach=approach, direct_floor=direct, approach_floor=future)
     try:
         floor = float(fields[prefix + 'floor'])
         base = float(fields[prefix + 'base'])
     except (ValueError, KeyError):
         return None
-    if (expected is None or not isfinite(base) or not isfinite(floor) or abs(expected - floor) > 0.0001
+    if (not isfinite(base) or not isfinite(floor) or abs(expected - floor) > 0.0001
             or (base != -1 if observation else base < 0)):
         return None
     return dict(tile=[x, y, z], enemy=enemy, pull=ability, linked_ability=link or None, gate=gate,
@@ -766,7 +871,20 @@ def pull_position(fields, position, observation, with_impact=False):
                 ordinary=None if observation else base, adjusted=None if observation else max(base, floor), **extra)
 
 
-def movement_geometry(markers, history, start, choice, with_impact=False):
+def compatible_approaches(origin, end, actor):
+    """Check that the two samples agree on the same actor, lane and shared scan."""
+    left, right = origin['approach'], end['approach']
+    if any(p.get('move') == actor or p.get('tile') == origin['tile'] for p in (left,right)):
+        return False
+    if origin['enemy'] != end['enemy']:
+        return True
+    keys = ('source', 'move', 'mobility', 'fresh_ap', 'current_ap', 'routes', 'path_reads', 'first_gap')
+    if origin['pull'] == end['pull']:
+        keys += ('pull_ap', 'local_cooldown', 'global_cooldown', 'bind_wait')
+    return all(left[k] == right[k] for k in keys if k in left and k in right)
+
+
+def movement_geometry(markers, history, start, choice, with_impact=False, with_approach=False):
     """Attribute each proposal to its mover. A matching chosen endpoint still needs a native receipt."""
     samples, seen = [], set()
     for marker in markers:
@@ -778,13 +896,15 @@ def movement_geometry(markers, history, start, choice, with_impact=False):
                 or not re.fullmatch(r'[1-9]\d{0,9}', fields.get('unit', ''))):
             return []
         actor = int(fields['unit'])
-        origin, end = (pull_position(fields, key, scope == 'observation', with_impact)
+        origin, end = (pull_position(fields, key, scope == 'observation', with_impact, with_approach)
                        for key in ('origin', 'end'))
         if (actor in seen or actor > 2147483647 or not origin or not end or origin['tile'] == end['tile']
                 or actor in (origin['enemy'], end['enemy'], origin['pull'], end['pull'])
                 or actor in (origin['linked_ability'], end['linked_ability'])
+                or (with_approach and not compatible_approaches(origin, end, actor))
                 or (with_impact and origin['linked_ability'] and origin['linked_ability'] == end['linked_ability']
-                    and (origin['enemy'] != end['enemy'] or (origin['landing'] == end['landing'] == 'bind_possible'
+                    and (origin['enemy'] != end['enemy'] or (origin['bind_impact']['status'] != 'not_applicable'
+                         and end['bind_impact']['status'] != 'not_applicable'
                          and origin['bind_impact'] != end['bind_impact'])))
                 or (origin['pull'] == end['pull'] and any(origin[k] != end[k]
                     for k in ('enemy', 'linked_ability', 'gate')))):
@@ -802,7 +922,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_impact = revisions == ['mission-report-v149']
+    with_approach = revisions == ['mission-report-v150']
+    with_impact = with_approach or revisions == ['mission-report-v149']
     geometry = with_impact or revisions == ['mission-report-v148']
     aid = geometry or revisions == ['mission-report-v147']
     paired = aid or revisions == ['mission-report-v146']
@@ -860,7 +981,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
                     and (review := movement_geometry(movements[decision], history, item['decision_seq'],
-                                                    proposal, with_impact))):
+                                                    proposal, with_impact, with_approach))):
                 item['pull_geometry'] = review
         if not choices:
             if submitted or decision in unresolved:
@@ -979,7 +1100,7 @@ def summary_lines(report):
                              f"matches_choice={proposal['matches_choice']} tile={sample['tile']} "
                              f"enemy={sample['enemy']} ability={sample['pull']} sight={sample['sight']} "
                              f"landing={sample['landing']} floor={sample['floor']:g} readiness=unverified "
-                             f"link={sample['linked_ability'] or '-'} gate={sample['gate']}" + impact_summary(sample))
+                             f"link={sample['linked_ability'] or '-'} gate={sample['gate']}" + approach_summary(sample) + impact_summary(sample))
         if review := row.get('pull_control'):
             for sample in review['samples']:
                 lines.append(f"    D{row['decision']} Aid {sample['position']} recipient={sample['recipient']} "

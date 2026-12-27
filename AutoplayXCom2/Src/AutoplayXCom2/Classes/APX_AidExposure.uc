@@ -26,6 +26,8 @@ var float Bonus;
 var name LandingGate;
 var private APX_PullGeometry Geometry;
 var private APX_BindImpact Impact;
+var private array<APX_PullApproach> Approaches;
+var private string LastImpact, LastApproach;
 
 /** Store only the strongest lane per position. Keep the unadjusted risk for review. */
 struct PullPosition
@@ -34,7 +36,7 @@ struct PullPosition
     var int EnemyID, AbilityID, LinkID;
     var name SightGate, Landing, ChainGate;
     var float FloorValue, Ordinary;
-    var string ImpactDetail;
+    var string ImpactDetail, ApproachDetail;
 };
 
 var private array<PullPosition> Positions;
@@ -465,6 +467,69 @@ function bool CurrentDecision()
     return Geometry != none && Geometry.Current();
 }
 
+/** All movers share the same bounded path scan for a known source. */
+private function APX_PullApproach PlansFor(XComGameState_Unit Enemy)
+{
+    local APX_PullApproach Plans;
+
+    foreach Approaches(Plans)
+    {
+        if (Plans.EnemyID == Enemy.ObjectID)
+            return Plans;
+    }
+    Plans = new class'APX_PullApproach';
+    Plans.Initialize(Enemy, Geometry);
+    Approaches.AddItem(Plans);
+    return Plans;
+}
+
+/** A clear present binding lane dominates every possible move. Otherwise
+ * value the best witnessed post-move line at 60% of a clear current line.
+ * The two alternatives never stack. A shared Bind gets one impact estimate.
+ */
+private function float MovementValue(const out PullLane Lane, XComGameState_Unit Enemy,
+    XComGameState_Unit Soldier, TTile Tile)
+{
+    local APX_PullApproach Plans;
+    local float Direct, Future, Range, Factor;
+    local name Landing;
+
+    LastImpact = "not_applicable";
+    LastApproach = "not_checked";
+    Direct = Measure(Lane, Enemy, Soldier, Tile, true);
+    if (LastSight == 'excluded' || LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Owns(Soldier))
+        return Direct;
+    Future = 0.0;
+    Landing = 'not_checked';
+    if (LastLanding != 'bind_possible' || (LastSight != 'current' && LastSight != 'projected'))
+    {
+        Plans = PlansFor(Enemy);
+        Range = Lane.BindRange;
+        if (Range > 0.0 && !AllowsTarget(Soldier, Lane.BindMask))
+            Range = 0.0;
+        Landing = Plans.Evaluate(Soldier, Tile, Lane.AbilityID, Lane.BindID, Lane.Minimum, Lane.Maximum,
+            Lane.ShooterMode, Lane.bVisibleEffect, Range);
+        LastApproach = Plans.Detail;
+        if (Landing == 'stale' || !Geometry.Owns(Soldier))
+        {
+            LastSight = 'stale';
+            return 0.0;
+        }
+        if (class'APX_PullGeometry'.static.CanDisplace(Landing))
+            Future = 0.60 * Consequence(Landing == 'bind_possible');
+    }
+    if (Lane.BindID > 0 && (LastLanding == 'bind_possible' || Landing == 'bind_possible'))
+    {
+        Factor = Impact.Factor(Soldier, Enemy, Lane.BindID);
+        LastImpact = Impact.Detail;
+        if (LastLanding == 'bind_possible')
+            Direct *= Factor;
+        if (Landing == 'bind_possible')
+            Future *= Factor;
+    }
+    return FMax(Direct, Future);
+}
+
 /** The movement model applies one lower bound to the existing exposure.
  * No summation across variants, enemies, or an already higher ordinary risk.
  * Repeated sampled destinations use the stored row for this mover.
@@ -476,7 +541,6 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
     local XComGameState_Unit Enemy;
     local int Index;
     local float Value;
-    local string ImpactDetail;
 
     if (!Geometry.Owns(Soldier) || MoverID != Soldier.ObjectID)
         return Ordinary;
@@ -488,13 +552,7 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
     foreach Lanes(Lane)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Lane.EnemyID));
-        Value = Measure(Lane, Enemy, Soldier, Tile, true);
-        ImpactDetail = "not_applicable";
-        if (Value > 0.0 && LastLanding == 'bind_possible' && Lane.BindID > 0)
-        {
-            Value *= Impact.Factor(Soldier, Enemy, Lane.BindID);
-            ImpactDetail = Impact.Detail;
-        }
+        Value = MovementValue(Lane, Enemy, Soldier, Tile);
         if (LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Owns(Soldier))
             return Ordinary;
         if (Sample.AbilityID <= 0 || Value > Sample.FloorValue
@@ -507,7 +565,8 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
             Sample.SightGate = LastSight;
             Sample.Landing = LastLanding;
             Sample.FloorValue = Value;
-            Sample.ImpactDetail = ImpactDetail;
+            Sample.ImpactDetail = LastImpact;
+            Sample.ApproachDetail = LastApproach;
         }
     }
     Positions.AddItem(Sample);
@@ -522,7 +581,8 @@ private static function string DescribePosition(string Prefix, PullPosition Samp
         @ Prefix $ "_link=" $ Sample.LinkID @ Prefix $ "_chain=" $ Sample.ChainGate
         @ Prefix $ "_sight=" $ Sample.SightGate @ Prefix $ "_landing=" $ Sample.Landing
         @ Prefix $ "_floor=" $ Sample.FloorValue @ Prefix $ "_base=" $ Sample.Ordinary
-        @ Prefix $ "_impact=" $ Sample.ImpactDetail;
+        @ Prefix $ "_impact=" $ Sample.ImpactDetail
+        @ Prefix $ "_approach=" $ Sample.ApproachDetail;
 }
 
 /** Remember the first sample disqualified by the control adjustment alone.

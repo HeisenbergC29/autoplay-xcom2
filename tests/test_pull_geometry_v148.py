@@ -59,6 +59,7 @@ def geometry(world, history, rules):
                METERSTOUNITS=lambda meters:meters*64, VSize=lambda v:math.hypot(*v), Neighborhoods=Sites())
     defaults = {
         "PullLine": "Sight=NS();",
+        "ProjectedLine": "Sight=NS();",
         "Obstruction": "Sight=NS(); Angle=0;",
         "ReadSites": ("Neighbor=NS(); Sites=NS(Cardinal=0,Diagonal=0,bShooterSpace=false,"
                       "bEffectSpace=false,bMissingFloor=false,bOccupied=false,bOtherLevel=false,Obstacle='');"),
