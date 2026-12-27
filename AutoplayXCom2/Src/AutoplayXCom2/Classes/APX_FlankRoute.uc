@@ -32,7 +32,7 @@ private static function bool AuthorizedFootEnemy(XComGameState_Unit OwnUnit,
 }
 
 /** Check a visible or authorized unoccupied floor tile before using its cached edges. */
-private static function int ReadTile(XComWorldData World, XComGameState_Unit OwnUnit,
+static function int ReadTile(XComWorldData World, XComGameState_Unit OwnUnit,
     XComGameState_Unit Enemy, TTile Tile, out TileData Data)
 {
     local bool bFlagged, bOccupied;

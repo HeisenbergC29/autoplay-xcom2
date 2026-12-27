@@ -1,5 +1,5 @@
 /** Read-only displacement geometry for one history frame. Scans the eight
- * possible neighbors once per source. Never asks the game to select a tile.
+ * possible neighbors once per source and applicable occupancy. Never asks the game to select a tile.
  */
 class APX_PullGeometry extends Object
     dependson(X2GameRuleset);
@@ -67,7 +67,7 @@ function name PullLine(XComGameState_Unit Enemy, XComGameState_Unit Soldier, TTi
     float Minimum, float Maximum)
 {
     local GameRulesCache_VisibilityInfo Sight;
-    local float Distance, Radius;
+    local float Distance;
 
     if (!Owns(Soldier) || Enemy == none || !Soldier.IsEnemyUnit(Enemy)
         || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive() || Enemy.IsIncapacitated()
@@ -89,7 +89,21 @@ function name PullLine(XComGameState_Unit Enemy, XComGameState_Unit Soldier, TTi
             return 'not_visible';
         return 'current';
     }
-    if (!World.CanSeeTileToTile(Enemy.TileLocation, Tile, Sight))
+    return ProjectedLine(Enemy, Enemy.TileLocation, Tile, Minimum, Maximum);
+}
+
+/** Check a hypothetical line without changing the viewer or requesting AI visibility. */
+function name ProjectedLine(XComGameState_Unit Enemy, TTile Origin, TTile Tile, float Minimum, float Maximum)
+{
+    local GameRulesCache_VisibilityInfo Sight;
+    local float Radius, Distance;
+
+    Distance = VSize(World.GetPositionFromTileCoordinates(Origin) - World.GetPositionFromTileCoordinates(Tile));
+    if (Distance < Minimum)
+        return 'too_close';
+    if (Distance > Maximum)
+        return 'too_far';
+    if (!World.CanSeeTileToTile(Origin, Tile, Sight))
         return 'blocked';
     if (!Sight.bVisibleFromDefault && !Enemy.CanTakeCover())
         return 'blocked';
@@ -122,7 +136,8 @@ private function name Obstruction(TTile SourceTile, TTile Neighbor)
 /** Check the shooter's ordinary floor condition separately from the effect's
  * same-Z requirement. A failed floor search may return the input Z.
  */
-private function InspectNeighbor(out LandingSet Sites, TTile Neighbor, int HomeFloor)
+private function InspectNeighbor(out LandingSet Sites, TTile Neighbor, int HomeFloor,
+    XComGameState_Unit Departing)
 {
     local array<Actor> Occupants;
     local int FloorHeight;
@@ -131,8 +146,11 @@ private function InspectNeighbor(out LandingSet Sites, TTile Neighbor, int HomeF
 
     if (World.IsTileOutOfRange(Neighbor))
         return;
-    Occupants = World.GetActorsOnTile(Neighbor);
-    if (Occupants.Length > 0)
+    if (Departing == none)
+        Occupants = World.GetActorsOnTile(Neighbor);
+    else
+        Occupants = World.GetActorsOnTile(Neighbor, true);
+    if (Occupants.Length > 0 || (Departing != none && World.AreOtherUnitsOnTile(Neighbor, Departing)))
     {
         Sites.bOccupied = true;
         return;
@@ -171,18 +189,51 @@ private function InspectNeighbor(out LandingSet Sites, TTile Neighbor, int HomeF
         Sites.Diagonal = Distance;
 }
 
-/** Cache the neighborhood independently of the direction of a hypothetical pull. */
-private function int ReadSites(XComGameState_Unit Enemy)
+/** Detect a destination or vacancy that could affect one of the eight sites. */
+private static function bool NearSite(TTile Origin, TTile Tile)
 {
-    local LandingSet Sites;
-    local int Index, HomeFloor;
-    local TTile Neighbor;
+    return Origin.Z == Tile.Z && Abs(Origin.X - Tile.X) <= 1 && Abs(Origin.Y - Tile.Y) <= 1;
+}
 
-    Index = Neighborhoods.Find('SourceID', Enemy.ObjectID);
-    if (Index != INDEX_NONE)
-        return Index;
+/** The new target tile is occupied. Only a verified departing unit may
+ * vacate its previous tile. A second unit or terrain object still blocks it.
+ */
+private function ProjectNeighbor(out LandingSet Sites, TTile Neighbor, int HomeFloor, XComGameState_Unit Enemy,
+    XComGameState_Unit Soldier, TTile TargetTile)
+{
+    if (Soldier != none && Neighbor == TargetTile)
+    {
+        Sites.bOccupied = true;
+        return;
+    }
+    if (Neighbor == Enemy.TileLocation)
+        InspectNeighbor(Sites, Neighbor, HomeFloor, Enemy);
+    else if (Soldier != none && Neighbor == Soldier.TileLocation)
+        InspectNeighbor(Sites, Neighbor, HomeFloor, Soldier);
+    else
+        InspectNeighbor(Sites, Neighbor, HomeFloor, none);
+}
+
+/** Share only neighborhoods whose occupancy is independent of the player's endpoint. */
+private function LandingSet ReadSites(XComGameState_Unit Enemy, TTile Origin,
+    XComGameState_Unit Soldier, TTile TargetTile)
+{
+    local LandingSet Sites, Saved;
+    local int HomeFloor;
+    local TTile Neighbor;
+    local bool bShared;
+
+    bShared = Soldier == none || (!NearSite(Origin, Soldier.TileLocation) && !NearSite(Origin, TargetTile));
+    if (bShared)
+    {
+        foreach Neighborhoods(Saved)
+        {
+            if (Saved.SourceID == Enemy.ObjectID && Saved.Origin == Origin)
+                return Saved;
+        }
+    }
     Sites.SourceID = Enemy.ObjectID;
-    Sites.Origin = Enemy.TileLocation;
+    Sites.Origin = Origin;
     HomeFloor = World.GetFloorTileZ(Sites.Origin, false);
     Neighbor.Z = Sites.Origin.Z;
     for (Neighbor.X = Sites.Origin.X - 1; Neighbor.X <= Sites.Origin.X + 1; ++Neighbor.X)
@@ -190,10 +241,12 @@ private function int ReadSites(XComGameState_Unit Enemy)
         for (Neighbor.Y = Sites.Origin.Y - 1; Neighbor.Y <= Sites.Origin.Y + 1; ++Neighbor.Y)
         {
             if (Neighbor != Sites.Origin)
-                InspectNeighbor(Sites, Neighbor, HomeFloor);
+                ProjectNeighbor(Sites, Neighbor, HomeFloor, Enemy, Soldier, TargetTile);
         }
     }
-    return Neighborhoods.AddItem(Sites);
+    if (bShared)
+        Neighborhoods.AddItem(Sites);
+    return Sites;
 }
 
 /** Explain the absence of preferred space without treating an unknown floor as free. */
@@ -221,22 +274,26 @@ private static function name NoPreferred(const out LandingSet Sites, bool bRequi
 function name Landing(XComGameState_Unit Enemy, XComGameState_Unit Soldier, TTile Tile,
     int ShooterMode, bool bVisibleEffect, float BindRange)
 {
+    if (ShooterMode < 0)
+        return 'condition_unknown';
+    if (Tile != Soldier.TileLocation && NearSite(Enemy.TileLocation, Soldier.TileLocation))
+        return 'vacancy_unknown';
+    if (NearSite(Enemy.TileLocation, Tile))
+        return 'occupancy_unknown';
+    return LandingFrom(Enemy, Enemy.TileLocation, none, Tile, ShooterMode, bVisibleEffect, BindRange);
+}
+
+/** Apply the installed landing constraints to either a current or a projected source. */
+function name LandingFrom(XComGameState_Unit Enemy, TTile Origin, XComGameState_Unit Soldier, TTile Tile,
+    int ShooterMode, bool bVisibleEffect, float BindRange)
+{
     local LandingSet Sites;
-    local int Index;
     local float Distance;
 
     if (ShooterMode < 0)
         return 'condition_unknown';
-    if (Tile != Soldier.TileLocation && Soldier.TileLocation.Z == Enemy.TileLocation.Z
-        && Abs(Soldier.TileLocation.X - Enemy.TileLocation.X) <= 1
-        && Abs(Soldier.TileLocation.Y - Enemy.TileLocation.Y) <= 1)
-        return 'vacancy_unknown';
-    if (Tile.Z == Enemy.TileLocation.Z && Abs(Tile.X - Enemy.TileLocation.X) <= 1
-        && Abs(Tile.Y - Enemy.TileLocation.Y) <= 1)
-        return 'occupancy_unknown';
-    Index = ReadSites(Enemy);
-    Sites = Neighborhoods[Index];
-    if (Sites.Origin != Enemy.TileLocation || !Current())
+    Sites = ReadSites(Enemy, Origin, Soldier, Tile);
+    if (!Current())
         return 'stale';
     if (ShooterMode == 1 && !Sites.bShooterSpace && Sites.bEffectSpace)
         return 'no_space';
