@@ -353,7 +353,7 @@ class ApproachOrder(unittest.TestCase):
         self.assertFalse(self.shorter())
         self.cache.BuildPathToTile.assert_not_called()
 
-    def move_order(self, recording=True, **overrides):
+    def move_order(self, recording=True, planner="mission", **overrides):
         """Join the real winner correction, final validity check and native move on the same state."""
         start = MAIN.index("if (bHavePlan && bMove && bSelectedRoute && BestUnit != none")
         stop = MAIN.index('if (bHavePlan && bMove && BestUnit != none && BestMovePlanner == "mission"',start)
@@ -381,8 +381,8 @@ class ApproachOrder(unittest.TestCase):
             BestUnit=self.unit,BestAction=self.row,BestTargetIndex=-1,CurrentFireDecision=decision,
             MissionRecorder=self.log if recording else None,DecisionInterval=0.1,FMax=max,
             DetonationCaptureFrame=self.frame,RejectedContactFrame=None,StopWithStatus=self.stop,StatusNoPlan=9)
-        env.update(overrides)
-        before = ('global RejectedContactFrame; BestMovePlanner="mission"; bPreContactChoice=false; '
+        env.update(overrides, Planner=planner)
+        before = ('global RejectedContactFrame; BestMovePlanner=Planner; bPreContactChoice=false; '
                   'bSelectedFirstBlue=true; BestScore=27; '
                   'BestMissionContactEvidence="status=1 reason=revealed_native_geometry_los opening_slot=2 ";')
         after = "return (bSuccess,BestScore,bPreContactChoice,bSelectedFirstBlue,BestMissionContactEvidence);"
@@ -468,6 +468,18 @@ class ApproachOrder(unittest.TestCase):
             self.assertIsNone(run(self.path,self.goal))
             self.assertIsNone(run.__globals__["RejectedContactFrame"])
             self.submit.assert_not_called()
+
+    def test_last_civilian_move_checks_live_offer(self):
+        """Either rescue planner needs an owned, current move even without a contact correction."""
+        for planner in ("civilian_progress", "civilian_rescue"):
+            for legal in (True, False):
+                self.row.AvailableCode = "AA_Success" if legal else "AA_NoActionPoints"
+                run = self.move_order(recording=False, planner=planner, CivilianMargin=0, bSelectedRoute=False)
+                result = run(self.path, self.goal)
+                self.assertEqual(legal, result is not None)
+                self.assertEqual(int(legal), self.submit.call_count)
+                if legal:
+                    self.assertEqual(self.path, self.submit.call_args.args[1])
 
     def test_invalid_offer_and_retry(self):
         """An unavailable order never reaches the engine, even if the same frame repeats."""

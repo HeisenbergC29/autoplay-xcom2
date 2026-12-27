@@ -67,6 +67,7 @@ struct CivilianRetryOption
 {
     var XComGameState_Unit Soldier;
     var array<TTile> Tried;
+    var float Distance;
 };
 
 struct RejectedAreaPlan
@@ -3930,6 +3931,36 @@ private function int PreferCivilianOffer(XComGameState_Unit Soldier, const out a
     return 1;
 }
 
+/** Keep the extra pass independent of history enumeration at zero margin.
+ * Rank at most six actors by distance in tiles to the nearest observed
+ * marker, breaking ties by actor ID. No reachability is inferred here.
+ */
+private static function QueueCivilianRetry(out array<CivilianRetryOption> Options,
+    CivilianRetryOption Entry, int Margin, const out array<TTile> Markers)
+{
+    local int Index;
+    local TTile Tile;
+
+    if (Margin != 0)
+    {
+        Options.AddItem(Entry);
+        return;
+    }
+    Entry.Distance = 1000000.0;
+    foreach Markers(Tile)
+    {
+        Entry.Distance = FMin(Entry.Distance, class'APX_MissionPlanner'.static.TileDistance(
+            Entry.Soldier.TileLocation, Tile));
+    }
+    for (Index = 0; Index < Options.Length; ++Index)
+    {
+        if (Entry.Distance < Options[Index].Distance || (Entry.Distance == Options[Index].Distance
+            && Entry.Soldier.ObjectID < Options[Index].Soldier.ObjectID))
+            break;
+    }
+    Options.InsertItem(Index, Entry);
+}
+
 /** Once the squad has completed its ordinary offers, compare at most four
  * unused probes, one per soldier. Record the frame only after spending a
  * probe. No route survives this decision and no order is submitted here.
@@ -3942,9 +3973,11 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
     APX_ExplosiveCoverKnowledge ExplosionSnapshot)
 {
     local CivilianRetryOption Entry;
+    local XComGameStateHistory ProbeHistory;
+    local XComGameState ProbeFrame;
     local array<TTile> Proposal;
     local string Outcome;
-    local int TargetID, InitialProbes;
+    local int TargetID, InitialProbes, BeforeAttempt;
     local float Value;
     local bool bFound;
 
@@ -3953,25 +3986,56 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
     Score = 0.0;
     CivilianID = 0;
     InitialProbes = Probes;
+    ProbeHistory = DetonationCaptureHistory;
+    ProbeFrame = DetonationCaptureFrame;
     Reason = "unchanged_frame";
     if (CivilianProbeHistory == DetonationCaptureHistory && CivilianProbeFrame == DetonationCaptureFrame
         && CivilianProbeIndex == HistoryIndex && CivilianProbePlayerID == PlayerID)
         return false;
+    if (Margin == 0 && (Civilians.Length == 0 || CoverChecks <= 0))
+    {
+        Reason = "no_markers";
+        if (Civilians.Length > 0)
+            Reason = "cover_budget";
+        return false;
+    }
     Reason = "no_eligible_soldier";
     foreach Options(Entry)
     {
         if (InitialProbes - Probes >= 4 || !IsCurrentAidDecision(HistoryIndex))
             break;
+        if (Margin == 0 && (!CurrentFireDecision(HistoryIndex, PlayerID)
+            || !class'APX_SquadPlanner'.static.IsLocalSoldier(Entry.Soldier, PlayerID)))
+        {
+            Reason = "changed";
+            return false;
+        }
         if (Probes <= 0 || CoverChecks <= 0)
         {
-            if (Rescuer == none)
+            // Exhaustion on the next actor must not erase the actual
+            // reason the last funded route failed (for example exposure).
+            if (Rescuer == none && (Margin != 0 || InitialProbes == Probes))
+            {
                 Reason = "budget";
+                if (Margin == 0 && CoverChecks <= 0)
+                    Reason = "cover_budget";
+            }
             break;
         }
+        BeforeAttempt = Probes;
         bFound = class'APX_MissionPlanner'.static.ChooseCivilianAlternative(Entry.Soldier,
             Civilians, Entry.Tried, Margin, HistoryIndex, Probes, Concealment, CoverChecks,
             Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot);
-        if (!IsCurrentAidDecision(HistoryIndex))
+        // Account for work already done even if pause or OFF interrupts
+        // the native call. Never mark the newer frame as already searched.
+        if (BeforeAttempt == InitialProbes && Probes < BeforeAttempt)
+        {
+            CivilianProbeHistory = ProbeHistory;
+            CivilianProbeFrame = ProbeFrame;
+            CivilianProbeIndex = HistoryIndex;
+            CivilianProbePlayerID = PlayerID;
+        }
+        if (!IsCurrentAidDecision(HistoryIndex) || (Margin == 0 && !CurrentFireDecision(HistoryIndex, PlayerID)))
             return false;
         if (bFound && !CanUseMove(Entry.Soldier, Proposal))
         {
@@ -3988,15 +4052,8 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
             CivilianID = TargetID;
             Reason = Outcome;
         }
-        else if (Rescuer == none)
+        else if (Rescuer == none && (Margin != 0 || InitialProbes == Probes || BeforeAttempt > Probes))
             Reason = Outcome;
-    }
-    if (Probes < InitialProbes && IsCurrentAidDecision(HistoryIndex))
-    {
-        CivilianProbeHistory = DetonationCaptureHistory;
-        CivilianProbeFrame = DetonationCaptureFrame;
-        CivilianProbeIndex = HistoryIndex;
-        CivilianProbePlayerID = PlayerID;
     }
     if (Rescuer == none)
         return false;
@@ -4468,6 +4525,7 @@ function MakeDecision(XComTacticalController PC)
     local int CivilianMargin, FinalCivilianThreatID, CivilianProbes, CivilianCandidateID, CivilianApproachID;
     local float CivilianApproachScore;
     local int CivilianOffer, CivilianMedicalComparisons, CivilianMedicalChecks, CivilianProbesBefore;
+    local int CivilianReserve;
     local array<CivilianRetryOption> CivilianOptions;
     local CivilianRetryOption CivilianOption;
     local XComGameState_Unit CivilianRescuer;
@@ -4602,7 +4660,13 @@ function MakeDecision(XComTacticalController PC)
         && class'APX_CivilianRescueKnowledge'.static.ReadRescueOptions(
             `XCOMHISTORY, FocusHistoryIndex, FocusBattle, CivilianMargin, FinalCivilianThreatID,
             RescueCivilians, RescueCivilianTiles, CivilianEvidence))
-        CivilianProbes = 24;
+    {
+        // Five complete scans cost at most 20. The next three probes
+        // still reach both direct goals of actor six, before the reserve.
+        if (CivilianMargin == 0)
+            CivilianReserve = 1;
+        CivilianProbes = 24 - CivilianReserve;
+    }
     bPostOpeningCheck = MissionRecorder != none && PatrolAmbushPlanner.HasResolvedOpening(
         OwnedActionContext, FocusBattle, PlayerRef.ObjectID, PlayerState.PlayerTurnCount, FocusHistoryIndex);
     bPostOpeningCoverMove = false;
@@ -5121,7 +5185,8 @@ function MakeDecision(XComTacticalController PC)
             bHavePlan = true;
             bSelectedRoute = false;
         }
-        if (CivilianMargin >= 0 && BestScore < 107.0)
+        if (CivilianMargin >= 0 && BestScore < 107.0
+            && (CivilianMargin != 0 || class'APX_SquadPlanner'.static.IsLocalSoldier(UnitState, PlayerRef.ObjectID)))
         {
             if (class'APX_MissionPlanner'.static.ChooseCivilianMove(UnitState, RescueCivilians,
                 CivilianMargin, FocusHistoryIndex, CivilianProbes, RemainingConcealmentChecks,
@@ -5162,7 +5227,7 @@ function MakeDecision(XComTacticalController PC)
             else if (CivilianMargin <= 1 && CivilianOption.Tried.Length > 0 && CivilianOptions.Length < 6)
             {
                 CivilianOption.Soldier = UnitState;
-                CivilianOptions.AddItem(CivilianOption);
+                QueueCivilianRetry(CivilianOptions, CivilianOption, CivilianMargin, RescueCivilianTiles);
             }
         }
         if (ChooseCompetitiveReposition(UnitState, BestScore,
@@ -5688,9 +5753,10 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
-    // Only unspent civilian probes are available after the last soldier.
+    // Release the reserved probe once. Ordinary and extra calls share 24.
     if (CivilianMargin >= 0 && CivilianMargin <= 1)
     {
+        CivilianProbes += CivilianReserve;
         CivilianProbesBefore = CivilianProbes;
         CivilianRetryChoice = "skipped";
         if (CivilianApproachID > 0)
@@ -5736,7 +5802,8 @@ function MakeDecision(XComTacticalController PC)
             }
             else if (CivilianProbesBefore > CivilianProbes)
                 CivilianRetryChoice = "rejected";
-            if (!IsCurrentAidDecision(FocusHistoryIndex))
+            if (!IsCurrentAidDecision(FocusHistoryIndex)
+                || (CivilianMargin == 0 && !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
             {
                 UntilDecision = FMax(0.25, DecisionInterval);
                 return;
@@ -5744,7 +5811,10 @@ function MakeDecision(XComTacticalController PC)
         }
         CivilianEvidence = CivilianEvidence @ "approach_kind=" $ CivilianApproachKind
             @ "alternate_probes=" $ (CivilianProbesBefore - CivilianProbes)
-            @ "alternate_reason=" $ CivilianRetryReason @ "alternate_choice=" $ CivilianRetryChoice;
+            @ "alternate_reason=" $ CivilianRetryReason @ "alternate_choice=" $ CivilianRetryChoice
+            @ "ordinary_probes=" $ (24 - CivilianProbesBefore) @ "reserved_probes=" $ CivilianReserve
+            @ "probe_history=" $ FocusHistoryIndex @ "probe_player=" $ PlayerRef.ObjectID
+            @ "cover_left=" $ RemainingTempoCoverChecks @ "concealment_left=" $ RemainingConcealmentChecks;
     }
 
     // Explore only when the whole squad lacks an objective, attack or useful
@@ -6668,6 +6738,8 @@ function MakeDecision(XComTacticalController PC)
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
     bCheckApproach = !bArea && (bCheckAid
+        || (bMove && (BestMovePlanner == "civilian_rescue" || BestMovePlanner == "civilian_progress")
+            && CivilianMargin == 0)
         || (PairOpening != none && PairOpening.Tracks(BestUnit, BestAction, BestTargetIndex, bMove, BestMovePlanner))
         || (PullView != none && PullView.RetreatMoverID == BestUnit.ObjectID)
         || (bMove && BestMovePlanner == "mission" && PullView != none

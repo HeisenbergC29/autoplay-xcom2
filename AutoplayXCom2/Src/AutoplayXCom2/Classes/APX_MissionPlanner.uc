@@ -30,6 +30,16 @@ struct MissionGoal
     var string BerserkerSabotageGoalSource;
 };
 
+/** Local to one soldier and scan. Two different markers can yield the
+ * same endpoint. Keep failed attempts and the first verified blue path.
+ */
+struct CivilianPathMemo
+{
+    var array<TTile> Checked;
+    var array<TTile> SafePath;
+    var float ExtraRisk;
+};
+
 /** Longest recognized melee option for one contact in this exit search.
  * Distances are in tiles, movement cost in native mobility units and hit in HP.
  */
@@ -2939,6 +2949,47 @@ private static function bool CheckSupportedBlueSteps(XComGameState_Unit Soldier,
     return true;
 }
 
+/** Check a single route under the remaining safety budgets. Only the
+ * geometry and risk are shared across goals. The caller prices each
+ * marker independently, even when both lead to the same legal tile.
+ */
+private static function bool CheckCivilianRoute(XComGameState_Unit Soldier, XGUnit Visualizer,
+    TTile Tile, float StartSupport, int Margin, out CivilianPathMemo Memo, out int RemainingConcealment,
+    out int RemainingCover, out array<TTile> Path, out float ExtraRisk, out string Reason,
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, APX_HazardKnowledge Hazards, float MaxCost)
+{
+    if (Margin == 0)
+    {
+        if (class'APX_PlantInteractionKnowledge'.static.ContainsTile(Memo.Checked, Tile))
+        {
+            Reason = "previously_rejected";
+            if (Memo.SafePath.Length < 2 || Memo.SafePath[Memo.SafePath.Length - 1] != Tile)
+                return false;
+            Path = Memo.SafePath;
+            ExtraRisk = Memo.ExtraRisk;
+            return true;
+        }
+        Memo.Checked.AddItem(Tile);
+    }
+    Reason = "native_path";
+    if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) || Path.Length < 2
+        || Path[0] != Soldier.TileLocation || Path[Path.Length - 1] != Tile)
+        return false;
+    if (Hazards != none && !CheckSupportedBlueSteps(Soldier, Visualizer.m_kReachableTilesCache,
+        Path, MaxCost, StartSupport, Hazards, Reason))
+        return false;
+    if (!CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
+        ExplosionSnapshot, Reason))
+        return false;
+
+    if (Margin == 0)
+    {
+        Memo.SafePath = Path;
+        Memo.ExtraRisk = ExtraRisk;
+    }
+    return true;
+}
+
 /** Build one affordable blue path to an actual cache endpoint. All offers
  * use the same exposure, cover, concealment and rescue score. The extra
  * attempt supplies the current delayed snapshot and blue cache limit.
@@ -2946,7 +2997,7 @@ private static function bool CheckSupportedBlueSteps(XComGameState_Unit Soldier,
 private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUnit Visualizer,
     XComGameState_Unit Civilian, TTile Tile, int Margin, int RetainedAP, float StartSupport,
     out int RemainingConcealment, out int RemainingCover, out array<TTile> Path, out float Score,
-    out string Reason, optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    out string Reason, out CivilianPathMemo Memo, optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     optional APX_HazardKnowledge Hazards, optional float MaxCost)
 {
     local TTile Origin;
@@ -2975,15 +3026,8 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
     if (Before <= After || (!bInRing && Before - After < 1.0)
         || (Origin.Z == Civilian.TileLocation.Z && Before <= Radius))
         return false;
-    Reason = "native_path";
-    if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, Path) || Path.Length < 2
-        || Path[0] != Origin || Path[Path.Length - 1] != Tile)
-        return false;
-    if (Hazards != none && !CheckSupportedBlueSteps(Soldier, Visualizer.m_kReachableTilesCache,
-        Path, MaxCost, StartSupport, Hazards, Reason))
-        return false;
-    if (!CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
-        ExplosionSnapshot, Reason))
+    if (!CheckCivilianRoute(Soldier, Visualizer, Tile, StartSupport, Margin, Memo,
+        RemainingConcealment, RemainingCover, Path, ExtraRisk, Reason, ExplosionSnapshot, Hazards, MaxCost))
         return false;
 
     Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
@@ -3011,6 +3055,7 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
     local array<TTile> Path;
     local float CandidateScore, StartSupport;
     local int Probe, Branch;
+    local CivilianPathMemo Memo;
     local TTile Goal, Tile;
     local string Reason;
 
@@ -3053,7 +3098,7 @@ static function bool ChooseCivilianMove(XComGameState_Unit Soldier,
             Tried.AddItem(Tile);
             if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Tile, Margin,
                 RemainingPoints.Length, StartSupport, RemainingConcealment, RemainingCover,
-                Path, CandidateScore, Reason, ExplosionSnapshot))
+                Path, CandidateScore, Reason, Memo, ExplosionSnapshot))
                 continue;
             if (CandidateScore > Score)
             {
@@ -3132,6 +3177,7 @@ static function bool ChooseCivilianAlternative(XComGameState_Unit Soldier,
     local array<name> RemainingPoints;
     local array<TTile> Tiles;
     local TTile Origin, Destination;
+    local CivilianPathMemo Memo;
     local float MaxCost;
 
     Path.Length = 0;
@@ -3143,8 +3189,14 @@ static function bool ChooseCivilianAlternative(XComGameState_Unit Soldier,
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
         return false;
     Reason = "budget";
-    if (RemainingProbes <= 0 || RemainingCover <= 0 || (Soldier.IsConcealed() && RemainingConcealment <= 0))
+    if (RemainingProbes <= 0 || RemainingCover <= 0)
         return false;
+    if (Soldier.IsConcealed() && RemainingConcealment <= 0)
+    {
+        if (Margin == 0)
+            Reason = "concealment_budget";
+        return false;
+    }
     Reason = "move_cost";
     if (!ActionPointsAfterBlueMove(Soldier, RemainingPoints))
         return false;
@@ -3167,7 +3219,7 @@ static function bool ChooseCivilianAlternative(XComGameState_Unit Soldier,
     CivilianID = Civilian.ObjectID;
     if (!ScoreCivilianPath(Soldier, Visualizer, Civilian, Destination, Margin, RemainingPoints.Length,
         NearestSupportDistance(Soldier, Origin), RemainingConcealment, RemainingCover,
-        Path, Score, Reason, ExplosionSnapshot, Hazards, MaxCost))
+        Path, Score, Reason, Memo, ExplosionSnapshot, Hazards, MaxCost))
         return false;
     if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex || !Soldier.IsAbleToAct()
         || !HasLegalMove(Soldier) || !class'APX_CivilianRescueKnowledge'.static.IsVisibleRescueCivilian(Civilian))
