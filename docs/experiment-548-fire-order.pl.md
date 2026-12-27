@@ -38,3 +38,80 @@ dane dla wskazanej jednostki. Slot ma znaczenie w obrębie tej oferty
 i tej decyzji. APX_Controller.CanUseAction odrębnie sprawdza właściciela
 i liczbę użyć dla danej jednostki, zdolności i celu. Odczyt danych
 diagnostycznych nie może dopisać strzału do porównania ani ponowić rozkazu.
+
+## Zasada v159
+
+Przegląd dotyczy zwycięskiej akcji bojowej każdego żołnierza.
+Przy dwóch celach uwzględnia też słabszy cel tej samej zdolności.
+Nadal wystarcza jedna odmowa, aby przerwać kwalifikację. Po niej
+odczytujemy z dalszej oferty tylko identyfikatory, rodzinę i kształt
+akcji. Nie uruchamiamy kolejnego podglądu obrażeń ani sprawdzenia drogi.
+Wynik porównania nie tworzy drugiego rozkazu. Nowa decyzja korzysta
+z aktualnych danych gry.
+
+W istniejącym odroczonym wpisie fire_order pole gate zachowuje
+dotychczasowe znaczenie. Pole entry podaje powód na wejściu.
+
+| gate | entry | Znaczenie |
+| --- | --- | --- |
+| scope | frame, targets, actors | Brak stanu gry, inna liczba celów lub liczba żołnierzy z AP poza zakresem. |
+| scope | no_receipt | Jeden żołnierz bez zapamiętanego otwarcia. |
+| incomplete | interrupted | Konkretna oferta przerwała kwalifikację. |
+| incomplete | winner | Brakuje zwycięskiej akcji co najmniej jednej jednostki. |
+| incomplete | rows | Za mało powiązań żołnierzy z celami, by porównać warianty. |
+| incomplete | baseline | Nie udało się potwierdzić wyboru bazowego wraz z jego punktacją. |
+| dalsza ocena | complete | Wejście do porównania jest kompletne. Stosujemy nadal wszystkie kontrole priorytetu, wyceny i aktualności. |
+
+Dla jednej lub dwóch jednostek first i second pokazują kolejno ID
+żołnierza, ID i nazwę zdolności (do 64 znaków), numer slotu, ID celu
+i przyczynę. Przy przerwaniu na konkretnym celu wskazują ten slot.
+W przeciwnym razie wskazują slot wybrany dla jednostki. Przy braku
+oferty (no_offer) ID zdolności i celu wynoszą zero, a slot −1.
+Licznik winners obejmuje tylko kompletnie zakwalifikowane akcje.
+Licznik qualified odpowiada liczbie wierszy shot (do czterech).
+Wiersz może zostać zachowany, mimo że kolejny cel tej samej zdolności
+zablokował całą parę.
+
+- unsupported_family oznacza rodzinę nieobsługiwaną przez to porównanie.
+  skipped oznacza pominięcie sprawdzenia po wcześniejszej odmowie.
+  Żaden z tych powodów nie wyklucza zwykłego wyboru danej akcji.
+- no_ledger, no_ability, input, slot i limit wyjaśniają blokady oferty.
+  ledger_limit, identity, no_value, duplicate, moving, low_value,
+  bind, target i multiple dotyczą wyceny konkretnego celu.
+  Przy wcześniejszym odrzuceniu zachowujemy powód z przedrostkiem
+  rejected_, np. rejected_visibility_or_safety. unavailable oznacza
+  niepotwierdzoną dostępność lub własność. repeat dotyczy limitu
+  użyć tej zdolności przez tego żołnierza wobec tego celu.
+- source rozróżnia opening, reply_pending i fresh_reply. Ostatnie
+  oznaczenie wymaga potwierdzenia historii oraz kontekstu otwarcia.
+  Przy reply_pending potwierdzenie mogło nie zostać sprawdzone, np.
+  gdy wcześniej zabrakło drugiego celu dostępnego dla strzelca.
+
+Raport tekstowy oraz decision_evidence.decisions[].fire_order w JSON
+odróżniają offers od shots, wysłanego rozkazu i odpowiedzi. Odczyt
+wymaga jednoznacznego wpisu v159 dla gracza i historii decyzji.
+Zachowujemy limit kolejki i pierwszeństwo właściwego rozkazu. Brak
+opcjonalnego wpisu nie przesądza o przyczynie pominięcia. Nie
+uzupełniamy starszych sesji wnioskami z nowych testów. Szczegóły
+dalszej blokady unpriced i wspólnego otwarcia pozostają poza #548.
+
+## Kontrole i scenariusz do zbiorczego testu Windows WOTC
+
+Testy test_fire_order_v138 korzystają z funkcji planisty, fragmentów
+kontrolera, kolejki rejestratora oraz obu postaci raportu. Stan natywny,
+podglądy, dostępne oferty i odpowiedź silnika zastępują dane kontrolne.
+W próbach odpowiadających D15, D20 i D22 drugi żołnierz nadal wykonuje
+odpowiednio strzał snajpera, przeładowanie i zwykły strzał. W ostatniej
+próbie oferta strzału pozostaje widoczna jako skipped mimo zera wierszy.
+
+1. Na wyznaczonym wspólnym SHA bez kodów włączyć Autoplay przy dwóch
+   widocznych wrogach. Zachować zapis z dwoma żołnierzami z AP oraz
+   dla porównania z trzema. Sprawdzić owner, history, actors i targets.
+2. Przy przeładowaniu pierwszej jednostki i zwykłym strzale drugiej
+   sprawdzić w raporcie oba ID i cele, powód blokady i rozkaz faktycznie
+   przyjęty przez grę. Porównać z parą, w której strzela snajper.
+3. Dla dwóch zwykłych strzelców z trzema powiązaniami sprawdzić obie
+   kolejności, pojedynczy rozkaz i zmianę historii. Po trafieniu albo
+   pudle porównać nową ocenę partnera z jego bieżącymi celami i AP.
+   Sprawdzić oddzielnie brak celu, pauzę, OFF i odmowę gry. Nie zakładać,
+   że wynik był znany w chwili pierwszego wyboru.

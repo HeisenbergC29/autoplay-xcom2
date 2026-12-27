@@ -1,4 +1,4 @@
-"""Trace v125 through v158 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v159 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 

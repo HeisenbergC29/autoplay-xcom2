@@ -46,6 +46,11 @@ def bind_review(fixture, visible):
         if name == "NoteAttackScore":
             args = args.replace("BindMissChance,DirectShots", "BindMissChance=0,DirectShots=None")
         body = function_body(SOURCE, name)
+        if name == "DirectValue":
+            # Return the UC out parameter only for callers requesting a rejection reason.
+            args = args.replace("Rejection", "Rejection=None")
+            body = "Requested = Rejection != none;" + re.sub(
+                r"return (-1.0|Value);", r"return (\1, (\1, Rejection))[Requested];", body)
         # Reuse the adapter's UC concatenation support for named diagnostic strings.
         body = body.replace("BindFields", "Detail")
         body = re.sub(r"class'(\w+)'\.static\.", r"\1.", body)
