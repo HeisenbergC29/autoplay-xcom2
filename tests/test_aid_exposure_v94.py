@@ -14,7 +14,8 @@ from test_ui_gating import CLASSES, function_body
 
 SOURCE = (CLASSES / "APX_AidExposure.uc").read_text(encoding="utf-8-sig")
 FIELDS = ("Lanes,PullOnly,Defense,PullID,BindID,Bonus,LandingGate,Geometry,Positions,"
-          "LastSight,LastLanding,MoverID,RejectedIndex,ComparedMovers,bIncomplete,LastImpact,LastApproach")
+          "LastSight,LastLanding,MoverID,RejectedIndex,ComparedMovers,bIncomplete,LastImpact,LastApproach,LastFuture,"
+          "RetreatMoverID,RetreatBefore,RetreatAfter,RetreatBindSource,RetreatDetail")
 
 
 def adapt(name, body):
@@ -30,7 +31,7 @@ def adapt(name, body):
     defaults = {"CollectPulls": "bOther=false;", "Threatens": "Sight=NS(); bPossible=false;",
                 "RiskAt": "Total=0; Worst=0;"}
     defaults["CaptureMovement"] = "Known=UCArray();"
-    defaults["MovementRisk"] = "Sample=NS(AbilityID=0,FloorValue=0);"
+    defaults["MovementRisk"] = "Sample=NS(AbilityID=0,FloorValue=0,BindSource=0);"
     return "global " + FIELDS + ";" + defaults.get(name, "") + body
 
 
@@ -143,7 +144,7 @@ class AidExposureTests(unittest.TestCase):
             return plan
 
         return bind_view(NS(Approaches=UCArray(),NewApproach=getattr(self,"new_approach",unavailable),
-            NewImpact=getattr(self,"new_impact",fallback), Positions=UCArray(), ComparedMovers=UCArray(), MoverID=0, int=int,
+            NewImpact=getattr(self,"new_impact",fallback), Positions=UCArray(), ComparedMovers=UCArray(), RetreatMoverID=0, MoverID=0, int=int,
             APX_PullGeometry=getattr(self, "geometry", None) or self.clear_geometry(), NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
             PullID=0, BindID=0, Bonus=0, DecisionIndex=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,
             XWORLD=self.t.XWORLD, XComGameState_Unit=lambda x:x, XComGameState_Ability=lambda x:x,

@@ -248,7 +248,7 @@ class ConcealedComparison(unittest.TestCase):
         call = MAIN.index("SubmittedContext = class'XComGameStateContext_Ability'")
         send = MAIN[call:MAIN.index(";",call)+1].replace("class'XComGameStateContext_Ability'.static.","Native.")
         native = Mock()
-        env = dict(self=driver,Approach=api,BestUnit=selected,BestAction=deepcopy(action),BestTargetIndex=slot,
+        env = dict(PullView=None,self=driver,Approach=api,BestUnit=selected,BestAction=deepcopy(action),BestTargetIndex=slot,
             BestPath=path,BestLocations=UCArray(),PlayerRef=ambush.reference(1),FocusHistoryIndex=18,
             CurrentFireDecision=current,bMove=False,bArea=False,AmbushOutcome="correction",MissionRecorder=None,
             FMax=max,DecisionInterval=0.1,DetonationCaptureFrame=object(),Native=native)

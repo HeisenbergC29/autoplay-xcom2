@@ -78,7 +78,7 @@ def bind(instance):
     for kind, names in re.findall(r"^var (\S+) (.*?);", SOURCE, re.M):
         for name in names.split(', '):
             fields.append(name)
-            env[name] = {'array<TTile>': UCArray(), 'array<float>': UCArray(), 'string': '', 'bool': False}.get(kind, 0)
+            env[name] = {'APX_AidExposure': None, 'array<TTile>': UCArray(), 'array<float>': UCArray(), 'string': '', 'bool': False}.get(kind, 0)
     for name, args in re.findall(r"\bfunction\s+\w+\s+(\w+)\(([^)]*)\)", SOURCE, re.S):
         params = ','.join(part.split()[-1] for part in args.split(',') if part.strip())
         body = 'global ' + ','.join(fields) + ';' + adapt(function_body(SOURCE, name))
@@ -111,7 +111,7 @@ def controller_decision(instance, with_order=False, **changes):
             + before + rank + capture + 'if (LaterWinner != none) BestUnit=LaterWinner;' + choose
             + 'return (bMove,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence,BestAction,BestTargetIndex);')
     values = dict(vars(instance), APX_LastSoldier=instance, Option=instance, bVisibleThreats=True, ExplosionSnapshot=None,
-                  UnitShots=None,
+                  UnitShots=None, PullView=None,
                   bCandidateMove=True, MissionMovePlanner='mission', MissionMoveDiagnostic='reason=no_legal_move',
                   TraceCandidateMove=lambda *_: True, DeferredBudgetPrefix=UCArray(), LaterWinner=None,
                   CandidateRouteGoal=0, bContactSearch=False, iCandidateFirstBlue=0, RangedTargetID=50,

@@ -5450,6 +5450,7 @@ function MakeDecision(XComTacticalController PC)
             && class'APX_LastSoldier'.static.IsAlone(UnitState))
         {
             LastSoldier = new(self) class'APX_LastSoldier';
+            LastSoldier.ExposureView = PullView;
             LastSoldier.ExplosionSnapshot = ExplosionSnapshot;
             LastSoldier.UnitID = UnitState.ObjectID;
             LastSoldier.TargetID = BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID;
@@ -5855,7 +5856,7 @@ function MakeDecision(XComTacticalController PC)
             BestMissionContactEvidence = "";
             bMove = false;
         }
-        if (LastSoldier.bStaleMelee || !IsCurrentAidDecision(FocusHistoryIndex))
+        if (LastSoldier.bStaleMelee || LastSoldier.PullGate == "incomplete" || !IsCurrentAidDecision(FocusHistoryIndex))
             return;
     }
 
@@ -6614,6 +6615,7 @@ function MakeDecision(XComTacticalController PC)
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
     bCheckApproach = !bArea && (bCheckAid
+        || (PullView != none && PullView.RetreatMoverID == BestUnit.ObjectID)
         || (bMove && BestMovePlanner == "mission" && PullView != none
             && PullView.ComparedMovers.Find(BestUnit.ObjectID) != INDEX_NONE)
         || (ConeReview != none && ConeReview.bCompared)

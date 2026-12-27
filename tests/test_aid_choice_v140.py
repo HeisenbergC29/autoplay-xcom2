@@ -356,6 +356,7 @@ def submission(case, player_id=1):
         AmbushOutcome="",PlayerRef=ref(player_id),FocusHistoryIndex=case.index,Approach=case.map,AidTiming=t,
         DecisionInterval=0.1,CurrentFireDecision=current,PC=NS(GameStateMoveUnitSingle=case.move),
         Native=NS(ActivateAbility_ReturnContext=case.cast))
+    env.setdefault("PullView", None)
     return compile_fragment("Submit","RejectedContactFrame",gate+dispatch,env)(None)
 
 

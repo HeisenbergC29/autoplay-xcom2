@@ -890,7 +890,7 @@ def approach_summary(sample):
 
 
 def pull_position(fields, position, observation, with_impact=False, with_approach=False):
-    """Validate one v148 through v151 movement position, preserving separate raw risk and control floor."""
+    """Validate a movement position, preserving separate raw risk and control floor."""
     prefix = position + '_'
     raw = [fields.get(prefix + key, '') for key in ('x', 'y', 'z', 'enemy', 'pull', 'link')]
     if not all(re.fullmatch(r'0|[1-9]\d{0,9}', token) for token in raw):
@@ -981,12 +981,115 @@ def movement_geometry(markers, history, start, choice, with_impact=False, with_a
     return samples
 
 
+def retreat_price(token, position, actor, adjusted):
+    """Check a compact v152 endpoint against the existing conditional impact and movement weights."""
+    parts = token.lower().split(',', 7)
+    if len(parts) != 8 or not all(re.fullmatch(r'[1-9]\d{0,9}', raw) for raw in parts[2:4]):
+        return None
+    try:
+        ordinary, floor = map(float, parts[:2])
+    except ValueError:
+        return None
+    enemy, ability = map(int, parts[2:4])
+    sight, landing, future, damage = parts[4:]
+    direct = pull_floor(sight, landing, position)
+    witnessed = sight in ('current', 'projected') and landing == 'bind_possible'
+    if (direct is None or len({actor, enemy, ability}) != 3 or max(enemy, ability) > 2147483647
+            or not isfinite(ordinary) or ordinary < 0 or not isfinite(floor) or floor < 0
+            or abs(max(ordinary, floor) - adjusted) > 0.0001
+            or (future == 'not_checked') != (witnessed or sight == 'excluded')
+            or (future not in ('not_checked', 'unconfirmed') and future not in PULL_LANDINGS)):
+        return None
+    impact = bind_impact(damage, future if future == 'bind_possible' else landing)
+    if not impact:
+        return None
+    plan = dict(status='possible', landing=future) if future in PULL_LANDINGS else {}
+    expected = max(movement_floors(direct, landing, plan, impact))
+    if abs(expected - floor) > 0.0001:
+        return None
+    return dict(ordinary=ordinary, floor=floor, adjusted=adjusted, enemy=enemy, pull=ability, sight=sight,
+                landing=landing, after_move=future, bind_impact=impact, bind_line=witnessed or future == 'bind_possible')
+
+
+def retreat_pair(fields, actor, before, after):
+    """Validate both positions and retain a separate Bind witness even when a different lane wins."""
+    origin = retreat_price(fields.get('price_before', ''), 'origin', actor, before)
+    end = retreat_price(fields.get('price_after', ''), 'end', actor, after)
+    raw = fields.get('bind_reply', '')
+    if not origin or not end or not re.fullmatch(r'0|[1-9]\d{0,9}', raw):
+        return None
+    reply = int(raw)
+    if (reply > 2147483647 or reply in (actor, origin['pull'], end['pull'])
+            or (end['bind_line'] and not 0 < reply <= end['enemy'])
+            or (origin['pull'] == end['pull'] and origin['enemy'] != end['enemy'])
+            or (fields['reason'] == 'bind_remains' and not reply)
+            or (reply and fields['prefer_move'].lower() == 'true')):
+        return None
+    return dict(origin=origin, end=end, bind_source=reply or None)
+
+
+def last_retreat(markers, history, start):
+    """Read a deferred ranged comparison in its original decision, independently of any later order."""
+    if len(markers) != 1 or history < 0 or markers[0]['seq'] <= start:
+        return None
+    fields = detail_fields(markers[0])
+    gate = fields.get('pull_gate')
+    if (gate not in ('route', 'unavailable', 'incomplete', 'priced') or fields.get('route_history') != str(history)
+            or fields.get('enemy_readiness') != 'unknown' or fields.get('route_status') != 'qualified'
+            or fields.get('prefer_move', '').lower() not in ('true', 'false') or not fields.get('reason')):
+        return None
+    try:
+        actor, step, source = (int(fields[k]) for k in ('unit', 'stop_step', 'stop_source'))
+        before, peak, after = (float(fields['risk_' + k]) for k in ('before', 'peak', 'after'))
+    except (KeyError, ValueError):
+        return None
+    reason = fields['reason']
+    prefer = fields['prefer_move'].lower() == 'true'
+    if (not 0 < actor <= 2147483647 or not 0 <= source <= 2147483647 or source == actor or not -1 <= step <= 31
+            or not all(isfinite(v) and (v >= 0 or v == -1) for v in (before, peak, after))
+            or (peak == -1) != (after == -1) or (after < 0 and gate != 'route')
+            or (after >= 0 and (step != -1 or before < 0))
+            or (source > 0) != (reason == 'new_exposure') or (source and step <= 0)
+            or prefer != (reason == 'escape_lethal_reply') or (prefer and gate in ('route', 'incomplete'))
+            or (gate == 'incomplete') != (reason == 'unverified_pull')
+            or (gate != 'priced' and (reason == 'bind_remains' or 'bind_reply' in fields))):
+        return None
+    review = dict(unit=actor, gate=gate, reason=reason, marker_seq=markers[0]['seq'],
+                  prefer_move=prefer, readiness='unknown',
+                  stop_step=None if step < 0 else step, stop_source=source or None,
+                  before=None if before < 0 else before, ordinary_peak=None if peak < 0 else peak,
+                  after=None if after < 0 else after)
+    if gate == 'priced':
+        pair = retreat_pair(fields, actor, before, after)
+        if not pair:
+            return None
+        review.update(pair)
+    return review
+
+
+def retreat_summary(review):
+    """Describe the proposed route and cause of a veto without turning missing values into zeros."""
+    line = (f"last soldier unit={review['unit']} {review['reason']} pull={review['gate']}"
+            f" prefer_move={review['prefer_move']} ordinary_peak={review['ordinary_peak']}")
+    if review['stop_step'] is not None:
+        line += f" step={review['stop_step']} source={review['stop_source']}"
+    if review['gate'] != 'priced':
+        return line + f" before={review['before']} after={review['after']}"
+    for key in ('origin', 'end'):
+        sample = review[key]
+        line += (f" {key} ordinary={sample['ordinary']:g} floor={sample['floor']:g} adjusted={sample['adjusted']:g}"
+                 f" enemy={sample['enemy']} sight={sample['sight']} landing={sample['landing']}"
+                 f" after_move={sample['after_move']}")
+    return line + f" bind_source={review['bind_source']} readiness=unknown"
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_bind = revisions == ['mission-report-v151']
+    with_last = revisions == ['mission-report-v152']
+    with_bind = with_last or revisions == ['mission-report-v151']
     with_approach = with_bind or revisions == ['mission-report-v150']
     with_impact = with_approach or revisions == ['mission-report-v149']
     geometry = with_impact or revisions == ['mission-report-v148']
@@ -999,6 +1102,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     support = defaultdict(list)
     pulls = defaultdict(list)
     movements = defaultdict(list)
+    last_routes = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1019,6 +1123,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             pulls[decision].append(row)
         elif geometry and row['event'] == 'marker' and row.get('kind') == 'pull_geometry':
             movements[decision].append(row)
+        elif with_last and row['event'] == 'marker' and row.get('kind') == 'last_soldier':
+            last_routes[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -1048,6 +1154,9 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                     and (review := movement_geometry(movements[decision], history, item['decision_seq'],
                                                     proposal, with_impact, with_approach))):
                 item['pull_geometry'] = review
+        if not invalid and decision in last_routes and starts[decision]:
+            if review := last_retreat(last_routes[decision], history, item['decision_seq']):
+                item['last_soldier'] = review
         if not choices:
             if submitted or decision in unresolved:
                 status = 'response_unverified'
@@ -1163,6 +1272,8 @@ def summary_lines(report):
                 if review['best']['net_damage'] is None:
                     line += " post-turn damage unknown"
             lines.append(line)
+        if review := row.get('last_soldier'):
+            lines.append(f"    D{row['decision']} {retreat_summary(review)}")
         for proposal in row.get('pull_geometry', []):
             for key in ('origin', 'end'):
                 sample = proposal[key]
