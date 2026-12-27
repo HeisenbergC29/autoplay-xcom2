@@ -37,3 +37,74 @@ wysłania rozkazu. Te pomiary nie określają wyniku misji.
   wymóg odpowiedniej liczby i rodzaju AP od zużycia po wykonaniu akcji.
   Odmowa wyceny strzału kończącego turę nie rozstrzyga, czy gracz może
   wykonać zwykłą akcję.
+
+## Reguła v160
+
+Obowiązują te same warunki i kolejność odczytów. W czasie ponownego
+przeglądu zapamiętujemy pierwszą odmowę. Strzał bez wyceny pozostaje
+wśród zaobserwowanych ofert, więc drugi strzelec nie uzyska z tego powodu
+pozornej wyłączności na cel. Usunięcie niepełnego zestawu usuwa wszystkie
+oferty i plany. Zostaje wyłącznie krótki opis pierwszej blokady.
+Nowy przegląd zeruje opis. Ponowne porównanie bez nowego skanowania
+nie korzysta z poprzedniego wyniku porównania.
+
+Przy gate=unpriced istniejący odroczony wpis fire_order może zawierać
+jeden dodatkowy element price_stop. Składa się z etapu, przyczyny i ID
+żołnierza, zdolności, źródła broni i celu, oddzielonych ukośnikami.
+Zero oznacza brak ustalonego ID. Identyfikator broni pochodzi z referencji
+zdolności. Sam w sobie nie potwierdza, że żołnierz ma tę broń na wyposażeniu.
+
+| Etap | Co sprawdzono |
+| --- | --- |
+| scan | Aktualność historii, gracza, jednostek i ofert, cele, ograniczenia i warunki aktywacji. |
+| shot | Pierwsza rozpoznana przeszkoda w wycenie konkretnej oferty. |
+| pair | Aktualność porównania, kompletność powiązań, ryzyko lub obliczenie wariantów. |
+| reply | Potwierdzenie otwarcia w historii, wycena odpowiedzi lub aktualność po wycenie. |
+| match | Wiersza z pierwszego przeglądu nie udało się potwierdzić po wycenie. ID dotyczą tego pierwotnego wiersza. |
+
+W próbach z tabeli powyżej podgląd obrażeń daje damage_preview. Darmowy
+koszt daje free_cost, a nieudana projekcja typu i liczby AP daje
+ap_projection. Shredder zatrzymuje sprawdzenie efektów (effects),
+DeathFromAbove założenie o zakończeniu akcji (action_perk). Plecak daje
+weapon_slot, inny właściciel weapon_owner, odporność immunity, wynik 150
+hit_preview, a H6 zamiast H7 daje cache_history. Kategoria może obejmować
+kilka umiejętności. Nie przypisujemy nazwy umiejętności na podstawie
+samego kodu odmowy.
+
+Przykład shot/immunity/1/11/31/21 oznacza, że dla zdolności 11 jednostki
+1 z referencją broni 31 napotkano odporność celu 21. Zwykła akcja tej
+jednostki nadal może trafić do rozpatrzenia wobec celu 22. Przy odmowie
+na etapie odczytu, np. scan/cache_history/1/0/0/0, nie znamy jeszcze
+tożsamości bieżącej oferty. Próba odpowiedzi bez potwierdzonego
+kontekstu dostaje reply/context, a nieudana wycena po zweryfikowaniu
+kontekstu może dać reply/price albo bardziej szczegółową przyczynę
+z etapów scan lub shot.
+
+W JSON pole decision_evidence.decisions[].fire_order.price_stop jest
+opcjonalne. Raport tekstowy pokazuje etap, przyczynę i identyfikatory
+obok wcześniejszych danych o kwalifikacji. Odczyt obowiązuje od v160
+dla jednoznacznego wpisu właściwego gracza i historii. Odpowiedź gry
+i przypisany wynik nadal są osobnymi obserwacjami. Niepewny odczyt
+nie pozwala wnioskować o braku legalnego celu. Zachowano budżet kolejki.
+Brak wpisu w archiwum nie ustala przyczyny.
+
+## Kontrole i scenariusz do zbiorczego testu Windows WOTC
+
+Testy test_shot_offers oraz test_fire_order_v138 wykonują logikę
+planowania, fragmenty kontrolera, zapis odroczony i oba warianty raportu.
+Stan gry, odpowiedzi natywne i podglądy są kontrolowane. Weryfikujemy
+też pierwszą przyczynę przy kilku blokadach, czyszczenie stanu, brak
+drugiego rozkazu, świeżą odpowiedź i zgodność przy wyłączonym rejestrowaniu.
+
+1. Na wyznaczonym wspólnym SHA, w misji bez kodów, zebrać przykład
+   dwóch żołnierzy z AP, dwóch widocznych wrogów i trzech zwykłych
+   powiązań. Porównać obie kolejności, wybraną akcję i jej wynik.
+2. Przy wycenie blokowanej przez wyposażenie lub umiejętność sprawdzić
+   w raporcie źródło broni, użytkownika, zdolność i cel. Zestawić
+   przyczynę z wyposażeniem i kosztami AP. Nie wymuszać stanu gry
+   dla wywołania niespójnego podglądu ani nieaktualnych danych.
+3. Po pierwszym rozkazie zweryfikować nową historię, stan celu i oferty
+   partnera. Odróżnić brak potwierdzonego kontekstu od nowej wyceny.
+   Sprawdzić również pauzę, OFF i przejście do tury przeciwnika.
+   Po zmianie sytuacji poprzednia odmowa nie powinna wracać bez nowego
+   potwierdzenia.

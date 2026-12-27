@@ -18,7 +18,7 @@ from test_ui_gating import CLASSES, function_body
 from uc_math import load_uc_function
 
 SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
-FIELDS = "Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
+FIELDS = "ScanFailure|ComparisonFailure|Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
            "|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
@@ -84,6 +84,12 @@ def adapt(name, body):
     if name == "ExportConeShot":
         body = 'Heal=0; Detail="";' + body.replace("Gate = APX_RegenerationChoice.ReadTick(",
             "Gate,Heal,Detail=APX_RegenerationChoice.ReadTick(")
+    if name == "CarriedWeapon":
+        # Ordinary loadout callers omit the optional rejection output.
+        body = "Requested = Reason != none;" + re.sub(
+            r"return (none|Weapon);", r"return (\1, (\1, Reason))[Requested];", body)
+    if name == "ReadAction":
+        body = body.replace("Weapon = CarriedWeapon(", "Weapon,Reason = CarriedWeapon(")
     if name == "StandardLoadout":
         body = body.replace("Item = APX_BindMiss.StockSource(", "Item, Store.StandardStock = APX_BindMiss.StockSource(")
     if name == "PriceStandard":
@@ -139,7 +145,7 @@ def bind_offers(world, reader):
     squad = function_body((CLASSES / "APX_SquadPlanner.uc").read_text(), "IsLocalSoldier")
     env = dict(f.env, XCOMHISTORY=world.history, TACTICALRULES=world.rules, XWORLD=world.geometry,
                Replies=reply_inputs, APX_EnemyKnowledge=world.knowledge, APX_MissionPlanner=world.mission,
-               FMax=max, FClamp=attacks.BindReleaseTests.clamp,
+               Max=max, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
                X2Effect_EnergyShield=lambda obj: obj, XComGameState_Item=lambda obj: obj,
                MODOP_Addition="add", eGameRule_PlayerTurnEnd="end",
@@ -177,6 +183,10 @@ def bind_offers(world, reader):
         "HasVisibleRulerReaction", "UnitState,VisibleEnemies", adapt("HasVisibleRulerReaction", ruler), env))
     for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
+        if name == "CarriedWeapon":
+            params = params.replace("Reason", "Reason=None")
+        if name == "AddOffer":
+            params = params.replace("SourceReason", 'SourceReason=""')
         if name == "StableEffects":
             params = params.replace("DirectShield,bDirectTarget", "DirectShield=0,bDirectTarget=False")
         if name == "BeginStandard":
@@ -507,7 +517,10 @@ class ShotOffersTests(unittest.TestCase):
         self.assertTrue(api.ReadyPair(21, 22))
         self.assertFalse(api.ReadyPair(21, 21))
         self.assertFalse(api.ReadyPair(21, 23))
+        self.assertFalse(api.ComparePair(21, 23))
+        self.assertEqual("pair/links/0/0/0/0", api.FailureDetail())
         self.assertTrue(api.ComparePair(21, 22))
+        self.assertEqual("", api.FailureDetail())
         original = api.PriceOpening
 
         def fail_third(*args):
@@ -518,6 +531,7 @@ class ShotOffersTests(unittest.TestCase):
 
         with patch.dict(api.PriceOpenings.__globals__, PriceOpening=fail_third):
             self.assertFalse(api.ComparePair(21, 22))
+        self.assertEqual("pair/policies/0/0/0/0", api.FailureDetail())
         self.assertFalse(self.world.store.Plans)
         self.assertEqual((False, 0, 0, 0, 0), self.recommend())
         self.assertEqual(-1, api.Exposure(1, 21))
@@ -617,6 +631,7 @@ class ShotOffersTests(unittest.TestCase):
         self.assertEqual((False, 0, 0, 0), self.estimate())
         del self.s.caches[2]
         self.assertFalse(self.scan())
+        self.assertEqual("scan/cache/2/0/0/0", self.offers.FailureDetail())
         self.assertEqual("unknown", self.offers.OfferStatus(2, 22))
         self.assertFalse(self.world.store.Offers)
         ids = UCArray([22])
@@ -633,6 +648,39 @@ class ShotOffersTests(unittest.TestCase):
         self.assertEqual((False, 0, 0, 0), self.estimate())
         with patch.object(self.world.rules, "GetCachedUnitActionPlayerRef", return_value=ref(8)):
             self.assertFalse(self.scan())
+
+    def test_first_block_survives_cleanup_only_for_this_scan(self):
+        """Keep the original veto through a later stale cache and clear it before the next scan."""
+        api = self.offers
+        with patch.object(self.x, "IsImmuneToDamage", lambda *_: True), patch.object(
+                self.s.caches[2], "LastUpdateHistoryIndex", 6):
+            self.assertFalse(self.scan())
+            self.assertEqual([], self.world.store.Offers)
+            self.assertEqual("shot/immunity/1/11/31/21", api.FailureDetail())
+        self.assertTrue(self.scan())
+        self.assertEqual("", api.FailureDetail())
+        self.assertFalse(api.BlockScan("scan", "target", 2, 12, 32, -1))
+        self.assertEqual("scan/target/2/12/32/0", api.FailureDetail())
+        self.assertTrue(self.scan())
+        self.assertTrue(api.ComparePair(21, 22))
+        self.assertEqual("", api.FailureDetail())
+
+    def test_source_and_snapshot_rejections(self):
+        """Name the failed constraint without retrying suppressed reads or inventing a weapon."""
+        api, ability = self.offers, self.s.first
+        self.assertTrue(self.scan())
+        self.assertEqual("actor_effect", api.SourceBlock(self.a, ability, ability.GetMyTemplate(), False))
+        self.assertEqual("weapon_link", api.WeaponBlock(self.a, ability, None))
+        self.assertEqual("weapon_missing", api.ReadPrice(self.a, self.x, None, None, NS()))
+        self.assertEqual("", api.SourceBlock(self.a, ability, ability.GetMyTemplate(), True))
+        self.world.rules.GetGameRulesCache_Unit.reset_mock()
+        self.assertFalse(api.ReadActors(self.a, self.b, UCArray([ref(21)] * 129), False))
+        self.world.rules.GetGameRulesCache_Unit.assert_not_called()
+        self.assertEqual("scan/visible_limit/0/0/0/0", api.FailureDetail())
+        with patch.object(self.x.GetArmorMitigationForUnitFlag, "return_value", -1):
+            self.assertTrue(self.scan())
+            self.assertFalse(api.ComparePair(21, 22))
+            self.assertEqual("shot/defense/1/11/31/21", api.FailureDetail())
 
     def test_partial_scan(self):
         """Reject wrong owner, missing links, wrong epoch, duplicates and over-budget lists."""
@@ -691,6 +739,7 @@ class ShotOffersTests(unittest.TestCase):
         self.assertTrue(api.ReadSoldier(self.b, visible))
         self.assertEqual(0, api.FindOffer(2, 21))
         other = regen.aim_shot(56, 2)
+        other.SourceWeapon = ref(0)
         other.GetMyTemplate().CheckTargetConditions = self.s.second.GetMyTemplate().CheckTargetConditions
         other_action = copy(action)
         other_action.AbilityObjectRef = ref(56)
@@ -711,7 +760,7 @@ class ShotOffersTests(unittest.TestCase):
         target = self.s.caches[2].AvailableActions[0].AvailableTargets[0]
         weapon = self.s.second.GetSourceWeapon().GetMyTemplate()
         with patch.object(self.x, "IsImmuneToDamage", return_value=True):
-            self.assertFalse(api.ReadPrice(self.b, self.x, weapon, target, NS(Heal=0)))
+            self.assertEqual("immunity", api.ReadPrice(self.b, self.x, weapon, target, NS(Heal=0)))
         self.s.second.GetShotBreakdown.assert_called_once()
         ok, kill, loss = api.PriceAlternative(y, 85, 9, 9)
         self.assertTrue(ok)
@@ -735,10 +784,13 @@ class ShotOffersTests(unittest.TestCase):
         check = self.offers.EndsAction
         cost = self.s.first.GetMyTemplate().AbilityCosts[0]
         self.assertTrue(check(self.a, self.s.first))
-        for field, value in (("bFreeCost", True), ("ConsumeAllPoints", lambda *_: False),
-                             ("GetPointCost", lambda *_: 3), ("Class", "Other")):
+        self.assertEqual("", self.offers.FinalShotBlock(self.a, self.s.first))
+        for field, value, reason in (("bFreeCost", True, "free_cost"),
+                                     ("ConsumeAllPoints", lambda *_: False, "ap_remaining"),
+                                     ("GetPointCost", lambda *_: 3, "ap_projection"), ("Class", "Other", "cost_shape")):
             with patch.object(cost, field, value):
                 self.assertFalse(check(self.a, self.s.first))
+                self.assertEqual(reason, self.offers.FinalShotBlock(self.a, self.s.first))
         self.a.perks.add("DeathFromAbove")
         self.assertFalse(check(self.a, self.s.first))
         self.assertEqual(["standard", "standard"], self.a.ActionPoints)
