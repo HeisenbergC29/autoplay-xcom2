@@ -92,6 +92,7 @@ OPTIONAL_CLASSES = {
     "APX_StandingShot": "Object",
     "APX_SquadPlanner": "Object",
     "APX_UnitStats": "Object",
+    "APX_WoundedShots": "Object",
 }
 REQUIRED_FILES = {
     f"{ROOT}/AutoplayXCom2.XComMod",

@@ -229,7 +229,7 @@ class PoisonExitTests(unittest.TestCase):
              "for TypeIndex in range(APCost.AllowedTypes.Length)"),
             ("for (PointIndex = 0; PointIndex < Points.Length; ++PointIndex)",
              "for PointIndex in range(Points.Length)")))
-        self.bind("GetMoveAttackOptions", "UnitState,VisibleEnemies", (
+        self.bind("GetMoveAttackOptions", "UnitState,VisibleEnemies,Lines=None", (
             ("local GameRulesCache_Unit Cache;", "Cache = New();"),
             ("return;", "return (BestNow, BestAfterMove, RetainedAbility, RetainedTarget, BackupAfterMove, BackupAbility, BackupTarget);"),))
         self.bind("PoisonExitTick", "Soldier,HistoryIndex", (
@@ -266,7 +266,7 @@ class PoisonExitTests(unittest.TestCase):
             ("BestExitRisk = ExitRisk;", "BestExitRisk = Copy(ExitRisk);"),
             ("TickDamage = PoisonExitTick(UnitState, HistoryIndex, ClockEvidence);",
              "TickDamage, ClockEvidence = PoisonExitTick(UnitState, HistoryIndex);"),
-            ("GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget,\n"
+            ("GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, none, RetainedAbility, RetainedTarget,\n"
              "        BackupAfter, BackupAbility, BackupTarget);",
              "BestNow, BestAfter, RetainedAbility, RetainedTarget, BackupAfter, BackupAbility, BackupTarget = "
              "GetMoveAttackOptions(UnitState, Enemies);"),

@@ -204,7 +204,7 @@ def movement_score(f, current, endpoint, gain=24):
     body = function_body(source, "GetMoveAttackOptions").replace("local GameRulesCache_Unit Cache;", "Cache = New();")
     body = body.replace("class'APX_CombatPlanner'.static.", "").replace("class'APX_CombatPlanner'.default.", "default.")
     body = body.replace("return;", "return (BestNow, BestAfterMove);") + "return (BestNow, BestAfterMove);"
-    now, after = compile_fragment("MoveOpportunity", "UnitState,VisibleEnemies", body, env)(f.attacker, f.visible)
+    now, after = compile_fragment("MoveOpportunity", "UnitState,VisibleEnemies,Lines=None", body, dict(env,INDEX_NONE=-1))(f.attacker, f.visible)
     reposition = load_uc_function(mission, "ScoreCombatReposition")
     penalty = load_uc_function(mission, "MoveOpportunityPenalty")
     return reposition(gain, current, endpoint, 1, 1) - penalty(now, after, 1, current-endpoint)

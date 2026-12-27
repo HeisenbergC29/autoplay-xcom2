@@ -1997,11 +1997,13 @@ private static function float CompareRepeatGrenadeMove(APX_RepeatGrenadeRisk Pai
 
 /** Compare current legal ranged attacks before and after the projected blue AP spend.
  * Optional pairs hold the two most valuable distinct affordable offers for
- * later endpoint checks. Do not query another cache or modify live AP.
+ * later endpoint checks. The wounded comparison observes the whole priced
+ * set in this pass. Do not query another cache or modify live AP.
  */
 static function GetMoveAttackOptions(XComGameState_Unit UnitState,
     const out array<StateObjectReference> VisibleEnemies,
-    out float BestNow, out float BestAfterMove, optional out XComGameState_Ability RetainedAbility,
+    out float BestNow, out float BestAfterMove, optional APX_WoundedShots Lines,
+    optional out XComGameState_Ability RetainedAbility,
     optional out XComGameState_Unit RetainedTarget, optional out float BackupAfterMove,
     optional out XComGameState_Ability BackupAbility, optional out XComGameState_Unit BackupTarget)
 {
@@ -2014,6 +2016,7 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
     local array<name> RemainingPoints;
     local float Value;
     local bool bAffordableAfterMove;
+    local int Slot;
 
     BestNow = 0.0;
     BestAfterMove = 0.0;
@@ -2026,16 +2029,23 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
         || !ActionPointsAfterBlueMove(UnitState, RemainingPoints)
         || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache))
         return;
+    if (Lines != none)
+        Lines.Begin(UnitState, Cache);
     foreach Cache.AvailableActions(Candidate)
     {
         if (!Candidate.bInputTriggered || Candidate.AvailableCode != 'AA_Success'
             || Candidate.bFreeAim)
             continue;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Lines != none && Candidate.AvailableTargets.Length > 0
+            && (Ability == none || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID))
+            Lines.MarkPartial();
         if (Ability == none || Ability.OwnerStateObject.ObjectID != UnitState.ObjectID
             || class'APX_CombatPlanner'.default.AttackAbilities.Find(Ability.GetMyTemplateName()) == INDEX_NONE)
             continue;
         Template = Ability.GetMyTemplate();
+        if (Lines != none && (Template == none || Template.AbilityToHitCalc == none))
+            Lines.MarkPartial();
         if (Template == none || Template.AbilityToHitCalc == none
             || Template.AbilityToHitCalc.IsA('X2AbilityToHitCalc_StandardMelee')
             || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath)
@@ -2046,14 +2056,20 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
             && !Template.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_BurstFire'))
             continue;
         bAffordableAfterMove = CanAttackWithActionPoints(Ability, UnitState, RemainingPoints);
+        Slot = INDEX_NONE;
         foreach Candidate.AvailableTargets(Target)
         {
+            ++Slot;
             TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Target.PrimaryTarget.ObjectID));
+            if (Lines != none && bAffordableAfterMove && TargetUnit == none)
+                Lines.MarkPartial();
             if (!class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, TargetUnit, VisibleEnemies)
                 || !class'APX_CombatPlanner'.static.AdditionalTargetsAreSafe(UnitState, Target, VisibleEnemies))
                 continue;
             Value = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
             BestNow = FMax(BestNow, Value);
+            if (Lines != none && bAffordableAfterMove && Value > 0.0)
+                Lines.Note(Ability, TargetUnit, Slot, Value, Candidate);
             if (bAffordableAfterMove && Value > BestAfterMove)
             {
                 if (Ability != RetainedAbility || TargetUnit != RetainedTarget)
@@ -4338,7 +4354,7 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     Health = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     EffectiveHP = UnitState.GetCurrentStat(eStat_HP) + UnitState.GetCurrentStat(eStat_ShieldHP);
     TickDamage = PoisonExitTick(UnitState, HistoryIndex, ClockEvidence);
-    GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, RetainedAbility, RetainedTarget,
+    GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, none, RetainedAbility, RetainedTarget,
         BackupAfter, BackupAbility, BackupTarget);
     BestRank = -10000.0;
     for (Sample = 0; Sample < Count; ++Sample)
@@ -6204,6 +6220,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local MissionGoal Goal;
     local bool bCombatGoal, bSafe, bRequireSupport, bRoutineRoute, bSabotageRush;
     local string WoundedMoveEvidence;
+    local APX_WoundedShots WoundedShots;
     local bool bConcealmentUrgent, bCoverUrgent, bUsedLocalFallback;
     local bool bTempoCandidate, bSecondBlue, bSingleBlue, bStealthRisk;
     local bool bBestBlueFullyClear, bTempoCurrentPathSafe, bMemoryFallbackFirstClear;
@@ -7036,12 +7053,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     {
         Score = ScoreCombatReposition(BestScore - CurrentScore, CurrentRisk, BestRisk,
             HealthFraction, UnitState.NumActionPoints());
-        GetMoveAttackOptions(UnitState, VisibleEnemies, BestAttackNow, BestAttackAfterMove);
         if (HealthFraction < 0.5 && iEmergencyRoute == 0)
+            WoundedShots = new class'APX_WoundedShots';
+        GetMoveAttackOptions(UnitState, VisibleEnemies, BestAttackNow, BestAttackAfterMove, WoundedShots);
+        if (WoundedShots != none)
         {
             Score = class'APX_RepositionPlanner'.static.CompareWoundedMove(UnitState,
                 Path[Path.Length - 1], VisibleEnemies, Score, CurrentRisk, BestRisk,
-                BestAttackNow, BestAttackAfterMove, WoundedMoveEvidence);
+                BestAttackNow, BestAttackAfterMove, WoundedShots, WoundedMoveEvidence);
             if (WoundedMoveEvidence != "")
                 MoveDiagnostic = MoveDiagnostic @ WoundedMoveEvidence;
         }
