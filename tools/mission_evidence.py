@@ -1594,12 +1594,65 @@ def pair_summary(row):
     return f"    D{row['decision']} pair opening " + ' '.join(parts) + f" response={row['status']}"
 
 
+def civilian_probe_counts(fields):
+    """Validate the shared 24-query allowance and its one-slot reservation at zero margin."""
+    counts = {key: marker_int(fields[key], 0, cap) for key, cap in (
+        ('margin', 1), ('reserved_probes', 1), ('ordinary_probes', 24), ('alternate_probes', 4),
+        ('probes_left', 24), ('eligible', 24), ('cover_left', 64), ('concealment_left', 6))}
+    used = counts['ordinary_probes'] + counts['alternate_probes']
+    if (used + counts['probes_left'] != 24 or counts['reserved_probes'] != 1 - counts['margin']
+            or counts['ordinary_probes'] + counts['reserved_probes'] > 24):
+        raise ValueError('inconsistent civilian allowance')
+    for key in ('required', 'rescued', 'available', 'approach_target'):
+        counts[key] = marker_int(fields[key])
+    if (counts['required'] <= counts['rescued']
+            or counts['rescued'] + counts['available'] - counts['required'] != counts['margin']):
+        raise ValueError('inconsistent civilian counter')
+    return counts
+
+
+def civilian_probes(markers, history, start, owner):
+    """Bind the planner's one deferred comparison to its decision, never to a later rescue event."""
+    if len(markers) != 1 or markers[0]['seq'] <= start:
+        return None
+    fields = detail_fields(markers[0])
+    try:
+        if marker_int(fields['probe_history']) != history or marker_int(fields['probe_player'], 1) != owner:
+            return None
+        row = civilian_probe_counts(fields)
+        reason, choice = fields['alternate_reason'], fields['alternate_choice']
+        kind = fields['approach_kind'].lower()
+        if (kind not in ('none', 'progress', 'ring') or not re.fullmatch('[a-z0-9_]{1,80}', reason)
+                or choice not in ('skipped', 'rejected', 'move', 'kept_plan', 'heal')
+                or (choice == 'skipped') != (row['alternate_probes'] == 0)
+                or (kind == 'none') != (row['approach_target'] == 0)
+                or (choice in ('move', 'heal', 'kept_plan') and (kind == 'none' or reason != kind))
+                or (reason == 'ordinary_available' and (choice != 'skipped' or kind == 'none'))):
+            return None
+        return dict(row, history=history, marker_seq=markers[0]['seq'], approach_kind=kind,
+                    alternate_choice=choice, alternate_reason=reason)
+    except (ValueError, KeyError):
+        return None
+
+
+def civilian_summary(row):
+    """Keep resource usage and the attempted approach separate from the order's actual response."""
+    probe = row['civilian_probes']
+    return (f"    D{row['decision']} civilian margin={probe['margin']} ordinary={probe['ordinary_probes']} "
+            f"reserved={probe['reserved_probes']} alternate={probe['alternate_probes']} "
+            f"left={probe['probes_left']} cover_left={probe['cover_left']} "
+            f"concealment_left={probe['concealment_left']} reason={probe['alternate_reason']} "
+            f"choice={probe['alternate_choice']} approach={probe['approach_kind']} "
+            f"target={probe['approach_target']} response={row['status']}")
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_pair = revisions == ['mission-report-v156']
+    with_reserve = revisions == ['mission-report-v157']
+    with_pair = with_reserve or revisions == ['mission-report-v156']
     with_hunker = with_pair or revisions == ['mission-report-v155']
     owner = next((positive(r.get('player')) for r in records if r['event'] == 'start'), None) if with_hunker else None
     with_wounded = with_hunker or revisions == ['mission-report-v154']
@@ -1623,6 +1676,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     wounded = defaultdict(list)
     hunker = defaultdict(list)
     pairs = defaultdict(list)
+    civilian = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1655,6 +1709,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             hunker[decision].append(row)
         elif with_pair and owner and row['event'] == 'marker' and row.get('kind') == 'pair_opening':
             pairs[decision].append(row)
+        elif with_reserve and owner and row['event'] == 'marker' and row.get('kind') == 'civilian_choice':
+            civilian[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -1678,6 +1734,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in civilian and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := civilian_probes(civilian[decision], history, item['decision_seq'], owner))):
+                item['civilian_probes'] = review
         if not invalid and decision in pairs and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -1825,6 +1886,8 @@ def summary_lines(report):
             lines.append(line)
         for shot in row.get('wounded_shots', []):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
+        if 'civilian_probes' in row:
+            lines.append(civilian_summary(row))
         if 'pair_opening' in row:
             lines.append(pair_summary(row))
         for offer in row.get('hunker_offers', []):
