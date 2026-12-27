@@ -57,8 +57,10 @@ def bind_followup(t):
                   r"if (PreparationValue <= 0.0) return PreparationValue; "
                   r"ok,FollowUpAbilityID,FollowUpTargetID,FollowUpValue=GetRetainedAttack(\1); if (!ok)",
                   body,flags=re.S)
-    economy.ScoreWithRetainedAttack = compile_fragment("ScoreWithRetainedAttack",
-        params.replace("Preparation,","Preparation,PreparationValue,"),body,vars(economy))
+    args = params.replace("Preparation,","Preparation,PreparationValue,")
+    economy.SequenceWithOutputs = compile_fragment("SequenceWithOutputs",args,
+        aid.expose(body,"FollowUpAbilityID,FollowUpTargetID,FollowUpValue"), vars(economy))
+    economy.ScoreWithRetainedAttack = lambda *values: economy.SequenceWithOutputs(*values)[0]
 
 
 def offer(number,*targets):
@@ -70,10 +72,11 @@ def offer(number,*targets):
 class Encounter:
     """One visible threat, a traveler, a specialist and optionally another exposed recipient."""
 
-    def __init__(self,points=("standard","standard"),targets=(12,11)):
+    def __init__(self,points=("standard","standard"),targets=(12,11),fixture=None):
         """Only native observations and single-attack scores are supplied by doubles."""
-        self.f = f = aid.AidChoice()
-        f.setUp()
+        self.f = f = fixture or aid.AidChoice()
+        if fixture is None:
+            f.setUp()
         self.t = t = f.t
         f.exposed.update({0:24,1:0})
         f.source.ActionPoints = UCArray(points)
@@ -333,10 +336,13 @@ class AidSequence(unittest.TestCase):
         self.assertEqual(0,case.t.AfterShot)
 
 
-def submission(case, player_id=1):
+def submission(case, player_id=1, review=None):
     """Run MakeDecision's joint recheck and actual selected call, with the engine replaced."""
     begin = MAIN.index("bCheckAid =")
     gate = MAIN[begin:MAIN.index("if (MissionRecorder != none)\n    {",begin)]
+    if review is not None:
+        gate += MAIN[MAIN.index("if (bObservedAid",begin):MAIN.index("if (PoisonExitOffers",begin)]
+        gate = gate.replace("class'APX_AidReview'.static.", "Review.")
     move,actor,slot,score,path,_ = case.order
     if move:
         start = MAIN.index("MoveAPBefore = BestUnit.NumActionPoints();",begin)
@@ -350,7 +356,8 @@ def submission(case, player_id=1):
     t = case.t
     current = compile_fragment("CurrentFireDecision","HistoryIndex,PlayerID",
         function_body(aid.CONTROLLER,"CurrentFireDecision"),dict(vars(t),WorldInfo=case.pawn))
-    env = dict(vars(t),ConeReview=None,ConeTeam=None,BestUnit=actor,BestAction=case.before,BestTargetIndex=slot,BestPath=path,
+    env = dict(vars(t),Review=review,bObservedAid=review is not None,
+        ConeReview=None,ConeTeam=None,BestUnit=actor,BestAction=case.before,BestTargetIndex=slot,BestPath=path,
         BestLocations=UCArray(),BestScore=score,BestMovePlanner="mission" if move else "",
         bArea=False,bMove=move,bSelectedRoute=False,bCoordinateOpening=False,bContactReactionSelected=False,
         AmbushOutcome="",PlayerRef=ref(player_id),FocusHistoryIndex=case.index,Approach=case.map,AidTiming=t,

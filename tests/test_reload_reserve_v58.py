@@ -276,7 +276,7 @@ class ReloadReserveTests(unittest.TestCase):
         body=body.replace("return false;","return (false"+outputs+");")
         body=body.replace("return bFound;","return (bFound"+outputs+");")
         run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,"
-            "StandingShots=None",
+            "StandingShots=None,AidReview=None",
             "FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+body,
             dict(XComGameState_Unit=lambda x:x,Medical=NS(HasRemovableEffect=lambda *_:False,
                  HasConfirmedPoisonRemoval=lambda *_:False,
@@ -581,14 +581,14 @@ class ReloadReserveTests(unittest.TestCase):
         """Real self candidates, poison and mission route in ordinary squad competition."""
         make=function_body(self.controller,"MakeDecision")
         start=make.index("if (TraceCandidateAction(UnitState, \"combat\", Candidate,")
-        end=make.index("if (iConditionalPaidReload > 0)",start)
+        end=make.index('if (MeleeContactEvidence != ""',start)
         combat=make[start:end].rstrip()
         combat=combat[:combat.rfind("}")].rstrip()
         start=make.index("if (bCandidateMove\n            && TraceCandidateMove")
         end=make.index('if (MissionMoveOutcome != "selected"',start)
         move=make[start:end]
         start=make.index("bRoutineReloadPolicy = ")
-        end=make.index("if (class'APX_CombatPlanner'.static.ChooseAction(",start)
+        end=make.index("AidReview = none;",start)
         scope=make[start:end]
         start=make.index("if (iConditionalPaidReload > 0)",end)
         pending=make[start:make.index("bReadyObjectiveCandidate =",start)]

@@ -19,10 +19,12 @@ struct PullLane
 
 var private array<PullLane> Lanes;
 var private array<int> PullOnly;
-var private int Defense;
+var privatewrite int Defense;
 var privatewrite int DecisionIndex;
 var int PullID, BindID;
 var float Bonus;
+// Last Aid risk before applying the verified control minimum. Copied per recipient.
+var privatewrite float OrdinaryRisk;
 var name LandingGate;
 var private APX_PullGeometry Geometry;
 var private APX_BindImpact Impact;
@@ -421,6 +423,7 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
         Worst = FMax(Worst, Risk);
     }
     Risk = class'APX_MissionPlanner'.static.CombinedExposure(Total, Worst, 1.0);
+    OrdinaryRisk = Risk;
     if (Bonus > 0.0)
         return FMax(6.0, Risk);
     return Risk;

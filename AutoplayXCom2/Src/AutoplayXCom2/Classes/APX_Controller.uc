@@ -4031,6 +4031,7 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
     local string ProposedEvidence;
     local float ProposedScore;
     local int Choice;
+    local string Detail;
 
     Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
     if (Ability == none || Ability.GetMyTemplateName() != 'AidProtocol'
@@ -4064,8 +4065,11 @@ function bool ApplyAidTiming(APX_AidTiming Timing, int HistoryIndex,
         Choice = 0;
     }
     if (MissionRecorder != none)
-        MissionRecorder.QueueRoutineOverwatchMarker("aid_timing",
-            Timing.Describe(BestUnit.ObjectID, Mover.ObjectID, Choice));
+    {
+        Detail = Timing.Describe(BestUnit.ObjectID, Mover.ObjectID, Choice)
+            @ "timing_history=" $ HistoryIndex @ "timing_cast=" $ Timing.CastID;
+        MissionRecorder.QueueRoutineOverwatchMarker("aid_timing", Detail);
+    }
     if (Choice == 2)
     {
         BestTargetIndex = Timing.OtherIndex;
@@ -4426,6 +4430,8 @@ function MakeDecision(XComTacticalController PC)
     local int MeleeContactChecks, AdditionalMeleeGroupID;
     local string MeleeContactEvidence, StasisEvidence, TargetFields;
     local APX_TargetAlternative TargetReview;
+    local APX_AidReview AidReview;
+    local bool bObservedAid;
     local APX_FireOrder FireOrder;
     local APX_ContactApproach Approach;
     local APX_AidExposure PullView;
@@ -4897,6 +4903,9 @@ function MakeDecision(XComTacticalController PC)
         if (MissionRecorder != none)
             MissionRecorder.ObserveEnvironmentTargets(UnitState, FocusHistoryIndex);
         CombatEntryBestScore = BestScore;
+        AidReview = none;
+        if (MissionRecorder != none)
+            AidReview = class'APX_AidReview'.static.Open(self, UnitState, FocusHistoryIndex);
         if (class'APX_CombatPlanner'.static.ChooseAction(UnitState, Candidate,
             TargetIndex, Score, bSquadOverwatchSafe, bContactSearch,
             ((bFocusedGoal || (bNativeStrikeOnly
@@ -4909,7 +4918,7 @@ function MakeDecision(XComTacticalController PC)
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
             RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview,
-            UnitShots, PullView)
+            UnitShots, PullView, AidReview)
             && iConditionalPaidReload == 0)
         {
             if (ConeTeam != none)
@@ -4965,6 +4974,11 @@ function MakeDecision(XComTacticalController PC)
                 @ "history=" $ FocusHistoryIndex @ MeleeContactEvidence);
         if (TargetReview != none)
             TargetReview.FlushRevival(MissionRecorder, UnitState.ObjectID);
+        if (AidReview != none && MissionRecorder != none)
+        {
+            AidReview.Queue(MissionRecorder);
+            bObservedAid = true;
+        }
         if (StasisEvidence != "" && MissionRecorder != none)
             MissionRecorder.Marker("stasis_evaluation", "unit=" $ UnitState.ObjectID @ StasisEvidence);
         if (iConditionalPaidReload > 0)
@@ -6654,6 +6668,10 @@ function MakeDecision(XComTacticalController PC)
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
     {
+        if (bObservedAid && IsCurrentAidDecision(FocusHistoryIndex))
+            MissionRecorder.QueueRoutineOverwatchMarker("aid_plan", class'APX_AidReview'.static.Plan(
+                FocusHistoryIndex, BestUnit.ObjectID, bMove, bArea, BestAction.AbilityObjectRef.ObjectID,
+                BestTargetIndex, BestScore));
         if (PoisonExitOffers > 0 && IsCurrentAidDecision(FocusHistoryIndex))
             MissionRecorder.QueueRoutineOverwatchMarker("poison_exit_choice",
                 DescribePoisonChoice(PoisonExitOffers, PoisonExitUnitID, PoisonExitScore,

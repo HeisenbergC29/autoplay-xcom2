@@ -93,7 +93,7 @@ class RevivalTraceTests(unittest.TestCase):
         cache = NS(ready=True, AvailableActions=self.fx.fx.actions)
         self.observe = availability.recorder_entry(self.fx, self.lines, cache, self.units, self.api["Emit"])
         start = DECISION.rindex("if (TargetReview != none)", 0, DECISION.index("TargetReview.FlushRevival("))
-        end = DECISION.index('if (StasisEvidence != ""', start)
+        end = DECISION.index('if (AidReview != none', start)
         self.flush = compile_fragment("Flush", "UnitState,TargetReview,MissionRecorder",
                                       DECISION[start:end], {})
 

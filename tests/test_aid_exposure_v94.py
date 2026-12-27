@@ -14,7 +14,7 @@ from test_ui_gating import CLASSES, function_body
 
 SOURCE = (CLASSES / "APX_AidExposure.uc").read_text(encoding="utf-8-sig")
 FIELDS = ("Lanes,PullOnly,Defense,PullID,BindID,Bonus,LandingGate,Geometry,Positions,"
-          "LastSight,LastLanding,MoverID,RejectedIndex,ComparedMovers,bIncomplete,LastImpact,LastApproach,LastFuture,"
+          "LastSight,LastLanding,MoverID,RejectedIndex,ComparedMovers,bIncomplete,LastImpact,LastApproach,LastFuture,OrdinaryRisk,"
           "RetreatMoverID,RetreatBefore,RetreatAfter,RetreatBindSource,RetreatDetail")
 
 
@@ -47,7 +47,7 @@ def bind_view(view):
     return view
 
 
-def scan_support(fx):
+def scan_support(fx, review=None):
     """Run ChooseAction's complete support branch over the native available target indices."""
     code = function_body(aid.COMBAT.read_text(encoding="utf-8-sig"), "ChooseAction")
     start = code.index("class'APX_AidTiming'.static.ReadContacts(")
@@ -59,16 +59,21 @@ def scan_support(fx):
     body = ("Score=-10000; TargetIndex=-1; AidContacts=UCArray(); AidReactions=UCArray();"
             "FollowUpAbilityID=0; FollowUpTargetID=0; RetainedAttackValue=0;" + body
             + "return (TargetIndex,Score);")
-    env = dict(vars(fx.t), APX_AidTiming=fx.t, History=fx.h, AbilityName="AidProtocol", Ability=fx.aid,
+    env = dict(vars(fx.t), AidReview=review, APX_AidTiming=fx.t, History=fx.h, AbilityName="AidProtocol", Ability=fx.aid,
                Candidate=fx.action, UnitState=fx.source, VisibleEnemies=fx.visible, bRoutineReloadPolicy=False,
                ScoreSupport=fx.t.APX_CombatPlanner.ScoreSupport)
+    env["BestSupportTarget"] = bind_selection(env)
+    return compile_fragment("ScanSupport", "", body, env)()
+
+
+def bind_selection(env):
+    """Expose the real best support slot and score to both support and native cache scans."""
     selection = function_body(aid.COMBAT.read_text(encoding="utf-8-sig"), "BestSupportTarget")
     selection = selection.replace("for (Index = 0; Index < Candidate.AvailableTargets.Length; ++Index)",
                                   "for Index in range(Candidate.AvailableTargets.Length)")
-    env["BestSupportTarget"] = compile_fragment("BestSupportTarget",
-        "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue",
+    return compile_fragment("BestSupportTarget",
+        "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue,AidReview=None",
         "BestID=0;" + aid.expose(selection, "BestValue"), env)
-    return compile_fragment("ScanSupport", "", body, env)()
 
 
 class AidExposureTests(unittest.TestCase):

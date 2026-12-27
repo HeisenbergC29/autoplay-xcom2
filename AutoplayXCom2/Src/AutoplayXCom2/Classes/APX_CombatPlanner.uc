@@ -162,7 +162,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
     optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
     optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots,
-    optional APX_AidExposure SharedPulls)
+    optional APX_AidExposure SharedPulls, optional APX_AidReview AidReview)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -210,6 +210,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     History = `XCOMHISTORY;
     if (!`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))
         return false;
+    if (AidReview != none)
+        AidReview.ReadCache(UnitCache);
     if (StandingShots != none)
         StandingShots.BeginScan(UnitState.ObjectID, UnitCache, ContactHistoryIndex);
 
@@ -220,6 +222,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
 
     foreach UnitCache.AvailableActions(Candidate)
     {
+        if (AidReview != none && Candidate.AbilityObjectRef.ObjectID == AidReview.AbilityID)
+            AidReview.ReadOffer(Candidate);
         if (!Candidate.bInputTriggered || Candidate.AvailableCode != 'AA_Success'
             || Candidate.bFreeAim)
             continue;
@@ -475,12 +479,16 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             AidExposure = none;
             if (AbilityName == 'AidProtocol' && Candidate.AvailableTargets.Length <= 16)
                 AidExposure = class'APX_AidExposure'.static.Capture(UnitState, Ability, AidContacts, SharedPulls);
-            Index = BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore);
+            if (AidReview != none && AbilityName == 'AidProtocol')
+                AidReview.BeginTargets(Ability.ObjectID, AidReactions.Find(INDEX_NONE) != INDEX_NONE);
+            Index = BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore, AidReview);
             if (Index != INDEX_NONE)
             {
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
+                if (AidReview != none && AbilityName == 'AidProtocol')
+                    AidReview.SelectRecipient(Index, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue, CandidateScore);
                 if (bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -580,6 +588,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             DirectTargetID, BestDirectScore, DirectKillChance);
     if (StandingShots != none)
         StandingShots.EndScan(Action, TargetIndex);
+    if (AidReview != none)
+        AidReview.EndScan(bFound, Action.AbilityObjectRef.ObjectID, TargetIndex, Score);
     return bFound;
 }
 
@@ -3385,7 +3395,7 @@ static function float ScoreHunkerDefense(float HealthFraction, float RangedRisk,
  */
 static function int BestSupportTarget(XComGameState_Unit UnitState, AvailableAction Candidate,
     name AbilityName, const out array<StateObjectReference> AidContacts,
-    APX_AidExposure AidExposure, out float BestValue)
+    APX_AidExposure AidExposure, out float BestValue, optional APX_AidReview AidReview)
 {
     local XComGameState_Unit TargetUnit;
     local int Index, BestIndex, BestID;
@@ -3397,7 +3407,8 @@ static function int BestSupportTarget(XComGameState_Unit UnitState, AvailableAct
     {
         TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
             Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID));
-        Value = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure);
+        Value = ScoreSupport(UnitState, TargetUnit, AbilityName, AidContacts, AidExposure, AidReview,
+            Candidate.AvailableTargets[Index].PrimaryTarget.ObjectID);
         if (Value > 0.0 && (Value > BestValue || (Value == BestValue && TargetUnit.ObjectID < BestID)))
         {
             BestIndex = Index;
@@ -3408,30 +3419,62 @@ static function int BestSupportTarget(XComGameState_Unit UnitState, AvailableAct
     return BestIndex;
 }
 
-/** Score a legal current recipient. Only a verified defense-sensitive pull
- * can add a separate allowance for displacement or subsequent control.
+/** Return the first failed eligibility check in native slot order. */
+private static function string AidRecipientGate(XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit)
+{
+    if (TargetUnit == none)
+        return "missing";
+    if (!TargetUnit.IsAlive())
+        return "dead";
+    if (TargetUnit.IsIncapacitated())
+        return "incapacitated";
+    if (!SourceUnit.IsFriendlyUnit(TargetUnit))
+        return "not_friendly";
+    if (TargetUnit.IsCivilian())
+        return "civilian";
+    if (TargetUnit.GetMyTemplate().bIsCosmetic)
+        return "cosmetic";
+    if (TargetUnit.IsUnitAffectedByEffectName('AidProtocol'))
+        return "active";
+    return "";
+}
+
+/** Score the actual native slot once. Optional evidence receives the same
+ * stats and risk as the ranker. Later timing probes have no observer.
  */
 static function float ScoreSupport(XComGameState_Unit SourceUnit,
     XComGameState_Unit TargetUnit, name AbilityName,
-    array<StateObjectReference> VisibleEnemies, optional APX_AidExposure Exposure)
+    array<StateObjectReference> VisibleEnemies, optional APX_AidExposure Exposure,
+    optional APX_AidReview AidReview, optional int RecipientID)
 {
     local int RangedThreats, NearbyMelee;
-    local float Risk, HealthFraction;
+    local float Risk, Health, Maximum, Value;
+    local string Gate;
 
-    if (AbilityName != 'AidProtocol' || TargetUnit == none || !TargetUnit.IsAlive()
-        || TargetUnit.IsIncapacitated() || !SourceUnit.IsFriendlyUnit(TargetUnit)
-        || TargetUnit.IsCivilian() || TargetUnit.GetMyTemplate().bIsCosmetic
-        || TargetUnit.IsUnitAffectedByEffectName('AidProtocol'))
+    if (AbilityName != 'AidProtocol')
         return -10000.0;
-    HealthFraction = TargetUnit.GetCurrentStat(eStat_HP)
-        / FMax(1.0, TargetUnit.GetMaxStat(eStat_HP));
+    Gate = AidRecipientGate(SourceUnit, TargetUnit);
+    if (Gate != "")
+    {
+        if (AidReview != none)
+            AidReview.Reject(RecipientID, Gate);
+        return -10000.0;
+    }
+    Health = TargetUnit.GetCurrentStat(eStat_HP);
+    Maximum = TargetUnit.GetMaxStat(eStat_HP);
     if (Exposure != none)
     {
         Risk = Exposure.RiskAt(TargetUnit, TargetUnit.TileLocation, VisibleEnemies);
-        return ScoreAidDefense(HealthFraction, Risk, VisibleEnemies.Length) + Exposure.Bonus;
+        RangedThreats = VisibleEnemies.Length;
     }
-    Risk = DefensiveRisk(TargetUnit, VisibleEnemies, RangedThreats, NearbyMelee);
-    return ScoreAidDefense(HealthFraction, Risk, RangedThreats);
+    else
+        Risk = DefensiveRisk(TargetUnit, VisibleEnemies, RangedThreats, NearbyMelee);
+    Value = ScoreAidDefense(Health / FMax(1.0, Maximum), Risk, RangedThreats);
+    if (Exposure != none)
+        Value += Exposure.Bonus;
+    if (AidReview != none)
+        AidReview.Price(RecipientID, Health, Maximum, RangedThreats, Risk, Value, Exposure);
+    return Value;
 }
 
 static function float ScoreAidDefense(float HealthFraction, float RangedRisk, int RangedThreats)
