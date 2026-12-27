@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_bind_release_attack as attacks
+import hunker_fixture
 from test_live_unit_stats import UCArray
 from test_routine_contact_budget_v55 import compile_fragment
 from test_ui_gating import function_body
@@ -125,22 +126,23 @@ def install_defense(f, name, risk=12):
     f.env["ReadContacts"] = lambda unit, visible, contacts, reactions: contacts.append(attacks.ref(11))
     for fn in ("ScoreAidDefense", "ScoreHunkerDefense"):
         f.env[fn] = load_uc_function(attacks.COMBAT, fn)
-    body = function_body(f.source, "DefensiveRisk").replace("return class'APX_MissionPlanner'.static.CombinedExposure("
-        "TotalRisk, WorstRisk, 1.0);",
-        "return (Mission.CombinedExposure(TotalRisk, WorstRisk, 1.0), RangedThreats, NearbyMelee);")
-    f.bind("DefensiveRisk", "UnitState,VisibleEnemies,RangedThreats,NearbyMelee",
+    body = re.sub(r"return ([^;]+);", r"return (\1, RangedThreats, NearbyMelee);",
+                  function_body(f.source, "DefensiveRisk"))
+    f.env["NewGuard"] = lambda: hunker_fixture.guard(f)
+    f.bind("DefensiveRisk", "UnitState,VisibleEnemies,RangedThreats,NearbyMelee,Guard=None",
            "TotalRisk = 0; WorstRisk = 0;" + body)
     f.bind("AidRecipientGate", "SourceUnit,TargetUnit")
     for fn, args in (("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None,AidReview=None,RecipientID=0"),
                      ("BestSupportTarget", "UnitState,Candidate,AbilityName,AidContacts,AidExposure,BestValue,AidReview=None"),
                      ("FindSelfTarget", "Action,UnitID"),
                      ("ScoreSelfAction", "UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,"
-                                         "bRecentContact,bRoutineReloadPolicy,iConditionalPaidReload")):
+                                         "bRecentContact,bRoutineReloadPolicy,iConditionalPaidReload,ContactHistoryIndex=0,HunkerRecorder=None")):
         body = function_body(f.source, fn)
         if fn in ("ScoreSelfAction", "ScoreSupport"):
             body = "RangedThreats = 0; NearbyMelee = 0;" + body.replace(
                 "Risk = DefensiveRisk(", "Risk, RangedThreats, NearbyMelee = DefensiveRisk(")
         if fn == "ScoreSelfAction":
+            body = "Guard = none;" + body.replace("new class'APX_HunkerDefense'", "NewGuard()")
             body = re.sub(r"return ([^;]+);", r"return (\1, iConditionalPaidReload);", body)
         if fn == "BestSupportTarget":
             body = body.replace("return BestIndex;", "return (BestIndex, BestValue);")
@@ -150,6 +152,8 @@ def install_defense(f, name, risk=12):
         f.bind(fn, args, body)
     f.objects[130] = NS(ObjectID=130, OwnerStateObject=attacks.ref(1), GetMyTemplateName=lambda: name,
                         GetMyTemplate=lambda: NS(AbilityMultiTargetStyle=None))
+    if name == "HunkerDown":
+        hunker_fixture.install(f)
     f.actions.append(NS(AbilityObjectRef=attacks.ref(130), AvailableCode="AA_Success",
                         bInputTriggered=True, bFreeAim=False, AvailableTargets=UCArray([
                             NS(PrimaryTarget=attacks.ref(1), AdditionalTargets=UCArray())])))
@@ -161,7 +165,7 @@ def decide(f, review, move_score=0, move_allowed=False):
     # MakeDecision constructs a new observation list on every pass.
     review.Rows.clear()
     driver = evidence.controller(f, UCArray())
-    found, action, index, score = f.choose(include_defense=True, RegenReview=review)
+    found, action, index, score = f.choose(include_defense=True, RegenReview=review, ContactHistoryIndex=f.index)
     assert found
     make = function_body(evidence.CONTROLLER, "MakeDecision")
     start = make.index('if (TraceCandidateAction(UnitState, "combat"')

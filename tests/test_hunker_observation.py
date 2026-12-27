@@ -14,7 +14,7 @@ from test_live_unit_stats import translate_body
 from test_mission_log import LOG, TOOL
 from test_overwatch_orders import DRAIN, END, MANUAL, PHASE, STOP, records
 import test_recorder_native_damage as native
-from test_ui_gating import function_body
+from test_ui_gating import CLASSES, function_body
 
 H = LOG.HUNKER
 ORDER = 'chosen|kind=action|accepted=True|unit=7|ability=HunkerDown|target=7'
@@ -222,7 +222,8 @@ def bind_hunker(api):
         ('VisibleDefenseRule', 'Context,ResultIndex,bSecondary', ''),
         ('HunkerResultFields', 'Context,SourceScope,TargetID,BeforeIndex,ResultIndex,bSecondary', 'Fields="";'),
     ):
-        body = function_body(native.recorder.SOURCE, name)
+        source = (CLASSES / 'APX_HunkerDefense.uc').read_text() if name == 'HunkerDefenseRule' else native.recorder.SOURCE
+        body = function_body(source, name).replace("class'APX_HunkerDefense'.static.", '')
         body = re.sub(r"foreach RecordedHistory.IterateByClassType\(class'XComGameState_Unit', Soldier,\s*"
                       r"eReturnType_Reference, false, BeforeIndex\)", 'for Soldier in RosterAt(BeforeIndex)', body)
         body = body.replace('if (++Checked > 256)', 'Checked += 1; if (Checked > 256)')
@@ -371,7 +372,18 @@ class NativeStanceContracts(unittest.TestCase):
         sdk = Path(os.environ["APX_SDK_SOURCE_ROOT"]) / "XComGame" / "Classes"
         aim = (sdk / "X2AbilityToHitCalc_StandardAim.uc").read_text(encoding="cp1252")
         for token in ("bOnlyMultiHitWithSuccess", "bMultiTargetOnly", "bGuaranteedHit", "bIndirectFire",
-                      "GetCurrentStat(eStat_Defense)", "GetCurrentStat(eStat_Dodge)"):
+                      "GetCurrentStat(eStat_Defense)", "GetCurrentStat(eStat_Dodge)", "UnitState.IsConcealed()",
+                      "SourceWeapon.CanWeaponBeDodged()", "TargetState.CanDodge(UnitState, kAbility)",
+                      "UnitState.CheckSpecialGuaranteedHit(", "VisibilityMgr.GetVisibilityInfo("):
             self.assertIn(token, aim)
+        modifier = function_body(aim, "AddModifier")
+        self.assertIn("bGuaranteedHit || m_ShotBreakdown.SpecialGuaranteedHit != ''", modifier)
+        self.assertIn("ModType != eHit_Crit", modifier)
+        item = (sdk / "XComGameState_Item.uc").read_text(encoding="cp1252")
+        self.assertIn("bCanBeDodged", function_body(item, "CanWeaponBeDodged"))
+        unit = (sdk / "XComGameState_Unit.uc").read_text(encoding="cp1252")
+        self.assertIn("Effect.AllowDodge(", function_body(unit, "CanDodge"))
+        base = (sdk / "X2AbilityToHitCalc_StatCheck.uc").read_text(encoding="cp1252")
+        self.assertIn("GetDefendValue(kAbility, kTarget.AdditionalTargets[MultiTargetIndex])", base)
         contest = (sdk / "X2AbilityToHitCalc_StatCheck_UnitVsUnit.uc").read_text(encoding="cp1252")
         self.assertIn("GetCurrentStat(DefenderStat)", function_body(contest, "GetDefendValue"))
