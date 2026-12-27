@@ -164,7 +164,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
     optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots,
     optional APX_AidExposure SharedPulls, optional APX_AidReview AidReview,
-    optional APX_MissionRecorder HunkerRecorder, optional APX_PairOpening PairOpening)
+    optional APX_MissionRecorder HunkerRecorder, optional APX_PairOpening PairOpening,
+    optional APX_CivilianDelay CivilianDelay)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -211,6 +212,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
 
     History = `XCOMHISTORY;
     if (!`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache))
+        return false;
+    if (CivilianDelay != none && (UnitCache.UnitObjectRef.ObjectID != UnitState.ObjectID
+        || UnitCache.LastUpdateHistoryIndex != ContactHistoryIndex))
         return false;
     if (AidReview != none)
         AidReview.ReadCache(UnitCache);
@@ -323,7 +327,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
                         CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
-                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview, DirectShots);
+                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -579,6 +583,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
                 bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate,
                 ContactHistoryIndex, HunkerRecorder);
+            if (CivilianDelay != none && CivilianMargin == 0 && iConditionalCandidate == 0
+                && (AbilityName == 'Reload' || default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE))
+                CivilianDelay.NoteWait(UnitState, Ability, Candidate, SelfIndex, CandidateScore, AbilityName == 'Reload');
             if (PairOpening != none && AbilityName == 'HunkerDown' && CandidateScore > 0.0)
                 PairOpening.NoteHunker(UnitState, Ability.ObjectID, CandidateScore);
             if (bRoutineReloadPolicy)
@@ -599,6 +606,13 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 iConditionalPaidReload = iConditionalCandidate;
             }
         }
+    }
+    if (bFound && CivilianDelay != none && CivilianMargin == 0 && !bRoutineReloadPolicy
+        && CivilianDelay.PreferReload(UnitState, Action, TargetIndex, Score))
+    {
+        Action = CivilianDelay.Retained;
+        TargetIndex = CivilianDelay.RetainedSlot;
+        Score = CivilianDelay.RetainedValue;
     }
     if (StasisEvidence != "")
         StasisEvidence = StasisEvidence @ DescribeStasisComparison(ControlTargetID, BestStasisEvidenceScore,
@@ -2442,7 +2456,8 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     AvailableTarget Target, XComGameState_Unit TargetUnit, optional bool bNativeBindRelease,
     optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian,
     optional out float KillChance, optional out int BindMissChance,
-    optional APX_RegenerationChoice RegenReview, optional APX_ShotOffers DirectShots)
+    optional APX_RegenerationChoice RegenReview, optional APX_ShotOffers DirectShots,
+    optional APX_CivilianDelay CivilianDelay)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
@@ -2531,10 +2546,13 @@ static function float ScoreAttack(XComGameState_Ability Ability,
         Result -= 8.0;
     if (CivilianMargin >= 0 && Shots == 1 && Target.AdditionalTargets.Length == 0
         && Ability.GetMyTemplate().AbilityMultiTargetStyle == none
-        && (bFinalCivilianThreat || bNearCivilian))
+        && (bFinalCivilianThreat || bNearCivilian || (CivilianMargin == 0 && CivilianDelay != none)))
     {
         FullHitChance = Min(HitChance,
             Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
+        if (CivilianMargin == 0 && CivilianDelay != none && !bFinalCivilianThreat)
+            return CivilianDelay.PriceAttack(SourceUnit, Ability, TargetUnit.ObjectID, Result,
+                EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance), bNearCivilian);
         Result = class'APX_CivilianRescueKnowledge'.static.CivilianAttackScore(Result, CivilianMargin,
             EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance),
             bNearCivilian, bFinalCivilianThreat);

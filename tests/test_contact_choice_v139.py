@@ -250,14 +250,19 @@ class ConcealedComparison(unittest.TestCase):
         native = Mock()
         env = dict(PullView=None,self=driver,Approach=api,BestUnit=selected,BestAction=deepcopy(action),BestTargetIndex=slot,
             BestPath=path,BestLocations=UCArray(),PlayerRef=ambush.reference(1),FocusHistoryIndex=18,
-            CurrentFireDecision=current,bMove=False,bArea=False,AmbushOutcome="correction",MissionRecorder=None,
+            CurrentFireDecision=current,bMove=False,bArea=False,MissionRecorder=None,
             FMax=max,DecisionInterval=0.1,DetonationCaptureFrame=object(),Native=native)
-        run = compile_fragment("Arm","RejectedContactFrame",validation()+final+send,env)
-        run(None)
-        native.ActivateAbility_ReturnContext.assert_called_once_with(action,slot,[])
-        action.AvailableCode = "AA_NoActionPoints"
-        run(None)
-        self.assertEqual(1,native.ActivateAbility_ReturnContext.call_count)
+        for margin, delay, opening in [(-1, None, "correction"), (0, object(), "ordinary")]:
+            with self.subTest(margin=margin):
+                native.reset_mock()
+                action.AvailableCode = "AA_Success"
+                env.update(CivilianMargin=margin, CivilianDelay=delay, AmbushOutcome=opening)
+                run = compile_fragment("Arm","RejectedContactFrame",validation()+final+send,env)
+                run(None)
+                native.ActivateAbility_ReturnContext.assert_called_once_with(action,slot,[])
+                action.AvailableCode = "AA_NoActionPoints"
+                run(None)
+                self.assertEqual(1,native.ActivateAbility_ReturnContext.call_count)
 
     def test_exact_native_target(self):
         """No duplicate, missing, stale, unaffordable, hazardous or obstructed witness."""

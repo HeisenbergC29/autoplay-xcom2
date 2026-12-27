@@ -62,7 +62,7 @@ def adapt_attack_contact_outputs(scan):
         "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
         "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
     scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance = ScoreAttackWithEvidence(")
-    scan=scan.replace("KillChance, BindMissChance, RegenReview, DirectShots);","RegenReview, DirectShots);")
+    scan=scan.replace("KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay);","RegenReview, DirectShots, CivilianDelay);")
     scan=scan.replace("new class'APX_ShotOffers'", "NewDirectShots()")
     return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
@@ -228,7 +228,7 @@ class BindReleaseTests(unittest.TestCase):
                           "MinDamage, RawArmor, VerifiedShot); Result += ReleaseBonus; }")
         body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance);",body)
         score=self.bind("ScoreAttackWithEvidence","Ability,Target,TargetUnit,bNativeBindRelease=False,"
-                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None,DirectShots=None",body)
+                        "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None,DirectShots=None,CivilianDelay=None",body)
         self.env["ScoreAttackWithKill"]=lambda *args,**kwargs:score(*args,**kwargs)[:2]
         self.env["ScoreAttack"]=lambda *args,**kwargs:score(*args,**kwargs)[0]
         # Native stationary single-target route gate, stopping before any moving-melee search.
@@ -308,7 +308,7 @@ class BindReleaseTests(unittest.TestCase):
         if include_defense:
             support = body[end:body.index("else if (IsSupportedRevival", end)]
             own = body[body.rindex("else", 0, body.index("SelfIndex = FindSelfTarget")):
-                       body.rindex("}", 0, body.index("return bFound;"))]
+                       body.rindex("}", 0, body.index("if (bFound && CivilianDelay"))]
             scan += support + own
             scan = scan.replace("class'APX_AidTiming'.static.ReadContacts(", "ReadContacts(")
             scan = scan.replace("class'APX_AidExposure'.static.Capture(", "Capture(")
@@ -327,9 +327,10 @@ class BindReleaseTests(unittest.TestCase):
             "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
             "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0,"
             "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0,TargetReview=None,RegenReview=None,"
-            "StandingShots=None,SharedPulls=None,AidReview=None,HunkerRecorder=None",
+            "StandingShots=None,SharedPulls=None,AidReview=None,HunkerRecorder=None,CivilianDelay=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
-             "} return (bFound,Action,TargetIndex,Score,MeleeContactEvidence);").replace(
+             "}" + body[body.index("if (bFound && CivilianDelay"):body.index('if (StasisEvidence != "")')] +
+             "return (bFound,Action,TargetIndex,Score,MeleeContactEvidence);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,MeleeContactEvidence);"))
         result=run(self.attacker, **contact)
         self.last_contact_evidence=result[4]

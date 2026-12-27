@@ -3970,7 +3970,7 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
     const out array<StateObjectReference> Civilians, int Margin, int HistoryIndex, int PlayerID,
     out int Probes, out int Concealment, out int CoverChecks, out XComGameState_Unit Rescuer,
     out array<TTile> Path, out float Score, out int CivilianID, out string Reason,
-    APX_ExplosiveCoverKnowledge ExplosionSnapshot)
+    APX_ExplosiveCoverKnowledge ExplosionSnapshot, APX_CivilianDelay CivilianDelay)
 {
     local CivilianRetryOption Entry;
     local XComGameStateHistory ProbeHistory;
@@ -4025,7 +4025,7 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
         BeforeAttempt = Probes;
         bFound = class'APX_MissionPlanner'.static.ChooseCivilianAlternative(Entry.Soldier,
             Civilians, Entry.Tried, Margin, HistoryIndex, Probes, Concealment, CoverChecks,
-            Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot);
+            Proposal, Value, TargetID, Outcome, DetonationHazards, ExplosionSnapshot, CivilianDelay);
         // Account for work already done even if pause or OFF interrupts
         // the native call. Never mark the newer frame as already searched.
         if (BeforeAttempt == InitialProbes && Probes < BeforeAttempt)
@@ -4375,7 +4375,7 @@ private static function string DescribePoisonChoice(int Offers, int ExitUnitID, 
 /** Require the original player and committed history on both sides of any
  * native reads. A pause or manual OFF never becomes a failed submission.
  */
-private function bool CurrentFireDecision(int HistoryIndex, int PlayerID)
+function bool CurrentFireDecision(int HistoryIndex, int PlayerID)
 {
     return IsCurrentAidDecision(HistoryIndex) && WorldInfo.Pauser == none && `TACTICALRULES != none
         && PlayerID > 0 && `TACTICALRULES.GetCachedUnitActionPlayerRef().ObjectID == PlayerID
@@ -4526,6 +4526,7 @@ function MakeDecision(XComTacticalController PC)
     local float CivilianApproachScore;
     local int CivilianOffer, CivilianMedicalComparisons, CivilianMedicalChecks, CivilianProbesBefore;
     local int CivilianReserve;
+    local APX_CivilianDelay CivilianDelay;
     local array<CivilianRetryOption> CivilianOptions;
     local CivilianRetryOption CivilianOption;
     local XComGameState_Unit CivilianRescuer;
@@ -4891,6 +4892,13 @@ function MakeDecision(XComTacticalController PC)
             RoutineOverwatch.ExcludeFromStreak();
         if (!UnitState.IsAbleToAct())
             continue;
+        if (CivilianMargin == 0 && CivilianDelay == none
+            && class'APX_SquadPlanner'.static.IsLocalSoldier(UnitState, PlayerRef.ObjectID))
+        {
+            CivilianDelay = new(self) class'APX_CivilianDelay';
+            CivilianDelay.Begin(self, FocusHistoryIndex, PlayerRef.ObjectID, UnitState, RescueCivilians,
+                bSquadUrgentHealAvailable || bNativeStrikeOnly, FinalCivilianThreatID);
+        }
         if (PairOpening != none)
             PairOpening.ObserveActor(UnitState);
         if (FireOrder != none)
@@ -4991,7 +4999,7 @@ function MakeDecision(XComTacticalController PC)
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
             RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview,
-            UnitShots, PullView, AidReview, MissionRecorder, PairOpening)
+            UnitShots, PullView, AidReview, MissionRecorder, PairOpening, CivilianDelay)
             && iConditionalPaidReload == 0)
         {
             if (ConeTeam != none)
@@ -5191,7 +5199,7 @@ function MakeDecision(XComTacticalController PC)
             if (class'APX_MissionPlanner'.static.ChooseCivilianMove(UnitState, RescueCivilians,
                 CivilianMargin, FocusHistoryIndex, CivilianProbes, RemainingConcealmentChecks,
                 RemainingTempoCoverChecks, CandidatePath, Score, CivilianCandidateID, CivilianCandidateKind, CivilianOption.Tried,
-                ExplosionSnapshot) && CanUseMove(UnitState, CandidatePath))
+                ExplosionSnapshot, CivilianDelay) && CanUseMove(UnitState, CandidatePath))
             {
                 Score = ScoreDetonationMove(UnitState, CandidatePath, Score, CivilianMargin <= 1);
                 if (Score > CivilianApproachScore)
@@ -5211,6 +5219,8 @@ function MakeDecision(XComTacticalController PC)
                     {
                         BestPath = CandidatePath;
                         BestMovePlanner = "civilian_rescue";
+                        if (CivilianMargin == 0 && CivilianCandidateKind == "progress")
+                            BestMovePlanner = "civilian_progress";
                     }
                     BestUnit = UnitState;
                     bArea = false;
@@ -5768,7 +5778,7 @@ function MakeDecision(XComTacticalController PC)
         {
             if (FindCivilianAlternative(CivilianOptions, RescueCivilians, CivilianMargin, FocusHistoryIndex, PlayerRef.ObjectID,
                 CivilianProbes, RemainingConcealmentChecks, RemainingTempoCoverChecks, CivilianRescuer,
-                CandidatePath, Score, CivilianCandidateID, CivilianRetryReason, ExplosionSnapshot))
+                CandidatePath, Score, CivilianCandidateID, CivilianRetryReason, ExplosionSnapshot, CivilianDelay))
             {
                 CivilianApproachScore = Score;
                 CivilianApproachID = CivilianCandidateID;
@@ -6556,6 +6566,10 @@ function MakeDecision(XComTacticalController PC)
         RecordRoutineOverwatchDecision(PlayerState.PlayerTurnCount, bHavePlan, BestScore,
             MoveStopDiagnostics, MoveStopOmitted);
 
+    // Describe the compared offers, independently of the later native receipt.
+    if (MissionRecorder != none && CivilianDelay != none)
+        CivilianEvidence = CivilianEvidence @ CivilianDelay.Describe(bHavePlan, bArea, bMove,
+            BestMovePlanner, BestAction, BestTargetIndex, bAnyReadyObjective || bSquadUrgentHealAvailable);
     // Capture the comparison now. The optional marker yields its slot to the chosen order or stop.
     if (MissionRecorder != none && CivilianEvidence != "")
         MissionRecorder.QueueRoutineOverwatchMarker("civilian_choice", CivilianEvidence
@@ -6738,6 +6752,7 @@ function MakeDecision(XComTacticalController PC)
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
     bCheckApproach = !bArea && (bCheckAid
+        || (!bMove && CivilianDelay != none && CivilianMargin == 0)
         || (bMove && (BestMovePlanner == "civilian_rescue" || BestMovePlanner == "civilian_progress")
             && CivilianMargin == 0)
         || (PairOpening != none && PairOpening.Tracks(BestUnit, BestAction, BestTargetIndex, bMove, BestMovePlanner))

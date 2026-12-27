@@ -352,7 +352,7 @@ class GrenadeReplayTests(unittest.TestCase):
         aggregate = 'marker|kind=grenade_scan|details=unit=1 evaluated=1 range=1'
         logs = [render([(d, e.replace('v141', version)) for d, e in BASE] + [(1, aggregate)], version)
                 for version in ('v111', 'v125', 'v140', 'v141')]
-        versions = ('v141', 'v142', 'v143', 'v144', 'v145', 'v146', 'v147', 'v148', 'v149', 'v150', 'v151', 'v152', 'v153', 'v154', 'v155', 'v156', 'v157')
+        versions = ('v141', 'v142', 'v143', 'v144', 'v145', 'v146', 'v147', 'v148', 'v149', 'v150', 'v151', 'v152', 'v153', 'v154', 'v155', 'v156', 'v157', 'v158')
         for version in versions:
             rows = [(d, e.replace('v141', version)) for d, e in BASE]
             logs.append(render(rows + [(1, SCAN)], 'observed-' + version))

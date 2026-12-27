@@ -586,7 +586,7 @@ class ControllerWindowTests(unittest.TestCase):
                  RequestEndTurn=self.request_end,
                  StopWithStatus=self.stop,StatusNoPlan="NoPlan",bVisibleThreats=combat,
                  RecentContacts=UCArray())
-        return routes.compile_fragment("FinalGate","",adapt_markers(body)+
+        return routes.compile_fragment("FinalGate","","global CivilianEvidence;"+adapt_markers(body)+
             "return (true,bRoutineOverwatchContext);",env)()
 
     def dispatch(self,chosen,routine,accepted=True,committed=True):
