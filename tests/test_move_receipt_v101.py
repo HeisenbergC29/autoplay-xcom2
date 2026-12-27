@@ -31,7 +31,7 @@ def move_fields(uc):
     return compile_fragment("MoveFields", "UnitState,Path,Score", body, env)
 
 
-def controller_move(uc, submit, pathing, stop):
+def controller_move(uc, submit, pathing, stop, recording=True):
     """Run the actual move branch and return handoff in MakeDecision on a controlled route."""
     source = CONTROLLER.read_text(encoding="utf-8-sig")
     make = function_body(source, "MakeDecision")
@@ -42,14 +42,15 @@ def controller_move(uc, submit, pathing, stop):
     response = make.index("MissionRecorder.ChosenMove(", trace)
     rejected = make.index("if (!bSuccess)", response)
     end = make.index("if (bContactReactionSelected", rejected)
-    branch = (make[prep:make.index(";", prep)+1] + make[start:trace]
-              + make[response:make.index(";", response)+1] + make[rejected:end])
+    prepare = make[prep:make.index(";", prep)+1] if recording else ""
+    chosen = make[response:make.index(";", response)+1] if recording else ""
+    branch = prepare + make[start:trace] + chosen + make[rejected:end]
     builder = compile_fragment("BuildDispatchedMissionContact",
         "UnitState,Path,Evidence,RemainingTiles,RemainingPairs,RemainingLOS",
         function_body(source, "BuildDispatchedMissionContact"), dict(uc, Log=lambda: None))
     recorder = NS(PrepareChosenMove=uc["PrepareChosenMove"], ChosenMove=uc["ChosenMove"])
     env = dict(bMove=True, bCheckApproach=False, PC=NS(m_kPathingPawn=pathing, GameStateMoveUnitSingle=submit),
-               MissionRecorder=recorder, XGUnit=lambda obj: obj, StopWithStatus=stop,
+               MissionRecorder=recorder if recording else None, XGUnit=lambda obj: obj, StopWithStatus=stop,
                StatusRejected="rejected", BuildDispatchedMissionContact=builder,
                RemainingContactTiles=5, RemainingRoutineContactChecks=10, RemainingContactLOS=15)
     return compile_fragment("DispatchMove", "BestUnit,BestPath,BestScore,BestMovePlanner,BestMissionContactEvidence",

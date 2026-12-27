@@ -84,7 +84,8 @@ class AreaSpitSourceContracts(unittest.TestCase):
 
     def test_current_shot_and_future_opened_line_both_preserve_native_ap(self):
         """Remote LOS is a hypothesis; actual attack remains native in controller."""
-        retained = function_body(self.source, "ProjectSafeAreaShotAtTile")
+        self.assertIn("RemoteShotGate(", function_body(self.source, "ProjectSafeAreaShotAtTile"))
+        retained = function_body(self.source, "RemoteShotGate")
         opening = function_body(self.source, "OpensSquadContactLane")
         choose = function_body(self.source, "ChooseMove")
         for part in (retained, opening):

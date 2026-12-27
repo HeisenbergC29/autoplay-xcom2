@@ -1083,14 +1083,14 @@ def retreat_summary(review):
     return line + f" bind_source={review['bind_source']} readiness=unknown"
 
 
-def aid_int(token, low=0, high=2147483647):
+def marker_int(token, low=0, high=2147483647):
     """Read one bounded native ID, count or index from a marker."""
     if not re.fullmatch(r'-?(0|[1-9][0-9]{0,9})', token) or not low <= int(token) <= high:
         raise ValueError('invalid integer')
     return int(token)
 
 
-def aid_number(token):
+def marker_number(token):
     """Reject non-finite, malformed and overflowing UnrealScript floats."""
     if not re.fullmatch(r'-?[0-9]+(?:\.[0-9]+)?', token) or not abs(float(token)) <= 3.403e38:
         raise ValueError('invalid score')
@@ -1100,12 +1100,12 @@ def aid_number(token):
 def aid_recipient(index, token):
     """Validate a native slot against the v153 risk floor and the single control premium."""
     target, reason, *values = token.split(',')
-    row = dict(index=index, target=aid_int(target, 0 if reason == 'missing' else 1), reason=reason)
+    row = dict(index=index, target=marker_int(target, 0 if reason == 'missing' else 1), reason=reason)
     if not values and reason in ('missing', 'dead', 'incapacitated', 'not_friendly', 'civilian', 'cosmetic', 'active'):
         return row
     hp, maximum, threats, ordinary, risk, bonus, pull, bind, score, defense = values
-    hp, maximum, ordinary, risk, bonus, score = map(aid_number, (hp, maximum, ordinary, risk, bonus, score))
-    threats, pull, bind, defense = map(aid_int, (threats, pull, bind, defense))
+    hp, maximum, ordinary, risk, bonus, score = map(marker_number, (hp, maximum, ordinary, risk, bonus, score))
+    threats, pull, bind, defense = map(marker_int, (threats, pull, bind, defense))
     premium = (36 if bind else 12) * min(40, defense) / 100 if pull else 0
     effective = max(6, ordinary) if premium else ordinary
     # The native decision uses an unrounded float. A value just below six can print as six.
@@ -1125,7 +1125,7 @@ def aid_recipient(index, token):
 
 def aid_winner(fields, rows):
     """Keep the original slot, including ties. Only one recipient gets a projected attack."""
-    best = aid_int(fields['best'], -1, len(rows) - 1)
+    best = marker_int(fields['best'], -1, len(rows) - 1)
     priced = [r for r in rows if r['reason'] == 'qualified']
     if not priced and best == -1 and not fields.keys() & {'retained', 'follow', 'follow_target', 'total'}:
         return None
@@ -1135,8 +1135,8 @@ def aid_winner(fields, rows):
     for row in priced:
         row['reason'] = ('selected' if row is winner else
                          'lower_score' if row['score'] < winner['score'] else 'same_displayed_score')
-    retained, total = map(aid_number, (fields['retained'], fields['total']))
-    ability, target = map(aid_int, (fields['follow'], fields['follow_target']))
+    retained, total = map(marker_number, (fields['retained'], fields['total']))
+    ability, target = map(marker_int, (fields['follow'], fields['follow_target']))
     expected = max(winner['score'], retained + min(20, winner['score'] * .5))
     if (retained < 0 or bool(ability) != bool(retained) or bool(target) != bool(ability)
             or abs(total - expected) > .0002):
@@ -1157,8 +1157,8 @@ def aid_chunks(parts):
             if len(parts) != 1 or fixed != part:
                 raise ValueError('unexpected slots')
             continue
-        count = aid_int(fixed['targets'], 1, 16)
-        start = aid_int(part['offset'], 0, count - 1)
+        count = marker_int(fixed['targets'], 1, 16)
+        start = marker_int(part['offset'], 0, count - 1)
         keys = {f'slot_{i}': i for i in range(start, min(start + 4, count))}
         if start % 4 or start in offsets or part.keys() - fixed.keys() != keys.keys() | {'offset'}:
             raise ValueError('invalid chunk')
@@ -1170,7 +1170,7 @@ def aid_chunks(parts):
 def aid_offer(parts):
     """Classify missing, disabled and scored offers without filling in absent prices."""
     fields, slots = aid_chunks(parts)
-    unit, ability, player = (aid_int(fields[k], 1) for k in ('unit', 'ability_id', 'player'))
+    unit, ability, player = (marker_int(fields[k], 1) for k in ('unit', 'ability_id', 'player'))
     gate = fields['gate']
     result = dict(unit=unit, ability_id=ability, player=player, gate=gate)
     if unit == ability or (gate != 'scored' and fields.keys() & {
@@ -1180,16 +1180,16 @@ def aid_offer(parts):
         if len(fields) != 5:
             raise ValueError('unexpected evidence')
         return result
-    local = aid_int(fields['local_id'])
+    local = marker_int(fields['local_id'])
     if not local and fields.keys() & {'local_score', 'local_slot'}:
         raise ValueError('unexpected local choice')
-    result['local'] = (dict(ability_id=local, index=aid_int(fields['local_slot'], -1),
-                            score=aid_number(fields['local_score'])) if local else None)
+    result['local'] = (dict(ability_id=local, index=marker_int(fields['local_slot'], -1),
+                            score=marker_number(fields['local_score'])) if local else None)
     if gate == 'offer_missing':
         if 'code' in fields or 'targets' in fields or local == ability:
             raise ValueError('contradictory offer')
         return result
-    code, count = fields['code'], aid_int(fields['targets'])
+    code, count = fields['code'], marker_int(fields['targets'])
     flags = {'true': True, 'false': False}
     triggered, free = flags[fields['input'].lower()], flags[fields['free'].lower()]
     result.update(code=code, targets=count, input=triggered, free=free)
@@ -1213,12 +1213,12 @@ def aid_offer(parts):
 
 def aid_timing(fields, offers, history):
     """Match the timing comparison to the caster's original positive slot in this frame."""
-    cast = aid_int(fields['timing_cast'], 1)
-    source = aid_int(fields['source'], 1)
+    cast = marker_int(fields['timing_cast'], 1)
+    source = marker_int(fields['source'], 1)
     offer, = [o for o in offers if o['ability_id'] == cast and o['unit'] == source]
-    order = aid_int(fields['order'], 0, 2)
-    recipient = aid_int(fields['recipient'], 1)
-    if (aid_int(fields['timing_history']) != history or not offer.get('winner')
+    order = marker_int(fields['order'], 0, 2)
+    recipient = marker_int(fields['recipient'], 1)
+    if (marker_int(fields['timing_history']) != history or not offer.get('winner')
             or fields.get('pull_cast', str(cast)) != str(cast)
             or fields.get('pull_history', str(history)) != str(history)
             or offer['winner']['target'] != recipient or not offer['local'] or offer['local']['ability_id'] != cast
@@ -1227,7 +1227,7 @@ def aid_timing(fields, offers, history):
     result = dict(ability_id=cast, unit=source, recipient=recipient, reason=fields['reason'],
                   order=('keep', 'move_first', 'redirect')[order])
     if order == 2:
-        other = aid_int(fields['other'], 1)
+        other = marker_int(fields['other'], 1)
         if other == recipient or not any(r['target'] == other and r.get('score', 0) > 0 for r in offer['recipients']):
             raise ValueError('invalid redirect')
         result['other'] = other
@@ -1237,14 +1237,14 @@ def aid_timing(fields, offers, history):
 def aid_plan(fields, history, choice, offers):
     """Keep the plan distinct from a possibly delayed or rejected dispatch receipt."""
     kind = fields['plan']
-    unit, score = aid_int(fields['unit'], 1), aid_number(fields['score'])
-    if kind not in ('move', 'action', 'area') or aid_int(fields['history']) != history:
+    unit, score = marker_int(fields['unit'], 1), marker_number(fields['score'])
+    if kind not in ('move', 'action', 'area') or marker_int(fields['history']) != history:
         raise ValueError('invalid plan')
     check = dict(unit=unit, kind=kind, score=score)
     if kind != 'move':
-        check['ability_id'] = aid_int(fields['ability_id'], 1)
+        check['ability_id'] = marker_int(fields['ability_id'], 1)
     if kind == 'action':
-        check['target_index'] = aid_int(fields['target_index'], -1)
+        check['target_index'] = marker_int(fields['target_index'], -1)
     for offer in offers:
         if check.get('ability_id') != offer['ability_id']:
             continue
@@ -1272,7 +1272,7 @@ def aid_review(markers, plans, timings, history, start, choice):
             return None
         for marker in markers:
             fields = detail_fields(marker)
-            if aid_int(fields['history']) != history:
+            if marker_int(fields['history']) != history:
                 return None
             grouped[fields['unit']].append(fields)
         offers = [aid_offer(parts) for parts in grouped.values()]
@@ -1319,12 +1319,124 @@ def aid_summary(decision, review):
             yield f"{prefix} {stage} " + ' '.join(f"{k}={v}" for k, v in review[stage].items())
 
 
+def wounded_line(fields, after_ap, geometry):
+    """Separate AP affordability, observed exclusions and an actual paired projection."""
+    coverage = fields['shot_coverage']
+    counts = {k: marker_int(fields['shot_' + k], 0, 16)
+              for k in ('pairs', 'blocked', 'filtered', 'invalid', 'projected')}
+    total = counts.pop('pairs')
+    known = sum(counts.values())
+    if (known > total or coverage not in ('complete', 'partial', 'limited', 'empty')
+            or (coverage == 'complete' and (not total or known != total))
+            or (coverage == 'empty' and (total or after_ap))):
+        raise ValueError('inconsistent shot coverage')
+    pair_keys = {'paired_ability', 'paired_weapon', 'paired_target', 'paired_slot', 'paired_ap'}
+    result = dict(coverage=coverage, pairs=total, **counts)
+    before = marker_int(fields['paired_chance_now'], 0, 100)
+    projected = marker_int(fields['estimated_chance_after'], 0, 95)
+    if counts['projected']:
+        ability, weapon, target = (marker_int(fields['paired_' + k], 1) for k in ('ability', 'weapon', 'target'))
+        value = marker_number(fields['paired_ap'])
+        if (len({ability, weapon, target, int(fields['unit'])}) != 4 or not before
+                or not 0 < value <= after_ap or geometry <= 0):
+            raise ValueError('inconsistent shot pair')
+        result['pair'] = dict(ability_id=ability, weapon=weapon, target=target,
+                              index=marker_int(fields['paired_slot'], 0, 7), ap_value=value,
+                              native_chance=before, projected_chance=projected)
+        expected = 'nominal_geometry'
+    else:
+        if before or projected or pair_keys & fields.keys():
+            raise ValueError('unexpected shot pair')
+        if after_ap == 0:
+            expected = 'no_current_shot_retained_by_ap'
+            if total:
+                raise ValueError('unaffordable shot pair')
+        else:
+            expected = 'excluded' if coverage == 'complete' else 'unknown'
+        if geometry != (-1 if expected == 'unknown' else 0):
+            raise ValueError('inconsistent shot geometry')
+    if fields['wounded_compare'] != expected:
+        raise ValueError('conflicting shot basis')
+    return dict(result, basis=expected, geometry=None if geometry < 0 else geometry)
+
+
+def wounded_price(fields):
+    """Validate the v154 opportunity cost, including waived penalties and rounded boundary values."""
+    now, ap, geometry, credit, hp, weight, start, end, base, score = (
+        marker_number(fields[k]) for k in ('shot_now', 'shot_after_ap', 'shot_after_geometry',
+                                          'shot_credit', 'effective_hp', 'standing_threat_weight',
+                                          'risk_before', 'risk_after', 'score_before', 'score_after'))
+    if not (0 <= ap <= now and now > 0 and hp >= 0 and 0 <= weight <= 1 and min(start, end) >= 0):
+        raise ValueError('invalid wounded comparison')
+    result = wounded_line(fields, ap, geometry)
+    reduction = start - end
+    if credit == -1:
+        if score != base or (hp > 0 and (reduction < 7.9998 or weight > 0)):
+            raise ValueError('invalid waiver')
+        pricing = 'waived'
+    else:
+        expected = geometry if geometry >= 0 else ap * .65
+        if abs(credit - expected) > .0002 or (reduction > 8.0002 and not weight) or hp <= 0:
+            raise ValueError('invalid shot credit')
+        loss = max(0, now - credit)
+        penalties = [loss] if reduction < 8.0002 else []
+        if reduction > 7.9998:
+            penalties.append(loss + 16 * weight)
+        floor = min(3, base) if base > 2 else float('-inf')
+        if not any(abs(max(floor, base - p) - score) < .002 for p in penalties):
+            raise ValueError('inconsistent wounded score')
+        pricing = 'ap_estimate' if geometry < 0 else 'geometry' if geometry else 'lost'
+    return dict(result, now=now, after_ap=ap, pricing=pricing, credit=None if credit < 0 else credit,
+                score_before=base, score_after=score)
+
+
+def wounded_comparisons(markers, history, start, choice):
+    """Bind each pre-order candidate to its actual frame and tile, even when another action won."""
+    seen, entries = set(), []
+    try:
+        for marker in markers:
+            fields = detail_fields(marker)
+            if fields.get('wounded_compare') == 'stale':
+                continue
+            unit = marker_int(fields['unit'], 1)
+            tile = [marker_int(fields['shot_' + axis], -2147483648) for axis in 'xyz']
+            if (unit in seen or marker_int(fields['shot_history']) != history or marker['seq'] <= start
+                    or (choice and marker['seq'] >= choice['seq'])):
+                return []
+            seen.add(unit)
+            match = (choice.get('kind') == 'move' and choice.get('move_planner') == 'mission'
+                     and positive(choice.get('unit')) == unit and tile == [choice.get(k) for k in 'xyz'])
+            entries.append(dict(wounded_price(fields), unit=unit, history=history, tile=tile,
+                                marker_seq=marker['seq'], matches_choice=match))
+    except (ValueError, KeyError):
+        return []
+    return entries
+
+
+def wounded_summary(row):
+    """Show the forecast separately from the reported response to the actual order."""
+    geometry = 'unknown' if row['geometry'] is None else f"{row['geometry']:g}"
+    credit = 'waived' if row['credit'] is None else f"{row['credit']:g}"
+    line = (f"wounded unit={row['unit']} history={row['history']} tile={row['tile']} "
+            f"matches_choice={row['matches_choice']} shot_now={row['now']:g} after_ap={row['after_ap']:g} "
+            f"geometry={geometry} basis={row['basis']} coverage={row['coverage']} pairs={row['pairs']} "
+            f"blocked={row['blocked']} filtered={row['filtered']} invalid={row['invalid']} "
+            f"projected={row['projected']} pricing={row['pricing']} credit={credit} "
+            f"score={row['score_before']:g}->{row['score_after']:g}")
+    if pair := row.get('pair'):
+        line += (f" ability={pair['ability_id']} weapon={pair['weapon']} target={pair['target']} "
+                 f"slot={pair['index']} paired_ap={pair['ap_value']:g} "
+                 f"chance={pair['native_chance']}->{pair['projected_chance']}")
+    return line
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_offers = revisions == ['mission-report-v153']
+    with_wounded = revisions == ['mission-report-v154']
+    with_offers = with_wounded or revisions == ['mission-report-v153']
     with_last = with_offers or revisions == ['mission-report-v152']
     with_bind = with_last or revisions == ['mission-report-v151']
     with_approach = with_bind or revisions == ['mission-report-v150']
@@ -1341,6 +1453,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     offers, plans = defaultdict(list), defaultdict(list)
     movements = defaultdict(list)
     last_routes = defaultdict(list)
+    wounded = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1367,6 +1480,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             movements[decision].append(row)
         elif with_last and row['event'] == 'marker' and row.get('kind') == 'last_soldier':
             last_routes[decision].append(row)
+        elif with_wounded and row['event'] == 'marker' and row.get('kind') == 'wounded_move_comparison':
+            wounded[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -1390,6 +1505,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in wounded and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := wounded_comparisons(wounded[decision], history, item['decision_seq'], proposal))):
+                item['wounded_shots'] = review
         if not invalid and decision in movements and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -1520,6 +1640,8 @@ def summary_lines(report):
                 if review['best']['net_damage'] is None:
                     line += " post-turn damage unknown"
             lines.append(line)
+        for shot in row.get('wounded_shots', []):
+            lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
         if review := row.get('aid_review'):
             lines.extend(aid_summary(row['decision'], review))
         if review := row.get('last_soldier'):

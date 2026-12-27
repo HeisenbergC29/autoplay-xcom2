@@ -18,6 +18,8 @@ struct AttackForecast
     var XComGameState_Unit TargetUnit;
     var X2WeaponTemplate Weapon;
     var int NativeChance;
+    // Index into this wounded comparison's AP-qualified pairs only.
+    var int PairIndex;
     var int CurrentRangeModifier;
     var int CoverRecovery;
     var float NativeScore;
@@ -265,7 +267,8 @@ static function float ReadNominalMissDamage(X2AbilityTemplate Template,
 /** Read verified current shots and an optional shot whose only current blocker is no target. */
 static function GatherForecasts(XComGameState_Unit UnitState,
     const out array<StateObjectReference> VisibleEnemies, out array<AttackForecast> Forecasts,
-    optional out XComGameState_Ability OpeningShot, optional bool bWoundedComparison)
+    optional out XComGameState_Ability OpeningShot, optional bool bWoundedComparison,
+    optional APX_WoundedShots Lines)
 {
     local GameRulesCache_Unit Cache;
     local GameRulesCache_VisibilityInfo Visibility;
@@ -289,6 +292,8 @@ static function GatherForecasts(XComGameState_Unit UnitState,
         || RemainingPoints.Length == 0
         || !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), Cache))
         return;
+    if (Lines != none)
+        Lines.CheckCache(Cache);
     for (ActionIndex = 0; ActionIndex < Min(64, Cache.AvailableActions.Length); ++ActionIndex)
     {
         Candidate = Cache.AvailableActions[ActionIndex];
@@ -327,6 +332,12 @@ static function GatherForecasts(XComGameState_Unit UnitState,
             Forecast.NativeScore = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
             if (Forecast.NativeScore <= 5.0)
                 continue;
+            if (Lines != none)
+            {
+                Forecast.PairIndex = Lines.Match(Ability, WeaponState, TargetUnit, TargetIndex);
+                if (Forecast.PairIndex == INDEX_NONE)
+                    continue;
+            }
             if (bWoundedComparison)
                 Forecast.NominalMissDamage = ReadNominalMissDamage(Ability.GetMyTemplate(), WeaponState, TargetUnit);
             Forecast.bCurrentNativeHeightAdvantage = UnitState.HasHeightAdvantageOver(
@@ -356,7 +367,11 @@ static function GatherForecasts(XComGameState_Unit UnitState,
                     RangeBandIndex(Distance, Forecast.Weapon.RangeAccuracy.Length)];
             Forecasts.AddItem(Forecast);
             if (Forecasts.Length >= 16)
+            {
+                if (Lines != none)
+                    Lines.MarkLimit();
                 return;
+            }
         }
     }
 }
@@ -488,6 +503,34 @@ static function float ScoreOpeningAreaMove(int SharedBefore, int SharedAfter,
         - FMin(6.0, PathCost * 0.2);
 }
 
+/** Check the shooter's outbound relationship in HUD order. A failed
+ * lookup leaves LOS unknown. A successful lookup can exclude this pair.
+ */
+private static function string RemoteShotGate(XComGameState_Unit Soldier, TTile Tile,
+    const out AttackForecast Forecast, bool bWoundedComparison, out GameRulesCache_VisibilityInfo Visibility)
+{
+    Visibility.SourceID = Soldier.ObjectID;
+    Visibility.TargetID = Forecast.TargetUnit.ObjectID;
+    if (!`TACTICALRULES.VisibilityMgr.GetVisibilityInfoFromRemoteLocation(
+        Soldier.ObjectID, Tile, Forecast.TargetUnit.ObjectID, Visibility))
+        return "missing";
+    if (bWoundedComparison && (Visibility.SourceID != Soldier.ObjectID
+        || Visibility.TargetID != Forecast.TargetUnit.ObjectID))
+        return "missing";
+    if (!Visibility.bClearLOS)
+        return "blocked";
+    if (!`TACTICALRULES.VisibilityMgr.EvaluateConditions(Visibility,
+        `XCOMHISTORY.GetCurrentHistoryIndex(),
+        class'UITacticalHUD_EnemyPreview'.default.LivingHostileGameplayVisibleFilter))
+        return "filtered";
+    if (!bWoundedComparison && !Forecast.bIgnoreCover && Visibility.TargetCover != CT_None)
+        return "cover";
+    if (!X2AbilityTarget_Single(Forecast.Ability.GetMyTemplate().AbilityTargetStyle).
+        ValidatePrimaryTargetOptionFromRemoteLocation(Soldier, Tile, Forecast.TargetUnit))
+        return "invalid_target";
+    return "projected";
+}
+
 /**
  * One currently legal basic shot can remain plausible after a blue move
  * without its hit chance materially improving. Check remote CURRENT target
@@ -496,13 +539,15 @@ static function float ScoreOpeningAreaMove(int SharedBefore, int SharedAfter,
 static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
     TTile Tile, const out array<AttackForecast> Forecasts,
     out float NativeScore, out float ProjectedScore,
-    out int NativeChance, out int ProjectedChance, optional bool bWoundedComparison)
+    out int NativeChance, out int ProjectedChance, optional bool bWoundedComparison,
+    optional APX_WoundedShots Lines)
 {
     local AttackForecast Forecast;
     local GameRulesCache_VisibilityInfo Visibility, EmptyVisibility;
     local vector Source, Target;
     local int Distance, RangeModifier, Chance, AimDelta;
     local float Value;
+    local string Gate;
 
     ProjectedScore = -10000.0;
     NativeScore = 0.0;
@@ -515,19 +560,13 @@ static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
     foreach Forecasts(Forecast)
     {
         Visibility = EmptyVisibility;
-        Visibility.SourceID = Soldier.ObjectID;
-        Visibility.TargetID = Forecast.TargetUnit.ObjectID;
-        if (!`TACTICALRULES.VisibilityMgr.GetVisibilityInfoFromRemoteLocation(
-                Soldier.ObjectID, Tile, Forecast.TargetUnit.ObjectID, Visibility)
-            || !Visibility.bClearLOS
-            || !`TACTICALRULES.VisibilityMgr.EvaluateConditions(Visibility,
-                `XCOMHISTORY.GetCurrentHistoryIndex(),
-                class'UITacticalHUD_EnemyPreview'.default.LivingHostileGameplayVisibleFilter)
-            || (!bWoundedComparison && !Forecast.bIgnoreCover && Visibility.TargetCover != CT_None)
-            || !X2AbilityTarget_Single(Forecast.Ability.GetMyTemplate().AbilityTargetStyle).
-                ValidatePrimaryTargetOptionFromRemoteLocation(
-                    Soldier, Tile, Forecast.TargetUnit))
+        Gate = RemoteShotGate(Soldier, Tile, Forecast, bWoundedComparison, Visibility);
+        if (Gate != "projected")
+        {
+            if (Lines != none)
+                Lines.Observe(Forecast.PairIndex, Gate, false);
             continue;
+        }
         Target = `XWORLD.GetPositionFromTileCoordinates(Forecast.TargetUnit.TileLocation);
         Distance = int(VSize(Source - Target) / class'XComWorldData'.const.WORLD_StepSize);
         RangeModifier = 0;
@@ -550,6 +589,8 @@ static function bool ProjectSafeAreaShotAtTile(XComGameState_Unit Soldier,
         Value = ProjectedShotScore(Forecast.NativeScore, Forecast.NativeChance, Chance);
         if (bWoundedComparison)
             Value += MissDamageValue(Chance, Forecast.NominalMissDamage);
+        if (Lines != none)
+            Lines.Observe(Forecast.PairIndex, Gate, Value > ProjectedScore);
         if ((bWoundedComparison || Chance >= Forecast.NativeChance - 8) && Value > ProjectedScore)
         {
             NativeScore = Forecast.NativeScore;
@@ -630,11 +671,14 @@ private static function float ReadWoundedShotExposure(XComGameState_Unit Soldier
  * Keep full priority for material relief with no sampled destination lane.
  * Otherwise scale back the bonus by the paired standing-shot weight.
  * Discount an AP-only retained shot when its geometry is unknown.
+ * Credit is the value used for the loss, or -1 when no loss was priced.
  */
 static function float ScoreWoundedMove(float BaseScore, float RiskReduction, float Health,
-    float ThreatWeight, float Now, float AfterAP, float AfterGeometry)
+    float ThreatWeight, float Now, float AfterAP, float AfterGeometry, optional out float Credit)
 {
     local float Loss, RetreatPenalty;
+
+    Credit = -1.0;
 
     if (Now <= 0.0 || Health <= 0.0)
         return BaseScore;
@@ -645,7 +689,8 @@ static function float ScoreWoundedMove(float BaseScore, float RiskReduction, flo
         RetreatPenalty = 16.0 * FClamp(ThreatWeight, 0.0, 1.0);
     if (AfterGeometry < 0.0)
         AfterGeometry = AfterAP * 0.65;
-    Loss = FMax(0.0, Now - AfterGeometry);
+    Credit = AfterGeometry;
+    Loss = FMax(0.0, Now - Credit);
     return class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(BaseScore, Loss + RetreatPenalty);
 }
 
@@ -656,7 +701,7 @@ static function float ScoreWoundedMove(float BaseScore, float RiskReduction, flo
  */
 static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Destination,
     const out array<StateObjectReference> VisibleEnemies, float BaseScore, float CurrentRisk,
-    float DestinationRisk, float BestNow, float AfterAP, out string Evidence)
+    float DestinationRisk, float BestNow, float AfterAP, APX_WoundedShots Lines, out string Evidence)
 {
     local XComGameStateHistory History;
     local XComGameState_Ability OpeningShot;
@@ -665,12 +710,18 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     local float Health, BeforeDamage, AfterDamage, ThreatWeight, AfterGeometry, PairedNative, Score;
     local int HistoryIndex, NativeChance, ProjectedChance;
     local string ShotBasis, ThreatCoverage;
+    local float Credit;
 
     Evidence = "";
     History = `XCOMHISTORY;
     if (History == none || Soldier == none || BestNow <= 0.0)
         return BaseScore;
     HistoryIndex = History.GetCurrentHistoryIndex();
+    if (Lines == none || !Lines.Current(Soldier, HistoryIndex))
+    {
+        Evidence = "wounded_compare=stale";
+        return BaseScore;
+    }
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
     ThreatWeight = ReadWoundedShotExposure(Soldier, Destination, VisibleEnemies, HistoryIndex, Health,
         BeforeDamage, AfterDamage, ThreatCoverage);
@@ -683,25 +734,31 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     }
     else
     {
-        GatherForecasts(Soldier, VisibleEnemies, Forecasts, OpeningShot, true);
+        GatherForecasts(Soldier, VisibleEnemies, Forecasts, OpeningShot, true, Lines);
         foreach Forecasts(Forecast)
         {
             BestNow = FMax(BestNow, Forecast.NativeScore
                 + MissDamageValue(Forecast.NativeChance, Forecast.NominalMissDamage));
         }
         if (ProjectSafeAreaShotAtTile(Soldier, Destination, Forecasts,
-            PairedNative, AfterGeometry, NativeChance, ProjectedChance, true))
+            PairedNative, AfterGeometry, NativeChance, ProjectedChance, true, Lines))
             ShotBasis = "nominal_geometry";
+        else if (Lines.AllExcluded())
+        {
+            ShotBasis = "excluded";
+            AfterGeometry = 0.0;
+        }
         else
             AfterGeometry = -1.0;
     }
-    if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex())
+    if (History != `XCOMHISTORY || HistoryIndex != History.GetCurrentHistoryIndex()
+        || !Lines.Current(Soldier, HistoryIndex))
     {
         Evidence = "wounded_compare=stale";
         return BaseScore;
     }
     Score = ScoreWoundedMove(BaseScore, CurrentRisk - DestinationRisk, Health,
-        ThreatWeight, BestNow, AfterAP, AfterGeometry);
+        ThreatWeight, BestNow, AfterAP, AfterGeometry, Credit);
     Evidence = "wounded_compare=" $ ShotBasis @ "unit=" $ Soldier.ObjectID @ "shot_now=" $ BestNow
         @ "shot_after_ap=" $ AfterAP @ "shot_after_geometry=" $ AfterGeometry
         @ "paired_chance_now=" $ NativeChance @ "estimated_chance_after=" $ ProjectedChance
@@ -709,7 +766,8 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
         @ "effective_hp=" $ Health @ "nominal_incoming_before=" $ BeforeDamage
         @ "nominal_incoming_damage=" $ AfterDamage @ "standing_threat_weight=" $ ThreatWeight
         @ "standing_threat_coverage=" $ ThreatCoverage
-        @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score;
+        @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score
+        @ Lines.Describe(Destination, Credit);
     return Score;
 }
 

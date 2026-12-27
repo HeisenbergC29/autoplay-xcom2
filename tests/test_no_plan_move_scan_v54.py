@@ -216,7 +216,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         env["XCOMHISTORY"] = NS(GetGameStateForObjectID=lambda _:NS())
         body += "\nReachedSupportedShot();\n}\nreturn OpeningShot;"
         env["ReachedSupportedShot"] = Mock(side_effect=AssertionError("Fixture reached supported shot"))
-        gather = compile_fragment("Gather", "UnitState,VisibleEnemies,Forecasts", body, env)
+        gather = compile_fragment("Gather", "UnitState,VisibleEnemies,Forecasts,Lines=None", body, env)
         forecasts = UCArray()
         opening = gather(self.unit, self.known, forecasts)
         rules.GetGameRulesCache_Unit.assert_called_once()
