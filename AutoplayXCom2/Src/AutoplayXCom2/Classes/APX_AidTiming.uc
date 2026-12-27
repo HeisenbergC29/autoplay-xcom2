@@ -25,6 +25,8 @@ var int OriginPullID, OriginBindID, OtherPullID, OtherBindID;
 var int EndPullID, EndBindID;
 var name OriginLanding, EndLanding, OtherLanding;
 var bool bRouteCompared;
+/** Distinct potential shooters on the route. SawArm proves at most that one was seen arming. */
+var int ReactionLanes;
 // This object belongs to one committed decision. No shot or target is queued.
 var APX_Controller Driver;
 var XComGameState_Unit Caster;
@@ -458,6 +460,7 @@ function ReadRoute(XComGameState_Unit Mover, const out array<TTile> Path, int Hi
         }
         TransitRisk = FMax(TransitRisk, class'APX_MissionPlanner'.static.CombinedExposure(Total, Worst, 1.0));
     }
+    ReactionLanes = Lanes.Length;
     if (Lanes.Length > 0)
     {
         Reaction = "unknown";

@@ -759,6 +759,10 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     }
     Score = ScoreWoundedMove(BaseScore, CurrentRisk - DestinationRisk, Health,
         ThreatWeight, BestNow, AfterAP, AfterGeometry, Credit);
+    Lines.Basis = ShotBasis;
+    Lines.CurrentValue = BestNow;
+    Lines.LineValue = AfterGeometry;
+    Lines.PriceCredit = Credit;
     Evidence = "wounded_compare=" $ ShotBasis @ "unit=" $ Soldier.ObjectID @ "shot_now=" $ BestNow
         @ "shot_after_ap=" $ AfterAP @ "shot_after_geometry=" $ AfterGeometry
         @ "paired_chance_now=" $ NativeChance @ "estimated_chance_after=" $ ProjectedChance

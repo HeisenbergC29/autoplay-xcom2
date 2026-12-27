@@ -164,7 +164,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
     optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots,
     optional APX_AidExposure SharedPulls, optional APX_AidReview AidReview,
-    optional APX_MissionRecorder HunkerRecorder)
+    optional APX_MissionRecorder HunkerRecorder, optional APX_PairOpening PairOpening)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -372,6 +372,12 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         Detail = Detail @ "adjusted_score=" $ CandidateScore;
                         MeleeContactEvidence = Detail;
                     }
+                    if (PairOpening != none && AttackTile == UnitState.TileLocation
+                        && CandidateScore > 0.0 && !Ability.bRemoved
+                        && Candidate.AvailableTargets[Index].AdditionalTargets.Length == 0
+                        && (AbilityName == 'StandardShot' || AbilityName == 'PistolStandardShot'
+                            || AbilityName == 'SniperStandardFire'))
+                        PairOpening.NoteShot(UnitState, Candidate, Index, CandidateScore);
                     // Stasis needs the global best. The last soldier needs
                     // the best shot on the eventual moving strike's target.
                     if (StandingShots != none && MeleePath.Length > 1 && CandidateScore > Score
@@ -481,6 +487,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             AidExposure = none;
             if (AbilityName == 'AidProtocol' && Candidate.AvailableTargets.Length <= 16)
                 AidExposure = class'APX_AidExposure'.static.Capture(UnitState, Ability, AidContacts, SharedPulls);
+            if (PairOpening != none && AbilityName == 'AidProtocol')
+                PairOpening.NoteAid(UnitState, Candidate, AidContacts, AidReactions, AidExposure);
             if (AidReview != none && AbilityName == 'AidProtocol')
                 AidReview.BeginTargets(Ability.ObjectID, AidReactions.Find(INDEX_NONE) != INDEX_NONE);
             Index = BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore, AidReview);
@@ -571,6 +579,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
                 bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate,
                 ContactHistoryIndex, HunkerRecorder);
+            if (PairOpening != none && AbilityName == 'HunkerDown' && CandidateScore > 0.0)
+                PairOpening.NoteHunker(UnitState, Ability.ObjectID, CandidateScore);
             if (bRoutineReloadPolicy)
             {
                 if (iConditionalCandidate > 0)
@@ -3459,7 +3469,7 @@ static function int BestSupportTarget(XComGameState_Unit UnitState, AvailableAct
 }
 
 /** Return the first failed eligibility check in native slot order. */
-private static function string AidRecipientGate(XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit)
+static function string AidRecipientGate(XComGameState_Unit SourceUnit, XComGameState_Unit TargetUnit)
 {
     if (TargetUnit == none)
         return "missing";
