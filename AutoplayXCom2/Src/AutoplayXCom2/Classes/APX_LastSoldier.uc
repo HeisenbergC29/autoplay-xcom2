@@ -17,6 +17,12 @@ var float ShotScoreBefore, FinishChance;
 var bool bAffordable, bMoveWon, bRestoreShot;
 var array<float> InitialExposure;
 
+// Decision-local geometry for the ranged comparison. A negative step means
+// no ordinary path tile stopped the check. Source zero means unavailable.
+var APX_AidExposure ExposureView;
+var int StopStep, StopSource, RouteHistory, BindReply;
+var string PullGate, PullDetail;
+
 // Per-decision evidence for moving melee. Never retain a follow-up order.
 var APX_ExplosiveCoverKnowledge ExplosionSnapshot;
 var APX_MeleeReplies ReplyForecast;
@@ -492,6 +498,11 @@ function bool CheckReplies(XComGameState_Unit Soldier, int HistoryIndex,
         Reason = "observed_reaction";
         return false;
     }
+    if (BindReply > 0)
+    {
+        Reason = "bind_remains";
+        return false;
+    }
     return true;
 }
 
@@ -521,6 +532,7 @@ function float StepExposure(XComGameState_Unit Soldier, int Step,
         else if (Risk >= 8.0 && Risk > InitialExposure[Index])
         {
             Reason = "new_exposure";
+            StopSource = Enemy.ObjectID;
             return -1.0;
         }
         Total += Risk;
@@ -538,9 +550,14 @@ function bool CheckRoute(XComGameState_Unit Soldier, AvailableAction Action)
     local array<StateObjectReference> Known;
     local array<float> Reaches, Weights;
     local int Step;
-    local float Risk;
+    local float Risk, Highest;
 
     Reason = "unverified_route";
+    StopStep = INDEX_NONE;
+    StopSource = 0;
+    OriginRisk = -1.0;
+    PeakRisk = -1.0;
+    EndRisk = -1.0;
     if (Path.Length < 2 || Path.Length > 32 || Path[0] != Soldier.TileLocation
         || Path[Path.Length - 1] == Path[0] || !class'APX_AidTiming'.static.IsBlue(Soldier, Path))
         return false;
@@ -554,12 +571,14 @@ function bool CheckRoute(XComGameState_Unit Soldier, AvailableAction Action)
     class'APX_MissionPlanner'.static.GetMeleeThreatReaches(Soldier, Known, Reaches);
     class'APX_MissionPlanner'.static.GetThreatWeights(Soldier, Known, Weights);
     InitialExposure.Length = 0;
-    PeakRisk = 0.0;
+    StopStep = 0;
     OriginRisk = StepExposure(Soldier, 0, Known, Reaches, Weights);
     if (OriginRisk < 0.0)
         return false;
+    Highest = 0.0;
     for (Step = 1; Step < Path.Length; ++Step)
     {
+        StopStep = Step;
         if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Path[Step]))
         {
             Reason = "route_hazard";
@@ -568,11 +587,52 @@ function bool CheckRoute(XComGameState_Unit Soldier, AvailableAction Action)
         Risk = StepExposure(Soldier, Step, Known, Reaches, Weights);
         if (Risk < 0.0)
             return false;
-        PeakRisk = FMax(PeakRisk, Risk);
-        EndRisk = Risk;
+        Highest = FMax(Highest, Risk);
     }
+    StopStep = INDEX_NONE;
+    PeakRisk = Highest;
+    EndRisk = Risk;
     Reason = "unsafe_transit";
     return PeakRisk <= OriginRisk;
+}
+
+/** Apply conditional control only after every ordinary transit veto passes.
+ * Keep the original reply test mandatory even if no sampled Bind was found.
+ */
+function bool PriceRoute(XComGameState_Unit Soldier, AvailableAction Action, int HistoryIndex)
+{
+    RouteHistory = HistoryIndex;
+    PullGate = "route";
+    BindReply = 0;
+    PullDetail = "";
+    if (!CheckRoute(Soldier, Action))
+        return false;
+    PullGate = "unavailable";
+    if (ExposureView == none)
+        return true;
+    if (!ExposureView.PriceRetreat(Soldier, HistoryIndex, Path[Path.Length - 1], OriginRisk, EndRisk))
+    {
+        PullGate = "incomplete";
+        Reason = "unverified_pull";
+        return false;
+    }
+    PullGate = "priced";
+    OriginRisk = ExposureView.RetreatBefore;
+    EndRisk = ExposureView.RetreatAfter;
+    BindReply = ExposureView.RetreatBindSource;
+    PullDetail = ExposureView.RetreatDetail;
+    return true;
+}
+
+/** Separate an unfinished route from an actual zero. Only the ranged
+ * comparison that reached route verification can produce these fields.
+ */
+function string DescribeRetreat()
+{
+    if (PullGate == "" || bMelee)
+        return "";
+    return "route_history=" $ RouteHistory @ "pull_gate=" $ PullGate
+        @ "stop_step=" $ StopStep @ "stop_source=" $ StopSource @ PullDetail;
 }
 
 /** Apply the relative benefit only when promoting a move. A smaller
@@ -1148,7 +1208,7 @@ function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int
     FinishChance = EstimateFinish();
     if (StartingAP == 1 && PreserveShot())
         return false;
-    if (!CheckRoute(Soldier, Action))
+    if (!PriceRoute(Soldier, Action, HistoryIndex))
         return false;
     if (FocusID > 0 && (TargetID != FocusID || !bAffordable || Lane != 1))
     {
@@ -1177,5 +1237,6 @@ function string Describe(float ShotScore, bool bPreferMove)
         @ "crit_chance=" $ CritChance @ "crit_bonus=" $ CritBonus
         @ "upgrade_kill_pct=" $ FreeKill @ "upgrade_free_pct=" $ FreeFire
         @ "risk_before=" $ OriginRisk @ "risk_peak=" $ PeakRisk @ "risk_after=" $ EndRisk
-        @ "required_reduction=" $ RequiredReduction @ "escaped=" $ Escaped @ "enemy_readiness=unknown" @ DescribeMelee() @ ScanEvidence;
+        @ "required_reduction=" $ RequiredReduction @ "escaped=" $ Escaped @ "enemy_readiness=unknown"
+        @ DescribeRetreat() @ DescribeMelee() @ ScanEvidence;
 }

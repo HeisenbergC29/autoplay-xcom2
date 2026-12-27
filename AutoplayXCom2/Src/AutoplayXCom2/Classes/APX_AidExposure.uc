@@ -34,16 +34,23 @@ struct PullPosition
 {
     var TTile Tile;
     var int EnemyID, AbilityID, LinkID;
-    var name SightGate, Landing, ChainGate;
+    var name SightGate, Landing, ChainGate, FutureLanding;
+    // A witnessed Bind can be weaker than a different uncertain control floor.
+    var int BindSource;
     var float FloorValue, Ordinary;
     var string ImpactDetail, ApproachDetail;
 };
 
 var private array<PullPosition> Positions;
-var private name LastSight, LastLanding;
+var private name LastSight, LastLanding, LastFuture;
 var private bool bIncomplete;
 var private int MoverID, RejectedIndex;
 var array<int> ComparedMovers;
+
+// Valid only after PriceRetreat succeeds in this decision.
+var privatewrite int RetreatMoverID, RetreatBindSource;
+var privatewrite float RetreatBefore, RetreatAfter;
+var privatewrite string RetreatDetail;
 
 /** Detect exact primary effects for which a miss prevents displacement.
  * Ignore custom chance functions instead of executing them in the planner.
@@ -496,6 +503,7 @@ private function float MovementValue(const out PullLane Lane, XComGameState_Unit
 
     LastImpact = "not_applicable";
     LastApproach = "not_checked";
+    LastFuture = 'not_checked';
     Direct = Measure(Lane, Enemy, Soldier, Tile, true);
     if (LastSight == 'excluded' || LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Owns(Soldier))
         return Direct;
@@ -510,6 +518,9 @@ private function float MovementValue(const out PullLane Lane, XComGameState_Unit
         Landing = Plans.Evaluate(Soldier, Tile, Lane.AbilityID, Lane.BindID, Lane.Minimum, Lane.Maximum,
             Lane.ShooterMode, Lane.bVisibleEffect, Range);
         LastApproach = Plans.Detail;
+        LastFuture = Landing;
+        if (Landing == 'not_checked')
+            LastFuture = 'unconfirmed';
         if (Landing == 'stale' || !Geometry.Owns(Soldier))
         {
             LastSight = 'stale';
@@ -555,6 +566,10 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
         Value = MovementValue(Lane, Enemy, Soldier, Tile);
         if (LastSight == 'stale' || LastLanding == 'stale' || !Geometry.Owns(Soldier))
             return Ordinary;
+        if ((LastFuture == 'bind_possible' || (LastLanding == 'bind_possible'
+            && (LastSight == 'current' || LastSight == 'projected')))
+            && (Sample.BindSource == 0 || Lane.EnemyID < Sample.BindSource))
+            Sample.BindSource = Lane.EnemyID;
         if (Sample.AbilityID <= 0 || Value > Sample.FloorValue
             || (Value == Sample.FloorValue && Lane.AbilityID < Sample.AbilityID))
         {
@@ -564,6 +579,7 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
             Sample.ChainGate = Lane.ChainGate;
             Sample.SightGate = LastSight;
             Sample.Landing = LastLanding;
+            Sample.FutureLanding = LastFuture;
             Sample.FloorValue = Value;
             Sample.ImpactDetail = LastImpact;
             Sample.ApproachDetail = LastApproach;
@@ -571,6 +587,47 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
     }
     Positions.AddItem(Sample);
     return FMax(Ordinary, Sample.FloorValue);
+}
+
+/** Keep the last soldier's own ordinary risk separate from any cached
+ * mission score. The scan budget and path witness stay in pull_geometry.
+ */
+private static function string RetreatPosition(float Ordinary, PullPosition Sample)
+{
+    return Ordinary $ "," $ Sample.FloorValue $ "," $ Sample.EnemyID $ "," $ Sample.AbilityID
+        $ "," $ Sample.SightGate $ "," $ Sample.Landing $ "," $ Sample.FutureLanding $ "," $ Sample.ImpactDetail;
+}
+
+/** Reuse both endpoints in the current mover's cache or sample missing
+ * positions against the same source scans. Publish only a complete pair.
+ * The conditional Bind witness spans all lanes, independent of the maximum.
+ */
+function bool PriceRetreat(XComGameState_Unit Soldier, int HistoryIndex, TTile Destination,
+    float Before, float After)
+{
+    local int StartIndex, EndIndex;
+    local float StartRisk, FinalRisk;
+
+    RetreatMoverID = 0;
+    if (HistoryIndex != DecisionIndex || !CurrentDecision() || !Geometry.Owns(Soldier)
+        || Soldier.TileLocation == Destination || Before < 0.0 || After < 0.0
+        || (MoverID != Soldier.ObjectID && !BeginMovement(Soldier, false)))
+        return false;
+    StartRisk = MovementRisk(Soldier, Soldier.TileLocation, Before);
+    StartIndex = Positions.Find('Tile', Soldier.TileLocation);
+    if (StartIndex == INDEX_NONE || !Geometry.Owns(Soldier))
+        return false;
+    FinalRisk = MovementRisk(Soldier, Destination, After);
+    EndIndex = Positions.Find('Tile', Destination);
+    if (EndIndex == INDEX_NONE || !Geometry.Owns(Soldier))
+        return false;
+    RetreatBefore = StartRisk;
+    RetreatAfter = FinalRisk;
+    RetreatBindSource = Positions[EndIndex].BindSource;
+    RetreatDetail = "price_before=" $ RetreatPosition(Before, Positions[StartIndex])
+        @ "price_after=" $ RetreatPosition(After, Positions[EndIndex]) @ "bind_reply=" $ RetreatBindSource;
+    RetreatMoverID = Soldier.ObjectID;
+    return true;
 }
 
 /** Serialize a frozen strongest source. The two positions can have different enemies. */
