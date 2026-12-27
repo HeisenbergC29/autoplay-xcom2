@@ -3589,7 +3589,7 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
     APX_ExplosiveCoverKnowledge ExplosionSnapshot, out int RemainingDetectors, out int RemainingTiles,
     out int RemainingLOS, out int RemainingCover, out int RemainingConcealment,
     out array<TTile> Path, out string Evidence, const out SweepRecoveryOption Sweep,
-    float ArmScore, out float ProgressGain)
+    float ArmScore, out float ProgressGain, out int ComparedArmID)
 {
     local XComGameState_Ability Arm;
     local APX_HazardKnowledge Hazards;
@@ -3597,6 +3597,7 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
     local string Reason, LaneEvidence;
     local bool bBetter;
 
+    ComparedArmID = 0;
     ProgressGain = 0.0;
     LaneEvidence = "origin_lane=-1 new_lane=-1";
 
@@ -3606,6 +3607,7 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
     Arm = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
     if (Arm == none || class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Arm.GetMyTemplateName()) == INDEX_NONE)
         return false;
+    ComparedArmID = Action.AbilityObjectRef.ObjectID;
     Reason = "urgent_order_retained";
     if (!class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
         && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
@@ -3630,11 +3632,17 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
         }
     }
     if (MissionRecorder != none)
+    {
+        if (bBetter)
+            LaneEvidence = LaneEvidence @ "destination=" $ Path[Path.Length - 1].X $ ","
+                $ Path[Path.Length - 1].Y $ "," $ Path[Path.Length - 1].Z;
         MissionRecorder.QueueRoutineOverwatchMarker("repeat_overwatch",
             "unit=" $ Soldier.ObjectID @ "turn=" $ Turn @ "prior_turn=" $ (Turn - 1)
             @ "ap=" $ Soldier.NumActionPoints('standard') @ "move_preferred=" $ string(bBetter)
             @ "reason=" $ Reason @ "los_left=" $ RemainingLOS @ "pairs_left=" $ RemainingDetectors
-            @ "arm_score=" $ ArmScore @ LaneEvidence);
+            @ "history=" $ HistoryIndex @ "owner=" $ Soldier.GetAssociatedPlayerID()
+            @ "arm=" $ ComparedArmID @ "arm_score=" $ ArmScore @ LaneEvidence);
+    }
     return bBetter;
 }
 
@@ -4459,6 +4467,7 @@ function MakeDecision(XComTacticalController PC)
     local array<SweepRecoveryOption> SweepOptions;
     local SweepRecoveryOption RepeatSweep;
     local float RepeatGain;
+    local int ComparedRepeatArmID;
     local TTile SweepRecoveryMarker;
     local string FailedSweepReason;
     local int ShortPreparationShooter, ShortPreparationSteps, ShortPreparationEndpoints;
@@ -6244,7 +6253,7 @@ function MakeDecision(XComTacticalController PC)
             FocusHistoryIndex, bCombatThreats, ContactSnapshotUnits, ContactSnapshotInteractives,
             ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
             RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, CandidateContactEvidence,
-            RepeatSweep, BestScore, RepeatGain))
+            RepeatSweep, BestScore, RepeatGain, ComparedRepeatArmID))
         {
             BestPath = CandidatePath;
             BestMovePlanner = "mission";
@@ -6752,6 +6761,8 @@ function MakeDecision(XComTacticalController PC)
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
     bCheckApproach = !bArea && (bCheckAid || (bMove && ContactOpening != none)
+        || (ComparedRepeatArmID > 0 && ((bMove && RepeatGain > 0.0)
+            || (!bMove && BestAction.AbilityObjectRef.ObjectID == ComparedRepeatArmID)))
         || (!bMove && CivilianDelay != none && CivilianMargin == 0)
         || (bMove && (BestMovePlanner == "civilian_rescue" || BestMovePlanner == "civilian_progress")
             && CivilianMargin == 0)

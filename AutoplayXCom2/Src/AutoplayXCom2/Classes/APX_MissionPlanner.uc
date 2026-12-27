@@ -73,6 +73,16 @@ struct LocalRouteCandidate
     var float Risk;
 };
 
+/** One distinct advancing tile in the current repeated Overwatch decision.
+ * PositionValue is progress in tiles. Squad is the cached formation score. */
+struct RepeatStep
+{
+    var TTile Destination;
+    var float PositionValue, Squad;
+    var bool bScored;
+    var string Outcome;
+};
+
 /** First failed endpoint check per sampled slot for one soldier. The
  * short subset contains at most two labels, in sample evaluation order.
  */
@@ -5692,9 +5702,9 @@ private static function bool BuildRepeatPath(X2ReachableTilesCache Cache, TTile 
  * chooses which routes to validate. No gain or safety is inferred yet.
  */
 private static function NoteRepeatStep(TTile Origin, TTile Tile, TTile Goal,
-    out array<LocalRouteCandidate> Steps)
+    out array<RepeatStep> Steps)
 {
-    local LocalRouteCandidate Entry;
+    local RepeatStep Entry;
 
     Entry.PositionValue = TileDistance(Origin, Goal) - TileDistance(Tile, Goal);
     if (Entry.PositionValue < 1.0 || Steps.Find('Destination', Tile) != INDEX_NONE)
@@ -5703,13 +5713,101 @@ private static function NoteRepeatStep(TTile Origin, TTile Tile, TTile Goal,
     Steps.AddItem(Entry);
 }
 
+/** Cache a tile's spacing and support only for a progress tie or a verified path.
+ * The current decision owns the array. Negative and zero scores are valid. */
+private static function float RepeatSupport(XComGameState_Unit Soldier, out array<RepeatStep> Steps, int Index)
+{
+    if (!Steps[Index].bScored)
+    {
+        Steps[Index].Squad = SquadPositionScore(Soldier, Steps[Index].Destination);
+        Steps[Index].bScored = true;
+    }
+    return Steps[Index].Squad;
+}
+
+/** Resolve equal progress by squad position, then by a stable tile order.
+ * No comparison here implies that the route to a tile is safe. */
+private static function bool PreferRepeatStep(RepeatStep Candidate, RepeatStep Current)
+{
+    if (Candidate.Squad != Current.Squad)
+        return Candidate.Squad > Current.Squad;
+    if (Candidate.Destination.X != Current.Destination.X)
+        return Candidate.Destination.X < Current.Destination.X;
+    if (Candidate.Destination.Y != Current.Destination.Y)
+        return Candidate.Destination.Y < Current.Destination.Y;
+    return Candidate.Destination.Z < Current.Destination.Z;
+}
+
+/** Select only the next highest-progress group before reading its support.
+ * Return true if a tie crosses the fourth path slot. Other movement searches
+ * keep their existing ranking and never evaluate these extra squad scores. */
+private static function bool RankRepeatSteps(XComGameState_Unit Soldier, out array<RepeatStep> Steps)
+{
+    local int Rank, Index, BestIndex, PriorityCount;
+    local RepeatStep Swap;
+    local bool bCutTie;
+
+    PriorityCount = Min(4, Steps.Length);
+    for (Rank = 0; Rank < PriorityCount; ++Rank)
+    {
+        BestIndex = Rank;
+        for (Index = Rank + 1; Index < Steps.Length; ++Index)
+        {
+            if (Steps[Index].PositionValue > Steps[BestIndex].PositionValue)
+                BestIndex = Index;
+        }
+        for (Index = Rank; Index < Steps.Length; ++Index)
+        {
+            if (Index == BestIndex || Steps[Index].PositionValue != Steps[BestIndex].PositionValue)
+                continue;
+            if (Rank == 3)
+                bCutTie = true;
+            RepeatSupport(Soldier, Steps, BestIndex);
+            RepeatSupport(Soldier, Steps, Index);
+            if (PreferRepeatStep(Steps[Index], Steps[BestIndex]))
+                BestIndex = Index;
+        }
+        if (BestIndex != Rank)
+        {
+            Swap = Steps[Rank];
+            Steps[Rank] = Steps[BestIndex];
+            Steps[BestIndex] = Swap;
+        }
+    }
+    return bCutTie;
+}
+
+/** Summarize only the unique advancing steps of this fallback. Checked
+ * includes a lane veto before a path build. Skips are not unsafe routes. */
+private static function string DescribeRepeatSteps(const out array<RepeatStep> Steps,
+    int Checked, int Builds, bool bCutTie)
+{
+    local int Index;
+    local string Detail;
+    local TTile Tile;
+
+    Detail = "steps=" $ Steps.Length @ "checked=" $ Checked @ "skipped=" $ (Steps.Length - Checked)
+        @ "builds=" $ Builds @ "cut_tie=" $ string(bCutTie);
+    if (bCutTie)
+    {
+        Tile = Steps[3].Destination;
+        Detail = Detail @ "cutoff=" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z $ "," $ Steps[3].Squad;
+    }
+    for (Index = 0; Index < Checked; ++Index)
+    {
+        Tile = Steps[Index].Destination;
+        Detail = Detail @ "step=" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z $ "," $ Steps[Index].Outcome;
+    }
+    return Detail;
+}
+
 /** Only after the covered lane search found no candidate. Use its sample
  * and up to four unused builds. Adjacent steps already have a zero lane.
  * For a farther step require an independent zero before trying the path.
  * No group is excluded from detection. Charge peak risk, not just the end.
  */
 private static function bool CompareRepeatSteps(XComGameState_Unit Soldier, XComGameState_Ability Shot,
-    int HistoryIndex, X2ReachableTilesCache Cache, float Limit, out array<LocalRouteCandidate> Steps,
+    int HistoryIndex, X2ReachableTilesCache Cache, float Limit, out array<RepeatStep> Steps,
     const out array<TTile> Bounds, const out array<StateObjectReference> Enemies,
     const out array<float> Reaches, const out array<float> Weights,
     const out array<StateObjectReference> ContactUnits, const out array<StateObjectReference> ContactInteractives,
@@ -5720,13 +5818,14 @@ private static function bool CompareRepeatSteps(XComGameState_Unit Soldier, XCom
     out array<TTile> Path, out string Evidence, out string Reason, out float ProgressGain,
     out string LaneEvidence)
 {
-    local int Index, LaneGroup;
+    local int Index, LaneGroup, Checked, Builds;
+    local bool bCutTie;
     local float Cost, StartRisk, PeakRisk, Gain, Penalty, Progress, StartSquad;
     local TTile Tile;
     local array<TTile> CandidatePath;
     local string CandidateEvidence, Comparison;
 
-    PrioritizeRoutineLocalCandidates(Steps);
+    bCutTie = RankRepeatSteps(Soldier, Steps);
     StartSquad = SquadPositionScore(Soldier, Soldier.TileLocation);
     for (Index = 0; Index < Min(4, Steps.Length); ++Index)
     {
@@ -5736,6 +5835,7 @@ private static function bool CompareRepeatSteps(XComGameState_Unit Soldier, XCom
             Reason = "inspection_budget";
             break;
         }
+        ++Checked;
         Tile = Steps[Index].Destination;
         Progress = Steps[Index].PositionValue;
         LaneGroup = 0;
@@ -5743,37 +5843,59 @@ private static function bool CompareRepeatSteps(XComGameState_Unit Soldier, XCom
             LaneGroup = class'APX_ContactEnvelope'.static.RepeatLaneGroup(Soldier, Shot, Tile,
                 HistoryIndex, ContactUnits, RemainingContactDetectors, RemainingContactLOS);
         Reason = "step_lane_not_clear";
+        if (LaneGroup < 0)
+            Reason = "step_lane_unknown";
         if (Path.Length == 0)
             LaneEvidence = "origin_lane=0 new_lane=" $ LaneGroup @ "progress=" $ Progress;
         if (LaneGroup != 0)
+        {
+            Steps[Index].Outcome = Reason;
             continue;
+        }
+        ++Builds;
         if (!BuildRepeatPath(Cache, Tile, false, Enemies.Length, RemainingContactLOS, CandidatePath, Reason))
+        {
+            Steps[Index].Outcome = Reason;
             continue;
+        }
         if (!CheckSweepLocalPath(Soldier, Cache, Limit, Tile, CandidatePath, Bounds,
             Enemies, Reaches, Weights, ContactUnits, ContactInteractives, true, "repeat_overwatch",
             Hazards, RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS,
             RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidateEvidence, Reason,
             PeakRisk, ExplosionSnapshot, StartRisk))
+        {
+            Steps[Index].Outcome = Reason;
             continue;
+        }
         Cost = Cache.GetPathCostToTile(Tile);
         Reason = "step_cost_unavailable";
         if (Cost <= 0.0 || Cost > Limit)
+        {
+            Steps[Index].Outcome = Reason;
             continue;
+        }
         Penalty = RouteTempo.PenaltyFor(Soldier.ObjectID, MarkerGoal, Tile, Turn);
         Gain = SweepLocalGain(Progress, StartRisk, PeakRisk, StartSquad,
-            SquadPositionScore(Soldier, Tile), Cost, Penalty);
+            RepeatSupport(Soldier, Steps, Index), Cost, Penalty);
         Comparison = "origin_lane=0 new_lane=0 progress=" $ Progress @ "travel_cost=" $ Cost
             @ "origin_risk=" $ StartRisk @ "peak_risk=" $ PeakRisk @ "memory_cost=" $ Penalty @ "step_gain=" $ Gain;
         if (Path.Length == 0)
             LaneEvidence = Comparison;
         Reason = "step_gain_insufficient";
-        if (Gain < FMax(1.0, default.MinimumPositionGain) || Gain <= ArmScore || Gain <= ProgressGain)
+        if (Gain < FMax(1.0, default.MinimumPositionGain) || Gain <= ArmScore)
+        {
+            Steps[Index].Outcome = Reason;
+            continue;
+        }
+        Steps[Index].Outcome = "qualified";
+        if (Gain <= ProgressGain)
             continue;
         ProgressGain = Gain;
         Path = CandidatePath;
         LaneEvidence = Comparison;
         Evidence = CandidateEvidence @ "repeat_overwatch=sweep_progress followup=ap_only" @ Comparison;
     }
+    LaneEvidence = LaneEvidence @ DescribeRepeatSteps(Steps, Checked, Builds, bCutTie);
     if (Path.Length == 0)
         return false;
     Reason = "sweep_progress";
@@ -5809,7 +5931,7 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
     local float MaxCost, Risk, BestRisk, StartSupport;
     local string CandidateEvidence;
     local bool bOpening, bCompareSteps;
-    local array<LocalRouteCandidate> Steps;
+    local array<RepeatStep> Steps;
 
     ProgressGain = 0.0;
     LaneEvidence = "origin_lane=-1 new_lane=-1";
@@ -5857,6 +5979,8 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
             break;
         }
         Tile = Tiles[Index];
+        if (bCompareSteps && Steps.Find('Destination', Tile) != INDEX_NONE)
+            continue;
         if (!RepeatEndpointAllowed(Soldier, Cache, Tile, bOpening && !bCompareSteps, StartSupport, BlockedEndpoints))
             continue;
         // Longer approaches cannot open contact. Defer their lane reads
@@ -5903,6 +6027,8 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
                 Evidence = Evidence @ "contact_scope=other_groups";
         }
     }
+    if (bCompareSteps && Steps.Length == 0)
+        LaneEvidence = LaneEvidence @ DescribeRepeatSteps(Steps, 0, 0, false);
     if (Path.Length == 0 && Probes == 0 && bCompareSteps && Steps.Length > 0)
         return CompareRepeatSteps(Soldier, Shot, HistoryIndex, Cache, FMin(MaxCost, 4.5), Steps,
             Bounds, Enemies, Reaches, Weights, ContactUnits, ContactInteractives, ExplosionSnapshot, Hazards,

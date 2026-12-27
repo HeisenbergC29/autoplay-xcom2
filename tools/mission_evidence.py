@@ -2009,16 +2009,10 @@ def opening_support(markers, history, start, owner, receipt):
         row['matches_order'] = None
         if row['gate'] == 'changed':
             row['choice'] = 'stale'
-        elif receipt:
-            if row['prepared']:
-                row['matches_order'] = (receipt.get('kind') == 'action' and positive(receipt.get('unit')) == row['best']
-                                        and positive(receipt.get('ability_id')) == row['arm']
-                                        and type(receipt.get('target')) is int and receipt['target'] in (0, row['best']))
-            else:
-                row['matches_order'] = (receipt.get('kind') == 'move' and receipt.get('move_planner') == 'mission'
-                                        and positive(receipt.get('unit')) == row['scout']
-                                        and all(type(receipt.get(k)) is int for k in 'xyz')
-                                        and [receipt[k] for k in 'xyz'] == row['destination'])
+        else:
+            unit = row['best'] if row['prepared'] else row['scout']
+            destination = None if row['prepared'] else row['destination']
+            row['matches_order'] = matches_arm_or_move(receipt, unit, row['arm'], destination)
         return row
     except (ValueError, KeyError):
         return None
@@ -2037,12 +2031,158 @@ def opening_summary(row):
             f"gate={view['gate']} choice={view['choice']} response={response} {notes}")
 
 
+def repeat_tile(token):
+    """Decode one complete native tile, including signed coordinates."""
+    x, y, z = token.split(',')
+    return [marker_int(value, -2147483648) for value in (x, y, z)]
+
+
+def repeat_step_reason(reason):
+    """Recognize only bounded path, exposure, contact, cost and score outcomes."""
+    return reason in ('step_lane_not_clear', 'step_lane_unknown', 'path_unavailable', 'risk_budget',
+                      'sweep_local_native_path_rejected',
+                      'sweep_local_unsafe_step', 'sweep_local_exposure_rejected', 'sweep_local_explosive_or_cover_budget',
+                      'step_cost_unavailable', 'step_gain_insufficient', 'qualified') or bool(re.fullmatch(
+                          r'sweep_local_(?:contact_rejected_-?[01]|concealment_rejected)_[A-Za-z0-9_]{1,80}', reason))
+
+
+def repeat_steps(fields, probes):
+    """Validate the four-slot sample independently of the later native reply."""
+    total = marker_int(fields['steps'], 0, 24)
+    checked = marker_int(fields['checked'], 0, min(4, total))
+    skipped = marker_int(fields['skipped'], 0, total)
+    builds = marker_int(fields['builds'], 0, checked)
+    tie = fields['cut_tie'].lower()
+    if (len(probes) != checked or checked + skipped != total or tie not in ('true', 'false')
+            or ('cutoff' in fields) != (tie == 'true')):
+        raise ValueError('inconsistent step sample')
+    rows = []
+    for token in probes:
+        tile, reason = token.rsplit(',', 1)
+        destination = repeat_tile(tile)
+        if not repeat_step_reason(reason) or any(row['tile'] == destination for row in rows):
+            raise ValueError('invalid step')
+        rows.append(dict(tile=destination, outcome=reason))
+    if builds != sum(row['outcome'] not in ('step_lane_not_clear', 'step_lane_unknown') for row in rows):
+        raise ValueError('invalid path count')
+    result = dict(steps=total, checked=checked, skipped=skipped, builds=builds, cut_tie=tie == 'true', probes=rows)
+    if result['cut_tie']:
+        tile, score = fields['cutoff'].rsplit(',', 1)
+        result['cutoff'] = dict(tile=repeat_tile(tile), squad=marker_number(score))
+        if total <= 4 or (checked == 4 and result['cutoff']['tile'] != rows[3]['tile']):
+            raise ValueError('invalid fourth slot')
+    return result
+
+
+def matches_arm_or_move(receipt, unit, arm, destination):
+    """Match the proposed self arm or mission destination, leaving missing receipts unknown."""
+    if not receipt:
+        return None
+    if positive(receipt.get('unit')) != unit:
+        return False
+    if destination is not None:
+        return (receipt.get('kind') == 'move' and receipt.get('move_planner') == 'mission'
+                and all(type(receipt.get(k)) is int for k in 'xyz')
+                and [receipt[k] for k in 'xyz'] == destination)
+    return (receipt.get('kind') == 'action' and positive(receipt.get('ability_id')) == arm
+            and type(receipt.get('target')) is int and receipt['target'] in (0, unit))
+
+
+def repeat_choice(row):
+    """Require evidence for the selected branch. Native scores can be rounded in the log."""
+    reason = row['reason']
+    if row['move_preferred'] != (reason in ('sweep_progress', 'covered_lane')):
+        return False
+    if reason == 'covered_lane':
+        return row['origin_lane'] == 0 and row['new_lane'] > 0 and 'steps' not in row
+    if reason == 'sweep_progress':
+        return (row['origin_lane'] == 0 and row['new_lane'] == 0 and row['step_gain'] >= row['arm_score']
+                and any(p['tile'] == row['destination'] and p['outcome'] == 'qualified' for p in row['probes']))
+    if 'steps' in row:
+        if reason == 'move_revalidation_failed':
+            return any(p['outcome'] == 'qualified' for p in row['probes'])
+        if any(p['outcome'] == 'qualified' for p in row['probes']):
+            return False
+        if reason == 'inspection_budget':
+            return row['checked'] < min(4, row['steps'])
+        return reason == (row['probes'][-1]['outcome'] if row['probes'] else 'no_covered_lane')
+    return reason in ('urgent_order_retained', 'not_full_ap', 'move_or_reserve_unavailable',
+                      'reaction_unknown', 'current_target', 'origin_lane_unknown', 'origin_lane_present',
+                      'cache_unavailable', 'no_covered_lane', 'inspection_budget', 'other_or_unknown_group',
+                      'opening_unverified', 'move_revalidation_failed') or repeat_step_reason(reason) and reason != 'qualified'
+
+
+def repeat_overwatch(markers, history, turn, start, owner, receipt):
+    """Read one v162 comparison only for this player, frame and preceding turn."""
+    if len(markers) != 1 or markers[0]['seq'] <= start:
+        return None
+    detail = str(markers[0].get('details', ''))
+    if len(detail) > 2048:
+        return None
+    probes, header = [], []
+    for part in detail.split():
+        if part.startswith('step='):
+            probes.append(part[5:])
+        else:
+            header.append(part)
+    fields = detail_fields(dict(details=' '.join(header)))
+    try:
+        if (fields['move_preferred'].lower() not in ('true', 'false')
+                or marker_int(fields['history']) != history or marker_int(fields['owner'], 1) != owner
+                or marker_int(fields['turn'], 2) != turn or marker_int(fields['prior_turn'], 1) != turn - 1):
+            return None
+        row = dict(marker_seq=markers[0]['seq'], history=history, owner=owner, turn=turn, prior_turn=turn - 1,
+                   unit=marker_int(fields['unit'], 1), arm=marker_int(fields['arm'], 1), ap=marker_int(fields['ap']),
+                   arm_score=marker_number(fields['arm_score']), origin_lane=marker_int(fields['origin_lane'], -1),
+                   new_lane=marker_int(fields['new_lane'], -1), reason=fields['reason'],
+                   move_preferred=fields['move_preferred'].lower() == 'true')
+        if row['move_preferred'] != ('destination' in fields):
+            return None
+        if row['move_preferred']:
+            row['destination'] = repeat_tile(fields['destination'])
+        if 'steps' in fields:
+            row.update(repeat_steps(fields, probes))
+        elif probes or any(k in fields for k in ('cut_tie', 'cutoff', 'checked', 'skipped', 'builds')):
+            return None
+        for key in ('progress', 'travel_cost', 'origin_risk', 'peak_risk', 'memory_cost', 'step_gain'):
+            if key in fields:
+                row[key] = marker_number(fields[key])
+        if not repeat_choice(row):
+            return None
+        row['matches_order'] = matches_arm_or_move(receipt, row['unit'], row['arm'], row.get('destination'))
+        return row
+    except (ValueError, KeyError):
+        return None
+
+
+def repeat_summary(row):
+    """Show the bounded comparison and response without treating the arm as a shot."""
+    view = row['repeat_overwatch']
+    choice = 'move' if view['move_preferred'] else 'overwatch'
+    response = row['status'] if view['matches_order'] else 'unmatched' if view['matches_order'] is False else 'missing'
+    line = (f"    D{row['decision']} repeat_overwatch unit={view['unit']} prior_turn={view['prior_turn']} "
+            f"arm={view['arm']} arm_score={view['arm_score']} reason={view['reason']} choice={choice}")
+    if 'steps' in view:
+        line += (f" checked={view['checked']}/{view['steps']} skipped={view['skipped']} builds={view['builds']}"
+                 f" cut_tie={view['cut_tie']}")
+        if cutoff := view.get('cutoff'):
+            line += f" cutoff={cutoff['tile']} squad={cutoff['squad']}"
+        for probe in view['probes']:
+            line += f" {probe['tile']}={probe['outcome']}"
+    if 'destination' in view:
+        line += f" destination={view['destination']}"
+    if 'step_gain' in view:
+        line += f" step_gain={view['step_gain']}"
+    return line + f" response={response}"
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_opening = revisions == ['mission-report-v161']
+    with_repeat = revisions == ['mission-report-v162']
+    with_opening = with_repeat or revisions == ['mission-report-v161']
     with_price = with_opening or revisions == ['mission-report-v160']
     with_fire = with_price or revisions == ['mission-report-v159']
     with_delay = with_fire or revisions == ['mission-report-v158']
@@ -2074,6 +2214,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     civilian = defaultdict(list)
     fire = defaultdict(list)
     opening = defaultdict(list)
+    repeated = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -2112,6 +2253,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             fire[decision].append(row)
         elif with_opening and owner and row['event'] == 'marker' and row.get('kind') == 'revealed_contact_preparation':
             opening[decision].append(row)
+        elif with_repeat and owner and row['event'] == 'marker' and row.get('kind') == 'repeat_overwatch':
+            repeated[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -2135,6 +2278,12 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in repeated and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and patrol.native_index(proposal.get('turn', turn)) == turn
+                    and (review := repeat_overwatch(repeated[decision], history, turn, item['decision_seq'], owner, proposal))):
+                item['repeat_overwatch'] = review
         if not invalid and decision in opening and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -2299,6 +2448,8 @@ def summary_lines(report):
             lines.append(line)
         for shot in row.get('wounded_shots', []):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
+        if 'repeat_overwatch' in row:
+            lines.append(repeat_summary(row))
         if 'opening_support' in row:
             lines.append(opening_summary(row))
         if 'fire_order' in row:

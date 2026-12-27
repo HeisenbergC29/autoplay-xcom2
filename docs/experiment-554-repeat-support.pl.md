@@ -29,3 +29,33 @@ Końce (4,1) i (4,5) skracają odległość o tyle samo, √26 − √8 ≈ 2,27
 ## WOTC SDK
 
 X2ReachableTilesCache.uc udostępnia GetCacheOriginAndMaxCost (68), BuildPathToTile (75), GetPathCostToTile (78) i GetAllPathableTiles (94). Odczyt listy nie potwierdza bezpieczeństwa ścieżki. XComGameState_Player.uc przechowuje PlayerTurnCount (31). Indeks historii decyzji nie zastępuje numeru tury gracza.
+
+## Reguła v162
+
+Porównanie dotyczy żołnierza, któremu w poprzedniej turze potwierdzono przyjętą, niewykorzystaną rezerwę. APX_RoutineOverwatchEvidence.HadSilentOrder sprawdza jego ID, gracza, granicę tury, zgodność historii oraz brak nowej oczekującej rezerwy. Wznowienie przez OFF i ON nie daje dowodu kolejnej tury. Reakcja partnera nie rozstrzyga o tej osobie.
+
+W APX_Controller.CompareRepeatOverwatch i APX_MissionPlanner.ChooseRepeatOverwatchMove pozostają pierwszeństwo pilnych działań, ochrona uzasadnionego oczekiwania, aktualna linia strzału i szukanie osłoniętej linii. Próba krótkiego postępu wymaga własnego nieudanego zapytania Sweep tego żołnierza po wcześniejszym działaniu oddziału. Nie uruchamia ponownie wyszukiwania przed zatrzymaniem.
+
+1. Z tej samej próbki do 24 pól planista zachowuje różne końce skracające odległość do celu o przynajmniej jedno pole. RankRepeatSteps wybiera pierwsze cztery w kolejności postępu. Dopiero przy równym postępie porównuje istniejącą ocenę SquadPositionScore. Ta ocena uwzględnia m.in. oddalenie od wsparcia, zbyt mały odstęp i ryzyko wspólnego rażenia. Przy równej ocenie mniejsze X, następnie Y i Z rozstrzygają remis.
+2. RepeatSupport zapisuje odczyt tylko na czas tej decyzji, także przy wartości zerowej lub ujemnej. Sprawdza ustawienie dla remisujących pól konkurujących o pierwsze cztery miejsca i dla wycenianych tras. Przy dużej liczbie remisów oznacza to więcej odczytów ustawienia drużyny, najwyżej po jednym na kandydata i jeden dla początku. Nie zmienia ogólnego sortowania pozostałych ruchów.
+3. Nadal obowiązują najwyżej cztery próby budowy tras do trzech kroków. Wspólne limity mogą zmniejszyć ich liczbę. Potwierdzenie kosztu jednego ruchu, dostępnych AP na reakcję, kontaktu, zagrożeń na każdym kroku, maksymalnego narażenia i ograniczeń wsparcia pozostaje konieczne. Ocena ustawienia użyta do rozstrzygnięcia remisu trafia do SweepLocalGain tylko raz. Przyrost musi osiągnąć wymagane minimum i przewyższać ocenę czuwania.
+4. Przed wysłaniem krótkiego ruchu lub zachowanego czuwania kontroler ponownie sprawdza bieżący rozkaz, właściciela, gracza, historię, pauzę i OFF. Po ruchu nie ma zapisanego rozkazu czuwania. Następna decyzja korzysta ze stanu po odpowiedzi gry. Przeciwnicy pozostają pod kontrolą AI gry.
+
+Wynik jest stabilny dla tego samego zestawu kandydatów i dostępnych danych. Pierwsze 24 pola nadal wyznacza lista gry. Pominięta trasa może być bezpieczna nawet wtedy, gdy cztery lepiej ocenione końce okazały się niedostępne.
+
+## Raport
+
+Jeden odroczony wpis repeat_overwatch w v162 zawiera gracza, historię, jednostkę, zdolność, turę poprzedniej rezerwy, ocenę czuwania i wynik porównania. W gałęzi krótkiego postępu JSON i tekst pokazują dodatkowo następujące dane.
+
+- steps oznacza liczbę różnych końców zakwalifikowanych do sprawdzenia postępu. checked obejmuje też próby zatrzymane na warunku linii. builds liczy próby budowy ścieżki, skipped pominięte końce. To liczby dla tej gałęzi, nie dla całej mapy.
+- cut_tie oznacza remis postępu po obu stronach czwartego miejsca. cutoff podaje pole na czwartej pozycji w rankingu i jego ocenę ustawienia. destination oznacza koniec proponowanego ruchu. Mogą to być różne pola.
+- Do czterech próbek step wskazuje sprawdzane końce i wyniki. step_lane_unknown oznacza brak jednoznacznego ustalenia linii, step_lane_not_clear wykrytą grupę, a qualified spełnienie warunków trasy i minimum punktowego. Odrzucenie podczas końcowej kontroli ruchu pozostaje osobnym powodem.
+- matches_order porównuje niezależny wpis chosen z jednostką i polem ruchu misji albo jej zdolnością i celem własnym. Brak odpowiedzi pozostawia wartość nieustaloną. Wynik przyjęcia rozkazu i późniejsza reakcja wymagają odrębnych danych. Starsze nagrania nie otrzymują wyjaśnień wstecz.
+
+## Kontrole i scenariusz do testu zbiorczego
+
+Testy w tests/test_overwatch_progress.py i tests/test_repeat_overwatch.py wykonują fragmenty kodu planisty, historii i kontrolera ze sterowanymi odczytami gry. Obejmują kolejkę odroczoną i analizę raportów. W próbie z tabeli ruch do (4,5,0) wygrał 120/120 razy. Po przeniesieniu korzystnej oceny i niskiego ryzyka na (4,1,0) ruch w drugą stronę wygrał 120/120 razy. Wynik w obu przypadkach to 3 × (√26 − √8) + 2 − 0,25 × 4 ≈ 7,811777. Zagrożenie na drodze i brak bezpiecznego końca zachowały czuwanie.
+
+Dodatkowa kontrola LEAD objęła 4800 porównań z niezależnym pełnym sortowaniem dla 0–24 kandydatów, w tym 2505 remisów na granicy czterech miejsc. Każdy wybór i oznaczenie remisu były zgodne. Po ponownej analizie dziewięciu starszych sesji z 676 decyzjami raporty tekstowe i JSON pozostały identyczne z v161.
+
+**Windows WOTC i gra · NOT RUN.** Do [testu zbiorczego po wszystkich zadaniach](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4#issuecomment-8074535794) użyć końcowego SHA wskazanego przez LEAD, samodzielnego moda i oficjalnych DLC. Sprawdzić kompilację i rewizję. W Gas Station bez kodów wczytać zapis sprzed niewykorzystanej rezerwy specjalisty. W następnej turze po ruchu partnera zestawić dostępne AP, broń i linie z próbą Sweep oraz wpisem repeat_overwatch. Przy remisie sprawdzić czwarte pole, weryfikację drogi i docelową pozycję z chosen. W wariancie bez bezpiecznego dojścia oczekiwane pozostaje legalne czuwanie. Sprawdzić decyzję po odpowiedzi gry, brak automatycznego drugiego rozkazu, pauzę, OFF i ponowne włączenie w tej samej historii, próbę bez rejestracji oraz zachowanie AI wroga. Warianty, które nie wystąpią, pozostają niezweryfikowane.
