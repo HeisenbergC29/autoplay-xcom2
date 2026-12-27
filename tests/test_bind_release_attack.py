@@ -327,7 +327,7 @@ class BindReleaseTests(unittest.TestCase):
             "bNativeBerserkerStrikeOnly=False,MeleeContactChecks=0,ContactUnits=None,ObservedContactUnits=None,ContactHistoryIndex=0,"
             "RemainingContactDetectors=0,RemainingContactTiles=0,RemainingContactLOS=0,"
             "CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),VerifiedPatrolGroupID=0,TargetReview=None,RegenReview=None,"
-            "StandingShots=None,SharedPulls=None,AidReview=None",
+            "StandingShots=None,SharedPulls=None,AidReview=None,HunkerRecorder=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+prefix+scan+
              "} return (bFound,Action,TargetIndex,Score,MeleeContactEvidence);").replace(
                 "return false;","return (false,Action,TargetIndex,Score,MeleeContactEvidence);"))

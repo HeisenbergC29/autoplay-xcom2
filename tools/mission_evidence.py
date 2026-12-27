@@ -1430,12 +1430,80 @@ def wounded_summary(row):
     return line
 
 
+def hunker_source(token, defense, dodge):
+    """Decode one hostile's stat gates and actual contribution, including mixed rolls."""
+    enemy, mode, bypass, unknown, risk, used = token.split(',')
+    flags = {'true': True, 'false': False}
+    bypass, unknown, used = (flags[x.lower()] for x in (bypass, unknown, used))
+    risk = marker_number(risk)
+    if (risk < 0 or mode not in ('both', 'defense', 'dodge', 'bypass', 'unknown')
+            or (mode == 'bypass' and (not bypass or unknown)) or (mode == 'unknown' and not unknown)
+            or used != ((mode in ('both', 'defense') and defense > 0) or (mode in ('both', 'dodge') and dodge > 0))):
+        raise ValueError('inconsistent Hunker source')
+    return dict(enemy=marker_int(enemy, 1), mode=mode, has_bypass=bypass, uncertain=unknown, risk=risk, used=used)
+
+
+def hunker_offer(fields, history, owner, choice):
+    """Label the recorded pre-order score without inferring activation or re-running combat scoring."""
+    flags = {'true': True, 'false': False}
+    unit, ability, player = (marker_int(fields[k], 1) for k in ('unit', 'ability_id', 'owner'))
+    limited, burning, concealed = (flags[fields[k].lower()] for k in ('limited', 'burning', 'concealed'))
+    hp, defense, dodge, risk, score = (marker_number(fields[k]) for k in
+                                       ('hp_fraction', 'defense', 'dodge', 'risk', 'score'))
+    prefix, *tokens = fields['sources'].split('/')
+    if (prefix != 'list' or len(tokens) > 16 or (limited and tokens) or player != owner
+            or marker_int(fields['frame']) != history or hp < 0 or risk < 0 or not 1 <= score <= 130):
+        raise ValueError('invalid Hunker offer')
+    sources = [hunker_source(t, defense, dodge) for t in tokens]
+    ids = {s['enemy'] for s in sources}
+    if len(ids) != len(sources) or unit in ids or (risk and not any(s['used'] for s in sources)):
+        raise ValueError('invalid Hunker contacts')
+    basis = ('burning' if burning else 'concealed' if concealed else 'limited' if limited else
+             'exposure' if risk else 'no_credit')
+    match = (choice.get('kind') == 'action' and choice.get('unit') == unit
+             and choice.get('ability_id') == ability and choice.get('target') in (unit, 0, None))
+    return dict(unit=unit, ability_id=ability, owner=player, history=history, hp_fraction=hp,
+                defense=None if limited else defense, dodge=None if limited else dodge, limited=limited,
+                burning=burning, concealed=concealed, melee=None if limited else marker_int(fields['melee']),
+                sources=sources, risk=risk, basis=basis, score=score, matches_choice=match)
+
+
+def hunker_offers(markers, history, start, owner, choice):
+    """Accept deferred rows only for a unique ability in the same decision, frame and local turn."""
+    offers = []
+    seen = set()
+    try:
+        for marker in markers:
+            offer = hunker_offer(detail_fields(marker), history, owner, choice)
+            if marker['seq'] <= start or offer['ability_id'] in seen:
+                return []
+            seen.add(offer['ability_id'])
+            offers.append(offer)
+    except (KeyError, ValueError):
+        return []
+    return offers
+
+
+def hunker_summary(row):
+    """Show the candidate separately from the history-based Hunker Down outcome."""
+    sources = [f"{s['enemy']}:{s['mode']} risk={s['risk']:g} used={s['used']} "
+               f"bypass={s['has_bypass']} uncertain={s['uncertain']}" for s in row['sources']]
+    stats = ('defense=? dodge=? melee=?' if row['limited'] else
+             f"defense={row['defense']:g} dodge={row['dodge']:g} melee={row['melee']}")
+    return (f"HunkerDown offer unit={row['unit']} ability={row['ability_id']} history={row['history']} "
+            f"matches_choice={row['matches_choice']} basis={row['basis']} score={row['score']:g} "
+            f"hp_fraction={row['hp_fraction']:g} {stats} risk={row['risk']:g} limited={row['limited']} "
+            f"burning={row['burning']} concealed={row['concealed']} sources=[{', '.join(sources)}]")
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_wounded = revisions == ['mission-report-v154']
+    with_hunker = revisions == ['mission-report-v155']
+    owner = next((positive(r.get('player')) for r in records if r['event'] == 'start'), None) if with_hunker else None
+    with_wounded = with_hunker or revisions == ['mission-report-v154']
     with_offers = with_wounded or revisions == ['mission-report-v153']
     with_last = with_offers or revisions == ['mission-report-v152']
     with_bind = with_last or revisions == ['mission-report-v151']
@@ -1454,6 +1522,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     movements = defaultdict(list)
     last_routes = defaultdict(list)
     wounded = defaultdict(list)
+    hunker = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1482,6 +1551,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             last_routes[decision].append(row)
         elif with_wounded and row['event'] == 'marker' and row.get('kind') == 'wounded_move_comparison':
             wounded[decision].append(row)
+        elif owner and row['event'] == 'marker' and row.get('kind') == 'hunker_offer':
+            hunker[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -1505,6 +1576,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in hunker and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := hunker_offers(hunker[decision], history, item['decision_seq'], owner, proposal))):
+                item['hunker_offers'] = review
         if not invalid and decision in wounded and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -1642,6 +1718,8 @@ def summary_lines(report):
             lines.append(line)
         for shot in row.get('wounded_shots', []):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
+        for offer in row.get('hunker_offers', []):
+            lines.append(f"    D{row['decision']} {hunker_summary(offer)}")
         if review := row.get('aid_review'):
             lines.extend(aid_summary(row['decision'], review))
         if review := row.get('last_soldier'):

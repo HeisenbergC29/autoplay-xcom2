@@ -93,6 +93,7 @@ OPTIONAL_CLASSES = {
     "APX_SquadPlanner": "Object",
     "APX_UnitStats": "Object",
     "APX_WoundedShots": "Object",
+    "APX_HunkerDefense": "Object",
 }
 REQUIRED_FILES = {
     f"{ROOT}/AutoplayXCom2.XComMod",

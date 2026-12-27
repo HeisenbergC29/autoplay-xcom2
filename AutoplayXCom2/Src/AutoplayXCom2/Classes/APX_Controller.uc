@@ -4918,7 +4918,7 @@ function MakeDecision(XComTacticalController PC)
             MeleeContactChecks, RemainingRoutineContactChecks, RemainingContactTiles,
             RemainingContactLOS, AdditionalMeleeGroupID, CivilianMargin, FinalCivilianThreatID,
             RescueCivilianTiles, MeleeContactEvidence, AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview,
-            UnitShots, PullView, AidReview)
+            UnitShots, PullView, AidReview, MissionRecorder)
             && iConditionalPaidReload == 0)
         {
             if (ConeTeam != none)

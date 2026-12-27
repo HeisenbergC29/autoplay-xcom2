@@ -224,7 +224,8 @@ class ReloadReserveTests(unittest.TestCase):
         body=function_body(self.source,"ScoreSelfAction")
         body=re.sub(r"return ([^;]+);",r"return (\1,iConditionalPaidReload);",body)
         body="RetainedTotal = 0; RetainedStandard = 0; RangedThreats = 0; NearbyMelee = 0;"+body
-        self.bind("ScoreSelfAction","UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,iConditionalPaidReload",body)
+        body = "Guard = none;" + body.replace("new class'APX_HunkerDefense'", "NewGuard()")
+        self.bind("ScoreSelfAction","UnitState,Ability,AbilityName,VisibleEnemies,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,iConditionalPaidReload,ContactHistoryIndex=0,HunkerRecorder=None",body)
         self.bind("FindSelfTarget","Action,UnitID")
         self.bind("ScoreMedical","SourceUnit,TargetUnit,bStabilize")
 
@@ -276,7 +277,7 @@ class ReloadReserveTests(unittest.TestCase):
         body=body.replace("return false;","return (false"+outputs+");")
         body=body.replace("return bFound;","return (bFound"+outputs+");")
         run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,"
-            "StandingShots=None,AidReview=None",
+            "StandingShots=None,AidReview=None,ContactHistoryIndex=0,HunkerRecorder=None",
             "FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+body,
             dict(XComGameState_Unit=lambda x:x,Medical=NS(HasRemovableEffect=lambda *_:False,
                  HasConfirmedPoisonRemoval=lambda *_:False,

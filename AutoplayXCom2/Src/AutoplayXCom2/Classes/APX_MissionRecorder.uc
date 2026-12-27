@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v154|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v155|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3041,44 +3041,6 @@ private function string HunkerRosterAt(int BeforeIndex)
     return Roster;
 }
 
-/** Classify the installed hit calculation, never roll it again. A bypass
- * concerns Defense only. Dodge and conditional hit overrides are separate.
- */
-private static function string HunkerDefenseRule(X2AbilityTemplate Template, bool bSecondary,
-    bool bPrimaryMiss)
-{
-    local X2AbilityToHitCalc_StandardAim Aim;
-    local X2AbilityToHitCalc_StatCheck_UnitVsUnit Contest;
-
-    if (Template == none)
-        return "unclassified";
-    if (Template.Hostility != eHostility_Offensive)
-        return "not_attack";
-    if (Template.AbilityToHitCalc == none)
-        return "unknown";
-    if (Template.AbilityToHitCalc.Class == class'X2AbilityToHitCalc_DeadEye')
-        return "bypass";
-    Contest = X2AbilityToHitCalc_StatCheck_UnitVsUnit(Template.AbilityToHitCalc);
-    if (Contest != none && Contest.Class == class'X2AbilityToHitCalc_StatCheck_UnitVsUnit')
-    {
-        if (bSecondary)
-            return "unknown";
-        if (Contest.DefenderStat == eStat_Defense)
-            return "possible";
-        return "bypass";
-    }
-    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
-    if (Aim == none || (Aim.Class != class'X2AbilityToHitCalc_StandardAim'
-        && Aim.Class != class'X2AbilityToHitCalc_StandardMelee'))
-        return "unknown";
-    if ((bSecondary && Aim.bOnlyMultiHitWithSuccess && bPrimaryMiss)
-        || (!bSecondary && Aim.bMultiTargetOnly))
-        return "no_roll";
-    if (Aim.bGuaranteedHit || Aim.bIndirectFire)
-        return "bypass";
-    return "possible";
-}
-
 /** Use the visible source's own installed template. Redacted sources never reach this lookup. */
 private function string VisibleDefenseRule(XComGameStateContext_Ability Context, int ResultIndex, bool bSecondary)
 {
@@ -3089,7 +3051,7 @@ private function string VisibleDefenseRule(XComGameStateContext_Ability Context,
     if (Ability == none || Ability.OwnerStateObject.ObjectID != Context.InputContext.SourceObject.ObjectID
         || Ability.GetMyTemplateName() != Context.InputContext.AbilityTemplateName)
         return "unclassified";
-    return HunkerDefenseRule(Ability.GetMyTemplate(), bSecondary,
+    return class'APX_HunkerDefense'.static.HunkerDefenseRule(Ability.GetMyTemplate(), bSecondary,
         class'XComGameStateContext_Ability'.static.IsHitResultMiss(Context.ResultContext.HitResult));
 }
 

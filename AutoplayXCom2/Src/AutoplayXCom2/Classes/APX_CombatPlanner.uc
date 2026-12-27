@@ -143,6 +143,7 @@ static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComG
  * TargetReview observes completed attack and Revival checks without influencing the ranking.
  * StasisEvidence reports the best qualified native target or the first rejected target.
  * StandingShots observes same-target alternatives independently of the recorder.
+ * HunkerRecorder receives an optional deferred copy of each current stance score.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -162,7 +163,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     optional out string MeleeContactEvidence, optional int VerifiedPatrolGroupID,
     optional out string StasisEvidence, optional APX_TargetAlternative TargetReview,
     optional APX_RegenerationChoice RegenReview, optional APX_StandingShot StandingShots,
-    optional APX_AidExposure SharedPulls, optional APX_AidReview AidReview)
+    optional APX_AidExposure SharedPulls, optional APX_AidReview AidReview,
+    optional APX_MissionRecorder HunkerRecorder)
 {
     local XComGameStateHistory History;
     local GameRulesCache_Unit UnitCache;
@@ -562,8 +564,13 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             SelfIndex = FindSelfTarget(Candidate, UnitState.ObjectID);
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
                 continue;
+            if (default.HunkerAbilities.Find(AbilityName) != INDEX_NONE
+                && (UnitCache.UnitObjectRef.ObjectID != UnitState.ObjectID
+                    || UnitCache.LastUpdateHistoryIndex != ContactHistoryIndex))
+                continue;
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
-                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate);
+                bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate,
+                ContactHistoryIndex, HunkerRecorder);
             if (bRoutineReloadPolicy)
             {
                 if (iConditionalCandidate > 0)
@@ -2977,9 +2984,13 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
     XComGameState_Ability Ability, name AbilityName,
     array<StateObjectReference> VisibleEnemies, bool bSquadOverwatchSafe,
     optional bool bRecentContact, optional bool bRoutineReloadPolicy,
-    optional out int iConditionalPaidReload)
+    optional out int iConditionalPaidReload, optional int ContactHistoryIndex,
+    optional APX_MissionRecorder HunkerRecorder)
 {
     local XComGameState_Item Weapon;
+    local APX_HunkerDefense Guard;
+    local bool bBurning, bConcealed;
+    local float HunkerScore;
     local int RangedThreats, NearbyMelee, ClipSize, PointCost, RetainedTotal, RetainedStandard;
     local float RangedRisk, HealthFraction, ReloadScore, ReserveScore;
 
@@ -3014,7 +3025,13 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
         && default.HunkerAbilities.Find(AbilityName) == INDEX_NONE)
         return -10000.0;
 
-    RangedRisk = DefensiveRisk(UnitState, VisibleEnemies, RangedThreats, NearbyMelee);
+    if (default.OverwatchAbilities.Find(AbilityName) == INDEX_NONE)
+    {
+        Guard = new class'APX_HunkerDefense';
+        if (!Guard.Begin(UnitState, Ability, ContactHistoryIndex, VisibleEnemies.Length, HunkerRecorder != none))
+            return -10000.0;
+    }
+    RangedRisk = DefensiveRisk(UnitState, VisibleEnemies, RangedThreats, NearbyMelee, Guard);
     HealthFraction = UnitState.GetCurrentStat(eStat_HP)
         / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     if (default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE)
@@ -3024,8 +3041,16 @@ static function float ScoreSelfAction(XComGameState_Unit UnitState,
                 UnitState.IsConcealed(), HealthFraction, RangedRisk, NearbyMelee,
                 VisibleEnemies.Length > 0 || bRecentContact),
             !bSquadOverwatchSafe);
-    return ScoreHunkerDefense(HealthFraction, RangedRisk, RangedThreats,
-        NearbyMelee, UnitState.IsBurning(), UnitState.IsConcealed());
+    if (!Guard.Current(UnitState, Ability))
+        return -10000.0;
+    bBurning = UnitState.IsBurning();
+    bConcealed = UnitState.IsConcealed();
+    HunkerScore = ScoreHunkerDefense(HealthFraction, RangedRisk, RangedThreats,
+        NearbyMelee, bBurning, bConcealed);
+    if (HunkerRecorder != none)
+        HunkerRecorder.QueueRoutineOverwatchMarker("hunker_offer", Guard.Describe(UnitState, Ability,
+            HealthFraction, RangedRisk, NearbyMelee, bBurning, bConcealed, HunkerScore));
+    return HunkerScore;
 }
 
 /**
@@ -3301,19 +3326,30 @@ static function float ScoreEmptyReload(bool bVisibleEnemy, bool bRecentContact)
     return 18.0;
 }
 
-// Evaluate ranged exposure separately: hunker does not turn an approaching
-// melee attacker into a safe threat. Contacts are limited to the player's view.
+/** Keep the shared directional risk and nearby melee cost. Only Hunker
+ * supplies a guard to deduplicate contacts and filter the ranged benefit.
+ */
 static function float DefensiveRisk(XComGameState_Unit UnitState,
-    array<StateObjectReference> VisibleEnemies, out int RangedThreats, out int NearbyMelee)
+    array<StateObjectReference> VisibleEnemies, out int RangedThreats, out int NearbyMelee,
+    optional APX_HunkerDefense Guard)
 {
     local XComGameState_Unit Enemy;
     local StateObjectReference EnemyRef;
+    local array<int> Seen;
     local float Distance, Risk, TotalRisk, WorstRisk;
 
     RangedThreats = 0;
     NearbyMelee = 0;
+    if (Guard != none && Guard.bLimited)
+        return 0.0;
     foreach VisibleEnemies(EnemyRef)
     {
+        if (Guard != none)
+        {
+            if (Seen.Find(EnemyRef.ObjectID) != INDEX_NONE)
+                continue;
+            Seen.AddItem(EnemyRef.ObjectID);
+        }
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(EnemyRef.ObjectID));
         if (!IsVisibleHostile(UnitState, Enemy, VisibleEnemies))
             continue;
@@ -3324,11 +3360,13 @@ static function float DefensiveRisk(XComGameState_Unit UnitState,
                 ++NearbyMelee;
             continue;
         }
-        ++RangedThreats;
         // The same obstruction discount as movement: otherwise Aid Protocol
         // can displace an escape by valuing an obstructed shot as fully open.
         Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(
             UnitState, Enemy, UnitState.TileLocation);
+        if (Guard != none && !Guard.Counts(UnitState, Enemy, Risk))
+            continue;
+        ++RangedThreats;
         TotalRisk += Risk;
         WorstRisk = FMax(WorstRisk, Risk);
     }
@@ -3364,7 +3402,8 @@ static function float ScoreOverwatchDefense(bool bReactionLane, bool bConcealed,
 
 /**
  * Rank a legal Hunker Down against other actions at the soldier's current tile.
- * RangedRisk is the shared directional exposure estimate before the HP multiplier.
+ * RangedRisk includes only sources with a roll sensitive to an installed bonus,
+ * using the shared directional exposure estimate before the HP multiplier.
  * Scale the benefit of guarding a wounded soldier by that exposure. A single
  * unweighted, unobstructed ranged threat against an uncovered tile rates 42
  * (30 directional risk passed to CombinedExposure as both sum and maximum).

@@ -88,7 +88,8 @@ class TacticalDefenseTests(unittest.TestCase):
         score_branch = choose[choose.index('CandidateScore = ScoreSelfAction('):]
         self.assertIn('if (CandidateScore > Score)', score_branch)
         self.assertIn('RangedRisk = DefensiveRisk(UnitState, VisibleEnemies,', score)
-        self.assertIn('return ScoreHunkerDefense(HealthFraction, RangedRisk, RangedThreats,', score)
+        self.assertIn('HunkerScore = ScoreHunkerDefense(HealthFraction, RangedRisk, RangedThreats,', score)
+        self.assertIn('return HunkerScore;', score)
         self.assertIn("class'APX_CombatPlanner'.static.ChooseAction(", controller)
         self.assertIn('Score > BestScore && CanUseAction(', controller)
         self.assertIn('Score > BestScore && CanUseMove(', controller)
