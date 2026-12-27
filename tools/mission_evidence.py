@@ -1867,7 +1867,7 @@ def fire_price_stop(token, order):
 
 
 def fire_order(markers, history, start, owner, with_price=False):
-    """Join one deferred v159 or v160 scan to its decision frame and owner, independent of dispatch."""
+    """Join one deferred fire order scan to its decision frame and owner, independent of dispatch."""
     if len(markers) != 1 or markers[0]['seq'] <= start:
         return None
     detail = str(markers[0].get('details', ''))
@@ -1910,12 +1910,140 @@ def fire_summary(row):
             f"qualified={order['qualified']} {offers} response={row['status']}")
 
 
+def contact_probe(token):
+    """Decode an observed exclusion or the one geometry outcome for a partner."""
+    unit, arm, weapon, reason = token.split(',')
+    if reason not in ('stale_unit', 'unavailable', 'ap', 'reserved', 'hazard', 'cache', 'offer_limit',
+                      'offer', 'self_target', 'no_offer', 'cost', 'cost_limit', 'charges', 'repeat',
+                      'weapon', 'ammo', 'target', 'range', 'budget', 'blocked', 'unknown', 'ready'):
+        raise ValueError('unknown partner status')
+    minimum = int(reason in ('budget', 'blocked', 'unknown', 'ready'))
+    return dict(unit=marker_int(unit, 1), ability_id=marker_int(arm, minimum),
+                weapon_id=marker_int(weapon, minimum), reason=reason)
+
+
+def contact_counts(row):
+    """Require distinct lane witnesses, allowing only explicitly dropped samples."""
+    ready = row['support_lanes']
+    if (row['eligible'] > row['partners'] or row['used'] > row['budget']
+            or ready > row['used'] or row['unknown'] + row['skipped'] + ready > row['eligible']
+            or row['used'] + row['skipped'] > row['eligible']
+            or row['used'] + row['skipped'] + row['unknown'] < row['eligible']):
+        return False
+    if row['gate'] == 'roster_limit':
+        return not row['used'] and row['skipped'] == row['eligible']
+    counts = dict(ready=ready, unknown=row['unknown'], budget=row['skipped'],
+                  blocked=row['eligible'] - ready - row['skipped'] - row['unknown'])
+    seen = set()
+    for probe in row['probes']:
+        if probe['unit'] == row['scout']:
+            return False
+        if probe['reason'] in counts:
+            if probe['unit'] in seen:
+                return False
+            seen.add(probe['unit'])
+            counts[probe['reason']] -= 1
+            if probe['reason'] == 'ready' and probe['unit'] == row['best'] and (
+                    probe['ability_id'] != row['arm'] or probe['weapon_id'] != row['weapon']):
+                return False
+    return (min(counts.values()) >= 0 and sum(counts.values()) <= row['dropped']
+            and (not ready or counts['ready'] or any(p['unit'] == row['best'] and p['reason'] == 'ready'
+                                                      for p in row['probes'])))
+
+
+def contact_gate(row):
+    """Check the one-order threshold separately from the independently submitted order."""
+    gate = row['gate']
+    if row['prepared'] != (gate == 'two_lanes'):
+        return False
+    if gate in ('spent', 'contact'):
+        return row['partners'] == 0
+    if gate in ('changed', 'roster_limit'):
+        return True
+    if not row['contact']:
+        return False
+    if not row['budget']:
+        return gate == 'budget' and not row['partners']
+    if not row['partners']:
+        return gate == 'no_partners'
+    if not row['eligible']:
+        return gate == 'no_offer'
+    if row['skipped'] and row['used'] != row['budget']:
+        return False
+    if row['support_lanes'] >= 2:
+        return gate == 'two_lanes'
+    if row['skipped']:
+        return gate == 'budget'
+    return gate == ('unknown' if row['unknown'] else 'below_two')
+
+
+def opening_support(markers, history, start, owner, receipt):
+    """Join one v161 forecast by decision, owner and frame. Do not infer a future shot."""
+    if len(markers) != 1 or markers[0]['seq'] <= start:
+        return None
+    detail = str(markers[0].get('details', ''))
+    if len(detail) > 2048:
+        return None
+    header, *probes = detail.split(' probe=')
+    fields = detail_fields(dict(details=header))
+    try:
+        if len(probes) > 12 or fields['prepared'].lower() not in ('true', 'false'):
+            return None
+        row = dict(marker_seq=markers[0]['seq'], gate=fields['gate'], prepared=fields['prepared'].lower() == 'true',
+                   probes=[contact_probe(p) for p in probes], route_score=marker_number(fields['route_score']),
+                   nominal_damage_per_ap=marker_number(fields['nominal_damage_per_ap']))
+        for key in ('history', 'owner', 'scout', 'contact', 'best', 'arm', 'weapon', 'dropped'):
+            row[key] = marker_int(fields[key], int(key in ('owner', 'scout')))
+        for key in ('support_lanes', 'budget', 'used', 'partners', 'eligible', 'skipped', 'unknown', 'arm_ap'):
+            row[key] = marker_int(fields[key], 0, 12 if key in ('support_lanes', 'budget', 'used') else 99)
+        row['destination'] = [marker_int(v, -2147483648) for v in fields['destination'].split(',')]
+        if (len(row['destination']) != 3 or row['history'] != history or row['owner'] != owner
+                or row['best'] == row['scout']
+                or (row['dropped'] and len(probes) != 12) or row['partners'] > 96
+                or not contact_gate(row) or not contact_counts(row)):
+            return None
+        best = [row[k] for k in ('best', 'arm', 'weapon', 'arm_ap', 'nominal_damage_per_ap')]
+        if (row['support_lanes'] and min(best) <= 0) or (not row['support_lanes'] and any(best)):
+            return None
+        row['choice'] = 'overwatch' if row['prepared'] else 'route'
+        row['matches_order'] = None
+        if row['gate'] == 'changed':
+            row['choice'] = 'stale'
+        elif receipt:
+            if row['prepared']:
+                row['matches_order'] = (receipt.get('kind') == 'action' and positive(receipt.get('unit')) == row['best']
+                                        and positive(receipt.get('ability_id')) == row['arm']
+                                        and type(receipt.get('target')) is int and receipt['target'] in (0, row['best']))
+            else:
+                row['matches_order'] = (receipt.get('kind') == 'move' and receipt.get('move_planner') == 'mission'
+                                        and positive(receipt.get('unit')) == row['scout']
+                                        and all(type(receipt.get(k)) is int for k in 'xyz')
+                                        and [receipt[k] for k in 'xyz'] == row['destination'])
+        return row
+    except (ValueError, KeyError):
+        return None
+
+
+def opening_summary(row):
+    """Show the forecast, native response and limits without certifying reaction damage."""
+    view = row['opening_support']
+    notes = ' '.join(f"{p['unit']}/{p['ability_id']}/{p['weapon_id']}={p['reason']}" for p in view['probes'])
+    response = row['status'] if view['matches_order'] else 'unmatched' if view['matches_order'] is False else 'missing'
+    return (f"    D{row['decision']} opening_support scout={view['scout']} contact={view['contact']} "
+            f"destination={view['destination']} route_score={view['route_score']} partners={view['partners']} eligible={view['eligible']} "
+            f"support_lanes={view['support_lanes']} LOS={view['used']}/{view['budget']} skipped={view['skipped']} "
+            f"unknown={view['unknown']} dropped={view['dropped']} best={view['best']}/{view['arm']}/{view['weapon']} "
+            f"arm_ap={view['arm_ap']} nominal_damage_per_ap={view['nominal_damage_per_ap']} "
+            f"gate={view['gate']} choice={view['choice']} response={response} {notes}")
+
+
 def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     """Partition distinct decision IDs, with a separate status for each kind of missing evidence."""
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_price = revisions == ['mission-report-v160']
+    with_opening = revisions == ['mission-report-v161']
+    with_price = with_opening or revisions == ['mission-report-v160']
     with_fire = with_price or revisions == ['mission-report-v159']
     with_delay = with_fire or revisions == ['mission-report-v158']
     with_reserve = with_delay or revisions == ['mission-report-v157']
@@ -1945,6 +2073,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     pairs = defaultdict(list)
     civilian = defaultdict(list)
     fire = defaultdict(list)
+    opening = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -1981,6 +2110,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             civilian[decision].append(row)
         elif with_fire and owner and row['event'] == 'marker' and row.get('kind') == 'fire_order':
             fire[decision].append(row)
+        elif with_opening and owner and row['event'] == 'marker' and row.get('kind') == 'revealed_contact_preparation':
+            opening[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -2004,6 +2135,11 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
+        if not invalid and decision in opening and starts[decision]:
+            proposal = choices[0] if choices else {}
+            if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
+                    and (review := opening_support(opening[decision], history, item['decision_seq'], owner, proposal))):
+                item['opening_support'] = review
         if not invalid and decision in fire and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -2163,6 +2299,8 @@ def summary_lines(report):
             lines.append(line)
         for shot in row.get('wounded_shots', []):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
+        if 'opening_support' in row:
+            lines.append(opening_summary(row))
         if 'fire_order' in row:
             lines.append(fire_summary(row))
         if 'civilian_probes' in row:
