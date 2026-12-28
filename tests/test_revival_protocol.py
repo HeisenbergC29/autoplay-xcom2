@@ -356,7 +356,7 @@ class RevivalTests(unittest.TestCase):
         decision = function_body(controller, "MakeDecision")
         start = decision.index("if ((!bHavePlan || (BestScore <= 2.0")
         end = decision.index("{", start)
-        stop = compile_fragment("WouldEnterNoPlan", "bHavePlan,BestScore,bCombatThreats=False,MeaningfulActionsThisTurn=0",
+        stop = compile_fragment("WouldEnterNoPlan", "bHavePlan,BestScore,bCombatThreats=False,MeaningfulActionsThisTurn=0,bSweepReserve=False",
                                 decision[start:end] + "{return true;} return false;", self.env)
         self.assertFalse(stop(result[0], result[3]))
         self.assertTrue(self.patient.IsUnconscious())

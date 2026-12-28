@@ -572,22 +572,31 @@ private static function bool IsAmbushReactionTarget(XComGameState_Ability Shot,
             Shot.GetMyTemplate(), Shot, Soldier, Enemy);
 }
 
-/** Read ammo costs without requiring reserve AP that a proposed arming action has yet to create. */
-private static function bool HasAmbushShotAmmo(XComGameState_Unit Soldier,
-    XComGameState_Ability Shot)
+/** Read ammo costs without requiring reserve AP that an arm has yet to
+ * create. A verified stock reserve cost plus one ammo cost is mandatory
+ * when the caller relies on that pair to avoid an otherwise required stop.
+ */
+static function bool HasAmbushShotAmmo(XComGameState_Unit Soldier,
+    XComGameState_Ability Shot, optional bool bRequireStockPair)
 {
     local X2AbilityCost Cost;
+    local bool bHasAmmoCost;
 
     if (Shot == none || Shot.GetMyTemplate() == none || Shot.GetMyTemplate().AbilityCosts.Length > 16
         || Shot.SourceWeapon.ObjectID <= 0
         || Shot.GetSourceWeapon() == none)
         return false;
+    bHasAmmoCost = false;
     foreach Shot.GetMyTemplate().AbilityCosts(Cost)
     {
-        if (X2AbilityCost_Ammo(Cost) != none && Cost.CanAfford(Shot, Soldier) != 'AA_Success')
-            return false;
+        if (X2AbilityCost_Ammo(Cost) != none)
+        {
+            if (Cost.CanAfford(Shot, Soldier) != 'AA_Success')
+                return false;
+            bHasAmmoCost = true;
+        }
     }
-    return true;
+    return !bRequireStockPair || (bHasAmmoCost && Shot.GetMyTemplate().AbilityCosts.Length == 2);
 }
 
 /** Restrict move forecasts to the stock direct-fire templates with understood movement rules. */

@@ -54,14 +54,15 @@ def battle(*objectives, aborted=False):
 def short_trace():
     """Supply a fresh local SweepShortTrace for one soldier's search."""
     return NS(Tiles=UCArray(),CostLimit=0,Probes=0,Outcome="",EndpointSummary="",
-              Steps=previous.RouteCandidateArray(),StepOutcome="",Origin=None)
+              Steps=previous.RouteCandidateArray(),StepOutcome="",Origin=None,
+              UnsafeEnds=0,UnsafePaths=0,Ranked=0,bIncomplete=False)
 
 
 def endpoint_counts():
     """Model the zero-initialized, per-call SweepEndpointCounts value."""
     return NS(Repeated=0, Origin=0, LowProgress=0, Blocked=0, Unreachable=0,
               UnknownTile=0, Unsupported=0, Separated=0, Hazard=0, Explosion=0,
-              Delayed=0, BadCost=0, Exposed=0, LowGain=0, ShortEnds="")
+              Delayed=0, ConfirmedDelay=0, BadCost=0, Exposed=0, LowGain=0, ShortEnds="")
 
 
 def compile_actual(source, name, args, env, replacements=()):
@@ -768,6 +769,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
     def bind_endpoint_counts(self, env):
         """Bind the safety checks and the exact compact endpoint format."""
         blocker = function_body(self.source, "SweepEndpointBlocker")
+        blocker = blocker.replace("if (!IsSweepLocalDelayedSafe(Hazards, Tile, Counts.ConfirmedDelay))",
+            "Safe, Counts.ConfirmedDelay = CheckDelay(Hazards, Tile, Counts.ConfirmedDelay); if (!Safe)")
         self.blocker = previous.compile_fragment("SweepEndpointBlocker",
             "UnitState,Cache,Tile,StartSupport,BlockedEndpoints,ReadyExplosionBounds,Hazards,Counts",
             re.sub(r"\+\+(Counts\.\w+);", r"\1 += 1;", blocker), env)
@@ -782,13 +785,16 @@ class MapSweepRecoveryTests(unittest.TestCase):
         source=self.source
         self.local_progress=load_uc_function(previous.MISSION,"SweepLocalProgress")
         self.local_gain=load_uc_function(previous.MISSION,"SweepLocalGain")
-        self.local_delayed_safe=compile_actual(source,"IsSweepLocalDelayedSafe","Hazards,Tile",{},
-            (("Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);",
-              "Risk, Damage, Centers, Coverage = Hazards.ReadDelayedRisk(Tile);"),))
+        body=function_body(source,"IsSweepLocalDelayedSafe").replace(
+            "Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);",
+            "Risk, Damage, Centers, Coverage = Hazards.ReadDelayedRisk(Tile);")
+        delay=previous.compile_fragment("IsSweepLocalDelayedSafe","Hazards,Tile,UnsafeCount=0",
+            re.sub(r"return ([^;]+);",r"return (\1,UnsafeCount);",body),{})
+        self.local_delayed_safe=lambda *args:delay(*args)[0]
         contains=compile_actual(source,"HasRoutineLocalDestination","Candidates,Destination",{})
         sort=compile_actual(source,"PrioritizeRoutineLocalCandidates","Candidates",dict(Min=min))
         env=dict(env,SweepLocalProgress=self.local_progress,SweepLocalGain=self.local_gain,
-                 IsSweepLocalDelayedSafe=self.local_delayed_safe,HasRoutineLocalDestination=contains,
+                 CheckDelay=delay,HasRoutineLocalDestination=contains,
                  PrioritizeRoutineLocalCandidates=sort,MakeCandidate=NS,
                  CopyCandidate=lambda candidate:NS(**candidate.__dict__),
                  RouteCandidateArray=previous.RouteCandidateArray,
@@ -821,13 +827,15 @@ class MapSweepRecoveryTests(unittest.TestCase):
                    "RemainingTempoCoverChecks,RemainingConcealmentChecks")
         check_args=("UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,Enemies,Reaches,Weights,"
                     "ContactUnits,ContactInteractives,bContactSnapshotComplete,ContactSnapshotReason,Hazards,"
-                    +remaining+",Evidence,Reason,PeakRisk=0,ExplosionSnapshot=None,InitialRisk=0")
+                    +remaining+",Evidence,Reason,PeakRisk=0,ExplosionSnapshot=None,InitialRisk=0,UnsafePaths=0")
         exposure=function_body(source,"BlueRouteExposureSafe").replace(
             "for (Index = 1; Index < Path.Length; ++Index)", "for Index in range(1, Path.Length)")
         env["BlueRouteExposureSafe"]=previous.compile_fragment("BlueRouteExposureSafe",
             "UnitState,Path,VisibleEnemies,MeleeThreatReaches,ThreatWeights,StartRisk,PeakRisk",
             re.sub(r"return (true|false);",r"return (\1,PeakRisk);",exposure),env)
         body=function_body(source,"CheckSweepLocalPath").replace(", ExplosionSnapshot)", ")")
+        body=body.replace("if (!IsSweepLocalDelayedSafe(Hazards, Path[Step], UnsafePaths)",
+            "DelaySafe, UnsafePaths = CheckDelay(Hazards, Path[Step], UnsafePaths); if (!DelaySafe")
         body=re.sub(r"if \(!BlueRouteExposureSafe\((.*?)\)\)",
                     r"Safe, PeakRisk = BlueRouteExposureSafe(\1); if (!Safe)",body,flags=re.S)
         body='ContactReason = ""; ConcealmentReason = "";'+body
@@ -838,7 +846,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
             r"bRisk, ConcealmentReason, RemainingConcealmentChecks = Concealment.InspectPathRisk(\1); if (bRisk)",
             body,flags=re.S)
         self.assertEqual(1,count)
-        body=re.sub(r"return (true|false);",rf"return (\1,{remaining},Evidence,Reason,PeakRisk,InitialRisk);",body)
+        body=re.sub(r"return (true|false);",rf"return (\1,{remaining},Evidence,Reason,PeakRisk,InitialRisk,UnsafePaths);",body)
         self.local_check=compile_diagnostic_body("CheckSweepLocalPath",check_args,body,env)
         args=("UnitState,UnitVisualizer,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,ReadyExplosionBounds,"
               "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
@@ -856,7 +864,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body,count=re.subn(r"if \(!Cache.BuildPathToTile\(Destination, CandidatePath\)\s*"
             r"\|\| !CheckSweepLocalPath\((.*?)\)\)",
             "bSafe = false; if (Cache.BuildPathToTile(Destination, CandidatePath)) "
-            rf"bSafe, {remaining}, Evidence, Reason, PeakRisk, InitialRisk = CheckSweepLocalPath(\1); if (!bSafe)",body,flags=re.S)
+            rf"bSafe, {remaining}, Evidence, Reason, PeakRisk, InitialRisk, ShortCheck.UnsafePaths = CheckSweepLocalPath(\1); if (!bSafe)",body,flags=re.S)
         self.assertEqual(1,count)
         outputs=remaining+",Path,Score,Evidence,Reason,Sampled,Probes"
         body=re.sub(r"return (true|false);",rf"return (\1,{outputs});",body)
@@ -917,6 +925,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         env.update(TrySweepLocalStep=self.bind_local_step(env),SweepWorkShare=self.work_share,
                    SweepPartnerRank=self.partner_rank)
         choose=compile_diagnostic_body("ChooseSweepStopAlternative",args,body,env)
+        unsafe=compile_actual(self.source,"HasUnsafeSweep","Trial,SweepSampled,SweepProbed",{})
         has=compile_actual(self.source,"HasSweepSteps","Trial",{})
         describe=compile_actual(self.source,"DescribeSweepTrial","Trial,SweepSampled,SweepProbed",{})
 
@@ -925,6 +934,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
             trial=NS(Enemies=UCArray(),Reaches=UCArray(),Weights=UCArray(),Bounds=UCArray(),
                      Trace=short_trace(),Query="",LocalReason="")
             owner=NS(Trial=trial,SweepSampled=0,SweepProbed=0,SweepOutcome="")
+            owner.HasUnsafeSweep=lambda:unsafe(trial,owner.SweepSampled,owner.SweepProbed)
             owner.HasSweepSteps=lambda:has(trial)
             owner.DescribeSweepTrial=lambda:describe(trial,owner.SweepSampled,owner.SweepProbed)
             owner.ChooseSweepStopAlternative=lambda *params:choose(owner,*params)
@@ -970,6 +980,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
             (("for (Index = 0; Index < Trials.Length; ++Index)","for Index in range(Trials.Length)"),))
         body=bind_state(function_body(source,"TrySweepAlternativeBeforeStop"))
         body=body.replace("new(self) class'APX_MissionPlanner'","NewPlanner()")
+        body=body.replace("for (Index = 0; Index < Trials.Length; ++Index)","for Index in range(Trials.Length)")
         body=body.replace("for (Phase = 0; Phase < 2; ++Phase)","for Phase in range(2)")
         body=body.replace("for (Index = 0; Index < Options.Length; ++Index)","for Index in range(Options.Length)")
         out=("RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,"
@@ -981,7 +992,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=("bFound = false; LocalHazards = none; BlockedEndpoints = UCArray(); FailedSweepGoal = UCArray();"
               "Reason = '';"+body)
         args=("Options,PlayerID,HistoryIndex,CurrentTurn,ContactUnits,ContactInteractives,"
-              "bContactSnapshotComplete,ContactSnapshotReason,ExplosionSnapshot,"+out)
+              "bContactSnapshotComplete,ContactSnapshotReason,ExplosionSnapshot,"+out+",RiskActors")
         return previous.compile_fragment("TrySweepAlternativeBeforeStop",args,body,
             dict(self.env,State=self.stop_state,ClaimSweepStopProbe=claim,CanUseMove=can_move,
                  SweepClaimCurrent=self.claim_current,TraceSweepOption=self.trace_option,
@@ -1012,16 +1023,18 @@ class MapSweepRecoveryTests(unittest.TestCase):
               "RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,"
               "bCombatThreats=False,bPatrolActive=False,bAnyReadyObjective=False,"
               "bSquadUrgentHealAvailable=False,CivilianMargin=-1,MeaningfulActionsThisTurn=0")
+        self.risk_actors=UCArray()
         gate=previous.compile_fragment("SweepStopGate",args,init+body+
             "return (bHavePlan,BestPath,BestScore,BestMissionContactEvidence,bSelectedRoute,bSelectedFirstBlue,"
             "BestRouteGoal,BestUnit,SelectedRouteUnitID,RemainingRoutineContactChecks,RemainingContactTiles);",
-            dict(TrySweepAlternativeBeforeStop=probe,PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=turn),
+            dict(TrySweepAlternativeBeforeStop=probe,SweepRiskActors=self.risk_actors,PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=turn),
                  ContactSnapshotUnits=self.enemies,ContactSnapshotInteractives=UCArray(),
                  bContactSnapshotComplete=True,ContactSnapshotReason="snapshot",ExplosionSnapshot=None))
 
         def run(unit,failed,*args,partners=(),**kwargs):
             """Pass the real retained options into the gate and expose its dispatch identity."""
             first=NS(unit=unit,found=False,goal=failed,marker=Tile(-1200),reason=primary_reason)
+            self.risk_actors.Length=0
             options=self.retain_sweep_soldier([first,*partners])
             result=gate(options,*args,**kwargs)
             self.stop_selection=result[7:]
@@ -1626,11 +1639,53 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 self.assertEqual([],path)
                 self.assertTrue(self.no_plan.stop_gate(best=score,have=plan))
                 self.assertIn("outcome="+reason,self.stop_markers[-1][1])
+                danger=case in ("hazard","endpoint_risk","detonation","step_hazard","step_risk","step_detonation")
+                self.assertEqual([99] if danger else [],self.risk_actors)
                 self.assertEqual([-1200,1100,12000],[c.args[2] for c in self.solver.call_args_list])
                 recorder,logs,_=self.no_plan.recorder(5)
                 self.assertTrue(self.no_plan.emit_stop(recorder,self.stop_markers[-1][1],score,plan))
                 self.assertIn("|kind=autoplay_stop|",logs[0])
                 self.assertIn(reason,logs[1])
+
+    def test_risk_belongs_to_a_complete_sample_for_one_actor(self):
+        """Only fully rejected ranked routes and positive danger count. Check movement first."""
+        primary=self.failed_primary(False)
+        decide=self.bind_stop_decision(primary.primary_reason)
+        self.local_tiles=[Tile(400)]
+        for index,(danger,unknown,partner,expected,move) in enumerate((
+            ([],[],[],[],400), ([400],[],[300],[],300), ([300],[400],[300],[100],None),
+            ([200],[],[300],[99,100],None), ([200],[400],[],[],None))):
+            with self.subTest(case=index):
+                self.stop_history=1560+index
+                self.stop_frame=object()
+                self.hazard_tiles.clear()
+                self.hazard_tiles.update(danger)
+                self.unknown_tiles.clear()
+                self.unknown_tiles.update(unknown)
+                partners=[self.sweep_partner(100,partner)] if partner else []
+                result=decide(self.unit,primary.failed_goal,self.stop_history,2,True,
+                              *primary.remaining,partners=partners)
+                self.assertEqual(expected,list(self.risk_actors))
+                self.assertEqual([move] if move else [],result[1][-1:])
+                self.assertEqual(31 if move else 2,result[2])
+
+    def test_risk_excludes_partial_search_and_native_failures(self):
+        """A proven unsafe endpoint alone cannot compensate for a missing ranked path."""
+        owner=self.bind_stop_planner()()
+        valid=owner.HasUnsafeSweep
+        trace=owner.Trial.Trace
+        self.assertFalse(valid())
+        owner.SweepSampled=3
+        trace.UnsafeEnds=1
+        trace.Ranked=2
+        owner.SweepProbed=trace.UnsafePaths=1
+        self.assertFalse(valid())
+        owner.SweepProbed=2
+        self.assertFalse(valid())
+        trace.UnsafePaths=2
+        self.assertTrue(valid())
+        trace.bIncomplete=True
+        self.assertFalse(valid())
 
     def test_local_sweep_sampling_and_probe_caps(self):
         """A long native cache list and repeated build failures cannot exceed the declared work cap."""
@@ -1651,6 +1706,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.cache.GetAllPathableTiles.assert_called_once()
         self.assertIn("sweep_local_sampled=48 sweep_local_probes=6",self.stop_markers[-1][1])
         self.assertIn("sweep_ranked=9 ", self.stop_markers[-1][1])
+        self.assertEqual([],self.risk_actors)
         self.assertIn("outcome=sweep_local_native_path_rejected",self.stop_markers[-1][1])
         self.assertEqual(3,self.solver.call_count)
 

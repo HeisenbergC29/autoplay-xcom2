@@ -571,6 +571,7 @@ class ControllerWindowTests(unittest.TestCase):
                  MeaningfulActionsThisTurn=meaningful,AutoEndTurn=auto,
                  RoutineOverwatchDecisionReason=self.reason()))
         env=dict(RoutineOverwatch=self.tracker,IsRoutineOverwatchContext=self.scope,
+                 SweepOptions=UCArray(),
                  RecordRoutineOverwatchDecision=record,bCombatThreats=combat,bPatrolActive=patrol,
                  PatrolAmbushPlanner=self.patrol,AmbushPreparationActions=preparations,
                  bSquadOverwatchSafe=True,PlayerState=NS(PlayerTurnCount=self.turn),
@@ -586,7 +587,7 @@ class ControllerWindowTests(unittest.TestCase):
                  RequestEndTurn=self.request_end,
                  StopWithStatus=self.stop,StatusNoPlan="NoPlan",bVisibleThreats=combat,
                  RecentContacts=UCArray())
-        return routes.compile_fragment("FinalGate","","global CivilianEvidence;"+adapt_markers(body)+
+        return routes.compile_fragment("FinalGate","","global CivilianEvidence;bSweepReserve=false;"+adapt_markers(body)+
             "return (true,bRoutineOverwatchContext);",env)()
 
     def dispatch(self,chosen,routine,accepted=True,committed=True):
@@ -612,7 +613,7 @@ class ControllerWindowTests(unittest.TestCase):
                            {unit_state.ObjectID:unit(rifle=1)})
             return object()
 
-        env=dict(bRoutineOverwatchContext=routine,RoutineOverwatch=self.tracker,bArea=False,
+        env=dict(bRoutineOverwatchContext=routine,RoutineOverwatch=self.tracker,bArea=False,bSweepReserve=False,
                  BestScore=score,Ability=loaded,CombatDefaults=self.selection.defaults,
                  OwnedSourceID=unit_state.ObjectID,OwnedAbilityID=aid,
                  PlayerRef=NS(ObjectID=1),PlayerState=NS(PlayerTurnCount=self.turn),

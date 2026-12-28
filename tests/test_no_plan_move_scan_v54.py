@@ -116,7 +116,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         found, source = run(self.unit, self.known, goal, False, "none")
         return found, source, goal
 
-    def stop_gate(self, visible=False, contacts=(), immediate=False, best=2.0, have=True, meaningful=0):
+    def stop_gate(self, visible=False, contacts=(), immediate=False, best=2.0, have=True, meaningful=0, reserve=False):
         """Run actual contact assignments and the real no-plan guard."""
         flags = self.decision[self.decision.index("bContactSearch = !bVisibleThreats"):
                               self.decision.index(";", self.decision.index("bCombatThreats = bVisibleThreats"))+1]
@@ -125,9 +125,9 @@ class NoPlanMoveScanTests(unittest.TestCase):
         start = self.decision.index("if ((!bHavePlan || (BestScore <= 2.0")
         condition, _ = split_condition(self.decision[start:self.decision.index("{", start)])
         run = compile_fragment("StopGate",
-            "bVisibleThreats,RecentContacts,immediate,BestScore,bHavePlan,MeaningfulActionsThisTurn",
+            "bVisibleThreats,RecentContacts,immediate,BestScore,bHavePlan,MeaningfulActionsThisTurn,bSweepReserve",
             flags + update + "\nreturn " + condition + ";", self.env)
-        return run(visible, UCArray(contacts), immediate, best, have, meaningful)
+        return run(visible, UCArray(contacts), immediate, best, have, meaningful, reserve)
 
     def test_map_goal_precedes_known_enemy_but_pursuit_available_without_map_goal(self):
         """Two known live contacts need not be the destination selected by FindGoal."""
