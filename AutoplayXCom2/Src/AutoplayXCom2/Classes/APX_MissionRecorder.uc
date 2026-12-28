@@ -14,6 +14,7 @@ struct RecordedUnit
     var string Snapshot;
     var string StatSnapshot;
     var string EquipmentSnapshot;
+    var array<string> ItemReadings;
     var int EquipmentHistory;
     var array<int> EquippedIDs;
     var array<string> AbilityRows;
@@ -229,7 +230,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v168|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v169|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1395,7 +1396,12 @@ function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
     }
     RecordStatChange(UnitState, Index, Scope);
     if (bFriendly)
+    {
         RecordEquipment(UnitState, Index);
+        RecordItemDetails(UnitState, Index);
+    }
+    else
+        Units[Index].ItemReadings.Length = 0;
     if (bFriendly && UnitState.IsAbleToAct())
         RecordAvailability(UnitState, Index);
     else if (bFriendly && Units[Index].AbilityBatch > 0)
@@ -1621,6 +1627,186 @@ private function RecordEquipment(XComGameState_Unit UnitState, int Index)
     Emit("equipment", "|unit=" $ UnitState.ObjectID $ "|history=" $ HistoryIndex $ Fields $ "|sealed=1");
     if (!bLimitReported)
         Units[Index].EquipmentSnapshot = Fields;
+}
+
+/** Reject separator collisions before building the bounded item payload. */
+private function bool FactToken(string Value)
+{
+    return Value != "" && Len(Value) <= 96 && Safe(Value) == Value
+        && InStr(Value, "/") == INDEX_NONE && InStr(Value, ":") == INDEX_NONE;
+}
+
+/** Preserve the spread, extra-point probability, critical bonus and mitigation fields as declared. */
+private static function string ItemDamage(WeaponDamageValue Damage)
+{
+    return string(Damage.Damage) $ ":" $ Damage.Spread $ ":" $ Damage.PlusOne
+        $ ":" $ Damage.Crit $ ":" $ Damage.Pierce $ ":" $ Damage.Shred $ ":" $ Damage.Rupture;
+}
+
+/** Record installed names without invoking upgrade callbacks or populating the item's cache. */
+private function string InstalledParts(XComGameState_Item Item)
+{
+    local X2ItemTemplateManager Manager;
+    local X2WeaponUpgradeTemplate Upgrade;
+    local array<name> Names;
+    local name Part;
+    local string Result;
+
+    Names = Item.GetMyWeaponUpgradeTemplateNames();
+    if (Names.Length > 16)
+        return "?";
+    Manager = class'X2ItemTemplateManager'.static.GetItemTemplateManager();
+    Result = "u";
+    foreach Names(Part)
+    {
+        if (Part == '')
+            continue;
+        if (!FactToken(string(Part)))
+            return "?";
+        Result $= "/" $ Part;
+        Upgrade = none;
+        if (Manager != none)
+            Upgrade = X2WeaponUpgradeTemplate(Manager.FindItemTemplate(Part));
+        if (Upgrade == none || Upgrade.DataName != Part || !FactToken(string(Upgrade.BonusDamage.Tag)))
+            Result $= ":?";
+        else
+            Result $= ":" $ Upgrade.AimBonus $ ":" $ Upgrade.CritBonus $ ":" $ Upgrade.ClipSizeBonus
+                $ ":" $ Upgrade.FreeFireChance $ ":" $ Upgrade.NumFreeReloads $ ":" $ Upgrade.FreeKillChance
+                $ ":" $ Upgrade.BonusDamage.Tag $ ":" $ ItemDamage(Upgrade.BonusDamage);
+    }
+    return Result;
+}
+
+/** Keep target predicates as declarations. Immunity and other conditions still require a real attack. */
+private static function string AmmoPredicate(X2Condition Condition)
+{
+    local X2Condition_UnitProperty Property;
+
+    if (Condition == none)
+        return "any";
+    if (Condition.Class != class'X2Condition_UnitProperty')
+        return "?";
+    Property = X2Condition_UnitProperty(Condition);
+    return "unit" $ int(Property.ExcludeRobotic) $ int(Property.ExcludeOrganic)
+        $ int(Property.IncludeWeakAgainstTechLikeRobot) $ int(Property.FailOnNonUnits);
+}
+
+/** Preserve distinct conditional alternatives, granted abilities and UI declarations.
+ * Some rounds supply a passive ability instead of a damage modifier. */
+private function string AmmoFields(X2AmmoTemplate Ammo)
+{
+    local int Index;
+    local name AbilityName;
+    local string Result;
+
+    if (Ammo.DamageModifiers.Length > 8 || Ammo.Abilities.Length > 16 || Ammo.UIStatMarkups.Length > 8)
+        return "|kind=ammo|modifiers=?";
+    Result = "|kind=ammo|clip_delta=" $ Ammo.ModClipSize $ "|bypass_shields=" $ Ammo.bBypassShields $ "|modifiers=m";
+    for (Index = 0; Index < Ammo.DamageModifiers.Length; ++Index)
+    {
+        if (!FactToken(string(Ammo.DamageModifiers[Index].DamageValue.DamageType)))
+            return "|kind=ammo|modifiers=?";
+        Result $= "/" $ AmmoPredicate(Ammo.DamageModifiers[Index].TargetCondition)
+            $ ":" $ Ammo.DamageModifiers[Index].DamageValue.DamageType
+            $ ":" $ ItemDamage(Ammo.DamageModifiers[Index].DamageValue);
+    }
+    Result $= "|grants=a";
+    foreach Ammo.Abilities(AbilityName)
+    {
+        if (!FactToken(string(AbilityName)))
+            return "|kind=ammo|modifiers=?";
+        Result $= "/" $ AbilityName;
+    }
+    Result $= "|markup=s";
+    for (Index = 0; Index < Ammo.UIStatMarkups.Length; ++Index)
+    {
+        Result $= "/" $ Ammo.UIStatMarkups[Index].StatType $ ":" $ Ammo.UIStatMarkups[Index].StatModifier;
+    }
+    return Result;
+}
+
+/** Report the actual PCS roll, before campaign bonuses and the Beta Strike HP multiplier. */
+private static function string ImplantFields(XComGameState_Item Item)
+{
+    local int Index;
+    local string Result;
+
+    if (Item.StatBoosts.Length > 16)
+        return "|kind=pcs|boosts=?";
+    Result = "|kind=pcs|boosts=s";
+    for (Index = 0; Index < Item.StatBoosts.Length; ++Index)
+    {
+        Result $= "/" $ Item.StatBoosts[Index].StatType $ ":" $ Item.StatBoosts[Index].Boost;
+    }
+    return Result;
+}
+
+/** Collect item facts only for a currently verified, equipped reference. */
+private function string EquippedDetails(XComGameState_Item Item, int ItemID, int OwnerID)
+{
+    local X2WeaponTemplate Weapon;
+    local X2AmmoTemplate Ammo;
+    local string Fields, Identity;
+
+    if (Item == none || Item.bRemoved || Item.bMergedOut || Item.ObjectID != ItemID
+        || Item.OwnerStateObject.ObjectID != OwnerID || Item.GetMyTemplate() == none
+        || !FactToken(string(Item.GetMyTemplateName())))
+        return "";
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    Ammo = X2AmmoTemplate(Item.GetMyTemplate());
+    Identity = "|item=" $ ItemID $ "|template=" $ Item.GetMyTemplateName();
+    if (Item.InventorySlot == eInvSlot_CombatSim)
+        Fields = ImplantFields(Item);
+    else if (Ammo != none)
+        Fields = AmmoFields(Ammo);
+    else if (Weapon != none)
+        Fields = "|kind=weapon|base_damage=" $ ItemDamage(Weapon.BaseDamage)
+            $ "|aim=" $ Weapon.Aim $ "|crit=" $ Weapon.CritChance $ "|clip=" $ Weapon.iClipSize
+            $ "|remaining=" $ Item.Ammo $ "|loaded=" $ Item.LoadedAmmo.ObjectID $ "|parts=" $ InstalledParts(Item);
+    else
+        return "";
+    if (Len(Fields) > 560)
+        Fields = "|kind=unavailable";
+    return Identity $ Fields;
+}
+
+/** Reuse the current inventory validation. Emit changed items only after confirming
+ * that the same history still owns the collection. Cleared slots cannot hide re-equipping. */
+private function RecordItemDetails(XComGameState_Unit Subject, int Index)
+{
+    local int HistoryIndex, ItemID;
+    local string Fields;
+    local array<string> Readings;
+
+    if (!bStarted || bFinished || bTerminalScoreWritten || bLimitReported || bRecordingEpochInvalid
+        || RecordedHistory == none || RecordedHistory != `XCOMHISTORY || Subject == none
+        || Index < 0 || Index >= Units.Length || Subject.ObjectID != Units[Index].UnitID
+        || OwnerPlayerID <= 0 || Subject.GetAssociatedPlayerID() != OwnerPlayerID || Subject.GetTeam() != eTeam_XCom)
+        return;
+    HistoryIndex = Units[Index].EquipmentHistory;
+    if (HistoryIndex < 0 || HistoryIndex != RecordedHistory.GetCurrentHistoryIndex()
+        || RecordedHistory.GetGameStateForObjectID(Subject.ObjectID) != Subject || Units[Index].EquippedIDs.Length > 48)
+    {
+        Units[Index].ItemReadings.Length = 0;
+        return;
+    }
+    foreach Units[Index].EquippedIDs(ItemID)
+    {
+        Fields = EquippedDetails(XComGameState_Item(RecordedHistory.GetGameStateForObjectID(ItemID)),
+            ItemID, Subject.ObjectID);
+        if (Fields != "")
+            Readings.AddItem(Fields);
+    }
+    if (RecordedHistory != `XCOMHISTORY || HistoryIndex != RecordedHistory.GetCurrentHistoryIndex())
+        return;
+    foreach Readings(Fields)
+    {
+        if (Units[Index].ItemReadings.Find(Fields) == INDEX_NONE)
+            Emit("item_details", "|unit=" $ Subject.ObjectID $ "|history=" $ HistoryIndex $ Fields $ "|sealed=1");
+        if (bLimitReported)
+            return;
+    }
+    Units[Index].ItemReadings = Readings;
 }
 
 /** 0 means no explicit reference. -1 means unresolved, never an item ID. */

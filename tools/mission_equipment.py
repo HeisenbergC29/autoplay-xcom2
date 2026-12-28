@@ -1,4 +1,4 @@
-"""Trace v125 through v168 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v169 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -197,10 +197,137 @@ def outcome(order, audit, records, epochs):
                 hit=result['hit'], targets=targets)
 
 
+DAMAGE_FIELDS = ('damage', 'spread', 'plus_one', 'crit', 'pierce', 'shred', 'rupture')
+PART_FIELDS = ('aim', 'crit_chance', 'clip_delta', 'free_fire_chance', 'free_reloads', 'free_kill_chance')
+
+
+def declared_values(keys, tokens):
+    """Reject malformed integers before decoding a single installed declaration."""
+    if len(tokens) != len(keys) or not all(re.fullmatch(r'-?[0-9]{1,10}', t) and number(int(t), -2147483648)
+                                            for t in tokens):
+        raise ValueError('bad declaration')
+    return dict(zip(keys, map(int, tokens)))
+
+
+def installed_part(parts):
+    """An installed name can be known even when its template cannot be resolved."""
+    if len(parts) == 2 and parts[1] == '?':
+        return dict(name=parts[0], declaration=None)
+    if len(parts) != 15:
+        raise ValueError('bad part')
+    declaration = declared_values(PART_FIELDS, parts[1:7])
+    declaration.update(tag=parts[7], bonus=declared_values(DAMAGE_FIELDS, parts[8:]))
+    return dict(name=parts[0], declaration=declaration)
+
+
+def ammo_modifier(parts):
+    """Expose selected condition flags without assuming a target satisfies the whole predicate."""
+    if len(parts) != 9 or not re.fullmatch(r'any|\?|unit[01]{4}', parts[0]):
+        raise ValueError('bad modifier')
+    kind = parts[0]
+    entry = dict(condition='unit' if kind.startswith('unit') else kind, damage_type=parts[1],
+                 values=declared_values(DAMAGE_FIELDS, parts[2:]))
+    if kind.startswith('unit'):
+        keys = ('exclude_robotic', 'exclude_organic', 'include_weak_like_robot', 'fail_on_non_units')
+        entry.update(zip(keys, (c == '1' for c in kind[4:])))
+    return entry
+
+
+def item_series(value, prefix, limit):
+    """Decode bounded lists. An unknown list is distinct from a confirmed empty list."""
+    if value == '?':
+        return None
+    if not isinstance(value, str) or len(value) > 560:
+        raise ValueError('bad list')
+    tag, *rows = value.split('/')
+    if tag != prefix or len(rows) > limit:
+        raise ValueError('bad list bounds')
+    result = []
+    for token in rows:
+        parts = token.split(':')
+        if not all(p.strip() and len(p) <= 96 for p in parts):
+            raise ValueError('bad token')
+        if tag == 'u':
+            result.append(installed_part(parts))
+        elif tag == 'm':
+            result.append(ammo_modifier(parts))
+        elif tag == 'a' and len(parts) == 1:
+            result.append(parts[0])
+        elif tag == 's' and len(parts) == 2:
+            result.append(dict(stat=parts[0], **declared_values(('value',), parts[1:])))
+        else:
+            raise ValueError('bad item row')
+    return result
+
+
+def item_declaration(row, inventory_items):
+    """Decode an owned instance from its current unmerged inventory snapshot, never by name alone."""
+    identity = row.get('item')
+    if (not number(identity) or identity not in inventory_items or not number(row.get('history'), 0)
+            or not number(row.get('sealed')) or row['sealed'] != 1):
+        return None
+    slot, merged, template = inventory_items[identity]
+    if merged or template != row.get('template'):
+        return None
+    kind = row.get('kind')
+    result = dict(seq=row['seq'], history=row['history'], kind=kind, template=template, slot=slot)
+    try:
+        if kind == 'weapon':
+            keys = ('aim', 'crit', 'clip', 'remaining', 'loaded')
+            if not all(number(row.get(k), -2147483648) for k in keys) or row['loaded'] < 0:
+                return None
+            result.update({k: row[k] for k in keys})
+            base = row.get('base_damage')
+            if not isinstance(base, str):
+                return None
+            result.update(base_damage=declared_values(DAMAGE_FIELDS, base.split(':')),
+                          parts=item_series(row.get('parts'), 'u', 16))
+            loaded = inventory_items.get(row['loaded'])
+            if row['loaded'] and row['loaded'] != identity and loaded and not loaded[1]:
+                result['loaded_template'] = loaded[2]
+        elif kind == 'pcs' and slot.casefold() == 'einvslot_combatsim':
+            result['boosts'] = item_series(row.get('boosts'), 's', 16)
+        elif kind == 'ammo':
+            result['modifiers'] = item_series(row.get('modifiers'), 'm', 8)
+            if result['modifiers'] is not None:
+                if not number(row.get('clip_delta'), -2147483648) or type(row.get('bypass_shields')) is not bool:
+                    return None
+                result.update(clip_delta=row['clip_delta'], bypass_shields=row['bypass_shields'],
+                              grants=item_series(row.get('grants'), 'a', 16),
+                              markup=item_series(row.get('markup'), 's', 8))
+        elif kind != 'unavailable':
+            return None
+    except ValueError:
+        return None
+    return result
+
+
+def modifier_lines(items):
+    """Summarize recent instance facts and keep historical values in the JSON item list."""
+    shown = 0
+    for item in items:
+        if not item.get('declarations'):
+            continue
+        row = item['declarations'][-1]
+        detail = 'details unavailable'
+        if row['kind'] == 'weapon':
+            names = [p['name'] for p in row['parts']] if row['parts'] is not None else '?'
+            detail = f"parts={names} loaded={row['loaded']} remaining={row['remaining']}"
+        elif row['kind'] == 'pcs':
+            detail = f"PCS base rolls={row['boosts']}"
+        elif row['kind'] == 'ammo' and row['modifiers'] is not None:
+            detail = f"grants={row['grants']} damage clauses={len(row['modifiers'])} bypass shields={row['bypass_shields']}"
+        yield (f"  Installed unit={item['unit']} item={item['item_id']} template={row['template']} "
+               f"history={row['history']} {detail}")
+        shown += 1
+        if shown == 16:
+            return
+
+
 class Replay:
     """Hold only current per-unit bindings and distinct observed states with their evidence."""
 
-    def __init__(self, decisions, grenade_records=False):
+    def __init__(self, decisions, grenade_records=False, modifier_records=False):
         """Keep separate identities for the observation, order and native result."""
         self.decisions = {d['decision']: d for d in decisions}
         self.early = {d['result_seq']: d for d in decisions
@@ -219,6 +346,7 @@ class Replay:
         self.unlinked = []
         self.last_history = 0
         self.grenade_records = grenade_records
+        self.modifier_records = modifier_records
         self.frame = None
         self.batches = {}
         self.scanned = {}
@@ -270,6 +398,18 @@ class Replay:
         for ability, binding in list(self.active.get(unit, {}).items()):
             if any(self.source(binding.detail, role) != binding.detail.get(role) for role in SOURCES):
                 del self.active[unit][ability]
+
+    def details(self, row):
+        """Link an item reading to this unit's current verified inventory, without affecting offers."""
+        unit = row.get('unit')
+        if not number(unit) or unit not in self.gear or not number(row.get('history'), 0):
+            return
+        seq, items = self.gear[unit]
+        if seq >= row['seq'] or row['history'] < self.last_history:
+            return
+        if facts := item_declaration(row, items):
+            facts['equipment_seq'] = seq
+            self.items[unit, row['item']].setdefault('declarations', []).append(facts)
 
     def source(self, row, role):
         """Return a known item ID, zero for no reference, or -1 for unknown."""
@@ -435,6 +575,8 @@ class Replay:
                 self.frozen.setdefault(unit, {})['result', row['seq']] = live
         if event == 'equipment':
             self.equipment(row)
+        elif self.modifier_records and event == 'item_details':
+            self.details(row)
         elif self.grenade_records and event in ('grenade_offer', 'grenade_limit'):
             self.grenade(row)
         elif event in ('marker', 'candidate', 'chosen'):
@@ -570,7 +712,8 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             return None
     elif not any(r['event'] == 'equipment' for r in records):
         return None
-    replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS))
+    replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS),
+                    bool(start and start.get('revision') == 'mission-report-v169'))
     profiles = []
     samples = []
     revision = start.get('revision') if start else None
@@ -585,10 +728,10 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168')
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169')
                     and (profile := enemy_profile(row))):
                 profiles.append(profile)
-            if (row['event'] == 'unit_stats' and revision == 'mission-report-v168'
+            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169')
                     and (sample := stat_sample(row, start.get('difficulty')))):
                 samples.append(sample)
     report = replay.summary(records)
@@ -653,6 +796,7 @@ def summary_lines(report):
         f"  Linked orders={counts['orders']}, accepted={counts['accepted']}, "
         f"confirmed results={counts['resolved']}, gaps={len(report['gaps'])}, unlinked={len(report['unlinked'])}",
         *stat_lines(report.get('unit_stats', ())),
+        *modifier_lines(report.get('items', ())),
         *(f"  Enemy potential unit={p['enemy']} seq={p['seq']} weapon={p['primary_weapon']} "
           f"offense={p['aim']} weapon aim={p['weapon_aim']} control={p['control']} "
           f"nominal control ticks={p['mind_control_nominal_turns']} area={p['area']} support={p['support']} "
