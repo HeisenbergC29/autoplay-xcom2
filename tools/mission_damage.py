@@ -335,10 +335,13 @@ def native_loss(row, transition, start_history=None, after_gap=(), single_result
         'tick_effect_id': row['tick_effect_id'] if periodic else None,
         'source': source, 'ability': ability, 'reasons': reasons,
     }
+    if row.get('damage_context') in ('area_damage', 'falling'):
+        # A missing pair is not a measured zero, even when the other stat is present.
+        for stat in ('hp', 'shield'):
+            if result[f'{stat}_before'] is None or result[f'{stat}_after'] is None:
+                result[f'{stat}_loss'] = None
     if row.get('damage_context') == 'area_damage':
         result |= environmental_loss(row, start_history, after_gap, single_result)
-        if result['hp_before'] is None or result['hp_after'] is None:
-            result['hp_loss'] = None
         result['source'] = None
         result['ability'] = None
     return result
@@ -972,8 +975,119 @@ def attach_pinions_resolutions(hits, records, native, losses, conflicts, through
             hit['pinions_resolution'] = proof.copy()
 
 
+def explicit_explosion(row):
+    """Recognize the public Explosion token in a complete recorder list of up to 16 types."""
+    names = row.get('damage_types')
+    if (row.get('damage_context') != 'area_damage' or not isinstance(names, str)
+            or row.get('damage_types_redacted') is not False or row.get('damage_types_truncated') is not False):
+        return False
+    tokens = names.casefold().split(',')
+    return (len(tokens) <= 16 and 'explosion' in tokens
+            and all(re.fullmatch(r'[a-z_][a-z0-9_]*', name) for name in tokens))
+
+
+def damage_details(rows, hit):
+    """Keep a shared context and independently verify the type and the living target's state."""
+    context = rows[0].get('damage_context')
+    if context not in ('area_damage', 'falling') or any(
+            row.get('damage_context') != context or row.get('target_scope') != 'friendly'
+            or index(row.get('history')) != hit['history'] or index(row.get('target')) != hit['unit']
+            for row in rows):
+        return {}
+    details = {'damage_context': context}
+    if all(explicit_explosion(row) and row['damage_types'] == rows[0]['damage_types'] for row in rows):
+        details['damage_type'] = 'Explosion'
+    state = rows[0].get('target_incapacitated_after')
+    if (type(state) is bool and hit['hp_after'] is not None and hit['hp_after'] > 0
+            and all(row.get('health_delta_scope') == 'frame' and row.get('target_alive_after') is True
+                    and row.get('target_incapacitated_after') is state
+                    and row.get('target_hp_after') == hit['hp_after'] for row in rows)):
+        details['incapacitated_after'] = state
+    return details
+
+
+def self_knockout(row):
+    """Describe a completed friendly KnockoutSelf with unchanged health and a living, incapacitated target."""
+    target = index(row.get('target'))
+    history = index(row.get('history'))
+    if (row['event'] != 'result' or not target or not history or not index(row.get('ability_id'))
+            or index(row.get('source')) != target or row.get('damage_group') != f'{history}:{target}'
+            or row.get('source_scope') != 'friendly' or row.get('target_scope') != 'friendly'
+            or str(row.get('ability')).casefold() != 'knockoutself' or row.get('hit') != 'eHit_Success'
+            or row.get('interruption') not in ('eInterruptionStatus_None', 'eInterruptionStatus_Resume')
+            or row.get('target_alive_after') is not True or row.get('target_incapacitated_after') is not True
+            or row.get('target_bleeding_out_after') is not False):
+        return None
+    hp = health_pair(row.get('target_hp_before'), row.get('target_hp_after'))
+    shield = health_pair(row.get('target_shield_before'), row.get('target_shield_after'))
+    if not hp or hp[0] <= 0 or hp[0] != hp[1] or not shield or shield[0] < 0 or shield[0] != shield[1]:
+        return None
+    return dict(unit=target, history=history, turn=index(row.get('turn')), ability_id=row['ability_id'],
+                ability='KnockoutSelf', hp_before=hp[0], hp_after=hp[1], shield_before=shield[0],
+                shield_after=shield[1], alive_after=True, incapacitated_after=True, bleeding_out_after=False)
+
+
+def frame_copies(records, keyed, histories, disputed_histories):
+    """Group copies of requested hits and actions, keeping conflicting damage in status frames as a veto."""
+    start = next((index(row.get('history')) for row in records if row['event'] == 'start'), None)
+    copies = defaultdict(list)
+    actions = defaultdict(list)
+    occupied = set()
+    for row in records:
+        event = row['event']
+        if event not in RESULT_EVENTS and event not in (NATIVE_DAMAGE_EVENT, BLEEDOUT_EVENT, 'unit_loss'):
+            continue
+        history = index(row.get('history'))
+        if not history or history in disputed_histories or (start is not None and history <= start):
+            continue
+        if event == NATIVE_DAMAGE_EVENT and row.get('damage_key') in keyed:
+            copies[row['damage_key']].append(row)
+        if history not in histories:
+            continue
+        if event in RESULT_EVENTS:
+            actions[history].append(row)
+        else:
+            occupied.add((index(row.get('id' if event == 'unit_loss' else 'target')), history))
+    return copies, actions, occupied
+
+
+def frame_observations(records, hits, conflicts, disputed_gaps, disputed_histories):
+    """Annotate existing keyed hits and return independent status receipts, never additional damage.
+
+    Each proof is local to one committed frame. Missing earlier sequences
+    cannot supply an actor or a cause. A gap across the adjacent observations
+    or a conflicting copy of this history prevents the extra annotation.
+    """
+    keyed = {hit['damage_key']: hit for hit in hits}
+    histories = {history for row in records if row['event'] == 'result'
+                 and str(row.get('ability')).casefold() == 'knockoutself' and (history := index(row.get('history')))}
+    if not keyed and not histories:
+        return []
+    gaps = periodic_gaps(chain(records, disputed_gaps), conflicts)
+    copies, actions, occupied = frame_copies(records, keyed, histories, disputed_histories)
+    for key, rows in copies.items():
+        hit = keyed[key]
+        history = hit['history']
+        if continuous_history(gaps, hit['unit'], history - 1, history):
+            hit.update(damage_details(rows, hit))
+
+    return independent_knockouts(actions, occupied, gaps)
+
+
+def independent_knockouts(actions, occupied, gaps):
+    """Emit the first receipt once per history if all copies agree and no damage occupies that frame."""
+    knockouts = []
+    for history, rows in actions.items():
+        state = self_knockout(rows[0])
+        if (state and (state['unit'], history) not in occupied
+                and continuous_history(gaps, state['unit'], history - 1, history)
+                and all(self_knockout(row) == state for row in rows[1:])):
+            knockouts.append(dict(state, seq=rows[0]['seq']))
+    return knockouts
+
+
 def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0, disputed_gaps=(),
-                     rejected_radial=None, pinions_through=0):
+                     rejected_radial=None, pinions_through=0, disputed_histories=()):
     """Separate resolved, unattributed friendly loss from an unexplained sample interval."""
     results = defaultdict(list)
     losses = committed_losses(records, invalid_sequences)
@@ -994,6 +1108,8 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
     attach_periodic_origins(periodic, records, native, conflicted_native, periodic_through, disputed_gaps)
     if not invalid_sequences and pinions_through > 0 and unattributed:
         attach_pinions_resolutions(unattributed, records, native, losses, conflicted_native, pinions_through)
+    knockouts = frame_observations(records, chain(environment, unattributed), conflicted_native,
+                                   disputed_gaps, disputed_histories)
     bleedout, bleedout_conflicts = bleedout_deaths(records, native, legacy, results)
     conflicts |= bleedout_conflicts
     for (target, history, _), group in legacy.items():
@@ -1011,6 +1127,7 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
     samples = list(health_samples(records, losses)) if losses else records
     return {
         **({'observed_attack_damage': sorted(observed, key=lambda row: row['seq'])} if observed else {}),
+        **({'self_knockouts': knockouts} if knockouts else {}),
         'resolved_target_losses': sorted(unattributed, key=lambda row: row['seq']),
         'periodic_damage': sorted(periodic, key=lambda row: row['seq']),
         'environmental_damage': sorted(environment, key=lambda row: row['seq']),
@@ -1057,6 +1174,10 @@ def damage_summary_lines(damage):
                    f"source={origin['source']}, ability={origin['ability']}).")
     for row in environment:
         yield environment_summary_line(row)
+    for row in damage.get('self_knockouts', ()):
+        yield (f"    KnockoutSelf (unit={row['unit']}, history={row['history']}, seq={row['seq']}, "
+               f"HP {row['hp_before']}->{row['hp_after']}, shield {row['shield_before']}->{row['shield_after']}, "
+               "alive, incapacitated, not bleeding out).")
     for row in damage['bleedout_deaths']:
         yield (f"    Bleedout death (unit={row['unit']}, history={row['history']}, "
                f"effect={row['bleedout_effect_id']}, HP {row['hp_before']}->{row['hp_after']}).")
@@ -1076,6 +1197,10 @@ def damage_summary_lines(damage):
                 detail += f", interval may include {row['overlapping_native_results']} recorded native hit(s)"
             if 'damage_key' in row:
                 detail += f", key={row['damage_key']}, {native_amounts(row)}"
+            if row.get('damage_context') == 'falling':
+                detail += ', context=falling'
+            if 'incapacitated_after' in row:
+                detail += f", incapacitated after={row['incapacitated_after']}"
             yield detail + ')'
             if proof := row.get('pinions_resolution'):
                 yield (f"      Blazing Pinions resolved in the same frame as {row['damage_key']} "
@@ -1117,6 +1242,15 @@ def native_amounts(row):
 def environment_summary_line(row):
     """Render a blast loss with separate object, initiator and uncertainty fields."""
     parts = [f"unit={row['unit']}", f"key={row['damage_key']}", native_amounts(row)]
+    if row.get('damage_type') == 'Explosion':
+        parts.append('damage type=Explosion')
+    if 'incapacitated_after' in row:
+        parts.append(f"incapacitated after={row['incapacitated_after']}")
+    if row.get('damage_context') == 'area_damage':
+        for stat, label in (('hp', 'HP'), ('shield', 'shield')):
+            before, after = row[f'{stat}_before'], row[f'{stat}_after']
+            if before is not None and after is not None:
+                parts.append(f"{label} {before}->{after}")
     if row.get('hp_loss') is not None:
         parts.append(f"measured HP loss={row['hp_loss']}")
     if row['environment_object'] is not None:

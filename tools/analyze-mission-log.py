@@ -487,7 +487,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
                       native_loss: dict | None = None, console: dict | None = None,
                       squad_count: dict | None = None, periodic_through: int = 0,
                       disputed_gaps: tuple | list = (), rejected_radial: dict | None = None,
-                      pinions_through: int = 0) -> dict:
+                      pinions_through: int = 0, disputed_histories: set | None = None) -> dict:
     """Aggregate one session in emission order and attach evidence scoped to its observed portion."""
     records.sort(key=lambda item: item['seq'])
     events = Counter(record['event'] for record in records)
@@ -674,7 +674,7 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
         **({'committed_unit_losses': list(losses.values())} if losses else {}),
         'unattributed_damage': DAMAGE.summarize_damage(
             records, sequence_gaps, details_truncated, invalid_damage_sequences or set(),
-            periodic_through, disputed_gaps, rejected_radial, pinions_through),
+            periodic_through, disputed_gaps, rejected_radial, pinions_through, disputed_histories or ()),
         'psi_bomb': PSI_BOMB.summarize_marks(records, DAMAGE.native_damage_frames,
                                              invalid_damage_sequences or set(), psi_coverage),
         'observed_deaths': dict(sorted(Counter(scope for scope, _ in deaths).items())),
@@ -708,6 +708,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     periodic_through = defaultdict(int)
     pinions_through = defaultdict(int)
     disputed_gaps = defaultdict(list)
+    disputed_histories = defaultdict(set)
     rejected_radial = defaultdict(dict)
     for filename, content in logs:
         preceding = {}
@@ -766,9 +767,16 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 duplicate_count += 1
                 # Python equates True, 1 and 1.0. Never let the input order of
                 # conflicting typed copies decide whether a field link is valid.
-                if seen[key] == record and any(type(value) is not type(seen[key][field])
-                                               for field, value in record.items()):
+                typed_conflict = seen[key] == record and any(type(value) is not type(seen[key][field])
+                                                             for field, value in record.items())
+                if typed_conflict:
                     pinions_through[record['session']] = -1
+                # Another sequence can repeat a disputed outcome. Keep only the
+                # affected histories as vetoes for optional frame observations.
+                if typed_conflict or seen[key] != record:
+                    for candidate in (seen[key], record):
+                        if history := DAMAGE.index(candidate.get('history')):
+                            disputed_histories[record['session']].add(history)
                 # Numeric equality alone would let the first file decide whether an ID is an integer.
                 if seen[key] != record or (record['event'] == DAMAGE.NATIVE_DAMAGE_EVENT
                                            and record.get('damage_context') == 'area_damage'
@@ -805,7 +813,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
         summary = summarize_session(name, records, name in conflicting_sessions,
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name),
                                     squad_counts.get(name), periodic_through[name], disputed_gaps.get(name, ()),
-                                    rejected_radial.get(name), pinions_through[name])
+                                    rejected_radial.get(name), pinions_through[name], disputed_histories.get(name))
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:
