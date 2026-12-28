@@ -1,4 +1,4 @@
-"""Trace v125 through v167 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v168 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -511,6 +511,57 @@ def enemy_profile(row):
     return profile
 
 
+STAT_NAMES = ('hp', 'offense', 'defense', 'mobility', 'critchance', 'dodge',
+              'will', 'psioffense', 'armormitigation', 'hackdefense', 'detectionradius', 'shieldhp')
+
+
+def stat_values(encoded, comparison):
+    """Decode four distinct scalar sources with an explicit missing difficulty reference."""
+    parts = encoded.split(',') if isinstance(encoded, str) else []
+    if len(parts) != 4 or (parts[1] == '?') != (comparison in ('unavailable', 'ambiguous')):
+        return None
+    values = []
+    for i, part in enumerate(parts):
+        if i == 1 and part == '?':
+            values.append(None)
+        elif len(part) <= 32 and re.fullmatch(r'-?[0-9]+(?:\.[0-9]+)?', part) and score(float(part)):
+            values.append(float(part))
+        else:
+            return None
+    if comparison == 'shared' and values[0] != values[1]:
+        return None
+    return dict(zip(('returned_template', 'difficulty_template', 'unit_base', 'current'), values))
+
+
+def stat_sample(row, difficulty):
+    """Read one sealed comparison without substituting values from another session or revision."""
+    mode = row.get('comparison')
+    if (mode not in ('variant', 'shared', 'unavailable', 'ambiguous') or not number(row.get('unit'))
+            or not number(row.get('history'), 0) or not number(row.get('difficulty'), 0)
+            or not number(difficulty, 0) or difficulty > 4 or row['difficulty'] != difficulty
+            or row.get('scope') not in ('friendly', 'visible_enemy') or not number(row.get('sealed'))
+            or row['sealed'] != 1 or not isinstance(row.get('template'), str) or not row['template']):
+        return None
+    stats = {name: stat_values(row.get('stat_' + name), mode) for name in STAT_NAMES}
+    if not all(stats.values()):
+        return None
+    keys = ('unit', 'scope', 'seq', 'history', 'template', 'comparison', 'difficulty')
+    return dict({key: row[key] for key in keys}, stats=stats)
+
+
+def stat_lines(samples):
+    """Keep the text bounded and identify the complete source columns in JSON."""
+    if samples:
+        yield (f"  Unit stat samples={len(samples)} (template / difficulty / unit base / current, "
+               "all values in equipment_evidence.unit_stats)")
+    for row in samples[:12]:
+        def display(name):
+            """Keep signed stats and render a missing comparison as a question mark."""
+            return '/'.join('?' if v is None else f'{v:g}' for v in row['stats'][name].values())
+        yield (f"    {row['scope']} unit={row['unit']} history={row['history']} {row['comparison']} "
+               + ' '.join(f"{key}={display(key)}" for key in ('offense', 'defense', 'dodge', 'critchance', 'will', 'psioffense')))
+
+
 def summarize(records, decisions, availability, conflicts, broken_after):
     """Stream ordered batches alongside the session, without expanding repeated lists."""
     start = next((r for r in records if r['event'] == 'start'), None)
@@ -521,6 +572,8 @@ def summarize(records, decisions, availability, conflicts, broken_after):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS))
     profiles = []
+    samples = []
+    revision = start.get('revision') if start else None
     updates = availability.iter_updates(records, conflicts, broken_after)
     change = next(updates, None)
     for row in records:
@@ -532,12 +585,17 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and start and start.get('revision') == 'mission-report-v167'
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168')
                     and (profile := enemy_profile(row))):
                 profiles.append(profile)
+            if (row['event'] == 'unit_stats' and revision == 'mission-report-v168'
+                    and (sample := stat_sample(row, start.get('difficulty')))):
+                samples.append(sample)
     report = replay.summary(records)
     if profiles:
         report['enemy_profiles'] = profiles
+    if samples:
+        report['unit_stats'] = samples
     return report
 
 
@@ -594,6 +652,7 @@ def summary_lines(report):
         f"no recorded evaluation={states.get('no_recorded_evaluation', 0)}, non-input={states.get('not_input', 0)}",
         f"  Linked orders={counts['orders']}, accepted={counts['accepted']}, "
         f"confirmed results={counts['resolved']}, gaps={len(report['gaps'])}, unlinked={len(report['unlinked'])}",
+        *stat_lines(report.get('unit_stats', ())),
         *(f"  Enemy potential unit={p['enemy']} seq={p['seq']} weapon={p['primary_weapon']} "
           f"offense={p['aim']} weapon aim={p['weapon_aim']} control={p['control']} "
           f"nominal control ticks={p['mind_control_nominal_turns']} area={p['area']} support={p['support']} "

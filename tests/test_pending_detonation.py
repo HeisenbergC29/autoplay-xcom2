@@ -498,6 +498,7 @@ class PendingDetonationTests(unittest.TestCase):
         body=re.sub(r"Fields\s*\$=\s*([^;]*);",
                     lambda m:"Fields = Fields + "+uc_concat(m[1])+";",body)
         env=dict(self.env,Emit=emit,Units=units,UnitIndex=lambda _:0,RecordAvailability=forbidden,
+                 RecordStatChange=lambda *_:None,
                  Join=lambda *xs:"".join(map(str,xs)),eStat_HP="eStat_HP",eStat_ShieldHP="eStat_ShieldHP")
         return compile_fragment("RecordUnit","UnitState,bFriendly,bForce,DelayedFieldDiagnostic=''",body,env)
 

@@ -12,6 +12,7 @@ struct RecordedUnit
 {
     var int UnitID;
     var string Snapshot;
+    var string StatSnapshot;
     var string EquipmentSnapshot;
     var int EquipmentHistory;
     var array<int> EquippedIDs;
@@ -228,7 +229,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v167|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v168|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1214,6 +1215,123 @@ function int UnitIndex(int UnitID)
     return Units.Length - 1;
 }
 
+/** Select exactly one declared difficulty from the loaded templates. Repeated
+ * references to the same object are harmless, distinct matching objects are ambiguous. */
+private static function X2CharacterTemplate UniqueDifficultyTemplate(name CharacterName,
+    int Difficulty, const out array<X2DataTemplate> Variants, out string Status)
+{
+    local X2DataTemplate Entry;
+    local X2CharacterTemplate Candidate, Selected;
+    local int Mask;
+
+    Status = "unavailable";
+    if (Difficulty < 0 || Difficulty > `MAX_DIFFICULTY_INDEX || Variants.Length > 16)
+        return none;
+    Mask = class'X2DataTemplate'.const.BITFIELD_GAMEAREA_Rookie * (1 << Difficulty);
+    foreach Variants(Entry)
+    {
+        Candidate = X2CharacterTemplate(Entry);
+        if (Candidate == none || Candidate.DataName != CharacterName
+            || (Candidate.TemplateAvailability & class'X2DataTemplate'.const.BITFIELD_GAMEAREA_ALL_DIFFICULTIES) != Mask)
+            continue;
+        if (Selected != none && Selected != Candidate)
+        {
+            Status = "ambiguous";
+            return none;
+        }
+        Selected = Candidate;
+    }
+    if (Selected != none)
+        Status = "variant";
+    return Selected;
+}
+
+/** Find the tactical comparison without refreshing any template cache. */
+private static function X2CharacterTemplate StatComparisonTemplate(X2CharacterTemplate Character,
+    int Difficulty, out string Status)
+{
+    local X2CharacterTemplateManager Manager;
+    local array<X2DataTemplate> Variants;
+
+    Status = "unavailable";
+    if (Character == none || Character.DataName == '' || Difficulty < 0 || Difficulty > `MAX_DIFFICULTY_INDEX)
+        return none;
+    if (!Character.bShouldCreateDifficultyVariants)
+    {
+        if ((Character.TemplateAvailability & (class'X2DataTemplate'.const.BITFIELD_GAMEAREA_Rookie * (1 << Difficulty))) == 0)
+            return none;
+        Status = "shared";
+        return Character;
+    }
+    Manager = class'X2CharacterTemplateManager'.static.GetCharacterTemplateManager();
+    if (Manager == none)
+        return none;
+    Manager.FindDataTemplateAllDifficulties(Character.DataName, Variants);
+    return UniqueDifficultyTemplate(Character.DataName, Difficulty, Variants, Status);
+}
+
+/** Store one scalar from each independent source. Missing context is never numeric zero. */
+private static function string StatComparison(XComGameState_Unit Subject, X2CharacterTemplate Character,
+    X2CharacterTemplate Variant, ECharStatType Stat)
+{
+    local string Compared;
+
+    Compared = "?";
+    if (Variant != none)
+        Compared = string(Variant.GetCharacterBaseStat(Stat));
+    return string(Character.GetCharacterBaseStat(Stat)) $ "," $ Compared
+        $ "," $ Subject.GetBaseStat(Stat) $ "," $ Subject.GetCurrentStat(Stat);
+}
+
+/** Compare returned template, tactical variant, individual base and live values.
+ * Armor here is a stat, distinct from the unit flag's mitigation calculation. */
+private static function string StatFields(XComGameState_Unit Subject, string Scope, int Difficulty)
+{
+    local X2CharacterTemplate Character, Variant;
+    local string Status;
+
+    Character = Subject.GetMyTemplate();
+    if (Character == none)
+        return "";
+    Variant = StatComparisonTemplate(Character, Difficulty, Status);
+    return "|scope=" $ Scope $ "|template=" $ Character.DataName $ "|difficulty=" $ Difficulty
+        $ "|comparison=" $ Status
+        $ "|stat_hp=" $ StatComparison(Subject, Character, Variant, eStat_HP)
+        $ "|stat_offense=" $ StatComparison(Subject, Character, Variant, eStat_Offense)
+        $ "|stat_defense=" $ StatComparison(Subject, Character, Variant, eStat_Defense)
+        $ "|stat_mobility=" $ StatComparison(Subject, Character, Variant, eStat_Mobility)
+        $ "|stat_critchance=" $ StatComparison(Subject, Character, Variant, eStat_CritChance)
+        $ "|stat_dodge=" $ StatComparison(Subject, Character, Variant, eStat_Dodge)
+        $ "|stat_will=" $ StatComparison(Subject, Character, Variant, eStat_Will)
+        $ "|stat_psioffense=" $ StatComparison(Subject, Character, Variant, eStat_PsiOffense)
+        $ "|stat_armormitigation=" $ StatComparison(Subject, Character, Variant, eStat_ArmorMitigation)
+        $ "|stat_hackdefense=" $ StatComparison(Subject, Character, Variant, eStat_HackDefense)
+        $ "|stat_detectionradius=" $ StatComparison(Subject, Character, Variant, eStat_DetectionRadius)
+        $ "|stat_shieldhp=" $ StatComparison(Subject, Character, Variant, eStat_ShieldHP);
+}
+
+/** Record only changed stat vectors from the current owned or visible unit loop. */
+private function RecordStatChange(XComGameState_Unit Subject, int Index, string Scope)
+{
+    local string Fields;
+    local int HistoryIndex;
+
+    if (!bStarted || bFinished || bTerminalScoreWritten || bLimitReported || bRecordingEpochInvalid
+        || RecordedHistory == none || RecordedHistory != `XCOMHISTORY || Subject == none
+        || Index < 0 || Index >= Units.Length || Subject.ObjectID != Units[Index].UnitID)
+        return;
+    HistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
+    if (HistoryIndex < 0 || RecordedHistory.GetGameStateForObjectID(Subject.ObjectID) != Subject)
+        return;
+    Fields = StatFields(Subject, Scope, `TacticalDifficultySetting);
+    if (Fields == "" || Fields == Units[Index].StatSnapshot || RecordedHistory != `XCOMHISTORY
+        || RecordedHistory.GetCurrentHistoryIndex() != HistoryIndex)
+        return;
+    Emit("unit_stats", "|unit=" $ Subject.ObjectID $ "|history=" $ HistoryIndex $ Fields $ "|sealed=1");
+    if (!bLimitReported)
+        Units[Index].StatSnapshot = Fields;
+}
+
 /** Record the current unit and optional observed delayed-field detail in the existing snapshot. */
 function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
     optional string DelayedFieldDiagnostic)
@@ -1275,6 +1393,7 @@ function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
         Emit("unit", Fields);
         Units[Index].Snapshot = Fields;
     }
+    RecordStatChange(UnitState, Index, Scope);
     if (bFriendly)
         RecordEquipment(UnitState, Index);
     if (bFriendly && UnitState.IsAbleToAct())
