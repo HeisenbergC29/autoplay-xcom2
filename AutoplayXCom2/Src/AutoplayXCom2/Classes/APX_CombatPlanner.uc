@@ -278,7 +278,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         }
 
         // The player orders only the first entry. Its listener owns any follow-up.
-        if (AbilityName == 'ChainShot' || AbilityName == 'Suppression' || AbilityName == 'Demolition')
+        if (AbilityName == 'ChainShot' || AbilityName == 'Suppression' || AbilityName == 'Demolition'
+            || AbilityName == 'Insanity')
         {
             if (UnitCache.UnitObjectRef.ObjectID != UnitState.ObjectID
                 || UnitCache.LastUpdateHistoryIndex != ContactHistoryIndex)
@@ -3656,6 +3657,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'Insanity')
+        return "psi_contest_tiers";
     if (AbilityName == 'Grapple')
         return "grapple_to_selected_endpoint";
     if (AbilityName == 'RunAndGun')

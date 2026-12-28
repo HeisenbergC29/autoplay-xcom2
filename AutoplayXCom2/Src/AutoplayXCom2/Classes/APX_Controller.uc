@@ -7060,7 +7060,8 @@ function MakeDecision(XComTacticalController PC)
                 || !CanUseAction(BestUnit, BestAction, INDEX_NONE) || !Approach.CurrentMap()
                 || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
             || ((Ability.GetMyTemplateName() == 'ChainShot'
-            || Ability.GetMyTemplateName() == 'Suppression' || Ability.GetMyTemplateName() == 'Demolition')
+            || Ability.GetMyTemplateName() == 'Suppression' || Ability.GetMyTemplateName() == 'Demolition'
+            || Ability.GetMyTemplateName() == 'Insanity')
             && (bArea || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
                 || !class'APX_NativeSkill'.static.RefreshOrder(BestUnit, Ability, BestAction, BestTargetIndex, FocusHistoryIndex)
                 || !CanUseAction(BestUnit, BestAction, BestTargetIndex)
