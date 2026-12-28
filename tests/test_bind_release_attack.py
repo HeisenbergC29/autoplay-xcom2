@@ -64,6 +64,7 @@ def adapt_attack_contact_outputs(scan):
     scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance, AttackGate = ScoreAttackWithGate(")
     scan=scan.replace("KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay, AttackGate);","RegenReview, DirectShots, CivilianDelay);")
     scan=scan.replace("new class'APX_ShotOffers'", "NewDirectShots()")
+    scan=scan.replace("ContactPenalty = ScoreLanding(","ContactPenalty, Detail = ScoreLanding(")
     return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
 
@@ -137,6 +138,7 @@ class BindReleaseTests(unittest.TestCase):
                                   AvailableCode="AA_Success",bInputTriggered=True,bFreeAim=False)])
         self.preview={10:(2,2,0,70,10),11:(4,4,0,70,10)}
         self.env=dict(XCOMHISTORY=self.history,TACTICALRULES=self.rules,ExplosionSnapshot=None,
+                      ScoreLanding=lambda *args: (0.0,args[-1]),
                       XComGameState_Unit=lambda x:x,XComGameState_Effect=lambda x:x,
                       XComGameState_Ability=lambda x:x,X2Effect_PersistentStatChange=lambda x:x,
                       X2Effect_ViperBindSustained=lambda x:x,

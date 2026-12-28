@@ -22,8 +22,9 @@ def connect(ranking, reader):
                Join=lambda *args: ''.join(map(str, args)))
     source = attacks.KNOWLEDGE.read_text()
     select = function_body(source, 'UnarmedCone').replace("class'APX_ConeReplies'.static.", 'Cone.')
-    env['UnarmedCone'] = compile_fragment('UnarmedCone', 'WorldHistory,Enemy', 'Selected=none;' + select, env)
-    body = function_body(source, 'ConeEffectMean')
+    select = re.sub(r'return ([^;]+);', r'return (\1,Detail);', select)
+    env['UnarmedCone'] = compile_fragment('UnarmedCone', 'WorldHistory,Enemy,Detail', 'Selected=none;' + select, env)
+    body = function_body(source, 'ConeEffectMean').replace('Ability = UnarmedCone(', 'Ability,Detail = UnarmedCone(')
     body = re.sub(r"if \(!class'APX_MeleeReplies'.static.ConeDamage\(Template, none, Low, High, Pierce\)",
                   'ok,Low,High,Pierce = Melee.ConeDamage(Template,none,0,0,0); if (!ok', body)
     body = re.sub(r'Detail = ([^;]*\$[^;]*);', lambda m: 'Detail = ' + uc_concat(m[1]) + ';', body)
@@ -91,7 +92,7 @@ class ConeSourceTests(unittest.TestCase):
         self.enemy.Abilities.append(ref)
         self.assertEqual(3.5, self.read(self.enemy)[0])
         self.enemy.Abilities.append(cones.ref(other.ObjectID))
-        self.assertEqual((-1, ''), self.read(self.enemy))
+        self.assertEqual(-1, self.read(self.enemy)[0])
         self.enemy.Abilities.pop()
         for obj, key, value in ((self.shot, 'bRemoved', True), (self.shot, 'SourceWeapon', cones.ref(71)),
                                 (self.shot, 'GetSourceWeapon', lambda: NS()), (self.shot, 'SourceAmmo', cones.ref(72)),
@@ -99,12 +100,25 @@ class ConeSourceTests(unittest.TestCase):
                                 (self.shot, 'OwnerStateObject', cones.ref(10)), (self.shot.hit, 'bApplyOnMiss', True),
                                 (self.shot.hit.EffectDamageValue, 'PlusOne', 101)):
             with self.subTest(field=key), patch.object(obj, key, value):
-                self.assertEqual((-1, ''), self.read(self.enemy))
+                self.assertEqual(-1, self.read(self.enemy)[0])
         self.rank.fx.history.GetCurrentHistoryIndex = Mock(side_effect=[42, 43])
-        self.assertEqual((-1, ''), self.read(self.enemy))
+        self.assertEqual(-1, self.read(self.enemy)[0])
         self.rank.fx.history.GetCurrentHistoryIndex = lambda: 42
         self.template.AbilityMultiTargetEffects[0] = copy(self.shot.hit)
-        self.assertEqual((-1, ''), self.read(self.enemy))
+        self.assertEqual(-1, self.read(self.enemy)[0])
+
+    def test_refusal_provenance(self):
+        """Keep the first failed binding separate from an invalid physical impact."""
+        for obj, attr, value, reason in (
+                (self.enemy, 'IsMeleeOnly', lambda:False, 'roster'),
+                (self.shot, 'bRemoved', True, 'identity'),
+                (self.shot, 'SourceAmmo', cones.ref(72), 'installed_strike'),
+                (self.shot, 'SourceWeapon', cones.ref(71), 'source'),
+                (self.shot.hit, 'bApplyOnMiss', True, 'impact')):
+            with self.subTest(reason=reason), patch.object(obj, attr, value):
+                mean, log = self.read(self.enemy)
+                self.assertEqual(-1, mean)
+                self.assertTrue(log.startswith('|cone_gate=' + reason), log)
 
     def test_positive_primary_stays_separate(self):
         """A usable gun keeps its own damage weight and does not receive a second ordinary damage source."""

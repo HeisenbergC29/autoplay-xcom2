@@ -69,6 +69,22 @@ private function bool ReadDefense()
     return true;
 }
 
+/** Account for landed damage only. These classes affect observation,
+ * attack accuracy or the defender's outgoing damage. Narrative protection
+ * still costs a combatant at the nominal incapacitation threshold.
+ */
+private function bool NeutralForImpact(X2Effect_Persistent Effect, bool bDefending)
+{
+    if (Effect.Class == class'X2Effect_RedAlert'
+        || Effect.Class == class'X2Effect_PersistentStatChangeRestoreDefault')
+        return Effect.EffectName == 'RedAlert';
+    if (!bDefending)
+        return false;
+    return Effect.Class == class'X2Effect_Squadsight' || Effect.Class == class'X2Effect_LaserSight'
+        || Effect.Class == class'X2Effect_ToHitModifier' || Effect.Class == class'X2Effect_BonusWeaponDamage'
+        || (Effect.Class == class'X2Effect_Unkillable' && Effect.EffectName == 'UnkillableEffect');
+}
+
 /** Decline unmodelled damage modifiers. A caster regeneration tick does
  * not contribute damage to its own hit. Do not execute effect delegates.
  */
@@ -94,7 +110,8 @@ private function bool PlainEffects(XComGameState_Unit UnitState)
         if (UnitState != Victim && Effect.Class == class'X2Effect_Regeneration')
             continue;
         if ((Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
-            && Effect.Class != class'X2Effect_EnergyShield') || Effect.EffectTickedFn != none
+            && Effect.Class != class'X2Effect_EnergyShield' && !NeutralForImpact(Effect, UnitState == Victim))
+            || Effect.EffectTickedFn != none
             || Effect.TickTriggers.Length != 0 || Effect.ApplyOnTick.Length != 0 || Effect.bCanTickEveryAction
             || Effect.bEffectForcesBleedout || Effect.bRemoveWhenSourceDamaged)
             return false;

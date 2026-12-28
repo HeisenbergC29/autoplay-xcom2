@@ -391,13 +391,22 @@ class RetreatTests(unittest.TestCase):
         self.d.ability.GetShotBreakdown.assert_not_called()
 
     def test_ordinary_threshold(self):
-        """At 7 HP only some double hits suffice. Skip all subsequent work."""
+        """D18 at 7 HP needs an additional environmental hazard to override the winning shot."""
         self.c.stats["hp"] = 7
-        self.keep("below_threshold")
-        self.assertFalse(self.review.bCompared)
+        self.f.world.TileHasFloorThatIsDestructible.side_effect = None
+        self.f.world.TileHasFloorThatIsDestructible.return_value = False
+        self.keep("possible_only")
         self.assertEqual(1, self.review.Here.Threat())
-        self.d.ability.GetShotBreakdown.assert_not_called()
-        self.assertEqual(48, self.budget.value)
+        self.cache.BuildPathToTile.assert_not_called()
+
+    def test_fragile_partial_threshold(self):
+        """Two sources, 7 HP and exposed support warrant a verified exit when the shot cannot kill."""
+        self.c.stats["hp"] = 7
+        self.choose(bRangedFocusGoal=True)
+        self.assertEqual((6,7), (self.review.Here.LossLow,self.review.Here.LossHigh))
+        self.assertTrue(self.review.HereTerrain.bExposedFloor)
+        self.move.assert_called_once_with(self.pawn, self.path)
+        self.cast.assert_not_called()
 
     def test_partner_already_won(self):
         """No route belonging to the endangered sniper may displace a different winning soldier."""

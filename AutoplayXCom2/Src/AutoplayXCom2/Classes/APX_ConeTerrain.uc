@@ -165,6 +165,30 @@ private static function bool ReadWorld(XComGameState_Ability Ability, X2WeaponTe
     return true;
 }
 
+/**
+ * Check an additional installed, unarmed attacker against the XY envelope.
+ * Return 1 for a possible direct strike, 2 with world damage and zero for
+ * no witness. A different level never proves a path or a certain escape.
+ */
+static function int LandingWitness(XComGameState_Unit Enemy, TTile Tile)
+{
+    local XComGameState_Ability Strike;
+    local WorldOffer Offer;
+    local float Reach;
+    local int Low, High, Pierce;
+
+    Reach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy, Strike);
+    if (Reach <= 0.0 || Square(float(Tile.X - Enemy.TileLocation.X))
+        + Square(float(Tile.Y - Enemy.TileLocation.Y)) > Square(Reach)
+        || !class'APX_ConeReplies'.static.InstalledStrike(`XCOMHISTORY, Enemy, Strike)
+        || Strike.SourceWeapon.ObjectID != 0 || Strike.GetSourceWeapon() != none
+        || !class'APX_MeleeReplies'.static.ConeDamage(Strike.GetMyTemplate(), none, Low, High, Pierce))
+        return 0;
+    if (ReadWorld(Strike, none, Offer) && (Offer.OnHit > 0 || Offer.OnMiss > 0))
+        return 2;
+    return 1;
+}
+
 /** Retain per-ID evidence and the strongest single event per outcome.
  * Exposure requires a candidate surface. The actual damage footprint is unknown.
  */
