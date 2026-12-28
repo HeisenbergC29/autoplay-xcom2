@@ -3659,6 +3659,10 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
 
     if (AbilityName == 'KillZone')
         return "reserve_marked_cone";
+    if (AbilityName == 'RocketLauncher')
+        return "heavy_rocket";
+    if (AbilityName == 'ShredderGun')
+        return "heavy_shredder";
     if (AbilityName == 'Insanity')
         return "psi_contest_tiers";
     if (AbilityName == 'Grapple')

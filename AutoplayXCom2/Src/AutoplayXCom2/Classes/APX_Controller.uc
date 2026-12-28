@@ -4492,6 +4492,8 @@ private function RememberOpening(APX_FireOrder Order, XComGameStateContext_Abili
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
+    local name AreaInput;
+    local int AreaIndex;
     local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit, AlternatePreContactUnit;
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
@@ -5229,15 +5231,25 @@ function MakeDecision(XComTacticalController PC)
             bHavePlan = true;
             bSelectedRoute = false;
         }
-        // A reserve cone competes separately from consumable grenades and normal Overwatch.
+        // Share the comparison, but keep the reaction veto independent from explosive permissions.
         if (AreaPlanner == none && UnitState.FindAbility('KillZone').ObjectID > 0)
             AreaPlanner = new(self) class'APX_AreaAttackPlanner';
-        if (bSquadOverwatchSafe && UnitState.FindAbility('KillZone').ObjectID > 0
-            && class'APX_WeaponArea'.static.Choose(AreaPlanner, UnitState, FocusHistoryIndex,
-                DelayedThreatEnemies, Candidate, CandidateAim, CandidateLocations, Score, MissionRecorder)
-            && CanUseAreaPlan(UnitState, Candidate) && TraceCandidateAction(UnitState, "combat", Candidate, 0, Score)
-            && Score > BestScore && CanUseAction(UnitState, Candidate, 0))
+        for (AreaIndex = 0; AreaIndex < 3; ++AreaIndex)
         {
+            if (AreaIndex == 0)
+                AreaInput = 'KillZone';
+            else if (AreaIndex == 1)
+                AreaInput = 'RocketLauncher';
+            else
+                AreaInput = 'ShredderGun';
+            if (AreaPlanner == none || (AreaIndex == 0 && !bSquadOverwatchSafe)
+                || (AreaIndex > 0 && !UseExplosiveGrenades) || UnitState.FindAbility(AreaInput).ObjectID <= 0)
+                continue;
+            if (!class'APX_WeaponArea'.static.Choose(AreaPlanner, UnitState, FocusHistoryIndex,
+                DelayedThreatEnemies, Candidate, CandidateAim, CandidateLocations, Score, MissionRecorder, AreaInput)
+                || !CanUseAreaPlan(UnitState, Candidate) || !TraceCandidateAction(UnitState, "combat", Candidate, 0, Score)
+                || Score <= BestScore || !CanUseAction(UnitState, Candidate, 0))
+                continue;
             BestAction = Candidate;
             BestTargetIndex = 0;
             BestScore = Score;
@@ -7037,9 +7049,12 @@ function MakeDecision(XComTacticalController PC)
     else
     {
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
-        if (bArea && Ability != none && Ability.GetMyTemplateName() == 'KillZone')
+        if (bArea && Ability != none && (Ability.GetMyTemplateName() == 'KillZone'
+            || Ability.GetMyTemplateName() == 'RocketLauncher' || Ability.GetMyTemplateName() == 'ShredderGun'))
         {
-            if (!bSquadOverwatchSafe || BestTargetIndex != 0 || !Approach.CurrentMap()
+            if ((Ability.GetMyTemplateName() == 'KillZone' && !bSquadOverwatchSafe)
+                || (Ability.GetMyTemplateName() != 'KillZone' && !UseExplosiveGrenades)
+                || BestTargetIndex != 0 || !Approach.CurrentMap()
                 || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
                 || !class'APX_WeaponArea'.static.Refresh(AreaPlanner, BestUnit, Ability, FocusHistoryIndex,
                     BestAction, BestAim, BestLocations, DelayedThreatEnemies)
