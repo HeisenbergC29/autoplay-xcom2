@@ -146,7 +146,7 @@ def compile_fragment(name, params, body, env):
         for op,part in zip(parts[1::2],parts[2::2]):
             value+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
         return match[1]+value+";"
-    body=re.sub(r"((?:MoveDiagnostic|Detail|CurrentContactEvidence|StandardFields)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
+    body=re.sub(r"((?:MoveDiagnostic|Detail|Priorities|CurrentContactEvidence|StandardFields)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
     body=re.sub(r"\+\+(\w+);",r"\1 += 1;",body)
     translated = re.sub(r"\bif __UC_ELIF__\s+and\s+", "elif ", translate_body(body))
     translated = translated.replace("if __UC_ELSE__:", "else:")

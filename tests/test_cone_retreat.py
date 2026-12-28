@@ -223,7 +223,7 @@ class RetreatTests(unittest.TestCase):
         r = NS(**dict.fromkeys(FIELDS.split(","), 0))
         env = vars(r)
         env.update(Soldier=None, Here=None, Away=None, HereTerrain=None, AwayTerrain=None, Path=UCArray(),
-                   ShotName="", Reason="", Detail="", INDEX_NONE=-1, NS=NS, UCArray=UCArray, string=str,
+                   ShotName="", Reason="", Detail="", Priorities="", INDEX_NONE=-1, NS=NS, UCArray=UCArray, string=str,
                    XCOMHISTORY=c.history, XWORLD=self.f.world, TACTICALRULES=c.rules, XComGameState_Unit=lambda v:v,
                    XComGameState_Ability=lambda v:v, eStat_HP="eStat_HP", FCeil=ceil,
                    Repl=str.replace, APX_ExplosiveCoverKnowledge=self.f.cover, APX_LastSoldier=self.last,
@@ -273,6 +273,21 @@ class RetreatTests(unittest.TestCase):
         FunctionType(self.dispatch, vars(row))()
         return row
 
+    def test_concurrent_priorities(self):
+        """Only ranged focus can never veto a comparison, across every combination of blockers."""
+        for mask in range(512):
+            bits = [bool(mask & (1 << k)) for k in range(9)]
+            self.assertEqual(bool(mask & ~128), self.review.CapturePriorities(*bits), mask)
+            self.assertIn("ranged_focus=" + str(bits[7]), self.review.Priorities)
+
+    def test_focus_and_rescue(self):
+        """A simultaneous rescue still keeps the original single order and reports both causes."""
+        self.keep("controller", bRangedFocusGoal=True, bSquadUrgentHealAvailable=True)
+        line = self.marker.call_args.args[1]
+        self.assertIn("ranged_focus=True", line)
+        self.assertIn("heal=True", line)
+        self.d.ability.GetShotBreakdown.assert_not_called()
+
     def test_controller_replaces_shot(self):
         """A reachable open lane outside both ranges beats the higher shot score. No second order."""
         row = self.choose()
@@ -303,14 +318,14 @@ class RetreatTests(unittest.TestCase):
         self.path[:] = [self.path[0]] + [tile(x,14,5) for x in range(27,32)]
         self.f.world.TileHasFloorThatIsDestructible.return_value = False
         self.f.world.TileHasFloorThatIsDestructible.side_effect = None
-        self.keep("reply_remains")
+        self.keep("reply_remains", bRangedFocusGoal=True)
         self.assertEqual(2, self.review.Away.Approaching)
         self.assertIn("after_move=5-5/63506.2/63507.2", self.marker.call_args.args[1])
 
     def test_descend_outside_both(self):
         """An otherwise verified descent works when even the horizontal lower bound excludes both."""
         self.path[-1].Z = 1
-        self.choose(MissionRecorder=None)
+        self.choose(MissionRecorder=None, bRangedFocusGoal=True)
         self.assertEqual((2,0), (self.review.Away.Outside, self.review.AwayTerrain.FloorKind))
         self.move.assert_called_once_with(self.pawn,self.path)
         self.marker.assert_not_called()
