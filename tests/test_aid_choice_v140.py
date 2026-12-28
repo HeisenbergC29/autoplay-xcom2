@@ -339,7 +339,7 @@ class AidSequence(unittest.TestCase):
 def submission(case, player_id=1, review=None):
     """Run MakeDecision's joint recheck and actual selected call, with the engine replaced."""
     begin = MAIN.index("bCheckAid =")
-    gate = MAIN[begin:MAIN.index("if (MissionRecorder != none)\n    {",begin)]
+    gate = MAIN[begin:orders.mobility_start()]
     if review is not None:
         gate += MAIN[MAIN.index("if (bObservedAid",begin):MAIN.index("if (PoisonExitOffers",begin)]
         gate = gate.replace("class'APX_AidReview'.static.", "Review.")

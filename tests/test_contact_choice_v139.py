@@ -195,10 +195,15 @@ def support(f):
     return ambush.bind("CountRangedOpeningSupport","Opener,Enemy",body,f.environment)
 
 
+def mobility_start():
+    """End the shared validity check before the optional free mobility decision, tested separately."""
+    return MAIN.index('if (bMove && !bArea && bVisibleThreats && BestMovePlanner', MAIN.index('bCheckAid ='))
+
+
 def validation():
     """Share the controller's actual pre-receipt decision between both native dispatch paths."""
     gate = MAIN.index("bCheckAid =")
-    return "AidTiming=none;ConeReview=none;ConeTeam=none;" + MAIN[gate:MAIN.index("if (MissionRecorder != none)\n    {",gate)]
+    return "AidTiming=none;ConeReview=none;ConeTeam=none;" + MAIN[gate:mobility_start()]
 
 
 class ConcealedComparison(unittest.TestCase):

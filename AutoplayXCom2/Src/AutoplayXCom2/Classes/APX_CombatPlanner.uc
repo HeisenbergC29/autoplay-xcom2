@@ -3656,6 +3656,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'RunAndGun')
+        return "retain_shot_after_move";
     if (AbilityName == 'Demolition')
         return "open_cover_for_ally";
     if (AbilityName == 'Suppression')
