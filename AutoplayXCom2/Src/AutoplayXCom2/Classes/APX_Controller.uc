@@ -6999,7 +6999,8 @@ function MakeDecision(XComTacticalController PC)
         OwnedSourceID = BestUnit.ObjectID;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(OwnedAbilityID));
         // Recheck the selected native input after all comparisons and diagnostic previews.
-        if (Ability == none || Ability.bRemoved || (Ability.GetMyTemplateName() == 'ChainShot'
+        if (Ability == none || Ability.bRemoved || ((Ability.GetMyTemplateName() == 'ChainShot'
+            || Ability.GetMyTemplateName() == 'Suppression')
             && (bArea || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
                 || !class'APX_NativeSkill'.static.RefreshOrder(BestUnit, Ability, BestAction, BestTargetIndex, FocusHistoryIndex)
                 || !CanUseAction(BestUnit, BestAction, BestTargetIndex)

@@ -27,6 +27,7 @@ def adapt(name, body):
                         "Raw,Breakdown = Ability.GetShotBreakdown(Target);")
     body = body.replace("Ability.NormalDamagePreview(Target.PrimaryTarget, Low, High, AllowsShield);",
                         "Low,High,AllowsShield = Ability.NormalDamagePreview(Target.PrimaryTarget);")
+    body = body.replace("class'APX_AidTiming'.static.", "").replace("class'X2Effect_Suppression'.default.", "PenaltyConfig.")
     if name == 'BestSlot':
         body = re.sub(r'return ([^;]+);', r'return (\1,BestScore);', body)
     if name == 'RefreshOrder':
@@ -83,6 +84,10 @@ class SkillFixture:
         self.stop = Mock()
         self.rejected = None
         self.skill = f.env['NativeSkill'] = NS()
+        aim = (CLASSES / 'APX_AidTiming.uc').read_text(encoding='utf-8-sig')
+        f.env.update(X2Effect_ReserveActionPoints=lambda x:x, X2Effect_Suppression=lambda x:x,
+                     PenaltyConfig=NS(SoldierTargetAimPenalty=-50, EffectName='Suppression'))
+        f.env['AimMode'] = compile_fragment('AimMode', 'Template', adapt('AimMode', function_body(aim, 'AimMode')), f.env)
         self.bind()
         c.gear.fx.observe(self.unit, 0)
         f.preview = {10:(4,4,0,80,0), 11:(5,5,0,80,0)}

@@ -235,12 +235,101 @@ private static function float ScoreChain(XComGameState_Unit Soldier, XComGameSta
     return ChainValue(First, Second, Health, class'APX_EnemyKnowledge'.static.AttackTargetThreat(Enemy), Wounds);
 }
 
+/** Validate the stock reserve cost and its exclusive, interruptible penalty. */
+static function bool SuppressionEffects(X2AbilityTemplate Template)
+{
+    local X2Effect_ReserveActionPoints Reserve;
+    local X2Effect_Suppression Penalty;
+
+    if (!Template.bIsASuppressionEffect || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_DeadEye'
+        || Template.AbilityShooterEffects.Length != 1 || Template.AbilityTargetEffects.Length == 0)
+        return false;
+    Reserve = X2Effect_ReserveActionPoints(Template.AbilityShooterEffects[0]);
+    Penalty = X2Effect_Suppression(Template.AbilityTargetEffects[0]);
+    return Reserve != none && Reserve.ReserveType == 'Suppression' && Reserve.NumPoints == 1
+        && Penalty != none && Penalty.EffectName == class'X2Effect_Suppression'.default.EffectName
+        && Penalty.bRemoveWhenSourceDamaged && Penalty.bRemoveWhenTargetDies && Penalty.iNumTurns == 1;
+}
+
+/** Require a linked, engine-activated movement reaction on this weapon.
+ * Do not call CanActivateAbility for a future reserve shot.
+ */
+static function bool SuppressionPair(XComGameState_Unit Soldier, XComGameState_Ability Ability, int HistoryIndex)
+{
+    local XComGameState_Ability Follow;
+    local X2AbilityTemplate Template;
+    local X2AbilityTrigger_EventListener Listener;
+
+    if (Soldier.ActionPoints.Length == 0 || !FundedWeapon(Soldier, Ability, 2)
+        || !SuppressionEffects(Ability.GetMyTemplate()))
+        return false;
+    Follow = LinkedShot(Soldier, Ability, 'SuppressionShot', HistoryIndex);
+    if (Follow == none || !DirectWeapon(Follow))
+        return false;
+    Template = Follow.GetMyTemplate();
+    if (Template.AbilityTriggers.Length != 1 || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || Template.AbilityMultiTargetStyle != none || Template.AbilityMultiTargetEffects.Length != 0
+        || class'APX_AidTiming'.static.AimMode(Template) != 2)
+        return false;
+    Listener = X2AbilityTrigger_EventListener(Template.AbilityTriggers[0]);
+    return Listener != none && Listener.ListenerData.EventID == 'ObjectMoved';
+}
+
+/** Inspect installed direct attack modes. This neither queries nor activates hostile orders. */
+static function bool AffectedAim(XComGameState_Unit Enemy)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Ability Attack;
+
+    foreach Enemy.Abilities(Ref)
+    {
+        Attack = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Attack != none && !Attack.bRemoved && Attack.OwnerStateObject.ObjectID == Enemy.ObjectID
+            && class'APX_AidTiming'.static.AimMode(Attack.GetMyTemplate()) == 1)
+            return true;
+    }
+    return false;
+}
+
+/** Discount a possible aimed attack for early loss of suppression. A reserve is cleared
+ * immediately and counted once. No direct damage, immobilization or later shot is promised.
+ */
+static function float SuppressionValue(int Penalty, float MeanDamage, bool bHasReserve, bool bAimed)
+{
+    local float Protection;
+
+    Protection = 0.0;
+
+    if (bAimed && Penalty < 0 && MeanDamage > 0.0)
+        Protection = 0.75 * 8.0 * FMin(8.0, MeanDamage) * FClamp(-float(Penalty) / 100.0, 0.0, 1.0);
+    if (bHasReserve)
+        Protection += 18.0;
+    if (Protection <= 4.0)
+        return -10000.0;
+    return Protection - 4.0;
+}
+
+/** Stock SoldierTargetAimPenalty applies to a hostile attacker outside team XCOM. */
+static function float ScoreSuppression(XComGameState_Unit Enemy)
+{
+    if (Enemy.GetTeam() == eTeam_XCom
+        || Enemy.IsUnitAffectedByEffectName(class'X2Effect_Suppression'.default.EffectName))
+        return -10000.0;
+    return SuppressionValue(class'X2Effect_Suppression'.default.SoldierTargetAimPenalty,
+        class'APX_EnemyKnowledge'.static.PrimaryWeaponMeanDamage(Enemy),
+        Enemy.ReserveActionPoints.Length > 0, AffectedAim(Enemy));
+}
+
 /** Validate declared costs and event sources for the selected family after native affordability. */
 static function bool SupportedInput(XComGameState_Unit Soldier, XComGameState_Ability Ability,
     const out AvailableAction Order, int HistoryIndex)
 {
     if (!CurrentActor(Soldier, Ability, HistoryIndex) || !DirectInput(Soldier, Ability, Order))
         return false;
+    if (Ability.GetMyTemplateName() == 'Suppression')
+        return SuppressionPair(Soldier, Ability, HistoryIndex);
     return ChainPair(Soldier, Ability, HistoryIndex);
 }
 
@@ -269,8 +358,16 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
         Stage = "skill_target";
         if (SafeTarget(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], Visible))
         {
-            Stage = "chain_value";
-            Value = ScoreChain(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
+            if (Ability.GetMyTemplateName() == 'Suppression')
+            {
+                Stage = "suppression_value";
+                Value = ScoreSuppression(Enemy);
+            }
+            else
+            {
+                Stage = "chain_value";
+                Value = ScoreChain(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
+            }
         }
         if (!CurrentActor(Soldier, Ability, HistoryIndex))
             return INDEX_NONE;
@@ -314,6 +411,7 @@ static function bool RefreshOrder(XComGameState_Unit Soldier, XComGameState_Abil
     Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(Soldier.ControllingPlayer.ObjectID, Visible);
     if (!SafeTarget(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], Visible)
+        || (Ability.GetMyTemplateName() == 'Suppression' && ScoreSuppression(Enemy) <= -1000.0)
         || !CurrentActor(Soldier, Ability, HistoryIndex))
         return false;
     Order = Fresh;
