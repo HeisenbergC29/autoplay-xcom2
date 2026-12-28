@@ -90,6 +90,8 @@ class AttackTargetThreatTests(unittest.TestCase):
             body = re.sub(r'Flags = Flags \| (TargetEffectCapabilities\([^;]+\));',
                           r'EffectFlags,MindControlTurns = \1; Flags = Flags | EffectFlags;', body)
         if name == 'AttackTargetThreat':
+            body = body.replace('AttackMean = ConeEffectMean(Enemy, ConeDetail);',
+                                'AttackMean,ConeDetail = ConeEffectMean(Enemy);')
             body = body.replace('MeanDamage = PrimaryWeaponMeanDamage(Enemy, WeaponAim);',
                                 'MeanDamage,WeaponAim = PrimaryWeaponMeanDamage(Enemy);')
             body = body.replace('Flags = CapabilityFlags(Enemy, true, MindControlTurns);',

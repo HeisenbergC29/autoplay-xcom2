@@ -1,4 +1,4 @@
-"""Trace v125 through v169 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v170 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -634,6 +634,34 @@ def evaluation(offer):
     return 'no_recorded_evaluation'
 
 
+def cone_source(row):
+    """Report one ordinary effect, with critical and terrain fields outside the hit range."""
+    keys = ('ability', 'base', 'spread', 'plus_one', 'low', 'high', 'pierce', 'crit', 'environment')
+    cone = {key: row.get('cone_' + key) for key in keys}
+    if (row.get('cone_source') != 'effect' or row.get('weapon_mean_damage') != -1
+            or not number(cone['ability']) or not number(cone['base'])
+            or not all(number(cone[k], 0) for k in ('spread', 'plus_one', 'pierce', 'low', 'high'))
+            or not all(number(cone[k], -2147483648) for k in ('crit', 'environment'))
+            or cone['spread'] >= cone['base'] or cone['plus_one'] > 100
+            or cone['low'] != cone['base'] - cone['spread'] + int(cone['plus_one'] == 100)
+            or cone['high'] != cone['base'] + cone['spread'] + int(cone['plus_one'] > 0)):
+        return None
+    return dict(cone, mean=cone['base'] + cone['plus_one'] / 100)
+
+
+def cone_lines(profiles):
+    """Separate nominal ordinary damage from critical and environmental increments."""
+    shown = 0
+    for profile in profiles:
+        if cone := profile.get('cone_effect'):
+            yield (f"  Melee cone unit={profile['enemy']} ability={cone['ability']} source=effect "
+                   f"ordinary={cone['low']}..{cone['high']} mean={cone['mean']:g} "
+                   f"crit bonus={cone['crit']} environment={cone['environment']}")
+            shown += 1
+            if shown == 12:
+                return
+
+
 def enemy_profile(row):
     """Keep the observed direct kill multiplier separate from exposure and from any actual attack."""
     fields = ('aim', 'weapon_mean_damage', 'threat_weight', 'target_threat', 'direct_kill_threat')
@@ -713,7 +741,7 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     elif not any(r['event'] == 'equipment' for r in records):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS),
-                    bool(start and start.get('revision') == 'mission-report-v169'))
+                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170')))
     profiles = []
     samples = []
     revision = start.get('revision') if start else None
@@ -728,10 +756,12 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169')
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170')
                     and (profile := enemy_profile(row))):
+                if (revision == 'mission-report-v170' and profile['area'] and (cone := cone_source(row))):
+                    profile['cone_effect'] = cone
                 profiles.append(profile)
-            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169')
+            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170')
                     and (sample := stat_sample(row, start.get('difficulty')))):
                 samples.append(sample)
     report = replay.summary(records)
@@ -796,6 +826,7 @@ def summary_lines(report):
         f"  Linked orders={counts['orders']}, accepted={counts['accepted']}, "
         f"confirmed results={counts['resolved']}, gaps={len(report['gaps'])}, unlinked={len(report['unlinked'])}",
         *stat_lines(report.get('unit_stats', ())),
+        *cone_lines(report.get('enemy_profiles', ())),
         *modifier_lines(report.get('items', ())),
         *(f"  Enemy potential unit={p['enemy']} seq={p['seq']} weapon={p['primary_weapon']} "
           f"offense={p['aim']} weapon aim={p['weapon_aim']} control={p['control']} "
