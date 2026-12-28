@@ -3,7 +3,7 @@
  * instance for tactical offers and must recheck the selected slot before use.
  */
 class APX_EnvironmentTarget extends Object
-    dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComDestructibleActor);
+    dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComDestructibleActor, XComWorldData);
 
 /** One slot in one history view. Negative numbers denote unavailable measurements.
  * Report only a public object, never a hidden actor, archetype or unit list.
@@ -403,6 +403,40 @@ private static function bool HasOtherEffect(const out array<DestructibleActorEve
     return false;
 }
 
+
+/** Reject hidden damage channels in any actor selected by directional world damage. */
+private static function bool SafeProp(XComDestructibleActor Prop)
+{
+    return Prop != none && !Prop.bDeleteMe && !Prop.bUsingDefaultEffects
+        && !Prop.bDestroysSurroundingArea && Prop.AffectedChildren.Length == 0
+        && !Prop.HasRadialDamage() && !HasOtherEffect(Prop.DamagedEvents)
+        && !HasOtherEffect(Prop.DestroyedEvents) && !HasOtherEffect(Prop.AnnihilatedEvents);
+}
+
+/** Match the direction and adjacent destructibles used by the stock effect.
+ * A facing cover icon alone is insufficient to credit destructible cover.
+ */
+private function bool BreakableCover(XComGameState_Unit Soldier, XComGameState_Unit Enemy, vector Direction)
+{
+    local DestructibleTileData Data;
+    local XComDestructibleActor Prop;
+    local int Index;
+    local bool bBreakable;
+
+    if (!`XWORLD.GetAdjacentDestructibles(Enemy, Data, Direction, Soldier)
+        || Data.DestructibleActors.Length == 0 || Data.DestructibleActors.Length > 32)
+        return false;
+    for (Index = 0; Index < Data.DestructibleActors.Length; ++Index)
+    {
+        Prop = XComDestructibleActor(Data.DestructibleActors[Index]);
+        if (!SafeProp(Prop) || Prop.Toughness == none)
+            return false;
+        if (!Prop.Toughness.bInvincible)
+            bBreakable = true;
+    }
+    return bBreakable;
+}
+
 /** Bound the native tile walk and exclude linked objects. The source itself
  * is expected on these tiles. Its selected event was already checked by Inspect.
  */
@@ -414,7 +448,7 @@ private static function bool ClearScenery(const out EnvironmentForecast Info)
     local Actor TileActor;
     local XComDestructibleActor Other;
 
-    if (Info.Prop.AffectedChildren.Length > 0 || Info.Radial.TileEffect != none
+    if ((Info.Branch != "demolition" && (Info.Prop.AffectedChildren.Length > 0 || Info.Radial.TileEffect != none))
         || `XWORLD.IsTileOutOfRange(Info.MinTile) || `XWORLD.IsTileOutOfRange(Info.MaxTile)
         || Info.Origin.X < Info.MinTile.X || Info.Origin.X > Info.MaxTile.X
         || Info.Origin.Y < Info.MinTile.Y || Info.Origin.Y > Info.MaxTile.Y
@@ -448,6 +482,8 @@ private static function bool ClearScenery(const out EnvironmentForecast Info)
                     Other = XComDestructibleActor(TileActor);
                     if (Other == none || Other == Info.Prop)
                         continue;
+                    if (Info.Branch == "demolition" && !SafeProp(Other))
+                        return false;
                     if (Other.bDeleteMe || Other.bUsingDefaultEffects || Other.AffectedChildren.Length > 0
                         || Other.HasRadialDamage() || HasOtherEffect(Other.DamagedEvents)
                         || HasOtherEffect(Other.DestroyedEvents) || HasOtherEffect(Other.AnnihilatedEvents))
@@ -530,6 +566,113 @@ private function string ProtectedReason(XComGameState_Unit Soldier, const out En
             return "loot";
     }
     return "";
+}
+
+/** Find a currently legal covered shot from the same side of the enemy.
+ * Read only this player's cache. The follow-up will be planned again from its actual state.
+ */
+private function bool HasCoverShot(XComGameState_Unit Ally, XComGameState_Unit Enemy,
+    vector Direction, vector TargetPoint)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local AvailableTarget Target;
+    local XComGameState_Ability Shot;
+    local vector AllyPoint, Offset;
+    local float Angle;
+
+    AllyPoint = `XWORLD.GetPositionFromTileCoordinates(Ally.TileLocation);
+    Offset = AllyPoint - TargetPoint;
+    Offset.Z = 0.0;
+    if ((Normal(Offset) dot Direction) < 0.9 || `XWORLD.GetCoverTypeForTarget(AllyPoint, TargetPoint, Angle) == CT_None
+        || !`TACTICALRULES.GetGameRulesCache_Unit(Ally.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Ally.ObjectID || Cache.LastUpdateHistoryIndex != DecisionIndex)
+        return false;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
+            continue;
+        Shot = XComGameState_Ability(DecisionHistory.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Shot == none || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != Ally.ObjectID
+            || Shot.GetMyTemplate() == none || (Shot.GetMyTemplateName() != 'StandardShot'
+            && Shot.GetMyTemplateName() != 'SniperStandardFire' && Shot.GetMyTemplateName() != 'PistolStandardShot'))
+            continue;
+        foreach Candidate.AvailableTargets(Target)
+        {
+            if (Target.PrimaryTarget.ObjectID == Enemy.ObjectID && Target.AdditionalTargets.Length == 0
+                && Shot.CanActivateAbility(Ally) == 'AA_Success'
+                && Shot.GetMyTemplate().CheckTargetConditions(Shot, Ally, Enemy) == 'AA_Success')
+                return true;
+        }
+    }
+    return false;
+}
+
+/** Count at most three distinct current allied opportunities on this angle. */
+private function int CoverAllies(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
+    vector Direction, vector TargetPoint)
+{
+    local XComGameState_Unit Ally;
+    local int Total;
+
+    foreach DecisionHistory.IterateByClassType(class'XComGameState_Unit', Ally)
+    {
+        if (Ally == Soldier || Ally.bRemoved || Ally.bRemovedFromPlay || Ally.GetTeam() != eTeam_XCom
+            || Ally.GetAssociatedPlayerID() != Soldier.GetAssociatedPlayerID()
+            || Ally.ControllingPlayer.ObjectID != Soldier.ControllingPlayer.ObjectID
+            || !Ally.IsAbleToAct() || Ally.GetMyTemplate().bIsCosmetic)
+            continue;
+        if (HasCoverShot(Ally, Enemy, Direction, TargetPoint))
+            ++Total;
+        if (Total == 3)
+            break;
+    }
+    return Total;
+}
+
+/** Protect both affected levels and nearby footprints, then estimate the opening.
+ * No speculative destruction, future hit, movement or target damage enters this check.
+ */
+function int DemolitionWindow(XComGameState_Unit Soldier, XComGameState_Unit Enemy)
+{
+    local EnvironmentForecast Info;
+    local XComWorldData World;
+    local TTile SourceTile;
+    local vector FromPoint, TargetPoint, Direction;
+    local float Angle;
+    local int Count, Rebuilds;
+
+    if (!IsCurrent())
+        return 0;
+    World = `XWORLD;
+    Rebuilds = World.NumRebuilds;
+    Soldier.GetKeystoneVisibilityLocation(SourceTile);
+    Enemy.GetKeystoneVisibilityLocation(Info.Origin);
+    if (World.IsTileOutOfRange(SourceTile) || World.IsTileOutOfRange(Info.Origin))
+        return 0;
+    FromPoint = World.GetPositionFromTileCoordinates(SourceTile);
+    TargetPoint = World.GetPositionFromTileCoordinates(Info.Origin);
+    Direction = FromPoint - TargetPoint;
+    Direction.Z = 0.0;
+    Direction = Normal(Direction);
+    if (World.GetCoverTypeForTarget(FromPoint, TargetPoint, Angle) == CT_None
+        || !BreakableCover(Soldier, Enemy, Direction))
+        return 0;
+    Info.Branch = "demolition";
+    Info.MinTile = Info.Origin;
+    Info.MaxTile = Info.Origin;
+    Info.MinTile.X -= 1;
+    Info.MinTile.Y -= 1;
+    Info.MaxTile.X += 1;
+    Info.MaxTile.Y += 1;
+    Info.MaxTile.Z += 1;
+    Info.Radius = 1.5;
+    if (!ClearScenery(Info) || ProtectedReason(Soldier, Info) != "")
+        return 0;
+    Count = CoverAllies(Soldier, Enemy, Direction, TargetPoint);
+    if (!IsCurrent() || World != `XWORLD || World.NumRebuilds != Rebuilds)
+        return 0;
+    return Count;
 }
 
 /** A pending destruction already owns the forecast. Never claim its entire

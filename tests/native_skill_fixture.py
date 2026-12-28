@@ -28,6 +28,10 @@ def adapt(name, body):
     body = body.replace("Ability.NormalDamagePreview(Target.PrimaryTarget, Low, High, AllowsShield);",
                         "Low,High,AllowsShield = Ability.NormalDamagePreview(Target.PrimaryTarget);")
     body = body.replace("class'APX_AidTiming'.static.", "").replace("class'X2Effect_Suppression'.default.", "PenaltyConfig.")
+    body = body.replace("class'X2AbilityToHitCalc_RollStat'", "'X2AbilityToHitCalc_RollStat'")
+    body = body.replace("new class'APX_EnvironmentTarget'", "NewGuard()")
+    body = body.replace("Chance = Ability.GetShotBreakdown(Target, Breakdown);",
+                        "Chance,Breakdown = Ability.GetShotBreakdown(Target);")
     if name == 'BestSlot':
         body = re.sub(r'return ([^;]+);', r'return (\1,BestScore);', body)
     if name == 'RefreshOrder':
@@ -88,6 +92,7 @@ class SkillFixture:
         f.env.update(X2Effect_ReserveActionPoints=lambda x:x, X2Effect_Suppression=lambda x:x,
                      PenaltyConfig=NS(SoldierTargetAimPenalty=-50, EffectName='Suppression'))
         f.env['AimMode'] = compile_fragment('AimMode', 'Template', adapt('AimMode', function_body(aim, 'AimMode')), f.env)
+        f.env.update(X2Effect_ApplyDirectionalWorldDamage=lambda x:x, NewGuard=lambda: self.guard)
         self.bind()
         c.gear.fx.observe(self.unit, 0)
         f.preview = {10:(4,4,0,80,0), 11:(5,5,0,80,0)}
