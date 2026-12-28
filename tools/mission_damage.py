@@ -1,5 +1,6 @@
 """Summarize unattributed friendly losses from the recorded tactical evidence."""
 
+import re
 from bisect import bisect_right
 from collections import defaultdict
 from itertools import chain
@@ -819,8 +820,160 @@ def attach_periodic_origins(periodic, records, native, conflicts, through, dispu
         previous[effect] = identity, history, proof
 
 
+def pinions_centers(row):
+    """Return a complete slot-to-position map, allowing visibility to change between observations."""
+    size = index(row.get('declared_centers'))
+    if (not size or size > 8 or index(row.get('observed_centers')) != size
+            or row.get('mechanism') != 'blazing_pinions_world_fx' or type(row.get('source_visible')) is not bool):
+        return None
+    slots = str(row.get('center_slots')).split(',', size)
+    tiles = str(row.get('center_tiles')).split(';', size)
+    positions = str(row.get('center_world_xyz')).split(';', size)
+    visibility = str(row.get('center_visible')).lower().split(',', size)
+    if (set(slots) != {str(i) for i in range(1, size + 1)}
+            or any(len(values) != size for values in (slots, tiles, positions, visibility))
+            or any(value not in ('true', 'false') for value in visibility)):
+        return None
+    centers = {}
+    for slot, tile, position in zip(slots, tiles, positions):
+        if (not re.fullmatch(r'-?[0-9]{1,10}(?:,-?[0-9]{1,10}){2}', tile)
+                or not re.fullmatch(r'-?[0-9]{1,10}(?:\.[0-9]{1,8})?(?:,-?[0-9]{1,10}(?:\.[0-9]{1,8})?){2}', position)):
+            return None
+        centers[slot] = tile, position
+    return centers
+
+
+def pinions_timeline(fields, start, through):
+    """Validate one observed cast through a single resolution. Unknown can bridge matching states."""
+    if len(fields) < 2:
+        return None
+    first, last = fields[0], fields[-1]
+    cast, result = index(first.get('cast_history')), index(last.get('result_history'))
+    centers, source = pinions_centers(first), index(first.get('source'))
+    if (not centers or not source or not cast or not result or start is None or start >= cast
+            or first.get('phase') != 'pending' or first.get('source_visible') is not True
+            or last.get('phase') != 'resolved' or last['seq'] > through):
+        return None
+    previous = cast
+    for field in fields:
+        history = index(field.get('history'))
+        if (history is None or history < previous or index(field.get('source')) != source
+                or index(field.get('cast_history')) != cast or pinions_centers(field) != centers):
+            return None
+        if field is not last and (field.get('phase') not in ('pending', 'unknown')
+                                  or index(field.get('result_history')) != 0 or history >= result):
+            return None
+        previous = history
+    if previous < result:
+        return None
+    return dict(cast_history=cast, result_history=result, reported_history=previous,
+                pending_seq=first['seq'], field_seq=last['seq'])
+
+
+def pinions_actions(cast, result, first, proof):
+    """Require the observed first stage and one non-interrupted masked result in the exact frames."""
+    for action, clock in ((cast, 'cast_history'), (result, 'result_history')):
+        if (action['event'] != 'result' or index(action.get('history')) != proof[clock]
+                or action.get('interruption') not in ('eInterruptionStatus_None', 'eInterruptionStatus_Resume')
+                or action.get('hit') != 'eHit_Success' or index(action.get('target')) != 0
+                or index(action.get('turn')) is None):
+            return False
+    return (cast['turn'] <= result['turn'] and cast['seq'] < proof['pending_seq'] < result['seq'] < proof['field_seq']
+            and str(cast.get('ability')).casefold() == 'blazingpinionsstage1' and cast.get('source_scope') == 'visible_enemy'
+            and index(cast.get('source')) == first['source']
+            and result.get('source_scope') == 'unseen_other' and index(result.get('source')) == 0
+            and result.get('ability') == 'unseen_attack')
+
+
+def pinions_resolutions(records, through):
+    """Index unambiguous fields once per session. Export clocks and evidence keys only."""
+    casts, actions = defaultdict(list), defaultdict(list)
+    claims = defaultdict(int)
+    start = index(records[0].get('history')) if records and records[0]['event'] == 'start' else None
+    boundaries = []
+    for row in records:
+        if row['event'] in ('result', 'interrupted'):
+            actions[index(row.get('history'))].append(row)
+        elif row['event'] == 'pinions_field':
+            if cast := index(row.get('cast_history')):
+                casts[cast].append(row)
+            else:
+                # The recorder also emits epoch and frame_changed notices without a cast.
+                boundaries.append(row['seq'])
+            if result := index(row.get('result_history')):
+                claims[result] += 1
+    resolutions = {}
+    for cast, fields in casts.items():
+        proof = pinions_timeline(fields, start, through)
+        if not proof:
+            continue
+        result = proof['result_history']
+        if claims[result] != 1 or len(actions[cast]) != 1 or len(actions[result]) != 1:
+            continue
+        opening, outcome = actions[cast][0], actions[result][0]
+        if (bisect_right(boundaries, opening['seq']) != bisect_right(boundaries, proof['field_seq'])
+                or fields[-2]['seq'] >= outcome['seq'] or not pinions_actions(opening, outcome, fields[0], proof)):
+            continue
+        resolutions[result] = proof | dict(cast_seq=opening['seq'], result_seq=outcome['seq'], result_turn=outcome['turn'])
+    return resolutions
+
+
+def pinions_target_conflicts(records, proofs):
+    """A missing multi-target list is allowed. Contradictory entries veto only the affected unit."""
+    blocked = set()
+    for row in records:
+        if row['event'] != 'result_target':
+            continue
+        history, target = index(row.get('history')), index(row.get('target'))
+        proof = proofs.get(history)
+        if proof and (index(row.get('source')) != 0 or row.get('source_scope') != 'unseen_other'
+                      or row.get('ability') != 'unseen_attack' or index(row.get('turn')) != proof['result_turn']
+                      or str(row.get('hit')).casefold() not in LANDED_HITS
+                      or not proof['result_seq'] < row['seq'] < proof['field_seq']):
+            blocked.add((target, history))
+    return blocked
+
+
+def matches_pinions_loss(hit, damage, loss, proof):
+    """Require the target's own masked ability damage and matching committed HP and shield changes."""
+    if (not damage or not loss or hit.get('reasons') != ['masked_source']
+            or damage.get('damage_context') != 'ability' or damage.get('source_evidence') != 'masked'
+            or index(damage.get('source')) != 0 or damage.get('health_delta_scope') != 'frame'
+            or index(damage.get('turn')) != proof['result_turn'] or index(loss.get('turn')) != proof['result_turn']
+            or any(key in damage for key in ('ability', 'ability_id', 'item_id', 'effect_template',
+                                              'direct_result', 'environment_link', 'tick_effect_id'))
+            or not proof['pending_seq'] < hit['seq'] < proof['field_seq']
+            or not proof['pending_seq'] < loss['seq'] < proof['field_seq']):
+        return False
+    for stat in ('hp', 'shield'):
+        pair = health_pair(loss.get(stat + '_before'), loss.get(stat))
+        if pair is None or pair != health_pair(damage.get('target_' + stat + '_before'),
+                                               damage.get('target_' + stat + '_after')):
+            return False
+    return (hit['native_hp_damage'] > 0 and hit['hp_loss'] == hit['native_hp_damage']
+            and hit['shield_loss'] == hit['native_shield_absorbed'])
+
+
+def attach_pinions_resolutions(hits, records, native, losses, conflicts, through):
+    """Annotate already reconciled losses independently. Never infer a source, impact or extra damage."""
+    proofs = pinions_resolutions(records, through)
+    if not proofs:
+        return
+    gaps = periodic_gaps(records, conflicts)
+    blocked = pinions_target_conflicts(records, proofs)
+    for hit in hits:
+        proof = proofs.get(hit['history'])
+        frame = hit['unit'], hit['history']
+        if (not proof or frame in blocked
+                or not continuous_history(gaps, hit['unit'], proof['cast_history'], proof['result_history'])):
+            continue
+        entries = native.get(frame, {})
+        if len(entries) == 1 and matches_pinions_loss(hit, entries.get(hit['damage_key']), losses.get(frame), proof):
+            hit['pinions_resolution'] = proof.copy()
+
+
 def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, periodic_through=0, disputed_gaps=(),
-                     rejected_radial=None):
+                     rejected_radial=None, pinions_through=0):
     """Separate resolved, unattributed friendly loss from an unexplained sample interval."""
     results = defaultdict(list)
     losses = committed_losses(records, invalid_sequences)
@@ -839,6 +992,8 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
             if seq is not None:
                 periodic_through = min(periodic_through, seq - 1)
     attach_periodic_origins(periodic, records, native, conflicted_native, periodic_through, disputed_gaps)
+    if not invalid_sequences and pinions_through > 0 and unattributed:
+        attach_pinions_resolutions(unattributed, records, native, losses, conflicted_native, pinions_through)
     bleedout, bleedout_conflicts = bleedout_deaths(records, native, legacy, results)
     conflicts |= bleedout_conflicts
     for (target, history, _), group in legacy.items():
@@ -922,6 +1077,11 @@ def damage_summary_lines(damage):
             if 'damage_key' in row:
                 detail += f", key={row['damage_key']}, {native_amounts(row)}"
             yield detail + ')'
+            if proof := row.get('pinions_resolution'):
+                yield (f"      Blazing Pinions resolved in the same frame as {row['damage_key']} "
+                       f"(cast history={proof['cast_history']}, result history={proof['result_history']}, "
+                       f"reported history={proof['reported_history']}, field seq={proof['field_seq']}). "
+                       "Damage source masked, individual impact center unknown.")
     if coverage['reasons']:
         yield ('  Damage evidence coverage is partial (' + ', '.join(coverage['reasons'])
                + f"). Last seq={coverage['last_seq']}, limit decision={coverage['limit_decision']}, "
