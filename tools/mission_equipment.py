@@ -1,4 +1,4 @@
-"""Trace v125 through v178 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v179 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -490,9 +490,10 @@ class Replay:
                 or any(not number(row.get(role), 0) or row[role] != offer.get(role)
                        or self.source(offer, role) != row[role] for role in SOURCES)):
             return False
-        if offer['freeaim'] or offer['ability'].casefold() == 'grapple':
-            return (offer['freeaim'] and offer['ability'].casefold() == 'grapple'
-                    and slot == -1 and offer['targets'] == 0 and stage == 'grapple_landing'
+        free_stage = {'grapple': 'grapple_landing', 'killzone': 'zone_tiles'}.get(offer['ability'].casefold())
+        if offer['freeaim'] or free_stage:
+            return (offer['freeaim'] and free_stage is not None
+                    and slot == -1 and offer['targets'] == 0 and stage == free_stage
                     and ((gate == stage and 'score' not in row)
                          or (gate == 'qualified' and score(row.get('score')) and row['score'] > 2)))
         if stage not in ('visibility_or_safety', 'melee_gate', 'blast_zone', 'hit_calculator', 'protected_squadmate',
@@ -913,8 +914,8 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     elif not any(r['event'] == 'equipment' for r in records):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS),
-                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178')),
-                    bool(start and start.get('revision') in ('mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178')))
+                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179')),
+                    bool(start and start.get('revision') in ('mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179')))
     profiles = []
     samples = []
     revision = start.get('revision') if start else None
@@ -929,16 +930,16 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178')
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179')
                     and (profile := enemy_profile(row))):
-                if (revision in ('mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178') and profile['area'] and (cone := cone_source(row))):
+                if (revision in ('mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179') and profile['area'] and (cone := cone_source(row))):
                     profile['cone_effect'] = cone
                 profiles.append(profile)
-            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178')
+            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179')
                     and (sample := stat_sample(row, start.get('difficulty')))):
                 samples.append(sample)
     report = replay.summary(records)
-    if revision in ('mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178') and start.get('full_intel_enabled') is True:
+    if revision in ('mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179') and start.get('full_intel_enabled') is True:
         if effects := list(effect_samples(records, conflicts, broken_after)):
             report['effect_samples'] = effects
     if profiles:

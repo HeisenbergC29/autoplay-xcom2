@@ -5229,6 +5229,26 @@ function MakeDecision(XComTacticalController PC)
             bHavePlan = true;
             bSelectedRoute = false;
         }
+        // A reserve cone competes separately from consumable grenades and normal Overwatch.
+        if (AreaPlanner == none && UnitState.FindAbility('KillZone').ObjectID > 0)
+            AreaPlanner = new(self) class'APX_AreaAttackPlanner';
+        if (bSquadOverwatchSafe && UnitState.FindAbility('KillZone').ObjectID > 0
+            && class'APX_WeaponArea'.static.Choose(AreaPlanner, UnitState, FocusHistoryIndex,
+                DelayedThreatEnemies, Candidate, CandidateAim, CandidateLocations, Score, MissionRecorder)
+            && CanUseAreaPlan(UnitState, Candidate) && TraceCandidateAction(UnitState, "combat", Candidate, 0, Score)
+            && Score > BestScore && CanUseAction(UnitState, Candidate, 0))
+        {
+            BestAction = Candidate;
+            BestTargetIndex = 0;
+            BestScore = Score;
+            BestUnit = UnitState;
+            BestLocations = CandidateLocations;
+            BestAim = CandidateAim;
+            bMove = false;
+            bArea = true;
+            bHavePlan = true;
+            bSelectedRoute = false;
+        }
         CandidatePath.Length = 0;
         if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(UnitState, CandidatePath, Score, MissionRecorder)
             && TraceCandidateMove(UnitState, CandidatePath, Score))
@@ -7016,7 +7036,24 @@ function MakeDecision(XComTacticalController PC)
     }
     else
     {
-        if (bArea && !AreaPlanner.PrepareForActivation(
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
+        if (bArea && Ability != none && Ability.GetMyTemplateName() == 'KillZone')
+        {
+            if (!bSquadOverwatchSafe || BestTargetIndex != 0 || !Approach.CurrentMap()
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+                || !class'APX_WeaponArea'.static.Refresh(AreaPlanner, BestUnit, Ability, FocusHistoryIndex,
+                    BestAction, BestAim, BestLocations, DelayedThreatEnemies)
+                || !CanUseAction(BestUnit, BestAction, 0) || !Approach.CurrentMap()
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
+            {
+                RememberRejectedAreaPlan(BestUnit, BestAction);
+                if (MissionRecorder != none)
+                    MissionRecorder.Marker("weapon_area_rejected", "ability_id=" $ BestAction.AbilityObjectRef.ObjectID);
+                UntilDecision = FMax(0.25, DecisionInterval);
+                return;
+            }
+        }
+        else if (bArea && !AreaPlanner.PrepareForActivation(
             BestUnit, BestAction, BestAim, BestLocations))
         {
             RememberRejectedAreaPlan(BestUnit, BestAction);
