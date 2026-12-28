@@ -513,7 +513,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                 +gate+"}"
                 "if (BestUnit != none) {"
                 + make[make.index('if (BestMovePlanner == "mission")\n            DispatchedContactEvidence = BuildDispatchedMissionContact'):
-                       make.index("bSuccess = PC.GameStateMoveUnitSingle")] +
+                       make.index("if (!PermitSubmission(")] +
                 "Capture(DispatchedContactEvidence);"
                 "} return (BestUnit,BestPath,BestScore,bSelectedFirstBlue);")
         source=CONTROLLER.read_text(encoding="utf-8-sig")

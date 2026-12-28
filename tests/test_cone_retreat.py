@@ -267,7 +267,8 @@ class RetreatTests(unittest.TestCase):
                  FocusHistoryIndex=7, DetonationCaptureFrame=c.frame, RejectedContactFrame=None, DecisionInterval=0.1,
                  FMax=max, CurrentFireDecision=self.current,
                  MissionRecorder=NS(QueueRoutineOverwatchMarker=self.marker), XGUnit=lambda v:v,
-                 PC=NS(GameStateMoveUnitSingle=self.move), Native=NS(ActivateAbility_ReturnContext=self.cast))
+                 OrderGuard=None, PermitSubmission=lambda *_:True,
+                 PC=NS(m_kPathingPawn=NS(ClearAllWaypoints=lambda:None),GameStateMoveUnitSingle=self.move), Native=NS(ActivateAbility_ReturnContext=self.cast))
         vars(row).update(overrides)
         FunctionType(self.dispatch, vars(row))()
         return row

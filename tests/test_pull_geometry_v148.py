@@ -450,7 +450,8 @@ class PullGeometryTests(unittest.TestCase):
                    PullView=self.view,Approach=approach,RepeatRisk=None,ConeReview=None,ConeTeam=None,
                    BestUnit=self.unit,BestAction=offer,BestTargetIndex=-1,BestPath=path,BestMovePlanner="mission",
                    bArea=False,bMove=True,bSelectedRoute=False,AidTiming=None,DecisionInterval=0.1,
-                   MissionRecorder=None,PC=NS(GameStateMoveUnitSingle=self.send))
+                   MissionRecorder=None,BestLocations=[], OrderGuard=None, PermitSubmission=lambda *_:True,
+                   PC=NS(m_kPathingPawn=NS(ClearAllWaypoints=lambda:None),GameStateMoveUnitSingle=self.send))
         main = orders.MAIN
         start = main.index("if (!bEnabled || (PullView")
         gate = main[start:orders.orders.mobility_start()]

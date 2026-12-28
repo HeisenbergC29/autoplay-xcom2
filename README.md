@@ -1,6 +1,7 @@
 # Autoplay XCOM 2 — War of the Chosen
 
-**v50 łączy trzy zmiany do wspólnej próby.** Autoplay porównuje Hunker Down z ekspozycją konkretnego żołnierza, szuka bezpieczniejszego rozstawienia przy zagrożeniu Poison Spit i uwzględnia postęp do X4 przy ostatnim AP w Blood Killer. W poprzedniej próbie SabotageCC wygrała po ręcznych ruchach, a GasStation i Blood Killer zakończyły się porażką. [Paczka i próba Windows #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4) · [Wyniki v48](docs/report-v48-2026-11-22.pl.md)
+**Źródła do próby zbiorczej v182.** [Budowanie, scenariusze i wymagane logi](docs/trial-v182.pl.md) · [Przypięcie wydania w #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). Kompilacja w Windows i wyniki gry wymagają osobnego sprawdzenia. Poniższe wpisy o wcześniejszych rewizjach opisują historię projektu.
+
 
 [Start pomocnika i komunikacja zespołu — issue #1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) ·
 [Organizacja zespołu i import prac pomocnika](docs/TEAM.pl.md) ·
@@ -210,7 +211,7 @@ Mod nie dodaje punktów akcji, nie zmienia trafień, nie zabija wrogów komendą
 
 To **nie jest jeszcze pełny autopilot wszystkich misji**. Do ukończenia wymagania potrzebne są kompilacja, testy i dopracowanie zachowania na konkretnych mapach:
 
-- Planer obszarowy obsługuje wyłącznie zwykłe granaty Frag/Alien. Domyślnie wymaga dwóch widocznych przeciwników. Pojedynczy cel dopuszcza przy gwarantowanym dobiciu albo wyraźnej przewadze nad zwykłym strzałem: duże pewne obrażenia z szansą zabicia lub dostępne, sprawdzone dobicie przez sojusznika. Broń ciężka, stożki, ogień, kwas, EMP, dym i pozostałe efekty trwałe wymagają osobnych reguł. Pełne skutki zawalania konstrukcji wymagają testów w grze.
+- Planer obszarowy obsługuje m.in. zwykłe granaty Frag/Alien. Domyślnie wymaga dwóch widocznych przeciwników. Pojedynczy cel dopuszcza przy gwarantowanym dobiciu albo wyraźnej przewadze nad zwykłym strzałem: duże pewne obrażenia z szansą zabicia lub dostępne, sprawdzone dobicie przez sojusznika. RocketLauncher, ShredderGun i KillZone mają odrębne kontrole celowania. Ogień, kwas, EMP, dym i pozostałe efekty trwałe wymagają osobnych reguł. Pełne skutki zawalania konstrukcji wymagają testów w grze.
 - Planer zasadzki przygotowuje otwarcie w bieżącej turze, gdy cały zdolny do walki oddział zachowuje ukrycie drużynowe. Dopuszcza też bezpieczne dogonienie strzelca przez tył oddziału, gdy jeden ruch nie wystarcza do uzyskania linii ostrzału. Nie planuje wielu tur, tras patroli ani oszczędzania zasobów na kolejne etapy. Nie przewiduje ukrytych wrogów i nie gwarantuje odpalenia każdej reakcji. [Dokładny zakres i ustawienia](docs/native-ai-and-ambush.pl.md).
 - Pełne wykorzystanie każdej umiejętności DLC wymaga osobnych planerów i testów. Listy obsługiwanych umiejętności są jawne w `Config/XComAutoplayXCom2.ini`.
 - Eksploracja używa próbkowania siatki mapy. Nie gwarantuje odwiedzenia każdego małego pomieszczenia ani znalezienia wroga, który przemieścił się na wcześniej odwiedzony teren. Gdy nie znajduje osiągalnego celu, automat oddaje sterowanie.

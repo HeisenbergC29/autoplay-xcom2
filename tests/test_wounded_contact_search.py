@@ -445,7 +445,7 @@ class ContactSearchTests(unittest.TestCase):
         self.assertTrue(run(True,-1))
         self.assertFalse(run(False,0))
         start = make.index('if (BestMovePlanner == "contact_search")')
-        end = make.index("bSuccess = PC.GameStateMoveUnitSingle",start)
+        end = make.index("if (!PermitSubmission(",start)
         check = compile_fragment("SearchRecord","BestMovePlanner,BestMissionContactEvidence",
             'DispatchedContactEvidence = "";'+make[start:end]+"return DispatchedContactEvidence;",
             dict(BestUnit=NS(NumActionPoints=lambda: 2), bCheckApproach=False))
