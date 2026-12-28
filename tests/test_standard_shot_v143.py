@@ -139,6 +139,21 @@ class StandardShotTests(unittest.TestCase):
         self.assertEqual("", self.begin())
         self.assertTrue(self.price())
 
+    def test_surviving_heal_budget(self):
+        """D5 versus D17. Prior wounds absorb the tick, a lethal hit never receives healing."""
+        active, tick = self.scene.install_regeneration(9)
+        self.assertEqual("", self.begin())
+        self.ability.tables[21] = shot(raw=98,graze=0)["Breakdown"]
+        self.assertTrue(self.price())
+        self.assertAlmostEqual(1.96, self.store.StandardRecovery)
+        self.enemy.stats["eStat_HP"] = 7
+        self.assertTrue(self.price())
+        self.assertEqual(0, self.store.StandardRecovery)
+        self.enemy.stats["eStat_HP"] = self.enemy.GetMaxStat.return_value = 3
+        self.assertTrue(self.price())
+        self.assertEqual(0, self.store.StandardRecovery)
+        tick.assert_not_called()
+
     def test_select_and_freeze(self):
         """D12 loses to an 80 percent lethal shot only when grazes are counted correctly."""
         before = self.fx.choose(ContactHistoryIndex=6)

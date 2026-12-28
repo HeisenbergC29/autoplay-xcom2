@@ -38,6 +38,8 @@ EXPECTED_CLASSES = {
 # The source-alignment regression test keeps this list current without making
 # inspection of an installer depend on a source tree being present.
 OPTIONAL_CLASSES = {
+    "APX_CleanseBinding": "X2Effect_RemoveEffectsByDamageType",
+    "APX_RegenBinding": "X2Effect_Regeneration",
     "APX_ActionEconomy": "Object",
     "APX_AidTiming": "Object",
     "APX_TargetAlternative": "Object",

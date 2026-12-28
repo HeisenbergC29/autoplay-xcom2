@@ -24,7 +24,7 @@ def install_reader(f):
     priority = NS(PriorityReason=Mock(return_value="clear"))
     env = dict(f.env, Capture=review, Priority=priority, MakeRow=NS, MaxInt=2**31 - 1, eTeam_Alien="Alien",
                eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="begin",
-               GetClassDefaultObject=Mock(return_value=None),
+               GetClassDefaultObject=Mock(return_value=None), RegenBinding=NS(DeclaredTick=None),
                X2AbilityCost_ActionPoints=lambda c: c,
                X2Effect_Regeneration=lambda e: e if getattr(e, "is_regen", False) else None)
     env["ExactDamageLimit"] = int(re.search(r"const ExactDamageLimit = (\d+);", source)[1])
@@ -34,6 +34,7 @@ def install_reader(f):
     for name, args in re.findall(r"\bfunction\s+(?:float |bool |int |string )?(\w+)\(([^)]*)\)\s*\{", source):
         params = ",".join(arg.split()[-1] for arg in args.split(","))
         body = function_body(source, name)
+        body = body.replace("class'APX_RegenBinding'.default.", "RegenBinding.")
         if name == "ReadAimModifiers":
             params += "=False"
             body = body.replace("class'APX_RepositionPlanner'.static.", "")
@@ -70,11 +71,12 @@ def install_reader(f):
             body = body.replace("class'APX_BindMiss'.static.", "")
         if name == "EstimateProtectedShot":
             params = params.replace("DamageThreshold,ThresholdChance", "DamageThreshold=0,ThresholdChance=None")
-            body = "Requested = ThresholdChance != none;" + body
+            params = params.replace("HealBudget,ExpectedHealing","HealBudget=0,ExpectedHealing=None")
+            body = "Requested = ThresholdChance != none; WithHeal = ExpectedHealing != none;" + body
             body = body.replace("local SingleShotTally Tally;",
-                                "Tally = MakeRow(LethalWeight=0, ThresholdWeight=0, LossWeight=0.0, ShieldWeight=0.0);")
+                                "Tally = MakeRow(LethalWeight=0, ThresholdWeight=0, LossWeight=0.0, ShieldWeight=0.0, HealWeight=0.0);")
             body = re.sub(r"return ([^;]+);", r"return (\1, KillChance, ExpectedLoss, ExpectedShieldLoss,"
-                          r" ThresholdChance)[:4 + int(Requested)];", body)
+                          r" ThresholdChance, ExpectedHealing)[:4 + int(Requested) + int(WithHeal)];", body)
         if name == "EstimateSingleShot":
             body = "UnusedShieldLoss = 0;" + body.replace("UnusedShieldLoss);", "UnusedShieldLoss)[:3];")
         if name == "HeavyHitValue":
@@ -101,6 +103,7 @@ def install_reader(f):
             body = body.replace("Gate = TickGate(", "Gate, TickDetail = TickGate(")
             body = re.sub(r"return ([^;]+);", r"return (\1, Heal, TickDetail);", body)
         if name == "AdjustShot":
+            params += "=None"
             body = 'Heal = 0; TickDetail = "";' + body.replace(
                 "Gate = ReadTick(", "Gate, Heal, TickDetail = ReadTick(")
         if name == "Remember":

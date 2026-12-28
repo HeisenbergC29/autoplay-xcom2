@@ -23,7 +23,7 @@ FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|Stand
            "|EffectFailure|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
            "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview"
-           "|StandardBind|StandardThreshold|StandardReached|PricedTarget")
+           "|bCheckRecovery|StandardRecovery|StandardBind|StandardThreshold|StandardReached|PricedTarget")
 ref = attacks.ref
 
 
@@ -81,6 +81,9 @@ def adapt(name, body):
     body = re.sub(r"class'(\w+)'", r"'\1'", body)
     body = re.sub(r"(?<!\.)\b(" + FIELDS + r")\b", r"Store.\1", body)
     body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+    if name == "RecoveryBudget":
+        body = body.replace("if (Health > Maximum || APX_RegenerationChoice.ReadTick(Store.History, Enemy, Heal, Detail) !=",
+            'Gate,Heal,Detail=APX_RegenerationChoice.ReadTick(Store.History,Enemy,0,""); if (Health > Maximum || Gate !=')
     if name == "ExportConeShot":
         body = 'Heal=0; Detail="";' + body.replace("Gate = APX_RegenerationChoice.ReadTick(",
             "Gate,Heal,Detail=APX_RegenerationChoice.ReadTick(")
@@ -95,7 +98,7 @@ def adapt(name, body):
     if name == "PriceStandard":
         body = body.replace('"|shot_gate=" $ ', '"|shot_gate=" + ')
         body = re.sub(r"if \(!APX_RegenerationChoice.EstimateProtectedShot\((.*?)\)\)",
-                      r"ok,Store.StandardKill,Store.StandardLoss,Store.StandardShieldLoss,Store.StandardReached="
+                      r"ok,Store.StandardKill,Store.StandardLoss,Store.StandardShieldLoss,Store.StandardReached,Store.StandardRecovery="
                       r"APX_RegenerationChoice.EstimateProtectedShot(\1); if (!ok)",
                       body, flags=re.S)
     body = body.replace("foreach Ability.GetMyTemplate().AbilityCosts(Cost)",

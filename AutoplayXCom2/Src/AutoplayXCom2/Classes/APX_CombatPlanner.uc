@@ -852,6 +852,27 @@ private static function string RevivalCleanseMismatch(X2AbilityTemplate Template
     return "";
 }
 
+/**
+ * Verify the inherited relevance check against a second declaration, not
+ * only the mutable stock default. An explicitly CDO-bound function cannot
+ * see this patient's configured removal list.
+ */
+private static function bool DeclaredCleanse(X2Effect_RemoveEffectsByDamageType Removal)
+{
+    local X2Effect_RemoveEffectsByDamageType Reference;
+    local delegate<X2Effect.ApplyChanceCheck> Declared, DefaultMethod;
+
+    Declared = class'APX_CleanseBinding'.default.DeclaredCheck;
+    if (Removal == none || Declared == none || Removal.ApplyChanceFn != Declared)
+        return false;
+    Reference = X2Effect_RemoveEffectsByDamageType(class'XComEngine'.static.GetClassDefaultObject(
+        class'X2Effect_RemoveEffectsByDamageType'));
+    if (Reference == none || Reference.Class != class'X2Effect_RemoveEffectsByDamageType')
+        return false;
+    DefaultMethod = Reference.DamageTypesRelevant;
+    return DefaultMethod != none && DefaultMethod != Declared && Reference.ApplyChanceFn == Declared;
+}
+
 /** Require plain AP restoration and then verify the original cleanse callback by
  * identity only. Reuse the Stasis application check without emitting Stasis keys.
  */
@@ -881,7 +902,8 @@ private static function string RevivalRestoreMismatch(X2AbilityTemplate Template
         StandardRelevance = TypedRemoval.DamageTypesRelevant;
     else if (Removal.Class != class'X2Effect_RemoveEffects')
         return RevivalMismatch("Removal.Class", RevivalClassName(Removal));
-    if (Removal.ApplyChanceFn != none && Removal.ApplyChanceFn != StandardRelevance)
+    if (Removal.ApplyChanceFn != none && Removal.ApplyChanceFn != StandardRelevance
+        && (StandardRelevance == none || !DeclaredCleanse(TypedRemoval)))
         return RevivalMismatch("Removal.ApplyChanceFn", "unexpected");
     return "";
 }
@@ -2666,12 +2688,14 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     {
         Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
             WoundFraction, false, 0.0, 0.0, bDirectTarget);
-        // Regeneration is outside the single-shot contract. Apply its existing adjustment only here.
-        if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0
-            && Target.PrimaryTarget.ObjectID == TargetUnit.ObjectID && CivilianMargin < 0)
-            Result = class'APX_RegenerationChoice'.static.AdjustShot(SourceUnit, Ability, TargetUnit,
-                Result, MinHPDamage, MaxHPDamage, Health, HitChance, Breakdown.ResultTable[eHit_Success], RegenReview);
     }
+    // Preserve immediate kill and shield values. Only surviving HP loss
+    // can be offset by the next tick, and only beyond the existing wound.
+    if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0
+        && Target.PrimaryTarget.ObjectID == TargetUnit.ObjectID && CivilianMargin < 0
+        && (VerifiedShot == none || VerifiedShot.bCheckRecovery))
+        Result = class'APX_RegenerationChoice'.static.AdjustShot(SourceUnit, Ability, TargetUnit,
+            Result, MinHPDamage, MaxHPDamage, Health, HitChance, Breakdown.ResultTable[eHit_Success], RegenReview, VerifiedShot);
     if (Shots > 1)
     {
         Result += (BurstKillChance(MinHPDamage, MaxHPDamage, Health, HitChance, Shots)
