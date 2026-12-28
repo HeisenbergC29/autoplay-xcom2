@@ -144,7 +144,7 @@ class RunTests(unittest.TestCase):
     def select(self, **changes):
         """Exercise actual controller routing for a combat movement outside the routine travel branch."""
         source = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
-        body = source[source.index('if (bMove',source.index('// A non-urgent route')):source.index('// Freeze diagnostic')]
+        body = source[source.index('if (bMove',source.index('// A non-urgent route')):source.index('// Open only the next crossing')]
         body = re.sub(r'//[^\n]*','',body).replace("class'APX_MissionPlanner'.static.",'')
         env = dict(bVisibleThreats=True,bArea=False,BestMovePlanner='mission',bSelectedRoute=False,
                    MobilityUnitID=1,MobilityDestination=4,bCheckApproach=False,bSquadUrgentHealAvailable=False,

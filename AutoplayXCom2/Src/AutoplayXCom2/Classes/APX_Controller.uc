@@ -4494,6 +4494,7 @@ function MakeDecision(XComTacticalController PC)
 {
     local name AreaInput;
     local int AreaIndex;
+    local int DoorSlot;
     local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit, AlternatePreContactUnit;
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
@@ -6972,6 +6973,26 @@ function MakeDecision(XComTacticalController PC)
             BestTargetIndex = 0;
         }
     }
+    // Open only the next crossing of a quiet mission route. The movement itself must be planned again.
+    if (bMove && !bArea && !bVisibleThreats && FireOrder == none && BestMovePlanner == "mission"
+        && !bCheckApproach && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bPatrolActive
+        && CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && BestScore > 2.0
+        && BestUnit.FindAbility('Interact_OpenDoor').ObjectID > 0
+        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
+        && CanUseMove(BestUnit, BestPath) && CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+        && Approach.CurrentMap())
+    {
+        DoorSlot = class'APX_DoorCrossing'.static.FindSlot(BestUnit, BestPath, FocusHistoryIndex,
+            RunAction, MissionRecorder, BestScore);
+        if (DoorSlot >= 0 && CanUseAction(BestUnit, RunAction, DoorSlot))
+        {
+            bMove = false;
+            BestLocations.Length = 0;
+            BestAction = RunAction;
+            BestTargetIndex = DoorSlot;
+        }
+    }
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
@@ -7110,6 +7131,11 @@ function MakeDecision(XComTacticalController PC)
                 || !class'APX_RepositionPlanner'.static.PrepareGrapple(BestUnit, MobilityDestination, DelayedThreatEnemies,
                     FocusHistoryIndex, BestAction, BestLocations, OwnedAbilityID)
                 || !CanUseAction(BestUnit, BestAction, INDEX_NONE) || !Approach.CurrentMap()
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+            || (Ability.GetMyTemplateName() == 'Interact_OpenDoor' && (bArea || !Approach.CurrentMap()
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !CanUseMove(BestUnit, BestPath)
+                || !class'APX_DoorCrossing'.static.Refresh(BestUnit, BestPath, FocusHistoryIndex, BestAction, BestTargetIndex)
+                || !CanUseAction(BestUnit, BestAction, BestTargetIndex) || !Approach.CurrentMap()
                 || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
             || ((Ability.GetMyTemplateName() == 'ChainShot'
             || Ability.GetMyTemplateName() == 'Suppression' || Ability.GetMyTemplateName() == 'Demolition'

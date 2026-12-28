@@ -131,6 +131,7 @@ class SkillFixture:
         start = code.index('if (Ability == none', code.index('// Recheck the selected native input'))
         body = code[start:code.index('if (BestTargetIndex >= 0', start)]
         body = body.replace("class'APX_NativeSkill'.static.RefreshOrder", "Refresh")
+        body = body.replace("class'APX_DoorCrossing'.static.", "DoorCrossing.")
         body = body.replace('"ability_id=" $ OwnedAbilityID', '"ability_id=" + str(OwnedAbilityID)')
         body = body.replace("RejectedSkillFrame", "Case.rejected")
         env = dict(BestUnit=self.unit, BestAction=self.order, Ability=self.first, BestTargetIndex=slot,
