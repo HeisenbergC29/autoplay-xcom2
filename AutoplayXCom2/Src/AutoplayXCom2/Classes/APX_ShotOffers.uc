@@ -240,8 +240,8 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
             return false;
         EffectFailure = "class";
         // Healing after the enemy turn starts is accounted for by ReadTick.
-        if ((bTarget || bDirectTarget) && Effect.Class == class'X2Effect_Regeneration'
-            && Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID == UnitState.ObjectID)
+        if (Effect.Class == class'X2Effect_Regeneration' && (bTarget
+            || (bDirectTarget && Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID == UnitState.ObjectID)))
             continue;
         bPassive = ShotPassive(UnitState, Active, Effect, bTarget || bDirectTarget);
         if (!bPassive && Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
