@@ -119,6 +119,21 @@ static function XComGameState_Item EquippedItem(XComGameStateHistory History,
     return Item;
 }
 
+/**
+ * These three stock upgrades install a crit modifier already in the native
+ * breakdown. Other bonus abilities, including mixed lists, stay unsupported.
+ */
+private static function bool SightOnly(X2WeaponUpgradeTemplate Upgrade)
+{
+    if (Upgrade.BonusAbilities.Length == 0)
+        return true;
+    if (Upgrade.BonusAbilities.Length != 1)
+        return false;
+    return (Upgrade.DataName == 'CritUpgrade_Bsc' && Upgrade.BonusAbilities[0] == 'LaserSight_Bsc')
+        || (Upgrade.DataName == 'CritUpgrade_Adv' && Upgrade.BonusAbilities[0] == 'LaserSight_Adv')
+        || (Upgrade.DataName == 'CritUpgrade_Sup' && Upgrade.BonusAbilities[0] == 'LaserSight_Sup');
+}
+
 /** Admit a deterministic tagged stock or a harmless companion upgrade.
  * The hit is priced separately, so a second source of damage, free action,
  * execution or bonus ability invalidates this restricted forecast.
@@ -128,7 +143,7 @@ private static function bool SimpleUpgrade(X2WeaponUpgradeTemplate Upgrade, name
     local WeaponDamageValue Part;
 
     Part = Upgrade.BonusDamage;
-    if (Upgrade.FreeKillFn != none || Upgrade.FreeFireCostFn != none || Upgrade.BonusAbilities.Length != 0
+    if (Upgrade.FreeKillFn != none || Upgrade.FreeFireCostFn != none || !SightOnly(Upgrade)
         || Part.Crit != 0 || Part.Spread != 0 || Part.PlusOne != 0 || Part.Rupture != 0
         || Part.Shred != 0 || Part.BonusDamageInfo.Length != 0)
         return false;

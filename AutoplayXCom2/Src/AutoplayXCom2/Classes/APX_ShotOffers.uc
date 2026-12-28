@@ -78,7 +78,7 @@ var private string StockName;
 var privatewrite int StandardLiving;
 var private int StandardStreak, StandardLevel;
 var private float StandardGraze, StandardPierce, StandardShield;
-var private string StandardGate;
+var private string StandardGate, EffectFailure;
 var private bool bRetreatPreview;
 var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, StandardMax;
 var privatewrite XComGameState_Item StandardItem;
@@ -180,6 +180,36 @@ private static function bool EnergyShieldMatches(XComGameState_Effect Active, X2
         && Energy.m_aStatChanges[0].StatAmount == Active.StatChanges[0].StatAmount;
 }
 
+/**
+ * Qualify self-applied effects against the actor's role. The native table
+ * already includes aim and crit. A sword bonus is irrelevant only when its
+ * declared item differs from the weapon of this verified direct shot.
+ */
+private function bool ShotPassive(XComGameState_Unit UnitState, XComGameState_Effect Active,
+    X2Effect_Persistent Effect, bool bDefending)
+{
+    if (Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID != UnitState.ObjectID)
+        return false;
+    if (bDefending)
+    {
+        if (Effect.Class == class'X2Effect_RedAlert' || Effect.Class == class'X2Effect_PersistentStatChangeRestoreDefault')
+            return Effect.EffectName == 'RedAlert';
+        return (Effect.Class == class'X2Effect_MeleeDamageAdjust' && Effect.EffectName == 'VulnerabilityMelee')
+            || (Effect.Class == class'X2Effect_Persistent' && Effect.EffectName == 'Regeneration')
+            || (Effect.Class == class'X2Effect_DamageImmunity' && Effect.EffectName == 'ZombieInitialization');
+    }
+    if (Effect.Class == class'X2Effect_BonusWeaponDamage')
+        return StandardShooter == UnitState && StandardItemID > 0
+            && Active.ApplyEffectParameters.ItemStateObjectRef.ObjectID > 0
+            && Active.ApplyEffectParameters.ItemStateObjectRef.ObjectID != StandardItemID;
+    return (Effect.Class == class'X2Effect_DamageImmunity' && Effect.EffectName == 'MedikitBonus')
+        || (Effect.Class == class'X2Effect_Unkillable' && Effect.EffectName == 'UnkillableEffect')
+        || (Effect.Class == class'X2Effect_Persistent' && Effect.EffectName == 'IntrusionProtocolPassive')
+        || (Effect.Class == class'X2Effect_Squadsight' && Effect.EffectName == 'Squadsight')
+        || (Effect.Class == class'X2Effect_LaserSight' && Effect.EffectName == 'LaserSight')
+        || (Effect.Class == class'X2Effect_ToHitModifier' && Effect.EffectName == 'BlademasterAim');
+}
+
 /** Only a direct native target can supply a verified source-side Bound.
  * The pair and retreat scans retain their own effect restrictions.
  */
@@ -190,11 +220,14 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
     local XComGameState_Effect Active;
     local X2Effect_Persistent Effect;
     local array<int> Seen;
+    local bool bPassive;
 
+    EffectFailure = "count";
     if (UnitState.AffectedByEffects.Length > 64)
         return false;
     foreach UnitState.AffectedByEffects(Ref)
     {
+        EffectFailure = "reference";
         if (Ref.ObjectID <= 0 || Seen.Find(Ref.ObjectID) != INDEX_NONE)
             return false;
         Seen.AddItem(Ref.ObjectID);
@@ -205,17 +238,23 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
         Effect = Active.GetX2Effect();
         if (Effect == none)
             return false;
-        if (bTarget && Effect.Class == class'X2Effect_Regeneration')
+        EffectFailure = "class";
+        // Healing after the enemy turn starts is accounted for by ReadTick.
+        if (Effect.Class == class'X2Effect_Regeneration' && (bTarget
+            || (bDirectTarget && Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID == UnitState.ObjectID)))
             continue;
-        if (Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
+        bPassive = ShotPassive(UnitState, Active, Effect, bTarget || bDirectTarget);
+        if (!bPassive && Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
             && Effect.Class != class'X2Effect_EnergyShield')
             return false;
+        EffectFailure = "trigger";
         if (Effect.EffectTickedFn != none || Effect.ApplyOnTick.Length != 0 || Effect.TickTriggers.Length != 0
             || Effect.bRemoveWhenSourceDamaged
             || Effect.bEffectForcesBleedout || Effect.EffectName == 'AdventStilettoRoundsEffect')
             return false;
         if (bDirectTarget && Effect.EffectName == class'X2AbilityTemplateManager'.default.BoundName)
         {
+            EffectFailure = "bind";
             if (StandardBind != none)
                 return false;
             StandardBind = class'APX_CombatPlanner'.static.ReadBindingSource(StandardShooter, UnitState, Active);
@@ -228,12 +267,16 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
             return false;
         if (Effect.Class == class'X2Effect_EnergyShield')
         {
+            EffectFailure = "shield_link";
             if (DirectShield <= 0.0 || !EnergyShieldMatches(Active, Effect, DirectShield))
                 return false;
             DirectShield = 0.0;
         }
-        else if (Effect.bRemoveWhenSourceDies)
+        else if (Effect.bRemoveWhenSourceDies && !bPassive)
+        {
+            EffectFailure = "source_death";
             return false;
+        }
     }
     return true;
 }
@@ -483,8 +526,10 @@ private function string StandardSource()
     if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility, bRetreatPreview))
         return "calculator";
     Hit = OrdinaryEffects(StandardShooter, StandardAbility.GetMyTemplate());
-    if (Hit == none || !StableEffects(StandardShooter, false))
-        return "source_effect";
+    if (Hit == none)
+        return "source_hit_or_rider";
+    if (!StableEffects(StandardShooter, false))
+        return "source_" $ EffectFailure;
     StandardGraze = Hit.GRAZE_DMG_MULT;
     StandardWeapon = StandardLoadout();
     if (StandardWeapon == none)
@@ -584,9 +629,12 @@ private function string StandardDefense(XComGameState_Unit Enemy, const out Avai
     StandardShield = Enemy.GetCurrentStat(eStat_ShieldHP);
     if (!(StandardShield >= 0.0 && StandardShield < float(MaxInt)) || StandardShield != float(int(StandardShield)))
         return "shield";
-    if (Enemy.GetRupturedValue() != 0 || !StableEffects(Enemy, bRetreatPreview, StandardShield, !bRetreatPreview)
-        || Enemy.IsImmuneToDamage(StandardWeapon.BaseDamage.DamageType))
-        return "target_effect";
+    if (Enemy.GetRupturedValue() != 0)
+        return "target_rupture";
+    if (!StableEffects(Enemy, bRetreatPreview, StandardShield, !bRetreatPreview))
+        return "target_" $ EffectFailure;
+    if (Enemy.IsImmuneToDamage(StandardWeapon.BaseDamage.DamageType))
+        return "target_immunity";
     if (StandardStock != none && !class'APX_BindMiss'.static.CanAffectSource(Enemy, StandardMiss, StandardStock))
         return "miss_effect";
     if (!(Armor >= 0.0 && Armor < float(MaxInt)) || Armor != float(int(Armor)))

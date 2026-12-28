@@ -94,9 +94,59 @@ class StandardShotTests(unittest.TestCase):
         return self.live.PriceStandard(self.unit, self.ability, self.enemy, self.link,
                                        self.ability.tables[21], 98, *offers.bounds(), 0)
 
+    def add_passive(self, actor, kind, name, item=0):
+        """Install one current self-applied passive with the default removal flag."""
+        key = 1900 + len(self.s.objects)
+        effect = attacks.effect_template("X2Effect_" + kind, name, EffectTickedFn=None, ApplyOnTick=UCArray(),
+            TickTriggers=UCArray(), bRemoveWhenSourceDamaged=False, bEffectForcesBleedout=False,
+            bCanTickEveryAction=False, bRemoveWhenSourceDies=True)
+        active = attacks.effect_state(key, effect, source=actor.ObjectID, target=actor.ObjectID)
+        active.ApplyEffectParameters.ItemStateObjectRef = attacks.ref(item)
+        self.s.objects[key] = active
+        actor.AffectedByEffects.append(attacks.ref(key))
+        return active
+
+    def test_distinct_weapon_and_alert(self):
+        """D8/18. Keep the sword off a shotgun, reject on-weapon bonuses and modified ticks."""
+        active = self.add_passive(self.unit, "BonusWeaponDamage", "Blademaster", 32)
+        self.add_passive(self.unit, "Unkillable", "UnkillableEffect")
+        self.add_passive(self.unit, "ToHitModifier", "BlademasterAim", 32)
+        self.add_passive(self.unit, "LaserSight", "LaserSight", 31)
+        self.add_passive(self.enemy, "Regeneration", "Regeneration")
+        self.add_passive(self.enemy, "Persistent", "Regeneration")
+        alert = self.add_passive(self.enemy, "RedAlert", "RedAlert")
+        self.assertEqual("", self.begin())
+        self.assertTrue(self.price())
+        self.assertEqual(0.66, self.store.StandardKill)
+        alert.GetX2Effect().EffectTickedFn = Mock()
+        self.assertFalse(self.price())
+        self.assertEqual("|shot_gate=target_trigger", self.store.StandardFields)
+        active.ApplyEffectParameters.ItemStateObjectRef = attacks.ref(31)
+        self.assertEqual("source_class", self.begin())
+
+    def test_scope_and_sight(self):
+        """Accept only the exact companion perk and its tier, never a mixed upgrade."""
+        check = self.fx.env["SightOnly"]
+        for tier in ("Bsc","Adv","Sup"):
+            upgrade = NS(DataName="CritUpgrade_"+tier, BonusAbilities=UCArray(["LaserSight_"+tier]))
+            self.assertTrue(check(upgrade))
+            upgrade.BonusAbilities.append("Second")
+            self.assertFalse(check(upgrade))
+            upgrade.BonusAbilities.pop(0)
+            self.assertFalse(check(upgrade))
+        self.add_passive(self.unit, "Squadsight", "Squadsight")
+        self.add_passive(self.enemy, "MeleeDamageAdjust", "VulnerabilityMelee")
+        self.assertEqual("", self.begin())
+        self.assertTrue(self.price())
+
     def test_select_and_freeze(self):
         """D12 loses to an 80 percent lethal shot only when grazes are counted correctly."""
         before = self.fx.choose(ContactHistoryIndex=6)
+        self.add_passive(self.unit, "DamageImmunity", "MedikitBonus")
+        self.add_passive(self.unit, "Persistent", "IntrusionProtocolPassive")
+        for target in (self.enemy, self.other):
+            self.add_passive(target, "RedAlert", "RedAlert")
+            self.add_passive(target, "PersistentStatChangeRestoreDefault", "RedAlert")
         self.assertEqual(0, before[2])
         self.ability.GetShotBreakdown.reset_mock()
         self.ability.GetDamagePreview.reset_mock()
@@ -232,9 +282,9 @@ class StandardShotTests(unittest.TestCase):
         with patch.object(self.link, "AdditionalTargets", UCArray([attacks.ref(22)])):
             self.assertEqual("target", check(self.enemy, self.link, 0))
         with patch.object(self.enemy, "AffectedByEffects", UCArray([attacks.ref(999)])):
-            self.assertEqual("target_effect", check(self.enemy, self.link, 0))
+            self.assertEqual("target_reference", check(self.enemy, self.link, 0))
         with patch.object(self.enemy, "IsImmuneToDamage", return_value=True):
-            self.assertEqual("target_effect", check(self.enemy, self.link, 0))
+            self.assertEqual("target_immunity", check(self.enemy, self.link, 0))
         self.assertFalse(self.price())
         self.assertEqual("|shot_gate=preview_or_table", self.store.StandardFields)
 
@@ -248,7 +298,7 @@ class StandardShotTests(unittest.TestCase):
         with patch.object(template.AbilityToHitCalc, "bReactionFire", True):
             self.assertEqual("calculator", self.begin())
         self.unit.perks.add("Shredder")
-        self.assertEqual("source_effect", self.begin())
+        self.assertEqual("source_hit_or_rider", self.begin())
         self.unit.perks.clear()
         with patch.dict(self.unit.stats, eStat_ArmorPiercing=0.25):
             self.assertEqual("pierce", self.begin())
