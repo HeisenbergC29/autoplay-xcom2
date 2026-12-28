@@ -109,7 +109,7 @@ class CivilianChoiceTests(unittest.TestCase):
                 ("NearestRescueCivilian", "Origin,Civilians,Probed"),
                 ("CheckTimedObjectPath", "Soldier,Path,RemainingConcealmentChecks,RemainingTempoCoverChecks"),
                 ("ReadDetonationPathAP","Cache,Path,Mobility,MaxAP,CacheLimit=0"),
-                ("IsSweepLocalDelayedSafe","Hazards,Tile"),
+                ("IsSweepLocalDelayedSafe","Hazards,Tile,UnsafeCount=0"),
                 ("CheckSupportedBlueSteps","Soldier,Cache,Path,MaxCost,StartSupport,Hazards"),
                 ("CheckCivilianRoute", "Soldier,Visualizer,Tile,StartSupport,Margin,Memo,RemainingConcealment,RemainingCover,Path,Hazards,MaxCost"),
                 ("ScoreCivilianPath", "Soldier,Visualizer,Civilian,Tile,Margin,RetainedAP,StartSupport,RemainingConcealment,RemainingCover,Path,Memo,Hazards=None,MaxCost=0,CivilianDelay=None"),

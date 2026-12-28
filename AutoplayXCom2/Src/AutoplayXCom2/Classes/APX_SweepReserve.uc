@@ -1,0 +1,119 @@
+/** A controller-local allowance for one stalled Sweep turn. Never schedules
+ * an order, changes AP or treats a history tick as movement. Survives OFF.
+ */
+class APX_SweepReserve extends Object;
+
+var private XComGameStateHistory Board;
+var private XComGameState StartFrame, LastFrame, MoveFrame;
+var private int BattleID, OwnerID, CoverTurn, LastIndex, MoverID, MoveIndex;
+var private int ObservedTurn, ObservedIndex;
+var private array<int> Used;
+var private TTile Destination;
+var private bool bProgress, bRewound;
+
+/** Attach to the tactical start state. A new mission gets a new allowance.
+ * A rewind on this board or a replaced frame needs fresh movement proof.
+ * Only the original player's accepted move can supply that proof.
+ */
+function Observe(XComGameStateHistory History, XComGameState_BattleData Battle, int PlayerID, int Turn)
+{
+    local XComGameState_Unit Mover;
+    local int Current;
+
+    if (History == none || Battle == none || History.GetStartState() == none
+        || Battle.ObjectID <= 0 || PlayerID <= 0 || Turn < 1)
+        return;
+    Current = History.GetCurrentHistoryIndex();
+    if (StartFrame != History.GetStartState() || BattleID != Battle.ObjectID)
+    {
+        Board = History;
+        StartFrame = History.GetStartState();
+        BattleID = Battle.ObjectID;
+        OwnerID = PlayerID;
+        MoveFrame = none;
+        LastFrame = none;
+        Used.Length = 0;
+        CoverTurn = 0;
+        ObservedTurn = Turn;
+        ObservedIndex = Current;
+        bRewound = false;
+        bProgress = false;
+    }
+    if (Board != History || OwnerID != PlayerID || Used.Length == 0)
+        return;
+    if (Turn < ObservedTurn || Current < ObservedIndex || Current < LastIndex
+        || History.GetGameStateFromHistory(LastIndex) != LastFrame)
+    {
+        bRewound = true;
+        bProgress = false;
+        MoveFrame = none;
+        LastFrame = History.GetGameStateFromHistory(Current);
+        LastIndex = Current;
+    }
+    ObservedTurn = Turn;
+    ObservedIndex = Current;
+    if (MoveFrame == none || Current <= MoveIndex)
+        return;
+    Mover = XComGameState_Unit(History.GetGameStateForObjectID(MoverID));
+    if (History.GetGameStateFromHistory(MoveIndex) == MoveFrame && Mover != none
+        && Mover.ObjectID == MoverID && !Mover.bRemoved && Mover.TileLocation == Destination
+        && class'APX_SquadPlanner'.static.IsLocalSoldier(Mover, OwnerID))
+    {
+        bProgress = true;
+        LastFrame = History.GetGameStateFromHistory(Current);
+        LastIndex = Current;
+    }
+    MoveFrame = none;
+}
+
+/** Keep only the destination of a successfully submitted movement until
+ * the first later committed decision. A refused or zero move never counts.
+ */
+function NoteMove(int PlayerID, int UnitID, int HistoryIndex, XComGameState Frame, const out array<TTile> Path)
+{
+    if (Used.Length == 0 || OwnerID != PlayerID || UnitID <= 0 || Frame == none
+        || Board == none || Board != `XCOMHISTORY || HistoryIndex < LastIndex
+        || Board.GetGameStateFromHistory(HistoryIndex) != Frame
+        || Path.Length < 2 || Path[0] == Path[Path.Length - 1])
+        return;
+    MoverID = UnitID;
+    MoveIndex = HistoryIndex;
+    MoveFrame = Frame;
+    Destination = Path[Path.Length - 1];
+}
+
+/** After a submission require a fresh frame, the same turn and a new
+ * actor. Verified movement permits another series only on a later turn.
+ */
+function bool Available(int PlayerID, int Turn, int UnitID, int HistoryIndex, XComGameState_BattleData Battle)
+{
+    if (Board == none || Board != `XCOMHISTORY || Battle == none || BattleID != Battle.ObjectID
+        || StartFrame == none || StartFrame != Board.GetStartState() || OwnerID != PlayerID
+        || Turn < 1 || UnitID <= 0 || HistoryIndex < 0 || HistoryIndex != Board.GetCurrentHistoryIndex()
+        || Board.GetGameStateFromHistory(HistoryIndex) == none)
+        return false;
+    if (Used.Length == 0)
+        return true;
+    if (LastFrame == none || Board.GetGameStateFromHistory(LastIndex) != LastFrame)
+        return false;
+    if (bProgress && Turn > CoverTurn)
+        return true;
+    return !bRewound && HistoryIndex > LastIndex && Turn == CoverTurn && Used.Find(UnitID) == INDEX_NONE;
+}
+
+/** Debit only at the native submission boundary, including refusal. */
+function Spend(int Turn, int UnitID, int HistoryIndex)
+{
+    if (Turn != CoverTurn)
+    {
+        Used.Length = 0;
+        CoverTurn = Turn;
+        bProgress = false;
+        bRewound = false;
+    }
+    Used.AddItem(UnitID);
+    ObservedIndex = HistoryIndex;
+    ObservedTurn = Turn;
+    LastIndex = HistoryIndex;
+    LastFrame = Board.GetGameStateFromHistory(HistoryIndex);
+}

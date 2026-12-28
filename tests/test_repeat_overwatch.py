@@ -166,7 +166,7 @@ class RepeatDecision(unittest.TestCase):
                       r"Safe, PeakRisk = BlueRouteExposureSafe(\1); if (!Safe)", body, flags=re.S)
         return bind("CheckSweepLocalPath", "UnitState,Cache,MaxCost,Destination,Path,ReadyExplosionBounds,"
                     "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
-                    "ContactSnapshotReason,Hazards," + BUDGET + ",Evidence,Reason,PeakRisk,ExplosionSnapshot=None,InitialRisk=0",
+                    "ContactSnapshotReason,Hazards," + BUDGET + ",Evidence,Reason,PeakRisk,ExplosionSnapshot=None,InitialRisk=0,UnsafePaths=0",
                     outputs(body, BUDGET + ",Evidence,Reason,PeakRisk,InitialRisk"), env)
 
     def bind_planner(self):
@@ -178,7 +178,7 @@ class RepeatDecision(unittest.TestCase):
                    FilterLiveThreats=Mock(), GetMeleeThreatReaches=Mock(), GetThreatWeights=Mock(),
                    Cover=NS(ReadDecisionExplosionBounds=Mock(), IsInReadyExplosionBounds=lambda *_: False),
                    Hazard=NS(HasBlockingHazard=lambda _, tile: tile in self.danger),
-                   IsSweepLocalDelayedSafe=lambda _,tile: tile not in self.delayed, IsSupportedAdvanceStep=lambda *_: True,
+                   IsSweepLocalDelayedSafe=lambda _,tile,count: tile not in self.delayed, IsSupportedAdvanceStep=lambda *_: True,
                    SquadPositionScore=self.position,
                    INDEX_NONE=-1, default=NS(MinimumPositionGain=4), FMax=max, NewStep=lambda: NS(bScored=False, Outcome=""),
                    BlueRouteExplosiveSafe=lambda *_: True, Concealment=NS(InspectPathRisk=lambda *_: False),

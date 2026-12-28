@@ -934,6 +934,44 @@ private static function bool HasPreparationPointCost(X2AbilityTemplate Template)
     return bHasCost;
 }
 
+/** Validate a current self arm and its installed, same-weapon movement
+ * reaction. The native ammo check also handles infinite-ammo pistols.
+ * Never grant the future reserve or require a current hostile target.
+ */
+static function bool HasFundedSweepArm(XComGameState_Unit Soldier, const out AvailableAction Order, int Slot)
+{
+    local XComGameState_Ability Arm, Shot;
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local name Point;
+
+    if (Soldier == none || `XCOMHISTORY == none || Slot != 0 || Order.bFreeAim
+        || Order.AvailableCode != 'AA_Success' || !Order.bInputTriggered || Order.AvailableTargets.Length != 1
+        || Order.AvailableTargets[0].PrimaryTarget.ObjectID != Soldier.ObjectID
+        || Order.AvailableTargets[0].AdditionalTargets.Length != 0 || Order.AbilityObjectRef.ObjectID <= 0)
+        return false;
+    Arm = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Order.AbilityObjectRef.ObjectID));
+    if (Arm == none || Arm.bRemoved || Arm.ObjectID != Order.AbilityObjectRef.ObjectID
+        || Arm.OwnerStateObject.ObjectID != Soldier.ObjectID || Arm.SourceWeapon.ObjectID <= 0
+        || class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Arm.GetMyTemplateName()) == INDEX_NONE
+        || !HasPreparationPointCost(Arm.GetMyTemplate()))
+        return false;
+    Item = Arm.GetSourceWeapon();
+    if (Item == none || Item.bRemoved || Item.ObjectID != Arm.SourceWeapon.ObjectID
+        || Item.OwnerStateObject.ObjectID != Soldier.ObjectID || Arm.GetMyTemplate().CanAfford(Arm, Soldier) != 'AA_Success')
+        return false;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none)
+        return false;
+    Point = PreparationReservePoint(Arm.GetMyTemplate(), Weapon);
+    if (Point == '' || Soldier.NumReserveActionPoints(Point) != 0)
+        return false;
+    Shot = class'APX_CombatPlanner'.static.ResolveStockReactionShot(Soldier, Arm);
+    return Shot != none && !Shot.bRemoved && Shot.SourceWeapon.ObjectID == Item.ObjectID
+        && Shot.GetSourceWeapon() == Item && MatchesPreparationReaction(Shot.GetMyTemplate(), Weapon, Point)
+        && class'APX_SquadPlanner'.static.HasAmbushShotAmmo(Soldier, Shot, true);
+}
+
 /** Keep a compact distinction between reference slots, cached actions and partial reactions. */
 private static function string DescribePreparationRead(string Detail, int AbilityCount, int ActionCount,
     optional int LimitedOptions, optional bool bIncludeCounts)

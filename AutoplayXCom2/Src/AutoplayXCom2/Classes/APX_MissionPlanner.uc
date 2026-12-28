@@ -90,6 +90,7 @@ struct SweepEndpointCounts
 {
     var int Repeated, Origin, LowProgress, Blocked, Unreachable, UnknownTile;
     var int Unsupported, Separated, Hazard, Explosion, Delayed, BadCost, Exposed, LowGain;
+    var int ConfirmedDelay;
     var string ShortEnds;
 };
 
@@ -103,6 +104,9 @@ struct SweepShortTrace
     var int Probes;
     var string Outcome;
     var string EndpointSummary;
+    // Positive hazards and completeness belong to this soldier only.
+    var int UnsafeEnds, UnsafePaths, Ranked;
+    var bool bIncomplete;
     var array<LocalRouteCandidate> Steps;
     var TTile Origin;
     var string StepOutcome;
@@ -5189,8 +5193,10 @@ private static function float SweepLocalGain(float Progress, float StartRisk, fl
 /** A supplied, current delayed-threat snapshot must certify the tile clear.
  * None means no active snapshot from the controller, not proof of no hazards;
  * the independent native tile, poison and explosive-cover gates still apply.
+ * Count only positive, covered danger separately from incomplete observations.
  */
-private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards, TTile Tile)
+private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards, TTile Tile,
+    optional out int UnsafeCount)
 {
     local float Damage, Risk;
     local int Centers, Coverage;
@@ -5198,6 +5204,8 @@ private static function bool IsSweepLocalDelayedSafe(APX_HazardKnowledge Hazards
     if (Hazards == none)
         return true;
     Risk = Hazards.ReadDelayedRisk(Tile, Damage, Centers, Coverage);
+    if (Risk > 0.0 && Coverage > 0)
+        ++UnsafeCount;
     return Risk == 0.0 && Coverage > 0;
 }
 
@@ -5383,7 +5391,7 @@ private static function string SweepEndpointBlocker(XComGameState_Unit UnitState
         ++Counts.Explosion;
         return "blast";
     }
-    if (!IsSweepLocalDelayedSafe(Hazards, Tile))
+    if (!IsSweepLocalDelayedSafe(Hazards, Tile, Counts.ConfirmedDelay))
     {
         ++Counts.Delayed;
         return "delay";
@@ -5539,7 +5547,10 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             ShortCheck.Outcome = "ranked";
         }
     }
-    ShortCheck.EndpointSummary = DescribeSweepEndpoints(Counts, Candidates.Length + ShortCheck.Steps.Length);
+    ShortCheck.Ranked = Candidates.Length + ShortCheck.Steps.Length;
+    ShortCheck.UnsafeEnds = Counts.Hazard + Counts.Explosion + Counts.Exposed + Counts.ConfirmedDelay;
+    ShortCheck.bIncomplete = Counts.UnknownTile > 0 || Counts.BadCost > 0 || Counts.Delayed != Counts.ConfirmedDelay;
+    ShortCheck.EndpointSummary = DescribeSweepEndpoints(Counts, ShortCheck.Ranked);
     if (ShortCheck.Steps.Length > 0)
     {
         PrioritizeRoutineLocalCandidates(ShortCheck.Steps);
@@ -5558,6 +5569,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
  * A rejected path consumes only the checks actually performed.
  * On success InitialRisk and PeakRisk report the same exposure sample
  * used by the gate, so callers can rank it without another LOS pass.
+ * Increment UnsafePaths once for a proven hazard, never for a missing read.
  */
 private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     X2ReachableTilesCache Cache, float MaxCost, TTile Destination, const out array<TTile> Path,
@@ -5568,7 +5580,8 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out string Evidence, out string Reason, optional out float PeakRisk,
-    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out float InitialRisk)
+    optional APX_ExplosiveCoverKnowledge ExplosionSnapshot, optional out float InitialRisk,
+    optional out int UnsafePaths)
 {
     local int Step, ContactStatus;
     local float StartSupport, StartRisk;
@@ -5585,10 +5598,15 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     for (Step = 1; Step < Path.Length; ++Step)
     {
         if (!IsKnownCombatTile(Path[Step])
-            || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Path[Step])
-            || class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Path[Step])
-            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Path[Step], ReadyExplosionBounds)
-            || !IsSweepLocalDelayedSafe(Hazards, Path[Step])
+            || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Path[Step]))
+            return false;
+        if (class'APX_HazardKnowledge'.static.HasBlockingHazard(UnitState, Path[Step])
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Path[Step], ReadyExplosionBounds))
+        {
+            ++UnsafePaths;
+            return false;
+        }
+        if (!IsSweepLocalDelayedSafe(Hazards, Path[Step], UnsafePaths)
             || !IsSupportedAdvanceStep(StartSupport, NearestSupportDistance(UnitState, Path[Step])))
             return false;
     }
@@ -5596,7 +5614,10 @@ private static function bool CheckSweepLocalPath(XComGameState_Unit UnitState,
     InitialRisk = StartRisk;
     Reason = "sweep_local_exposure_rejected";
     if (!BlueRouteExposureSafe(UnitState, Path, Enemies, Reaches, Weights, StartRisk, PeakRisk))
+    {
+        ++UnsafePaths;
         return false;
+    }
     ContactStatus = class'APX_ContactEnvelope'.static.AssessRoute(UnitState, Path, ContactUnits,
         ContactInteractives, bContactSnapshotComplete, ContactSnapshotReason, 0,
         RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS, ContactReason, true);
@@ -6145,7 +6166,8 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
             ReadyExplosionBounds, Enemies, Reaches, Weights, ContactUnits, ContactInteractives,
             bContactSnapshotComplete, ContactSnapshotReason, Hazards, RemainingContactDetectors,
             RemainingContactTiles, RemainingContactLOS, RemainingTempoCoverChecks,
-            RemainingConcealmentChecks, Evidence, Reason, PeakRisk, ExplosionSnapshot, InitialRisk))
+            RemainingConcealmentChecks, Evidence, Reason, PeakRisk, ExplosionSnapshot, InitialRisk,
+            ShortCheck.UnsafePaths))
         {
             if (bShort)
                 ShortCheck.Outcome = Reason;
@@ -6331,6 +6353,17 @@ function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile Mar
             Evidence = DescribeRouteSource(Evidence, 'sweep_stop_local');
     }
     return bLocalFound;
+}
+
+/** Require a positive danger in this sample and a danger on every ranked
+ * path. A skipped probe, native failure, budget cutoff or controller veto
+ * leaves at least one path unaccounted for and cannot justify waiting.
+ */
+function bool HasUnsafeSweep()
+{
+    return SweepSampled > 0 && !Trial.Trace.bIncomplete
+        && Trial.Trace.Ranked == SweepProbed && SweepProbed == Trial.Trace.UnsafePaths
+        && Trial.Trace.UnsafeEnds + Trial.Trace.UnsafePaths > 0;
 }
 
 /** Only an untried, positively valued short approach can use spare probes. */

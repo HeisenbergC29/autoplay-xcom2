@@ -258,7 +258,7 @@ class RetreatTests(unittest.TestCase):
                  bAnyReadyObjective=False, bSquadUrgentHealAvailable=False, CivilianMargin=-1, CivilianDelay=None, bPatrolActive=False,
                  PatrolAmbushPlanner=NS(HasActiveStaging=lambda:False), bFocusedGoal=False, bNativeStrikeOnly=False,
                  bRangedFocusGoal=False, DetonationDecisionHistory=-1, INDEX_NONE=-1, bContactSnapshotComplete=True,
-                 ContactSnapshotUnits=c.f.visible, DelayedThreatEnemies=c.f.visible, AidTiming=self.routes, PairOpening=None, ContactOpening=None, ComparedRepeatArmID=0, SweepRecoveryUnit=None,
+                 ContactSnapshotUnits=c.f.visible, DelayedThreatEnemies=c.f.visible, AidTiming=self.routes, PairOpening=None, ContactOpening=None, ComparedRepeatArmID=0, SweepRecoveryUnit=None, bSweepReserve=False,
                  RemainingConcealmentChecks=12, RemainingTempoCoverChecks=self.budget, RemainingRoutineContactChecks=15,
                  RemainingContactTiles=128, RemainingContactLOS=256, ExplosionSnapshot=self.f.snapshot,
                  Approach=approach, BestMovePlanner="", BestPath=UCArray(), BestLocations=UCArray(), BestScore=45.84,

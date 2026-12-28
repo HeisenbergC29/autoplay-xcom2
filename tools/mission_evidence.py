@@ -2088,6 +2088,37 @@ def matches_arm_or_move(receipt, unit, arm, destination):
             and type(receipt.get('target')) is int and receipt['target'] in (0, unit))
 
 
+def sweep_reserve(markers, history, turn, start, owner, receipt):
+    """Match one v164 review to its decision and self order, never to a later reaction."""
+    if len(markers) != 1 or markers[0]['seq'] <= start:
+        return None
+    fields = detail_fields(markers[0])
+    try:
+        if (marker_int(fields['history']) != history or marker_int(fields['turn'], 1) != turn
+                or marker_int(fields['owner'], 1) != owner or fields['gate'] not in (
+                    'unsafe_route', 'limit', 'priority', 'unproven_route', 'changed', 'unsafe_origin', 'unfunded')):
+            return None
+        row = dict(marker_seq=markers[0]['seq'], gate=fields['gate'], unit=marker_int(fields['unit'], 1),
+                   arm=marker_int(fields['arm'], 1))
+        if row['gate'] == 'unsafe_route':
+            row['matches_order'] = matches_arm_or_move(receipt, row['unit'], row['arm'], None)
+            if receipt and receipt.get('target') != row['unit']:
+                row['matches_order'] = False
+        return row
+    except (ValueError, KeyError):
+        return None
+
+
+def reserve_summary(row):
+    """Show the stop reason or the proposed arm with its independent native reply."""
+    view = row['sweep_reserve']
+    line = (f"    D{row['decision']} sweep_reserve unit={view['unit']} arm={view['arm']} gate={view['gate']}")
+    if 'matches_order' in view:
+        match = view['matches_order']
+        line += " response=" + (row['status'] if match else 'unmatched' if match is False else 'missing')
+    return line
+
+
 def sweep_trial(marker, history, start):
     """Read one v163 pre-stop attempt. A shared goal never implies a second native query."""
     fields = detail_fields(marker)
@@ -2263,7 +2294,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep = revisions == ['mission-report-v163']
+    with_sweep_reserve = revisions == ['mission-report-v164']
+    with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
     with_price = with_opening or revisions == ['mission-report-v160']
@@ -2299,6 +2331,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     opening = defaultdict(list)
     repeated = defaultdict(list)
     sweep = defaultdict(list)
+    reserves = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -2341,6 +2374,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             repeated[decision].append(row)
         elif with_sweep and owner and row['event'] == 'marker' and row.get('kind') == 'sweep_stop_alternative':
             sweep[decision].append(row)
+        elif with_sweep_reserve and owner and row['event'] == 'marker' and row.get('kind') == 'sweep_reserve':
+            reserves[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -2364,7 +2399,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
-        if not invalid and starts[decision] and (decision in repeated or decision in sweep):
+        if not invalid and starts[decision] and (decision in repeated or decision in sweep or decision in reserves):
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
                     and patrol.native_index(proposal.get('turn', turn)) == turn):
@@ -2373,6 +2408,9 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                     item['repeat_overwatch'] = review
                 if decision in sweep and (trials := sweep_partners(sweep[decision], history, item['decision_seq'], proposal)):
                     item['sweep_partners'] = trials
+                if decision in reserves and (review := sweep_reserve(
+                        reserves[decision], history, turn, item['decision_seq'], owner, proposal)):
+                    item['sweep_reserve'] = review
         if not invalid and decision in opening and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -2541,6 +2579,8 @@ def summary_lines(report):
             lines.append(repeat_summary(row))
         if 'sweep_partners' in row:
             lines.extend(sweep_summary(row))
+        if 'sweep_reserve' in row:
+            lines.append(reserve_summary(row))
         if 'opening_support' in row:
             lines.append(opening_summary(row))
         if 'fire_order' in row:

@@ -67,6 +67,7 @@ def compile_fragment(name, params, body, env):
         env.setdefault("ContactOpening", None)
         env.setdefault("ComparedRepeatArmID", 0)
         env.setdefault("SweepRecoveryUnit", None)
+        env.setdefault("bSweepReserve", False)
         body = body.replace("class'APX_MissionPlanner'.static.HasSweepMovePoints", "HasSweepMovePoints")
         env.setdefault("CivilianDelay", None)
     if "new class'APX_WoundedShots'" in body:

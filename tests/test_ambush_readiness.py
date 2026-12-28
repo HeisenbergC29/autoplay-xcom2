@@ -175,7 +175,7 @@ class AmbushFixture:
             ('HasAffordableOpeningReaction', 'Soldier,AbilityName,Enemy=None', ()),
             ('HasReadyOpeningOverwatch', 'Soldier,Enemy=None', ()),
             ('IsAmbushReactionTarget', 'Shot,Soldier,Enemy', ()),
-            ('HasAmbushShotAmmo', 'Soldier,Shot', ()),
+            ('HasAmbushShotAmmo', 'Soldier,Shot,bRequireStockPair=False', ()),
             ('IsAmbushDirectShot', 'AbilityName', ()),
             ('SingleAmbushTargetID', 'Action,TargetIndex', ()),
             ('ReadAmbushTarget', 'Opener,OpeningAction,OpeningTargetIndex', ()),

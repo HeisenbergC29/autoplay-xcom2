@@ -87,6 +87,7 @@ OPTIONAL_CLASSES = {
     "APX_RevealedFocus": "Object",
     "APX_RouteTempo": "Object",
     "APX_RoutineOverwatchEvidence": "Object",
+    "APX_SweepReserve": "Object",
     "APX_ShotOffers": "Object",
     "APX_FireOrder": "Object",
     "APX_ContactApproach": "Object",

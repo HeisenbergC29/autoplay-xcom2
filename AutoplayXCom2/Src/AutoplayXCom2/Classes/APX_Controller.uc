@@ -203,6 +203,7 @@ struct RetainedDetonationMove
 };
 var private array<RetainedDetonationMove> RetainedDetonationMoves;
 /** Last Sweep recovery probe. Retain the committed frame across OFF and ON. */
+var private APX_SweepReserve SweepReserve;
 var private XComGameStateHistory SweepProbeHistory;
 var private XComGameState SweepProbeFrame;
 var private int SweepProbeIndex, SweepProbePlayerID;
@@ -3283,7 +3284,7 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
     out int RemainingContactDetectors, out int RemainingContactTiles, out int RemainingContactLOS,
     out int RemainingTempoCoverChecks, out int RemainingConcealmentChecks,
     out array<TTile> Path, out float Score, out string Evidence,
-    out XComGameState_Unit SelectedSoldier, out TTile SelectedMarker)
+    out XComGameState_Unit SelectedSoldier, out TTile SelectedMarker, out array<int> RiskActors)
 {
     local array<TTile> BlockedEndpoints, FailedSweepGoal, SharedRetryGoal;
     local string Reason;
@@ -3298,6 +3299,7 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
     Score = 0.0;
     Evidence = "";
     SelectedSoldier = none;
+    RiskActors.Length = 0;
     if (Options.Length == 0)
         return false;
     if (!ClaimSweepStopProbe(PlayerID, HistoryIndex))
@@ -3369,10 +3371,69 @@ function bool TrySweepAlternativeBeforeStop(const out array<SweepRecoveryOption>
         SelectedMarker = Entry.MarkerGoal;
         return true;
     }
+    if (SharedRetryGoal.Length == 1 && SweepClaimCurrent(PlayerID, HistoryIndex))
+    {
+        for (Index = 0; Index < Trials.Length; ++Index)
+        {
+            if (Trials[Index].HasUnsafeSweep())
+                RiskActors.AddItem(Options[Index].Soldier.ObjectID);
+        }
+    }
     Path.Length = 0;
     Score = 0.0;
     Evidence = "";
     return false;
+}
+
+/** Keeping the current tile requires positive coverage from the same
+ * delayed and ready-blast snapshots used by movement planning.
+ */
+private function bool SafeSweepOrigin(XComGameState_Unit Soldier, APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local array<TTile> Bounds;
+    local float Damage, Risk;
+    local int Centers, Coverage;
+
+    if (Soldier == none || DetonationHazards == none
+        || !class'APX_MissionPlanner'.static.IsKnownCombatTile(Soldier.TileLocation)
+        || class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation)
+        || !class'APX_ExplosiveCoverKnowledge'.static.ReadExitBounds(Soldier, Snapshot, Bounds)
+        || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Soldier.TileLocation, Bounds))
+        return false;
+    Risk = DetonationHazards.ReadDelayedRisk(Soldier.TileLocation, Damage, Centers, Coverage);
+    return Risk == 0.0 && Coverage > 0;
+}
+
+/** Review only the already selected low-score self order after the last
+ * movement attempt. Never borrow another soldier's rejected approach.
+ */
+private function string SweepReserveReason(XComGameState_Unit Soldier, const out AvailableAction Order,
+    int Slot, int PlayerID, int Turn, int HistoryIndex, XComGameState_BattleData Battle,
+    APX_ExplosiveCoverKnowledge Snapshot, const out array<int> RiskActors)
+{
+    if (Soldier == none || RiskActors.Find(Soldier.ObjectID) == INDEX_NONE)
+        return "unproven_route";
+    if (!SweepClaimCurrent(PlayerID, HistoryIndex) || !CurrentFireDecision(HistoryIndex, PlayerID)
+        || !class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID)
+        || `XCOMHISTORY.GetGameStateForObjectID(Soldier.ObjectID) != Soldier
+        || Soldier.bRemoved || !Soldier.IsAbleToAct() || !class'APX_MissionPlanner'.static.HasSweepMovePoints(Soldier))
+        return "changed";
+    if (!class'APX_MissionPlanner'.static.HasSolePendingSweep(Battle)
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier)
+        || PatrolAmbushPlanner == none || PatrolAmbushPlanner.CurrentPhase() != 'none'
+        || PatrolAmbushPlanner.CanWaitForContact() || !bSquadOverwatchSafe)
+        return "priority";
+    if (SweepReserve == none || !SweepReserve.Available(PlayerID, Turn, Soldier.ObjectID, HistoryIndex, Battle))
+        return "limit";
+    if (!SafeSweepOrigin(Soldier, Snapshot))
+        return "unsafe_origin";
+    if (!CanUseAction(Soldier, Order, Slot) || !class'APX_PreContactPoison'.static.HasFundedSweepArm(Soldier, Order, Slot))
+        return "unfunded";
+    if (!CurrentFireDecision(HistoryIndex, PlayerID))
+        return "changed";
+    return "unsafe_route";
 }
 
 /** Find a native self reload and the same legal arm on the active primary.
@@ -4465,6 +4526,7 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Unit BudgetPreparationUnit, ShortPreparationPartner, SweepRecoveryUnit;
     local array<TTile> FailedSweepGoal;
     local array<SweepRecoveryOption> SweepOptions;
+    local array<int> SweepRiskActors;
     local SweepRecoveryOption RepeatSweep;
     local float RepeatGain;
     local int ComparedRepeatArmID;
@@ -4564,7 +4626,8 @@ function MakeDecision(XComTacticalController PC)
     local int MoveStopOmitted, MoveStopIndex;
     local XComGameState_Unit PatrolSupporter, PatrolScout;
     local bool bNativeStrikeOnly;
-    local bool bRoutineOverwatchContext, bCaptureRoutineArm;
+    local bool bRoutineOverwatchContext, bCaptureRoutineArm, bSweepReserve;
+    local string SweepReserveGate;
     local bool bRoutineOverwatchHold, bContactReactionSelected;
     local int RevealedContactSlot;
     local APX_SquadPlanner ContactOpening;
@@ -4660,6 +4723,9 @@ function MakeDecision(XComTacticalController PC)
     FocusStartIndex = `XCOMHISTORY.FindStartStateIndex();
     FocusBattle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(
         class'XComGameState_BattleData', true));
+    if (SweepReserve == none)
+        SweepReserve = new(self) class'APX_SweepReserve';
+    SweepReserve.Observe(`XCOMHISTORY, FocusBattle, PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     if (RepeatRisk == none)
         RepeatRisk = new(self) class'APX_RepeatGrenadeRisk';
     RepeatRisk.Refresh(PlayerRef.ObjectID, PlayerState.PlayerTurnCount, FocusHistoryIndex,
@@ -6546,7 +6612,7 @@ function MakeDecision(XComTacticalController PC)
             ContactSnapshotUnits, ContactSnapshotInteractives, bContactSnapshotComplete, ContactSnapshotReason,
             ExplosionSnapshot, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS,
             RemainingTempoCoverChecks, RemainingConcealmentChecks, CandidatePath, Score, CandidateContactEvidence,
-            SweepRecoveryUnit, SweepRecoveryMarker))
+            SweepRecoveryUnit, SweepRecoveryMarker, SweepRiskActors))
     {
         BestUnit = SweepRecoveryUnit;
         BestPath = CandidatePath;
@@ -6569,9 +6635,23 @@ function MakeDecision(XComTacticalController PC)
 
     bRoutineOverwatchContext = IsRoutineOverwatchContext(bCombatThreats, bPatrolActive,
         PatrolAmbushPlanner.HasActiveStaging(), AmbushPreparationActions, bSquadOverwatchSafe);
+    if (SweepOptions.Length > 0 && bRoutineOverwatchContext && bHavePlan && BestScore == 2.0
+        && MeaningfulActionsThisTurn == 0 && !bMove && !bArea && BestUnit != none && BestLocations.Length == 0
+        && bContactSnapshotComplete && !bAnyReadyObjective && !bSquadUrgentHealAvailable
+        && CivilianMargin < 0 && !bSelectedPatrolReaction && !bCoordinateOpening)
+    {
+        SweepReserveGate = SweepReserveReason(BestUnit, BestAction, BestTargetIndex, PlayerRef.ObjectID,
+            PlayerState.PlayerTurnCount, FocusHistoryIndex, FocusBattle, ExplosionSnapshot, SweepRiskActors);
+        bSweepReserve = SweepReserveGate == "unsafe_route";
+        if (MissionRecorder != none)
+            MissionRecorder.QueueRoutineOverwatchMarker("sweep_reserve",
+                "owner=" $ PlayerRef.ObjectID @ "turn=" $ PlayerState.PlayerTurnCount
+                @ "history=" $ FocusHistoryIndex @ "unit=" $ BestUnit.ObjectID
+                @ "arm=" $ BestAction.AbilityObjectRef.ObjectID @ "gate=" $ SweepReserveGate);
+    }
     if (!bRoutineOverwatchContext)
         RoutineOverwatch.ExcludeFromStreak();
-    else
+    else if (!bSweepReserve)
         RecordRoutineOverwatchDecision(PlayerState.PlayerTurnCount, bHavePlan, BestScore,
             MoveStopDiagnostics, MoveStopOmitted);
 
@@ -6591,7 +6671,7 @@ function MakeDecision(XComTacticalController PC)
     // Avoid burning whole turns on overwatch forever when no objective, attack
     // or useful move can be found. An unknown scripted objective needs a human.
     if ((!bHavePlan || (BestScore <= 2.0 && MeaningfulActionsThisTurn == 0))
-        && !bCombatThreats)
+        && !bCombatThreats && !bSweepReserve)
     {
         if (bPatrolActive && AutoEndTurn && PatrolAmbushPlanner != none
             && PatrolAmbushPlanner.CanWaitForContact()
@@ -6762,7 +6842,7 @@ function MakeDecision(XComTacticalController PC)
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
     // A pre-stop Sweep move must still belong to the active player and
     // have a current native StandardMove offer after all route checks.
-    bCheckApproach = !bArea && (bCheckAid || (bMove && (ContactOpening != none || SweepRecoveryUnit != none))
+    bCheckApproach = !bArea && (bCheckAid || bSweepReserve || (bMove && (ContactOpening != none || SweepRecoveryUnit != none))
         || (ComparedRepeatArmID > 0 && ((bMove && RepeatGain > 0.0)
             || (!bMove && BestAction.AbilityObjectRef.ObjectID == ComparedRepeatArmID)))
         || (!bMove && CivilianDelay != none && CivilianMargin == 0)
@@ -6785,6 +6865,8 @@ function MakeDecision(XComTacticalController PC)
             BestAction, bMove, BestTargetIndex))
         || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,
             BestAction, BestTargetIndex)
+        || (bSweepReserve && SweepReserveReason(BestUnit, BestAction, BestTargetIndex, PlayerRef.ObjectID,
+            PlayerState.PlayerTurnCount, FocusHistoryIndex, FocusBattle, ExplosionSnapshot, SweepRiskActors) != "unsafe_route")
         || (SweepRecoveryUnit != none && (BestUnit != SweepRecoveryUnit
             || !class'APX_MissionPlanner'.static.HasSweepMovePoints(SweepRecoveryUnit)))
         || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
@@ -6938,6 +7020,8 @@ function MakeDecision(XComTacticalController PC)
             RoutineArmTurn = PlayerState.PlayerTurnCount;
             RoutineArmHistory = `XCOMHISTORY.GetCurrentHistoryIndex();
         }
+        if (bSweepReserve)
+            SweepReserve.Spend(RoutineArmTurn, RoutineArmSource, RoutineArmHistory);
         SubmittedContext = class'XComGameStateContext_Ability'.static.ActivateAbility_ReturnContext(
             BestAction, BestTargetIndex, BestLocations);
         OwnedActionContext = SubmittedContext;
@@ -7024,6 +7108,8 @@ function MakeDecision(XComTacticalController PC)
                     @ "memory_entries=" $ RouteTempo.CountVisits());
         }
         RecordMove(BestUnit, BestPath, bLeftWhileConcealed);
+        if (SweepReserve != none && BestScore > 2.0)
+            SweepReserve.NoteMove(PlayerRef.ObjectID, BestUnit.ObjectID, FocusHistoryIndex, DetonationCaptureFrame, BestPath);
     }
     if (bPostOpeningCheck && MissionRecorder != none)
         MissionRecorder.Marker("patrol_post_opening_cover",
@@ -7146,6 +7232,7 @@ simulated event Destroyed()
     DetonationCaptureHistory = none;
     DetonationCaptureFrame = none;
     RetainedDetonationMoves.Length = 0;
+    SweepReserve = none;
     SweepProbeHistory = none;
     SweepProbeFrame = none;
     CivilianProbeHistory = none;
