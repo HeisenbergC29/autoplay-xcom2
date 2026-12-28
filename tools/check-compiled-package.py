@@ -77,6 +77,7 @@ OPTIONAL_CLASSES = {
     "APX_MissionScore": "Object",
     "APX_NativeMultiTarget": "Object",
     "APX_NativeSkill": "Object",
+    "APX_WeaponArea": "Object",
     "APX_PatrolAmbushPlanner": "Object",
     "APX_PatrolKnowledge": "Object",
     "APX_PinionsKnowledge": "Object",

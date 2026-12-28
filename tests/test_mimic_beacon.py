@@ -179,7 +179,7 @@ class MimicBeaconTests(unittest.TestCase):
         """Execute the controller's actual handoff from area proposal into action ranking."""
         source = function_body(CONTROLLER.read_text(), "MakeDecision")
         start = source.index("if (bGrenadeCandidate && CanUseAreaPlan")
-        end = source.index("CandidatePath.Length = 0;", start)
+        end = source.index("if (AreaPlanner == none && UnitState.FindAbility(", start)
         body = source[start:end] + "return (bArea,BestScore);"
         rank = self.area.compile("RankNativeThrow", "bGrenadeCandidate,Candidate,TargetIndex,CandidateLocations,CandidateAim,Score,BestScore,UnitState,bArea", body)
         return rank(*plan, attack_score, self.shooter, False)

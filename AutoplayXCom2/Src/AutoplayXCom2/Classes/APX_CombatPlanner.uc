@@ -3657,6 +3657,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'KillZone')
+        return "reserve_marked_cone";
     if (AbilityName == 'Insanity')
         return "psi_contest_tiers";
     if (AbilityName == 'Grapple')
