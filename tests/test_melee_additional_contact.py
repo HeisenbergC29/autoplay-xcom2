@@ -79,7 +79,7 @@ class ContactFixture:
     def configure_member(member, damage=3.0, aim=65.0, flags=0):
         """Install base facts while leaving transient enemy resources unreadable."""
         member.GetBaseStat=Mock(return_value=aim)
-        member.GetPrimaryWeapon=Mock(return_value=NS(GetMyTemplate=lambda:NS(BaseDamage=NS(Damage=damage,PlusOne=0))))
+        member.GetPrimaryWeapon=Mock(return_value=NS(GetMyTemplate=lambda:NS(Aim=0,BaseDamage=NS(Damage=damage,PlusOne=0))))
         member.capability_flags=flags
         member.TurnStartLocation=Tile(8,4,0)
 

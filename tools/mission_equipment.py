@@ -1,4 +1,4 @@
-"""Trace v125 through v166 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v167 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -492,6 +492,25 @@ def evaluation(offer):
     return 'no_recorded_evaluation'
 
 
+def enemy_profile(row):
+    """Keep the observed direct kill multiplier separate from exposure and from any actual attack."""
+    fields = ('aim', 'weapon_mean_damage', 'threat_weight', 'target_threat', 'direct_kill_threat')
+    if (row.get('source') != 'visible_template' or not number(row.get('enemy'))
+            or not all(score(row.get(key)) for key in fields)
+            or not number(row.get('weapon_aim'), -2147483648)
+            or not number(row.get('mind_control_nominal_turns'), 0)
+            or not number(row.get('capabilities'), 0) or row['capabilities'] > 7
+            or not 0.6 <= row['direct_kill_threat'] <= 1.925):
+        return None
+    flags = row['capabilities']
+    if row['mind_control_nominal_turns'] and not flags & 1:
+        return None
+    profile = {key: row.get(key) for key in (*fields, 'enemy', 'seq', 'primary_weapon', 'weapon_aim',
+                                            'mind_control_nominal_turns', 'template')}
+    profile.update(control=bool(flags & 1), area=bool(flags & 2), support=bool(flags & 4))
+    return profile
+
+
 def summarize(records, decisions, availability, conflicts, broken_after):
     """Stream ordered batches alongside the session, without expanding repeated lists."""
     start = next((r for r in records if r['event'] == 'start'), None)
@@ -501,6 +520,7 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     elif not any(r['event'] == 'equipment' for r in records):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS))
+    profiles = []
     updates = availability.iter_updates(records, conflicts, broken_after)
     change = next(updates, None)
     for row in records:
@@ -512,7 +532,13 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-    return replay.summary(records)
+            if (row['event'] == 'enemy_knowledge' and start and start.get('revision') == 'mission-report-v167'
+                    and (profile := enemy_profile(row))):
+                profiles.append(profile)
+    report = replay.summary(records)
+    if profiles:
+        report['enemy_profiles'] = profiles
+    return report
 
 
 def grenade_line(offer):
@@ -568,4 +594,9 @@ def summary_lines(report):
         f"no recorded evaluation={states.get('no_recorded_evaluation', 0)}, non-input={states.get('not_input', 0)}",
         f"  Linked orders={counts['orders']}, accepted={counts['accepted']}, "
         f"confirmed results={counts['resolved']}, gaps={len(report['gaps'])}, unlinked={len(report['unlinked'])}",
+        *(f"  Enemy potential unit={p['enemy']} seq={p['seq']} weapon={p['primary_weapon']} "
+          f"offense={p['aim']} weapon aim={p['weapon_aim']} control={p['control']} "
+          f"nominal control ticks={p['mind_control_nominal_turns']} area={p['area']} support={p['support']} "
+          f"exposure={p['target_threat']} direct kill weight={p['direct_kill_threat']}"
+          for p in report.get('enemy_profiles', ())[:12]),
     ]
