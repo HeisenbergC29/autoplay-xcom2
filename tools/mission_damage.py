@@ -1186,6 +1186,157 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
     }
 
 
+def terminal_finish(records, context):
+    """Return one drained finish observation at the confirmed tactical end, or None on inconsistent clocks."""
+    start, end = records[0], records[-1]
+    history = index(end.get('history'))
+    initial = index(start.get('history'))
+    if (start['event'] != 'start' or end['event'] != 'end' or not history or initial is None or initial >= history
+            or end.get('reason') != 'tactical_game_ended' or end.get('outcome') not in ('win', 'loss')
+            or index(end.get('history_pending')) != 0 or end.get('details_truncated') is not False
+            or end.get('damage_reserve_exhausted') is not False):
+        return None
+    if any(key.startswith('context_') for key in end) and (
+            not context or context['status'] != 'recovered' or context['final'] != 'same_mission'
+            or context['last_valid'] != history or context['observed'] != history):
+        return None
+    finish = None
+    clock = initial
+    for row in records[1:-1]:
+        event = row['event']
+        if event in ('start', 'end', 'recording_context_lost'):
+            return None
+        if event in RESULT_EVENTS or event in (NATIVE_DAMAGE_EVENT, BLEEDOUT_EVENT, 'unit_loss', 'patrol_drain'):
+            if (source_history := index(row.get('history'))) is None or source_history > history:
+                return None
+        stamp = live_history(row)
+        if stamp is not None:
+            if not clock <= stamp <= history:
+                return None
+            clock = stamp
+        if event == 'phase':
+            if finish or stamp is None:
+                return None
+            if row.get('phase') == 'finish':
+                if stamp != history or index(row.get('history_drained')) != history:
+                    return None
+                finish = row
+    return finish
+
+
+def terminal_samples(records, finish, targets):
+    """Index the last earlier and sole finish sample per unit without dating undated snapshots.
+
+    A previous committed loss needs a fresh sample. A change of side,
+    a competing result in the final frame or a repeated loss blocks that unit.
+    """
+    earlier, final, losses = {}, {}, {}
+    blocked = set()
+    history = finish['history']
+    for row in records:
+        event = row['event']
+        if event in RESULT_EVENTS or event in (NATIVE_DAMAGE_EVENT, BLEEDOUT_EVENT):
+            if row.get('history') == history:
+                blocked.add(index(row.get('target')))
+            continue
+        if event not in ('unit', 'unit_loss') or (unit := index(row.get('id'))) not in targets:
+            continue
+        if row.get('scope') != 'friendly' or row.get('mind_controlled') is True:
+            blocked.add(unit)
+        if event == 'unit_loss':
+            if unit in losses or row['seq'] >= finish['seq']:
+                blocked.add(unit)
+            if index(row.get('history')) == history:
+                losses[unit] = row
+            else:
+                earlier.pop(unit, None)
+        elif row['seq'] < finish['seq']:
+            stamp = index(row.get('history'))
+            if unit in losses or ('history' in row and (stamp is None or stamp >= history)):
+                blocked.add(unit)
+            earlier[unit] = row
+        else:
+            if unit in final or index(row.get('history', history)) != history:
+                blocked.add(unit)
+            final[unit] = row
+    return {unit: (earlier[unit], losses[unit], final[unit])
+            for unit in (earlier.keys() & losses.keys() & final.keys()) - blocked}
+
+
+def terminal_comparison(drop, before, loss, after):
+    """Compare two observed maxima with one adjacent HP pair, keeping the cause unknown.
+
+    Require full prior health so the final deficit cannot include an older
+    wound. Never promote a maximum comparison into an attack or a heal.
+    """
+    if (drop['seq_before'] != loss['seq'] or drop['seq'] != loss['seq']
+            or drop['hp_before'] != loss.get('hp_before') or drop['hp_after'] != loss.get('hp')
+            or drop['history_after'] != loss['history'] - 1 or drop['history_through'] != loss['history']
+            or drop.get('overlapping_native_results') or loss.get('alive') is not True or loss.get('dead') is not False
+            or before.get('template') != after.get('template')):
+        return None
+    for sample, hp in ((before, drop['hp_before']), (after, drop['hp_after'])):
+        pair = health_pair(sample.get('hp'), sample.get('max_hp'))
+        if (not pair or not 0 < pair[0] <= pair[1] or pair[0] != hp or sample.get('alive') is not True
+                or sample.get('removed') is not False or sample.get('mind_controlled') is not False):
+            return None
+    if before['hp'] != before['max_hp'] or before['max_hp'] <= after['max_hp']:
+        return None
+    return dict(loss_seq=loss['seq'], earlier_seq=before['seq'], final_seq=after['seq'],
+                earlier_max_hp=before['max_hp'], final_max_hp=after['max_hp'],
+                max_hp_drop=before['max_hp'] - after['max_hp'], final_deficit=after['max_hp'] - after['hp'])
+
+
+def attach_terminal_health(records, summary):
+    """Enrich existing unexplained drops from a continuous recording without changing any totals."""
+    damage = summary['unattributed_damage']
+    drops = damage['unexplained_hp_drops']
+    if not drops or damage['coverage']['status'] != 'recorded_portion':
+        return
+    finish = terminal_finish(records, summary.get('recording_context'))
+    if not finish:
+        return
+    history = finish['history']
+    targets = {unit for row in records if row['event'] == 'unit_loss' and row.get('scope') == 'friendly'
+               and row.get('history') == history and (unit := index(row.get('id')))}
+    samples = terminal_samples(records, finish, targets)
+    compared = []
+    for drop in drops:
+        if drop['unit'] not in samples or drop['history'] != history:
+            continue
+        proof = terminal_comparison(drop, *samples[drop['unit']])
+        if proof:
+            drop['terminal_comparison'] = proof
+            compared.append(drop)
+    if compared:
+        damage['terminal_health'] = terminal_totals(compared, len(targets), finish, records[-1],
+                                                    damage.get('observed_attack_damage', ()))
+
+
+def terminal_totals(compared, count, finish, end, attacks):
+    """Sum only compared rows. Report resolved attack HP separately when all those hits have measured losses."""
+    details = [row['terminal_comparison'] for row in compared]
+    measured = [row['hp_loss'] if health_pair(row['hp_before'], row['hp_after']) else None for row in attacks]
+    return dict(history=finish['history'], finish_seq=finish['seq'], end_seq=end['seq'], outcome=end['outcome'],
+                compared_units=len(compared), recorded_loss_units=count, hp_drop=sum(row['hp_loss'] for row in compared),
+                max_hp_drop=sum(row['max_hp_drop'] for row in details),
+                final_deficit=sum(row['final_deficit'] for row in details),
+                below_maximum=sum(row['final_deficit'] > 0 for row in details),
+                observed_attack_hp_loss=sum(measured) if measured and None not in measured else None)
+
+
+def terminal_summary_line(total):
+    """Label the comparison's denominator and keep the independent attack subtotal outside it."""
+    attack = total['observed_attack_hp_loss']
+    suffix = f" Separate HP loss from observed attacks={attack}." if attack is not None else ''
+    return (f"  Terminal health (history={total['history']}, finish seq={total['finish_seq']}, "
+            f"end seq={total['end_seq']}, outcome={total['outcome']}). "
+            f"Compared {total['compared_units']}/{total['recorded_loss_units']} units with recorded final losses. "
+            f"For compared units only, HP drop={total['hp_drop']}, maximum HP drop={total['max_hp_drop']}, "
+            f"final deficit={total['final_deficit']} across {total['below_maximum']} below maximum. "
+            f"Cause and time of maximum change unknown.{suffix}")
+
+
 def damage_summary_lines(damage):
     """Format the per-mission evidence and the observation boundary for the CLI."""
     hits = damage['resolved_target_losses']
@@ -1252,11 +1403,18 @@ def damage_summary_lines(damage):
             if 'incapacitated_after' in row:
                 detail += f", incapacitated after={row['incapacitated_after']}"
             yield detail + ')'
+            if comparison := row.get('terminal_comparison'):
+                yield (f"      Terminal comparison (unit_loss seq={comparison['loss_seq']}, "
+                       f"max HP {comparison['earlier_max_hp']} at unit seq={comparison['earlier_seq']} "
+                       f"-> {comparison['final_max_hp']} at unit seq={comparison['final_seq']}, "
+                       f"final deficit={comparison['final_deficit']}).")
             if proof := row.get('pinions_resolution'):
                 yield (f"      Blazing Pinions resolved in the same frame as {row['damage_key']} "
                        f"(cast history={proof['cast_history']}, result history={proof['result_history']}, "
                        f"reported history={proof['reported_history']}, field seq={proof['field_seq']}). "
                        "Damage source masked, individual impact center unknown.")
+    if 'terminal_health' in damage:
+        yield terminal_summary_line(damage['terminal_health'])
     if coverage['reasons']:
         yield ('  Damage evidence coverage is partial (' + ', '.join(coverage['reasons'])
                + f"). Last seq={coverage['last_seq']}, limit decision={coverage['limit_decision']}, "
