@@ -278,7 +278,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         }
 
         // The player orders only the first entry. Its listener owns any follow-up.
-        if (AbilityName == 'ChainShot')
+        if (AbilityName == 'ChainShot' || AbilityName == 'Suppression')
         {
             if (UnitCache.UnitObjectRef.ObjectID != UnitState.ObjectID
                 || UnitCache.LastUpdateHistoryIndex != ContactHistoryIndex)
@@ -3656,6 +3656,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'Suppression')
+        return "remove_reserve_and_reduce_aim";
     if (AbilityName == 'ChainShot')
         return "conditional_second_shot";
     if (default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE)

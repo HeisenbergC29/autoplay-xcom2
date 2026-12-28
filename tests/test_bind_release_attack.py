@@ -305,7 +305,7 @@ class BindReleaseTests(unittest.TestCase):
         prefix=prefix.replace("class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(\n        UnitState.ControllingPlayer.ObjectID, VisibleEnemies);","VisibleEnemies = ReadVisible();")
         start=body.index("if (AbilityTemplate.AbilityMultiTargetStyle != none")
         if "NativeSkill" in self.env:
-            branch=body[body.index("if (AbilityName == 'ChainShot')"):start]
+            branch=body[body.index("if (AbilityName == 'ChainShot'"):start]
             branch=branch.replace("Index = class'APX_NativeSkill'.static.BestSlot(",
                                   "Index,CandidateScore = NativeSkill.BestSlot(")
             prefix+=branch.replace("ContactHistoryIndex, HunkerRecorder, CandidateScore);",
