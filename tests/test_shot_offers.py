@@ -20,7 +20,7 @@ from uc_math import load_uc_function
 SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
 FIELDS = "ScanFailure|ComparisonFailure|Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
-           "|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
+           "|EffectFailure|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
            "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview"
            "|StandardBind|StandardThreshold|StandardReached|PricedTarget")
