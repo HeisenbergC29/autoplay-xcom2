@@ -3657,6 +3657,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'Interact_OpenDoor')
+        return "open_selected_crossing";
     if (AbilityName == 'KillZone')
         return "reserve_marked_cone";
     if (AbilityName == 'RocketLauncher')
