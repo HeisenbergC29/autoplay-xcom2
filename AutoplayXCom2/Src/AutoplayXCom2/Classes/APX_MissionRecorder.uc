@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v164|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v165|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -2358,6 +2358,49 @@ private static function XComGameState_Effect TickedEffectInFrame(XComGameStateCo
     return XComGameState_Effect(TickContext.AssociatedState.GetGameStateForObjectID(TickContext.TickedEffect.ObjectID));
 }
 
+/** Require the same living enemy on both sides of the committed frame.
+ * Report only a net HP increase at a stable maximum, never a forecast. */
+private function bool EnemyHealthIncreased(XComGameState_Unit BeforeUnit, XComGameState_Unit Target)
+{
+    return BeforeUnit != none && Target != none && Target.ObjectID > 0 && BeforeUnit.ObjectID == Target.ObjectID
+        && Target.GetAssociatedPlayerID() > 0 && Target.GetAssociatedPlayerID() != OwnerPlayerID
+        && BeforeUnit.GetAssociatedPlayerID() == Target.GetAssociatedPlayerID()
+        && (Target.GetTeam() == eTeam_Alien || Target.GetTeam() == eTeam_TheLost)
+        && BeforeUnit.GetTeam() == Target.GetTeam() && !BeforeUnit.IsMindControlled() && !Target.IsMindControlled()
+        && BeforeUnit.IsAlive() && Target.IsAlive() && !BeforeUnit.bRemovedFromPlay && !Target.bRemovedFromPlay
+        && BeforeUnit.GetCurrentStat(eStat_HP) > 0 && Target.GetCurrentStat(eStat_HP) > BeforeUnit.GetCurrentStat(eStat_HP)
+        && BeforeUnit.GetMaxStat(eStat_HP) == Target.GetMaxStat(eStat_HP)
+        && Target.GetCurrentStat(eStat_HP) <= Target.GetMaxStat(eStat_HP);
+}
+
+/** Read the tick's own committed effect and its original source. Ordinary detail
+ * output only, with no visibility override, effect invocation or damage reserve. */
+private function RecordEnemyRegeneration(XComGameState_Unit BeforeUnit, XComGameState_Unit Target,
+    XComGameStateContext_TickEffect TickContext, int HistoryIndex)
+{
+    local XComGameState_Effect EffectState;
+    local X2Effect_Regeneration Regen;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || bLimitReported || bTerminalScoreWritten
+        || TickContext == none || TickContext.InterruptionStatus == eInterruptionStatus_Interrupt
+        || TickContext.AssociatedState == none || TickContext.AssociatedState.HistoryIndex != HistoryIndex
+        || !EnemyHealthIncreased(BeforeUnit, Target))
+        return;
+    EffectState = TickedEffectInFrame(TickContext);
+    if (EffectState == none || EffectState.ObjectID != TickContext.TickedEffect.ObjectID
+        || EffectState.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Target.ObjectID
+        || EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID <= 0)
+        return;
+    Regen = X2Effect_Regeneration(EffectState.GetX2Effect());
+    if (Regen == none || Regen.Class != class'X2Effect_Regeneration' || Regen.HealAmount <= 0
+        || Target.GetCurrentStat(eStat_HP) - BeforeUnit.GetCurrentStat(eStat_HP) > Regen.HealAmount)
+        return;
+    Emit("enemy_regeneration", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+        $ "|target=" $ Target.ObjectID $ "|target_scope=enemy|source=" $ EffectState.ApplyEffectParameters.SourceStateObjectRef.ObjectID
+        $ "|tick_effect_id=" $ EffectState.ObjectID $ "|tick_class=X2Effect_Regeneration|nominal_hp=" $ Regen.HealAmount
+        $ "|max_hp=" $ Target.GetMaxStat(eStat_HP) $ ObservedTargetHealthFields(BeforeUnit, Target));
+}
+
 /** Observe stock terminal bleeding separately from hits, which log via TakeDamage.
  * Require adjacent friendly states and the expired native instance in this frame. */
 private function RecordBleedoutDeath(XComGameState_Unit Target, XComGameState_Unit BeforeUnit,
@@ -2966,6 +3009,8 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
         if (bHasBeforeFrame)
             BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
                 Target.ObjectID, eReturnType_Reference, BeforeHistoryIndex));
+        if (!bHasFreshDamage && BeforeHistoryIndex == HistoryIndex - 1)
+            RecordEnemyRegeneration(BeforeUnit, Target, XComGameStateContext_TickEffect(FrameContext), HistoryIndex);
         if (Target.GetAssociatedPlayerID() != OwnerPlayerID
             && (BeforeUnit == none || BeforeUnit.GetAssociatedPlayerID() != OwnerPlayerID))
             continue;

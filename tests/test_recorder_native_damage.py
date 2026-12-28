@@ -160,6 +160,8 @@ def adapt_uc(body):
                         "for Index in range(Blast.HistoryIndex-1, Parent.HistoryIndex-2, -1)")
     body = body.replace("class'X2TacticalVisibilityHelpers'.static.GetVisibilityMgr()", 'VisibilityManager')
     body = body.replace("class'X2StatusEffects'.default.BurningName", '"Burning"')
+    body = body.replace("class'APX_FullIntel'.default.EnableFullIntel", 'EnableFullIntel')
+    body = body.replace("class'X2Effect_Regeneration'", '"X2Effect_Regeneration"')
     body = body.replace("class'X2StatusEffects'.default.AcidBurningName", '"Acid"')
     body = body.replace("if (++Visited > 256)", "Visited += 1; if (Visited > 256)")
     body = body.replace("if (++Visited > 64)", "Visited += 1; if (Visited > 64)")
@@ -228,6 +230,8 @@ class NativeDamageRecorderTests(unittest.TestCase):
             XComGameStateContext_AreaDamage=lambda c: c if c.kind == "area_damage" else None,
             XComGameStateContext_TickEffect=lambda c: c if c.kind == "effect_tick" else None,
             XComGameState_Effect=lambda value: value, PoisonStatusName="Poisoned",
+            EnableFullIntel=True, eTeam_Alien="alien", eTeam_TheLost="lost",
+            X2Effect_Regeneration=lambda value: value if hasattr(value, "HealAmount") else None,
             X2Effect_BleedingOut=lambda value: value if value.EffectName == "BleedingOut" else None,
             PatrolReactionFields=lambda *_: "", RecordScoreDeltas=lambda _: None,
             ReconciledHistory=0, ReconcileMissionDeltas=lambda _: False,
@@ -245,6 +249,8 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("MatchesTickDamage", "Hit,Applied,TargetID", ""),
             ("TickedDamageStatusFields", "Damage,TargetID,bSourceDisclosed", ""),
             ("TickedEffectInFrame", "TickContext", ""),
+            ("EnemyHealthIncreased", "BeforeUnit,Target", ""),
+            ("RecordEnemyRegeneration", "BeforeUnit,Target,TickContext,HistoryIndex", ""),
             ("RecordBleedoutDeath", "Target,BeforeUnit,TickContext,HistoryIndex", ""),
             ("EnvironmentReferenceStrength", "Damage,EventState,TargetID,bSingleHit", ""),
             ("ObservedEnvironmentObject", "ObjectID,HistoryIndex", ""),
