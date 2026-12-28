@@ -4452,6 +4452,28 @@ function bool CurrentFireDecision(int HistoryIndex, int PlayerID)
         && `TACTICALRULES.GetLocalClientPlayerObjectID() == PlayerID;
 }
 
+/** Recheck the local controller, turn and frozen source at the final send boundary. Retry a stale offer once. */
+private function bool PermitSubmission(XComTacticalController PC, APX_OrderGuard Guard,
+    XComGameState_Unit Soldier, int HistoryIndex, int PlayerID, bool bMove, const out array<TTile> Path,
+    const out AvailableAction Planned, int Slot, bool bArea, const out array<vector> Locations)
+{
+    if (PC != none && PC.m_XGPlayer != none && PC.m_XGPlayer.ObjectID == PlayerID
+        && Guard != none && CurrentFireDecision(HistoryIndex, PlayerID)
+        && Guard.Confirm(Soldier, HistoryIndex, bMove, Path, Planned, Slot, bArea, Locations)
+        && CurrentFireDecision(HistoryIndex, PlayerID))
+        return true;
+    UntilDecision = FMax(0.25, DecisionInterval);
+    if (CurrentFireDecision(HistoryIndex, PlayerID))
+    {
+        if (MissionRecorder != none)
+            MissionRecorder.Marker("player_order_rejected", "history=" $ HistoryIndex @ "move=" $ bMove);
+        if (RejectedSkillFrame == DetonationCaptureFrame)
+            StopWithStatus("Player order still unavailable after replanning", StatusNoPlan);
+        RejectedSkillFrame = DetonationCaptureFrame;
+    }
+    return false;
+}
+
 /** Issue at most one comparison per committed decision. A cache drift
  * retries ordinary planning once without this optional comparison.
  */
@@ -4492,6 +4514,7 @@ private function RememberOpening(APX_FireOrder Order, XComGameStateContext_Abili
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
+    local APX_OrderGuard OrderGuard;
     local name AreaInput;
     local int AreaIndex;
     local int DoorSlot;
@@ -6993,6 +7016,9 @@ function MakeDecision(XComTacticalController PC)
             BestTargetIndex = DoorSlot;
         }
     }
+    // Pin the owned source before the recorder reads previews and the area planner refreshes targets.
+    OrderGuard = new(self) class'APX_OrderGuard';
+    OrderGuard.Capture(BestUnit, bMove, BestAction);
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
@@ -7044,9 +7070,6 @@ function MakeDecision(XComTacticalController PC)
             StopWithStatus("Movement visualizer is unavailable", StatusRejected);
             return;
         }
-        // The stock helper copies the human cursor's waypoints. They must not
-        // be applied to an independently planned route or a different soldier.
-        PC.m_kPathingPawn.ClearAllWaypoints();
         bLeftWhileConcealed = BestPath.Length > 1 && BestPath[0] == BestUnit.TileLocation
             && BestUnit.IsConcealed();
         if (BestMovePlanner == "mission")
@@ -7061,6 +7084,11 @@ function MakeDecision(XComTacticalController PC)
             UntilDecision = FMax(0.25, DecisionInterval);
             return;
         }
+        if (!PermitSubmission(PC, OrderGuard, BestUnit, FocusHistoryIndex, PlayerRef.ObjectID, true,
+            BestPath, BestAction, BestTargetIndex, bArea, BestLocations))
+            return;
+        // The native helper copies cursor waypoints. Clear them only for a confirmed local move.
+        PC.m_kPathingPawn.ClearAllWaypoints();
         bSuccess = PC.GameStateMoveUnitSingle(XGUnit(BestUnit.GetVisualizer()), BestPath);
         `log("Move unit" @ BestUnit.ObjectID @ "tiles" @ BestPath.Length
             @ "to" @ BestPath[BestPath.Length - 1].X @ BestPath[BestPath.Length - 1].Y
@@ -7171,6 +7199,9 @@ function MakeDecision(XComTacticalController PC)
             bPatrolOpener = !bPatrolArm && PatrolAmbushPlanner.IsActualOpener(
                 BestAction, BestTargetIndex, BestUnit);
         }
+        if (!PermitSubmission(PC, OrderGuard, BestUnit, FocusHistoryIndex, PlayerRef.ObjectID, false,
+            BestPath, BestAction, BestTargetIndex, bArea, BestLocations))
+            return;
         // Freeze IDs and native history before the actual submission, not the candidate scan.
         bCaptureRoutineArm = !bArea && Ability != none
             && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Ability.GetMyTemplateName()) != INDEX_NONE;

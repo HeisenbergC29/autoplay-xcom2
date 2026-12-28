@@ -50,6 +50,8 @@ def controller_move(uc, submit, pathing, stop, recording=True):
         function_body(source, "BuildDispatchedMissionContact"), dict(uc, Log=lambda: None))
     recorder = NS(PrepareChosenMove=uc["PrepareChosenMove"], ChosenMove=uc["ChosenMove"])
     env = dict(bMove=True, bCheckApproach=False, bGrappling=False, bPreparingRun=False,
+               PermitSubmission=lambda *_: True, OrderGuard=None, FocusHistoryIndex=42, PlayerRef=NS(ObjectID=1),
+               BestAction=None, BestTargetIndex=-1, bArea=False, BestLocations=UCArray(),
                PC=NS(m_kPathingPawn=pathing, GameStateMoveUnitSingle=submit),
                MissionRecorder=recorder if recording else None, XGUnit=lambda obj: obj, StopWithStatus=stop,
                StatusRejected="rejected", BuildDispatchedMissionContact=builder,

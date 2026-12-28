@@ -79,6 +79,7 @@ OPTIONAL_CLASSES = {
     "APX_NativeSkill": "Object",
     "APX_WeaponArea": "Object",
     "APX_DoorCrossing": "Object",
+    "APX_OrderGuard": "Object",
     "APX_PatrolAmbushPlanner": "Object",
     "APX_PatrolKnowledge": "Object",
     "APX_PinionsKnowledge": "Object",

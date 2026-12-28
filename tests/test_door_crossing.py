@@ -110,7 +110,7 @@ class DoorTests(unittest.TestCase):
     def select(self,**changes):
         """Execute only the production post-selection crossing branch of MakeDecision."""
         source = (CLASSES/'APX_Controller.uc').read_text(encoding='utf-8-sig')
-        body = source[source.index('if (bMove',source.index('// Open only the next crossing')):source.index('// Freeze diagnostic')]
+        body = source[source.index('if (bMove',source.index('// Open only the next crossing')):source.index('// Pin the owned source')]
         body = body.replace("class'APX_MissionPlanner'.static.",'').replace("class'APX_DoorCrossing'.static.",'Doors.')
         env = dict(Doors=self.api,bArea=False,bVisibleThreats=False,FireOrder=None,BestMovePlanner='mission',
             bCheckApproach=False,bSquadUrgentHealAvailable=False,bAnyReadyObjective=False,bPatrolActive=False,

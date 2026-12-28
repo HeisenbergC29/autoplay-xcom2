@@ -361,7 +361,8 @@ def submission(case, player_id=1, review=None):
         BestLocations=UCArray(),BestScore=score,BestMovePlanner="mission" if move else "",
         bArea=False,bMove=move,bSelectedRoute=False,bCoordinateOpening=False,bContactReactionSelected=False,
         AmbushOutcome="",PlayerRef=ref(player_id),FocusHistoryIndex=case.index,Approach=case.map,AidTiming=t,
-        DecisionInterval=0.1,CurrentFireDecision=current,PC=NS(GameStateMoveUnitSingle=case.move),
+        DecisionInterval=0.1,CurrentFireDecision=current,OrderGuard=None, PermitSubmission=lambda *_:True,
+        PC=NS(m_kPathingPawn=NS(ClearAllWaypoints=lambda:None),GameStateMoveUnitSingle=case.move),
         Native=NS(ActivateAbility_ReturnContext=case.cast))
     env.setdefault("PullView", None)
     return compile_fragment("Submit","RejectedContactFrame",gate+dispatch,env)(None)
