@@ -1138,6 +1138,96 @@ def summarize_damage(records, sequence_gaps, truncated, invalid_sequences, perio
     }
 
 
+def enemy_sample(row):
+    """Return a live, identified visible enemy with a measured HP maximum and shield, or None."""
+    hp = health_pair(row.get('hp'), row.get('max_hp'))
+    shield = row.get('shield')
+    if (row.get('scope') != 'visible_enemy' or row.get('alive') is not True or row.get('removed') is not False
+            or row.get('mind_controlled', False) is not False or not index(row.get('id'))
+            or not hp or not 0 < hp[0] <= hp[1] or not health_pair(shield, 0) or shield < 0
+            or not isinstance(row.get('template'), str) or not row['template']):
+        return None
+    return row
+
+
+def enemy_increases(records):
+    """Compare successive samples, including possible gaps in visibility, without assigning a source or time."""
+    previous = {}
+    for row in records:
+        if row['event'] in ('patrol_history_gap', 'damage_history_gap', 'limit'):
+            previous.clear()
+        if row['event'] != 'unit':
+            continue
+        unit = index(row.get('id'))
+        before = previous.pop(unit, None)
+        if not enemy_sample(row):
+            continue
+        previous[unit] = row
+        if (before and row['template'] == before['template'] and row['max_hp'] == before['max_hp']
+                and row['hp'] > before['hp']):
+            yield dict(unit=unit, template=row['template'], earlier_seq=before['seq'], final_seq=row['seq'],
+                       hp_before=before['hp'], hp_after=row['hp'], max_hp=row['max_hp'],
+                       shield_before=before['shield'], shield_after=row['shield'], net_gain=row['hp']-before['hp'])
+
+
+def regeneration_tick(row):
+    """Validate the native tick's identity and measured gain. No actor is inferred from the enemy template."""
+    target, source, effect, history, nominal = (index(row.get(key)) for key in
+                                              ('target', 'source', 'tick_effect_id', 'history', 'nominal_hp'))
+    hp = health_pair(row.get('target_hp_before'), row.get('target_hp_after'))
+    shield = health_pair(row.get('target_shield_before'), row.get('target_shield_after'))
+    maximum = row.get('max_hp')
+    if (not all((target, source, effect, history, nominal)) or row.get('target_scope') != 'enemy'
+            or row.get('tick_class') != 'X2Effect_Regeneration' or row.get('target_alive_after') is not True
+            or not hp or not health_pair(maximum, 0) or not 0 < hp[0] < hp[1] <= maximum
+            or hp[1]-hp[0] > nominal or not shield or min(shield) < 0):
+        return None
+    return dict(unit=target, source=source, tick_effect_id=effect, tick_class=row['tick_class'],
+                history=history, turn=index(row.get('turn')), nominal_hp=nominal, max_hp=maximum,
+                hp_before=hp[0], hp_after=hp[1], net_gain=hp[1]-hp[0], shield_before=shield[0], shield_after=shield[1])
+
+
+def regeneration_ticks(records, start):
+    """Admit one consistent observation per committed tick in a full-intelligence recording."""
+    initial = index(start.get('history'))
+    if (initial is None or start.get('full_intel_enabled') is not True
+            or start.get('revision') != 'mission-report-v165'):
+        return
+    gaps = periodic_gaps(records, ())
+    ticks = defaultdict(list)
+    for row in records:
+        if row['event'] == 'enemy_regeneration' and (history := index(row.get('history'))):
+            ticks[history].append(row)
+    for history, rows in ticks.items():
+        tick = regeneration_tick(rows[0])
+        if (tick and history > initial and continuous_history(gaps, tick['unit'], history - 1, history)
+                and all(regeneration_tick(row) == tick for row in rows[1:])):
+            yield dict(tick, seq=rows[0]['seq'])
+
+
+def attach_enemy_health(records, damage, through):
+    """Keep intervals and native events separate. Their values may overlap and must never be added together."""
+    if through <= 0 or records[0]['event'] != 'start':
+        return
+    prefix = [row for row in records if row['seq'] <= through]
+    if intervals := list(enemy_increases(prefix)):
+        damage['enemy_hp_increases'] = intervals
+    if ticks := list(regeneration_ticks(prefix, records[0])):
+        damage['enemy_regeneration_ticks'] = ticks
+
+
+def enemy_health_lines(damage):
+    """Render source-free interval differences and independently measured effect frames."""
+    for row in damage.get('enemy_hp_increases', ()):
+        yield (f"    Enemy HP increase between samples (unit={row['unit']}, seq={row['earlier_seq']}..{row['final_seq']}, "
+               f"HP {row['hp_before']}->{row['hp_after']}, shield {row['shield_before']}->{row['shield_after']}, "
+               "source unknown, may overlap recorded ticks).")
+    for row in damage.get('enemy_regeneration_ticks', ()):
+        yield (f"    Enemy regeneration tick (unit={row['unit']}, history={row['history']}, seq={row['seq']}, "
+               f"effect={row['tick_effect_id']}, source={row['source']}, nominal HP={row['nominal_hp']}, "
+               f"HP {row['hp_before']}->{row['hp_after']}, shield {row['shield_before']}->{row['shield_after']}).")
+
+
 def terminal_finish(records, context):
     """Return one drained finish observation at the confirmed tactical end, or None on inconsistent clocks."""
     start, end = records[0], records[-1]
@@ -1365,6 +1455,7 @@ def damage_summary_lines(damage):
                        "Damage source masked, individual impact center unknown.")
     if 'terminal_health' in damage:
         yield terminal_summary_line(damage['terminal_health'])
+    yield from enemy_health_lines(damage)
     if coverage['reasons']:
         yield ('  Damage evidence coverage is partial (' + ', '.join(coverage['reasons'])
                + f"). Last seq={coverage['last_seq']}, limit decision={coverage['limit_decision']}, "

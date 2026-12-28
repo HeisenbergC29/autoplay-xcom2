@@ -728,6 +728,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     disputed_histories = defaultdict(set)
     rejected_radial = defaultdict(dict)
     complete_ends = {}
+    enemy_through = defaultdict(int)
     for filename, content in logs:
         preceding = {}
         cursor = closing = ruleset = None
@@ -767,6 +768,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             # Before deduplication, prove that one physical file spans start through this tick.
             # A matching prefix in a backup cannot extend or shorten a complete copy.
             cursor = EVIDENCE.continuous_record(cursor, record)
+            if cursor and enemy_through[cursor[0]] >= 0:
+                enemy_through[cursor[0]] = max(enemy_through[cursor[0]], cursor[1])
             if cursor and record['event'] == 'damage_result' and record.get('damage_context') == 'effect_tick':
                 session, seq, _ = cursor
                 periodic_through[session] = max(periodic_through[session], seq)
@@ -797,6 +800,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 if typed_conflict:
                     pinions_through[record['session']] = -1
                     complete_ends[record['session']] = -1
+                    enemy_through[record['session']] = -1
                 # Another sequence can repeat a disputed outcome. Keep only the
                 # affected histories as vetoes for optional frame observations.
                 if typed_conflict or seen[key] != record:
@@ -842,6 +846,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                                     rejected_radial.get(name), pinions_through[name], disputed_histories.get(name))
         if complete_ends.get(name) == records[-1]['seq']:
             DAMAGE.attach_terminal_health(records, summary)
+        if not invalid_damage_sequences.get(name):
+            DAMAGE.attach_enemy_health(records, summary['unattributed_damage'], enemy_through[name])
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:
