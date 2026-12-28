@@ -134,9 +134,31 @@ def integer_modulo_casts(masked: str) -> list[int]:
     return lines
 
 
-def reference_calls(source: str, masked: str, owner: str, signatures: dict):
-    """Resolve unqualified calls and explicit static mod calls against the out-slot index."""
-    calls = re.compile(r"(?:\b(class\s+)\.\s*static\s*\.\s*|\.\s*)?\b(\w+)\s*\(", re.I)
+def reference_bindings(masked: str) -> dict[str, str]:
+    """Map simple UC fields, locals and parameters to types in one masked scope.
+
+    Fixed arrays are excluded. Object receivers and AvailableAction rows are
+    tracked by declared type so an unrelated method or field name cannot match.
+    """
+    types = {}
+    kind = r'(array\s*<\s*\w+\s*>|\w+)'
+    declaration = r'\b(?:var\s+(?:\w+\s+)*?|local\s+)' + kind + r'\s+(\w+(?:\s*,\s*\w+)*)\s*;'
+    for match in re.finditer(declaration, masked, re.I):
+        for name in match[2].split(','):
+            types[name.strip().casefold()] = re.sub(r'\s+', '', match[1]).casefold()
+    header = re.search(r'\bfunction\s+(?:[\w.<>]+\s+)?\w+\s*\(', masked, re.I)
+    if header:
+        for _, param in call_arguments(masked, header.end()):
+            match = re.fullmatch(r'(?:(?:optional|const|out|coerce)\s+)*' + kind + r'\s+(\w+)(?:\s*=.*)?',
+                                 param, re.I | re.S)
+            if match:
+                types[match[2].casefold()] = re.sub(r'\s+', '', match[1]).casefold()
+    return types
+
+
+def reference_calls(source: str, masked: str, owner: str, signatures: dict, bindings=None):
+    """Resolve direct, explicitly static and known typed instance calls to out slots."""
+    calls = re.compile(r"(?:\b(class\s+)\.\s*static\s*\.\s*|(`?\b\w+\s*)?\.\s*)?\b(\w+)\s*\(", re.I)
     for call in calls.finditer(masked):
         target = owner
         if call[1]:
@@ -144,27 +166,28 @@ def reference_calls(source: str, masked: str, owner: str, signatures: dict):
             if not literal:
                 continue
             target = literal[1].casefold()
+        elif call[2]:
+            receiver = call[2].strip().casefold()
+            target = 'xcomworlddata' if receiver == '`xworld' else (bindings or {}).get(receiver)
         elif call[0].startswith('.'):
             continue
-        slots = signatures.get(target, {}).get(call[2].casefold())
+        slots = signatures.get(target, {}).get(call[3].casefold())
         if slots:
-            yield call.end(), call[2], slots
+            yield call.end(), call[3], slots
 
 
 def dynamic_out_arguments(source: str, masked: str, owner: str, signatures: dict):
-    """Find indexed dynamic fields and locals passed to mod out slots, including row members.
-
-    Check simple array declarations in this class. Ordinary reads, fixed arrays,
-    unknown SDK calls and other objects' methods are outside this check.
-    """
-    array_type = r'array\s*<\s*\w+\s*>'
-    fields = declared_names(masked, r'var\s+(?:\w+\s+)*' + array_type)
-    start = 0
-    for body in re.split(r'(?i)(?=\bfunction\b)', masked):
-        arrays = fields | declared_names(body, r'local\s+' + array_type)
+    """Check declared arrays and the SDK's dynamic AvailableAction.AvailableTargets."""
+    fields, *methods = re.split(r'(?i)(?=\bfunction\b)', masked)
+    field_types = reference_bindings(fields)
+    start = len(fields)
+    for body in methods:
+        bindings = {**field_types, **reference_bindings(body)}
+        arrays = {name for name, kind in bindings.items() if kind.startswith('array<')}
+        arrays.update(name + '.availabletargets' for name, kind in bindings.items() if kind == 'availableaction')
         if arrays:
             original = source[start:start + len(body)]
-            for position, name, slots in reference_calls(original, body, owner, signatures):
+            for position, name, slots in reference_calls(original, body, owner, signatures, bindings):
                 for offset, number in indexed_slots(body, position, slots, arrays):
                     yield masked.count('\n', 0, start + offset) + 1, name, number
         start += len(body)
@@ -175,15 +198,18 @@ def indexed_slots(masked: str, start: int, slots: set[int], arrays: set[str]):
     for number, (offset, argument) in enumerate(call_arguments(masked, start), 1):
         if number not in slots:
             continue
-        element = re.fullmatch(r'(\w+)\s*\[.+\](?:\s*\.\s*\w+)*', argument, re.S)
-        if element and element[1].casefold() in arrays:
+        element = re.fullmatch(r'(\w+(?:\s*\.\s*\w+)*)\s*\[.+\](?:\s*\.\s*\w+)*', argument, re.S)
+        if element and re.sub(r'\s+', '', element[1]).casefold() in arrays:
             yield offset, number
 
 
 def value_restrictions(sources: dict[Path, str]) -> list[str]:
-    """Check the v141 compiler restrictions using only the supplied mod class sources."""
+    """Audit v141 restrictions and conservatively require locals for three WOTC world inputs."""
     masked = {file: mask_non_code(text) for file, text in sources.items()}
     signatures = {file.stem.casefold(): out_slots(code) for file, code in masked.items()}
+    # XComWorldData declares the first argument of these methods const out.
+    signatures['xcomworlddata'] = {'gettilecoordinatesfromposition': {1}, 'areotherunitsontile': {1},
+                                   'istileblockedbyunitflag': {1}}
     failures = []
     for file, code in masked.items():
         for line in integer_modulo_casts(code):

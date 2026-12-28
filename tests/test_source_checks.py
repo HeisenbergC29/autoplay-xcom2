@@ -236,6 +236,50 @@ class WotcValueTests(unittest.TestCase):
         sources[Path('Caller.uc')] = fixed.replace('Offset =', 'X = Offers[0]; Y = Offers[1]; Offset =')
         self.assertEqual([], CHECKS.value_restrictions(sources))
 
+    def test_reference_scope_and_array_parameters(self):
+        """Track grouped fields, arguments and locals without treating fixed arrays as dynamic."""
+        body = ('var private XComWorldData MapData;\n'
+                'function bool Use(const out array <Vector> Dest, optional int Slot = 0) {\n'
+                '    local AvailableAction Candidate, Fresh; local TTile Fixed[4]; }')
+        self.assertEqual({'mapdata': 'xcomworlddata', 'dest': 'array<vector>', 'slot': 'int',
+                          'candidate': 'availableaction', 'fresh': 'availableaction'},
+                         CHECKS.reference_bindings(body))
+
+    def test_typed_receivers_and_nested_target_rows(self):
+        """Resolve the actual receiver and slot even when another class has a same-named method."""
+        caller = ('function Choose(const out AvailableAction Order, Other Alternate) {\n'
+                  '    local Rules Shots; local AvailableAction Old, Fresh; local AvailableTarget Target;\n'
+                  '    Shots.Price(ChooseID(1, 2), Order /* owner */ . AvailableTargets[Slot]);\n'
+                  '    Alternate.Price(3, Order.AvailableTargets[Slot]);\n'
+                  '    Target = Fresh.AvailableTargets[Slot]; Shots.Price(4, Target);\n'
+                  '    Check(Fresh.AvailableTargets[Slot]); }\n'
+                  'function Check(const out AvailableTarget Target);\n'
+                  'function Next(Other Fresh) { Check(Fresh.AvailableTargets[Slot]); }')
+        sources = {Path('Caller.uc'): caller,
+                   Path('Rules.uc'): 'function Price(int N, const out AvailableTarget Target);',
+                   Path('Other.uc'): 'function Price(int N, AvailableTarget Target);'}
+        errors = CHECKS.value_restrictions(sources)
+        self.assertEqual(2, len(errors))
+        self.assertIn('Caller.uc:3: Price argument 2', errors[0])
+        self.assertIn('Caller.uc:6: Check argument 1', errors[1])
+
+    def test_world_query_inputs_and_safe_copies(self):
+        """Check macro and object calls, ordinary reads, fixed arrays and validated copies together."""
+        caller = ('var XComWorldData MapData;\nvar array<TTile> Path;\n'
+                  'function Test(const out array<Vector> Locations) { local TTile Tile; local Vector Center;\n'
+                  '    MapData.GetTileCoordinatesFromPosition(Locations[0]);\n'
+                  '    `XWORLD.AreOtherUnitsOnTile(Path[Next(X,Y)], Unit);\n'
+                  '    `xworld.IsTileBlockedByUnitFlag(Path[Step], Unit);\n'
+                  '    Tile = Path[Step]; Center = Locations[0];\n'
+                  '    `XWORLD.AreOtherUnitsOnTile(Tile, Unit); MapData.GetTileCoordinatesFromPosition(Center);\n'
+                  '    Unknown.IsTileBlockedByUnitFlag(Path[Step], Unit); }\n'
+                  'function Next() { local Vector Locations[2]; MapData.GetTileCoordinatesFromPosition(Locations[0]); }')
+        errors = CHECKS.value_restrictions({Path('Route.uc'): caller})
+        self.assertEqual(3, len(errors))
+        for line, method in enumerate(('GetTileCoordinatesFromPosition', 'AreOtherUnitsOnTile',
+                                       'IsTileBlockedByUnitFlag'), 4):
+            self.assertIn(f'Route.uc:{line}: {method} argument 1', errors[line - 4])
+
     def test_current_mod_passes_value_checks(self):
         """Apply the same checks to every mod class in public CI and the private SDK audit."""
         files = {path: path.read_text(encoding='utf-8-sig') for path in (ROOT / 'AutoplayXCom2/Src').rglob('*.uc')}
