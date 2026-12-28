@@ -1,4 +1,4 @@
-"""Trace v125 through v171 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v172 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -327,7 +327,7 @@ def modifier_lines(items):
 class Replay:
     """Hold only current per-unit bindings and distinct observed states with their evidence."""
 
-    def __init__(self, decisions, grenade_records=False, modifier_records=False):
+    def __init__(self, decisions, grenade_records=False, modifier_records=False, combat_records=False):
         """Keep separate identities for the observation, order and native result."""
         self.decisions = {d['decision']: d for d in decisions}
         self.early = {d['result_seq']: d for d in decisions
@@ -347,6 +347,7 @@ class Replay:
         self.last_history = 0
         self.grenade_records = grenade_records
         self.modifier_records = modifier_records
+        self.combat_records = combat_records
         self.frame = None
         self.batches = {}
         self.scanned = {}
@@ -459,7 +460,53 @@ class Replay:
         self.active[unit] = current
         self.batches[unit] = seq
 
-    def grenade_frame(self, row):
+    def combat_check(self, row):
+        """Join a checked slot to this frame's native batch. Never recover a hidden target by its index."""
+        seq = row['seq']
+        if not self.check_frame(row):
+            self.unlinked.append(dict(seq=seq, reason='invalid_combat_frame'))
+            return
+        if row['event'] == 'combat_check_limit':
+            self.gaps.append(dict(seq=seq, unit=row['unit'], decision=row['decision'], reason='combat_check_limit'))
+            return
+        binding = self.active.get(row['unit'], {}).get(row.get('ability_id'))
+        if not binding or not self.matches_check(binding, row):
+            self.unlinked.append(dict(seq=seq, reason='no_matching_combat_offer'))
+            return
+        detail = {k: row[k] for k in ('seq', 'decision', 'history', 'batch', 'stage', 'gate')}
+        detail.update(kind='combat_check', target_index=row['slot'], offer_seq=binding.detail['seq'],
+                      equipment_seq=self.gear.get(row['unit'], (None,))[0])
+        if 'score' in row:
+            detail['score'] = row['score']
+        binding.offer['checks'].append(detail)
+
+    def matches_check(self, binding, row):
+        """Require one current input offer with the same item sources and a supported outcome."""
+        offer = binding.detail
+        slot, gate, stage = (row.get(k) for k in ('slot', 'gate', 'stage'))
+        if (not number(row.get('ability_id')) or not number(slot, -1) or slot >= offer['targets']
+                or not offer['input'] or offer['freeaim'] or offer['handler'] != 'combat'
+                or offer['code'].casefold() != 'aa_success' or binding.history > row['history']
+                or any(not number(row.get(role), 0) or row[role] != offer.get(role)
+                       or self.source(offer, role) != row[role] for role in SOURCES)):
+            return False
+        if stage not in ('visibility_or_safety', 'melee_gate', 'blast_zone', 'hit_calculator', 'protected_squadmate',
+                         'hit_threshold', 'attack_value', 'objective_gate', 'multi_gate', 'no_targets', 'support_gate',
+                         'self_target', 'stale_hunker_cache', 'self_value', 'medical_value', 'unsupported_shape'):
+            return False
+        if stage == 'no_targets':
+            return slot == -1 and offer['targets'] == 0 and gate == stage and 'score' not in row
+        if stage in ('unsupported_shape', 'self_target'):
+            return slot == -1 and gate == stage and 'score' not in row
+        if slot == -1 and not (stage == 'support_gate' or (
+                stage in ('self_value', 'stale_hunker_cache') and not offer['targets'])):
+            return False
+        if gate == 'qualified':
+            return (stage in ('attack_value', 'objective_gate', 'multi_gate', 'support_gate', 'self_value', 'medical_value')
+                    and (slot >= 0 or stage == 'self_value') and score(row.get('score')) and row['score'] > -1000)
+        return gate == stage and 'score' not in row
+
+    def check_frame(self, row):
         """A silent unchanged list retains its batch, never its old decision or history stamp."""
         unit, decision, history = row.get('unit'), row.get('decision'), row.get('history')
         return (number(unit) and number(decision) and number(history, 0)
@@ -470,7 +517,7 @@ class Replay:
     def grenade(self, row):
         """Bind once per decision and instance, independently of candidates, orders and results."""
         seq = row['seq']
-        if not self.grenade_frame(row):
+        if not self.check_frame(row):
             self.unlinked.append(dict(seq=seq, reason='invalid_grenade_frame'))
             return
         unit, identity = row['unit'], row.get('ability_id')
@@ -575,6 +622,8 @@ class Replay:
                 self.frozen.setdefault(unit, {})['result', row['seq']] = live
         if event == 'equipment':
             self.equipment(row)
+        elif self.combat_records and event in ('combat_check', 'combat_check_limit'):
+            self.combat_check(row)
         elif self.modifier_records and event == 'item_details':
             self.details(row)
         elif self.grenade_records and event in ('grenade_offer', 'grenade_limit'):
@@ -848,7 +897,8 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     elif not any(r['event'] == 'equipment' for r in records):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS),
-                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171')))
+                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172')),
+                    bool(start and start.get('revision') == 'mission-report-v172'))
     profiles = []
     samples = []
     revision = start.get('revision') if start else None
@@ -863,16 +913,16 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171')
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172')
                     and (profile := enemy_profile(row))):
-                if (revision in ('mission-report-v170', 'mission-report-v171') and profile['area'] and (cone := cone_source(row))):
+                if (revision in ('mission-report-v170', 'mission-report-v171', 'mission-report-v172') and profile['area'] and (cone := cone_source(row))):
                     profile['cone_effect'] = cone
                 profiles.append(profile)
-            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171')
+            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172')
                     and (sample := stat_sample(row, start.get('difficulty')))):
                 samples.append(sample)
     report = replay.summary(records)
-    if revision == 'mission-report-v171' and start.get('full_intel_enabled') is True:
+    if revision in ('mission-report-v171', 'mission-report-v172') and start.get('full_intel_enabled') is True:
         if effects := list(effect_samples(records, conflicts, broken_after)):
             report['effect_samples'] = effects
     if profiles:
@@ -922,6 +972,21 @@ def grenade_lines(report):
     return lines
 
 
+def combat_lines(offers):
+    """Report bounded examples of non-winning scores and vetoes without identifying rejected targets."""
+    shown = 0
+    for offer in offers:
+        for check in offer['checks']:
+            if check.get('kind') != 'combat_check':
+                continue
+            outcome = f"score={check['score']}" if 'score' in check else f"rejected={check['gate']}"
+            yield (f"  Combat check unit={offer['unit']} ability={offer['ability']} id={offer['ability_id']} "
+                   f"slot={check['target_index']} decision={check['decision']} {outcome}")
+            shown += 1
+            if shown == 16:
+                return
+
+
 def summary_lines(report):
     """Show the denominators and missing evidence separately from raw event totals."""
     counts = report['counts']
@@ -936,6 +1001,7 @@ def summary_lines(report):
         f"  Linked orders={counts['orders']}, accepted={counts['accepted']}, "
         f"confirmed results={counts['resolved']}, gaps={len(report['gaps'])}, unlinked={len(report['unlinked'])}",
         *stat_lines(report.get('unit_stats', ())),
+        *combat_lines(report.get('offers', ())),
         *effect_lines(report.get('effect_samples', ())),
         *cone_lines(report.get('enemy_profiles', ())),
         *modifier_lines(report.get('items', ())),

@@ -408,7 +408,7 @@ class TargetEvidence(unittest.TestCase):
         body = re.sub(r"for \(Index = 0; Index < Candidate.AvailableTargets.Length\s*&& Index < 16; \+\+Index\)",
                       "for Index in range(min(Candidate.AvailableTargets.Length,16))", body)
         body = body.replace("class'APX_NativeMultiTarget'.static.", "Multi.")
-        scan = compile_fragment("Faceoff", "UnitState,Ability,Actions,VisibleEnemies,TargetReview",
+        scan = compile_fragment("Faceoff", "UnitState,Ability,Actions,VisibleEnemies,TargetReview,HunkerRecorder=None",
             'Score=-10000; AbilityName="Faceoff"; bRoutineReloadPolicy=false; foreach Actions(Candidate) {'
             +body+"} return (UnitState,Action,TargetIndex,Score);",
             dict(Multi=NS(ScoreFaceoff=lambda _, __, target, ___: target.PrimaryTarget.ObjectID * 3)))

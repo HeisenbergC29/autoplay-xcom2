@@ -86,13 +86,13 @@ class StandingShotTests(unittest.TestCase):
             """Count each native slot exactly once."""
             key = a.ObjectID, target.PrimaryTarget.ObjectID
             self.trace.append(key)
-            return (*self.scores[key], 0)
+            return (*self.scores[key], 0, "attack_value")
 
         self.path = Mock(side_effect=lambda u,e,t,v: (True,0,1,UCArray([0,1])) if t is tpl
                          else (True,0,0,UCArray()))
         c.env.update(Cover=NS(ReadDecisionExplosionBounds=lambda *_:None, IsInReadyExplosionBounds=lambda *_:False),
                      ReadCache=Mock(return_value=self.cache), HasRequiredMeleePath=self.path,
-                     ScoreAttackWithEvidence=score)
+                     ScoreAttackWithGate=score)
 
     def choose(self, routine=False, recording=False):
         """Take the same native scan with or without the independent recorder observer."""

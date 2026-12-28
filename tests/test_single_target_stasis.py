@@ -244,7 +244,7 @@ class SingleTargetStasisTests(unittest.TestCase):
             "UnitState,bRoutineReloadPolicy=False,bSquadOverwatchSafe=True,bRecentContact=False,"
             "BerserkerFocusTargetID=0,bBerserkerOpeningContact=False,RangedFocusTargetID=0,"
             "bNativeBerserkerStrikeOnly=False,CivilianMargin=-1,FinalCivilianThreatID=0,RescueCivilianTiles=(),TargetReview=None,RegenReview=None,"
-            "StandingShots=None,AidReview=None,ContactHistoryIndex=0,MeleeContactChecks=0",
+            "StandingShots=None,AidReview=None,ContactHistoryIndex=0,MeleeContactChecks=0,HunkerRecorder=None",
             ("FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"
              "bReadReadyExplosionBounds=false; ReadyExplosionBounds=UCArray();"+prefix+scan+
              "}" + tail + "return (bFound,Action,TargetIndex,Score,OrdinaryAction,OrdinaryTarget,OrdinaryScore,StasisEvidence,"

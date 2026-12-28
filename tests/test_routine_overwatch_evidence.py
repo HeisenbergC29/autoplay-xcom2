@@ -839,7 +839,7 @@ class RecorderBudgetTests(unittest.TestCase):
             code=("def "+name+"("+args+"):\n    global PreparedChoiceFields, PendingEnvironmentChoice\n"+
                   translate_body(body))
             exec(compile(code,name,"exec"),uc)
-        self.recorder=NS(**{name:uc[name] for name,_ in specs})
+        self.recorder=NS(RecordCombatCheck=lambda *_: None, **{name:uc[name] for name,_ in specs})
         return logs,uc
 
     def stop(self,reason,status):

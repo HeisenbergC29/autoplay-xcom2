@@ -59,7 +59,7 @@ def scan_support(fx, review=None):
     body = ("Score=-10000; TargetIndex=-1; AidContacts=UCArray(); AidReactions=UCArray();"
             "FollowUpAbilityID=0; FollowUpTargetID=0; RetainedAttackValue=0;" + body
             + "return (TargetIndex,Score);")
-    env = dict(vars(fx.t), AidReview=review, APX_AidTiming=fx.t, History=fx.h, AbilityName="AidProtocol", Ability=fx.aid,
+    env = dict(vars(fx.t), AidReview=review, HunkerRecorder=None, APX_AidTiming=fx.t, History=fx.h, AbilityName="AidProtocol", Ability=fx.aid,
                Candidate=fx.action, UnitState=fx.source, VisibleEnemies=fx.visible, bRoutineReloadPolicy=False,
                ScoreSupport=fx.t.APX_CombatPlanner.ScoreSupport)
     env["BestSupportTarget"] = bind_selection(env)
