@@ -23,7 +23,8 @@ class EnemyKnowledgeRecordingTests(unittest.TestCase):
                       'aim=', 'mobility=', 'armor=', 'base_hp=', 'base_aim=', 'base_defense=',
                       'base_will=', 'base_dodge=', 'base_armor=', 'base_psi=',
                       'base_hack_defense=', 'base_detection=', 'base_crit=',
-                      'threat_weight=', 'target_threat=',
+                      'threat_weight=', 'target_threat=', 'weapon_aim=', 'mind_control_nominal_turns=',
+                      'direct_kill_threat=',
                       'capabilities=', 'melee_counter_possible=', 'immune_types='):
             self.assertIn(field, record)
         self.assertLess(record.index('Units[Index].Knowledge != Fields'), record.index('Emit('))

@@ -129,8 +129,8 @@ class EnemyKnowledgeTests(unittest.TestCase):
                      'Template.Hostility != eHostility_Offensive',
                      '!HasPlayerInputTrigger(Template)'):
             self.assertIn(gate, flags)
-        for array in ('Template.AbilityTargetEffects(Effect)', 'Template.AbilityMultiTargetEffects(Effect)'):
-            self.assertIn(array, flags)
+        for effects in ('AbilityTargetEffects', 'AbilityMultiTargetEffects'):
+            self.assertIn(f'TargetEffectCapabilities(Template.{effects},', flags)
         self.assertIn("AreaStyleCapability(Template.AbilityMultiTargetStyle)", flags)
         area = function_body(self.source, 'AreaStyleCapability')
         for shape in ('Radius', 'Cylinder', 'Cone', 'Line'):

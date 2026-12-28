@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v166|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v167|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1291,8 +1291,8 @@ function RecordEnemyKnowledge(XComGameState_Unit Enemy)
     local X2CharacterTemplate Character;
     local string Fields, WeaponName, Immunities;
     local name ImmuneType;
-    local int Index, Flags;
-    local float Weight, TargetWeight;
+    local int Index, Flags, WeaponAim, MindControlTurns;
+    local float Weight, TargetWeight, DirectWeight, MeanDamage;
 
     if (Enemy == none || Enemy.GetMyTemplate() == none)
         return;
@@ -1307,8 +1307,9 @@ function RecordEnemyKnowledge(XComGameState_Unit Enemy)
             Immunities $= ",";
         Immunities $= string(ImmuneType);
     }
-    Weight = class'APX_EnemyKnowledge'.static.ThreatWeight(Enemy);
-    Flags = class'APX_EnemyKnowledge'.static.CapabilityFlags(Enemy);
+    DirectWeight = class'APX_EnemyKnowledge'.static.AttackTargetThreat(
+        Enemy, WeaponAim, MindControlTurns, Flags, MeanDamage);
+    Weight = class'APX_EnemyKnowledge'.static.WeaponThreatWeight(MeanDamage, Enemy.GetCurrentStat(eStat_Offense));
     TargetWeight = class'APX_EnemyKnowledge'.static.TargetThreatValue(Weight,
         (Flags & class'APX_EnemyKnowledge'.const.Capability_Control) != 0,
         (Flags & class'APX_EnemyKnowledge'.const.Capability_Area) != 0,
@@ -1316,7 +1317,9 @@ function RecordEnemyKnowledge(XComGameState_Unit Enemy)
         Enemy.GetTeam() == eTeam_TheLost);
     Fields = "|source=visible_template|enemy=" $ Enemy.ObjectID
         $ "|template=" $ Enemy.GetMyTemplateName() $ "|primary_weapon=" $ Safe(WeaponName)
-        $ "|weapon_mean_damage=" $ class'APX_EnemyKnowledge'.static.PrimaryWeaponMeanDamage(Enemy)
+        $ "|weapon_mean_damage=" $ MeanDamage
+        $ "|weapon_aim=" $ WeaponAim $ "|mind_control_nominal_turns=" $ MindControlTurns
+        $ "|direct_kill_threat=" $ DirectWeight
         $ "|aim=" $ Enemy.GetCurrentStat(eStat_Offense)
         $ "|mobility=" $ Enemy.GetCurrentStat(eStat_Mobility)
         $ "|armor=" $ Enemy.GetArmorMitigationForUnitFlag()
