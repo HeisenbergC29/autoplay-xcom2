@@ -5,6 +5,7 @@ contact assessor, blue exposure/cover gates and the controller's stop/endpoint
 gates. Native path geometry, positions, cache, visibility and risk are explicit
 fixtures. It is not a replay of the user's Trainyard or the WOTC engine.
 """
+from math import hypot
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 import re
@@ -13,6 +14,7 @@ import unittest
 import test_routine_contact_budget_v55 as previous
 import test_no_plan_move_scan_v54 as no_plan
 from test_live_unit_stats import UCArray
+from test_ready_explosion_melee import Tile as Tile3D
 from test_ui_gating import function_body
 from uc_math import load_uc_function
 
@@ -192,7 +194,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.consider=compile_actual(source,"ConsiderGoal",
             "UnitState,CandidateTile,Priority,bCombat,Goal",self.env)
         self.select=compile_actual(source,"SelectMapSweepFallbackGoal",
-            "UnitState,Enemies,Destination,ExcludedSweepGoal=UCArray(),ExplosionSnapshot=None",
+            "UnitState,Enemies,Destination,ExcludedSweepGoal=UCArray(),RequiredGoal=UCArray()",
             dict(self.env,ConsiderGoal=self.consider),
             (("class'APX_CombatPlanner'.static.","Combat."),
              ("local MissionGoal AlternativeGoal;","AlternativeGoal = MakeGoal();"),
@@ -303,6 +305,71 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual((True,12000),self.select(self.unit,self.enemies,0))
         self.assertEqual((False,0),self.select(self.unit,UCArray(),0))
         self.assertEqual((False,0),self.select(self.unit,UCArray(self.enemies*9),0))
+
+    def test_sweep_points_require_two_standard_and_two_movement_points(self):
+        """One typed or missing point cannot fund the pre-stop approach."""
+        self.bind_stop_planner()
+        self.assertFalse(self.sweep_points(None))
+        for standard,movement in ((2,2),(1,3),(3,1)):
+            self.unit.NumActionPoints=lambda kind:standard if kind=="standard" else 0
+            self.unit.NumActionPointsForMoving=lambda:movement
+            self.assertEqual(min(standard,movement)>=2,self.sweep_points(self.unit))
+
+    def test_partner_rank_checks_the_actual_eligible_tile_in_one_pass(self):
+        """The required tile must survive every ordinary filter even if another goal wins."""
+        self.bind_stop_planner()
+        fixture=self.route.fixture
+        first,shared=UCArray([Tile(1100)]),UCArray([Tile(12000)])
+        enemy=fixture.detectors[2]
+        rank=self.partner_rank
+        self.assertEqual("shared_goal",rank(self.unit,self.enemies,first,shared))
+        fixture.detectors[3].TileLocation=Tile(1150)
+        for refs in (self.enemies,UCArray(reversed(self.enemies))):
+            fixture.pair_reads=0
+            self.assertEqual("shared_other",rank(self.unit,refs,first,shared))
+            self.assertEqual(len(refs),fixture.pair_reads)
+        for changes in (dict(IsAlive=lambda:False),dict(IsCivilian=lambda:True),
+                        dict(IsIncapacitated=lambda:True),dict(GetMyTemplate=lambda:None),
+                        dict(GetMyTemplate=lambda:NS(bIsCosmetic=True)),dict(bRemovedFromPlay=True),
+                        dict(GetMyTemplateName=lambda:"HostileVIPCivilian"),dict(controlled=True)):
+            fixture.detectors[2]=NS(**(vars(enemy)|changes))
+            self.assertEqual("",rank(self.unit,self.enemies,first,shared),changes)
+        fixture.detectors[2]=enemy
+        for missing in (UCArray(),first,UCArray([Tile(11999)]),UCArray(shared*2)):
+            self.assertEqual("",rank(self.unit,self.enemies,first,missing))
+        self.assertEqual("",rank(self.unit,UCArray(self.enemies[2:]),first,shared))
+        self.assertEqual("",rank(self.unit,self.enemies,UCArray(),shared))
+        self.assertFalse(self.select(self.unit,self.enemies,0,first,UCArray(shared*2))[0])
+        self.unknown_tiles.add(Tile(12000))
+        self.assertEqual("",rank(self.unit,self.enemies,first,shared))
+        self.solver.assert_not_called()
+
+    def test_partner_height_and_visibility_mode(self):
+        """Require the enemy at the exact elevation and obey both native visibility policies."""
+        self.bind_stop_planner()
+        self.consider.__globals__["TileDistance"]=compile_actual(self.source,"TileDistance","First,Second",
+            dict(NS=NS,VSize=lambda v:hypot(v.X,v.Y,v.Z)),(("local vector Delta;","Delta = NS();"),))
+        visible=set()
+        settings=NS(EnableFullIntel=False)
+        policy=(previous.CLASSES/"APX_FullIntel.uc").read_text()
+        self.fullintel.CanPlanAtTile=compile_actual(policy,"CanPlanAtTile","UnitState,Tile",
+            dict(default=settings,XWORLD=self.route.fixture.world,
+                 Visibility=NS(CanSquadSeeLocation=lambda p,t:p==1 and t in visible)),
+            (("class'X2TacticalVisibilityHelpers'.static.","Visibility."),))
+        self.unit.ControllingPlayer=NS(ObjectID=1)
+        self.unit.TileLocation=Tile3D(19,57,2)
+        first,shared=Tile3D(20,18,1),Tile3D(17,17,2)
+        higher=Tile3D(shared.X,shared.Y,shared.Z+1)
+        for index,tile in enumerate((first,shared,higher),1):
+            self.route.fixture.detectors[index].TileLocation=tile
+        args=(self.unit,UCArray(self.enemies[:3]),UCArray([first]),UCArray([shared]))
+        visible.update([first,higher])
+        self.assertEqual("",self.partner_rank(*args))
+        settings.EnableFullIntel=True
+        self.assertEqual("shared_goal",self.partner_rank(*args))
+        settings.EnableFullIntel=False
+        visible.add(shared)
+        self.assertEqual("shared_goal",self.partner_rank(*args))
 
     def test_native_blue_path_caps_and_actual_steps(self):
         """One A* and one cache path, checked end-to-end including support and identity."""
@@ -817,13 +884,14 @@ class MapSweepRecoveryTests(unittest.TestCase):
             """Expose this actor's ready explosive extents to both passes."""
             result[:]=getattr(self,"ready_bounds",())
 
+        self.sweep_points=compile_actual(self.source,"HasSweepMovePoints","UnitState",{})
         self.work_share=compile_actual(self.source,"SweepWorkShare","Available,SoldiersLeft",{},
             (("Available / SoldiersLeft","Available // SoldiersLeft"),))
-        self.matches_goal=compile_actual(self.source,"MatchesSweepRetryGoal",
-            "UnitState,Enemies,FailedSweepGoal,RetryGoal",dict(SelectMapSweepFallbackGoal=self.select),
-            (("local TTile AlternativeGoal;", "AlternativeGoal = 0;"),
-             ("if (!SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal))",
-              "bSelected, AlternativeGoal = SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal); if (!bSelected)")))
+        self.partner_rank=compile_actual(self.source,"SweepPartnerRank",
+            "UnitState,Enemies,FailedSweepGoal,SharedRetryGoal",dict(SelectMapSweepFallbackGoal=self.select),
+            (("local TTile Preferred;","Preferred = 0;"),
+             ("if (!SelectMapSweepFallbackGoal(UnitState, Enemies, Preferred, FailedSweepGoal, SharedRetryGoal))",
+              "found,Preferred=SelectMapSweepFallbackGoal(UnitState, Enemies, Preferred, FailedSweepGoal, SharedRetryGoal); if (!found)")))
         body=function_body(self.source,"ChooseSweepStopAlternative")
         body=re.sub(r"\b(SweepSampled|SweepProbed)\b",r"Owner.\1",body)
         body=body.replace("HasSweepSteps()", "Owner.HasSweepSteps()")
@@ -837,7 +905,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.assertEqual(1,count)
         body=re.sub(r"return (true|false|bLocalFound);",rf"return (\1,{out},{tail},SamplesLeft,ProbesLeft);",body)
         body="Trial = Owner.Trial; AttemptedSweepGoal = UCArray(); LocalSampled = 0; LocalProbes = 0;" + body
-        env=dict(self.env,TryMapSweepFallback=self.recover,NewShortTrace=short_trace,
+        env=dict(self.env,TryMapSweepFallback=self.recover,NewShortTrace=short_trace,HasSweepMovePoints=self.sweep_points,
                  HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
                  XGUnit=lambda visualizer:visualizer,GetVisibleThreats=threats,
                  GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,
@@ -847,7 +915,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
               "bContactSnapshotComplete,ContactSnapshotReason,RouteTempo,CurrentTurn,ExplosionSnapshot,"
               +out+","+tail+",SharedRetryGoal,SoldiersLeft,SamplesLeft,ProbesLeft,FirstReason='',LocalHazards=None,bStepPass=False")
         env.update(TrySweepLocalStep=self.bind_local_step(env),SweepWorkShare=self.work_share,
-                   MatchesSweepRetryGoal=self.matches_goal)
+                   SweepPartnerRank=self.partner_rank)
         choose=compile_diagnostic_body("ChooseSweepStopAlternative",args,body,env)
         has=compile_actual(self.source,"HasSweepSteps","Trial",{})
         describe=compile_actual(self.source,"DescribeSweepTrial","Trial,SweepSampled,SweepProbed",{})

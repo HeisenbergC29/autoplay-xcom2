@@ -130,10 +130,33 @@ class SweepProgressTests(unittest.TestCase):
         self.assertEqual("held", self.fields[0]["sweep_step"])
         self.assertEqual([100, 200], [c.args[0] for c in f.native_build.call_args_list])
 
+    def test_lost_point_before_deferred_step(self):
+        """Keep the original held step separate from lost eligibility after a partner's probe."""
+        f = self.f
+        self.bind()
+        f.route.fixture.detectors[3].TileLocation = Tile(-12100)
+        partner = f.sweep_partner(100, [200])
+
+        def missing_path(*args):
+            """Drop the first soldier's available AP before the second pass."""
+            f.stop_ap = 1
+            return False
+
+        partner.cache.BuildPathToTile.side_effect = missing_path
+        self.assertFalse(self.decide([100], [partner])[1])
+        f.native_build.assert_not_called()
+        markers = [dict(seq=i, details=d) for i, (_, d) in enumerate(f.stop_markers, 2)]
+        owner, other = LOG.EVIDENCE.sweep_partners(markers, f.stop_history, 1, {})
+        self.assertEqual(('sweep_step_held', 'sweep_retry_not_qualified'), (owner['path_outcome'], owner['outcome']))
+        self.assertEqual(('shared_other', 1), (other['query'], other['probes']))
+
     def test_spare_probes_and_unchanged_failure(self):
         """Six soldiers, one pool, one extra long query. The last soldier can still win."""
         f = self.f
         self.bind()
+        # All five partners prefer a different second goal. They still
+        # share the existing six path builds across both passes.
+        f.route.fixture.detectors[3].TileLocation = Tile(-12100)
         partners = [f.sweep_partner(i, [0, 10, 20, 30] * 16) for i in range(100, 105)]
         caches = [f.cache] + [p.cache for p in partners]
         for cache in caches[:-1]:
@@ -151,6 +174,7 @@ class SweepProgressTests(unittest.TestCase):
         self.assertTrue(selected[1])
         self.assertEqual(6, len(self.fields))
         self.assertEqual(["1"] * 6, [d["sweep_local_probes"] for d in self.fields])
+        self.assertEqual(["failed"] + ["shared_other"] * 5, [d["sweep_query"] for d in self.fields])
         self.assertEqual(("0", "0"), (self.fields[-1]["sweep_samples_left"], self.fields[-1]["sweep_probes_left"]))
         for cache in caches:
             cache.GetAllPathableTiles.assert_called_once()

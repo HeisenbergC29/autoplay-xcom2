@@ -4915,18 +4915,23 @@ static function bool CanTryMapSweepFallback(string GoalSource, bool bPriority,
 
 /** Select one current, authorized hostile goal from the bounded enemy list.
  * Omit a reclaimable controlled squadmate and, on retry, the one tried tile.
- * No enemy action state, future position or new whole-map scan.
+ * When RequiredGoal has one tile, also require an eligible enemy on
+ * that exact tile. Destination still reports this soldier's preferred
+ * goal. Neither the ranking nor confirmation consumes a path query.
  */
 private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitState,
     const out array<StateObjectReference> Enemies, out TTile Destination,
-    optional const out array<TTile> ExcludedSweepGoal)
+    optional const out array<TTile> ExcludedSweepGoal, optional const out array<TTile> RequiredGoal)
 {
     local XComGameState_Unit Enemy;
     local StateObjectReference Ref;
     local MissionGoal AlternativeGoal;
+    local bool bConfirmed;
 
-    if (UnitState == none || `XCOMHISTORY == none || Enemies.Length < 1 || Enemies.Length > 64)
+    if (UnitState == none || `XCOMHISTORY == none || Enemies.Length < 1 || Enemies.Length > 64
+        || RequiredGoal.Length > 1)
         return false;
+    bConfirmed = RequiredGoal.Length == 0;
     foreach Enemies(Ref)
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
@@ -4938,9 +4943,11 @@ private static function bool SelectMapSweepFallbackGoal(XComGameState_Unit UnitS
             || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(UnitState, Enemy)
             || !class'APX_FullIntel'.static.CanPlanAtTile(UnitState, Enemy.TileLocation))
             continue;
+        if (!bConfirmed && Enemy.TileLocation == RequiredGoal[0])
+            bConfirmed = true;
         ConsiderGoal(UnitState, Enemy.TileLocation, 40.0, true, AlternativeGoal);
     }
-    if (!AlternativeGoal.bFound)
+    if (!bConfirmed || !AlternativeGoal.bFound)
         return false;
     Destination = AlternativeGoal.Tile;
     return true;
@@ -6041,6 +6048,16 @@ static function bool ChooseRepeatOverwatchMove(XComGameState_Unit Soldier,
     return true;
 }
 
+/** A pre-stop Sweep approach requires two current standard points and
+ * the ability to move with them. A cheaper offer alone is insufficient.
+ * Call before path work and again after the last native offer read.
+ */
+static function bool HasSweepMovePoints(XComGameState_Unit UnitState)
+{
+    return UnitState != none && UnitState.NumActionPoints('standard') >= 2
+        && UnitState.NumActionPointsForMoving() >= 2;
+}
+
 /** One bounded local fallback after two distinct native queries returned false.
  * bStepPass reuses the saved endpoints and never scans the cache list again.
  * Try this soldier's share of at most six ranked endpoints. On success
@@ -6076,10 +6093,9 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
     if (!bStepPass)
         ShortCheck.Outcome = "not_checked";
     Reason = "sweep_local_not_qualified";
-    if ((!bStepPass && SampleLimit <= 0) || ProbeLimit <= 0 || UnitState == none || UnitVisualizer == none || !bContactSnapshotComplete
-        || FirstGoal == SecondGoal || !UnitState.IsAbleToAct()
-        || UnitState.NumActionPoints('standard') < 2 || UnitState.NumActionPointsForMoving() < 2
-        || !HasLegalMove(UnitState))
+    if ((!bStepPass && SampleLimit <= 0) || ProbeLimit <= 0 || UnitState == none
+        || UnitVisualizer == none || !bContactSnapshotComplete || FirstGoal == SecondGoal
+        || !UnitState.IsAbleToAct() || !HasSweepMovePoints(UnitState) || !HasLegalMove(UnitState))
         return false;
     Cache = UnitVisualizer.m_kReachableTilesCache;
     if (Cache == none)
@@ -6143,8 +6159,7 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
                 ShortCheck.Outcome = Reason;
             continue;
         }
-        if (!UnitState.IsAbleToAct() || UnitState.NumActionPoints('standard') < 2
-            || UnitState.NumActionPointsForMoving() < 2 || !HasLegalMove(UnitState))
+        if (!UnitState.IsAbleToAct() || !HasSweepMovePoints(UnitState) || !HasLegalMove(UnitState))
         {
             Evidence = "";
             Reason = "sweep_local_move_no_longer_legal";
@@ -6177,19 +6192,24 @@ private static function int SweepWorkShare(int Available, int SoldiersLeft)
     return Available / SoldiersLeft;
 }
 
-/** Recheck the second goal against this partner's authorized snapshot.
- * The primary owner has already tried it. A match permits geometry only
- * and never implies that this partner submitted a second A* request.
+/** Require the owner's retry tile in this partner's own eligible goals.
+ * Return shared_goal if preferred, shared_other for another preference,
+ * or an empty string on missing evidence. Only the shared tile may guide
+ * local progress, even if a different goal ranked first for this partner.
  */
-private static function bool MatchesSweepRetryGoal(XComGameState_Unit UnitState,
+private static function string SweepPartnerRank(XComGameState_Unit UnitState,
     const out array<StateObjectReference> Enemies, const out array<TTile> FailedSweepGoal,
-    TTile RetryGoal)
+    const out array<TTile> SharedRetryGoal)
 {
-    local TTile AlternativeGoal;
+    local TTile Preferred;
 
-    if (!SelectMapSweepFallbackGoal(UnitState, Enemies, AlternativeGoal, FailedSweepGoal))
-        return false;
-    return AlternativeGoal == RetryGoal;
+    if (FailedSweepGoal.Length != 1 || SharedRetryGoal.Length != 1)
+        return "";
+    if (!SelectMapSweepFallbackGoal(UnitState, Enemies, Preferred, FailedSweepGoal, SharedRetryGoal))
+        return "";
+    if (Preferred == SharedRetryGoal[0])
+        return "shared_goal";
+    return "shared_other";
 }
 
 /** The first owner tries one distinct Sweep goal. Two actual native
@@ -6213,6 +6233,7 @@ function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile Mar
     local XGUnit UnitVisualizer;
     local array<TTile> AttemptedSweepGoal;
     local int LocalSampled, LocalProbes;
+    local string PartnerRank;
     local bool bLocalFound;
     local int ProbeLimit;
 
@@ -6229,8 +6250,7 @@ function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile Mar
     }
     Reason = "sweep_retry_not_qualified";
     if (FailedSweepGoal.Length != 1 || UnitState == none || !bContactSnapshotComplete
-        || !UnitState.IsAbleToAct() || UnitState.NumActionPoints('standard') < 2
-        || UnitState.NumActionPointsForMoving() < 2 || !HasLegalMove(UnitState))
+        || !UnitState.IsAbleToAct() || !HasSweepMovePoints(UnitState) || !HasLegalMove(UnitState))
         return false;
     UnitVisualizer = XGUnit(UnitState.GetVisualizer());
     if (UnitVisualizer == none || UnitVisualizer.m_kReachableTilesCache == none)
@@ -6268,10 +6288,12 @@ function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile Mar
         else
         {
             Reason = "sweep_local_partner_goal_unconfirmed";
-            if (SharedRetryGoal.Length != 1 || FirstReason != "sweep_native_path_unavailable"
-                || !MatchesSweepRetryGoal(UnitState, Trial.Enemies, FailedSweepGoal, SharedRetryGoal[0]))
+            if (FirstReason != "sweep_native_path_unavailable")
                 return false;
-            Trial.Query = "sweep_query=shared_goal sweep_goal_x=" $ SharedRetryGoal[0].X
+            PartnerRank = SweepPartnerRank(UnitState, Trial.Enemies, FailedSweepGoal, SharedRetryGoal);
+            if (PartnerRank == "")
+                return false;
+            Trial.Query = "sweep_query=" $ PartnerRank @ "sweep_goal_x=" $ SharedRetryGoal[0].X
                 @ "sweep_goal_y=" $ SharedRetryGoal[0].Y @ "sweep_goal_z=" $ SharedRetryGoal[0].Z;
         }
         ProbeLimit = SweepWorkShare(ProbesLeft, SoldiersLeft);
@@ -6296,6 +6318,10 @@ function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile Mar
     Trial.LocalReason = Reason;
     if (bLocalFound)
     {
+        // Record only a verified local proposal. The controller and the
+        // engine can still reject it before or during submission.
+        Trial.Query = Trial.Query @ "sweep_end=" $ Path[Path.Length - 1].X $ ","
+            $ Path[Path.Length - 1].Y $ "," $ Path[Path.Length - 1].Z;
         if (bStepPass)
         {
             Trial.Trace.StepOutcome = "verified";
