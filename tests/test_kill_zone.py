@@ -19,11 +19,19 @@ SOURCE = (CLASSES / 'APX_WeaponArea.uc').read_text(encoding='utf-8-sig')
 
 def adapt_weapon(name, body):
     """Translate class names, vector outputs and value copies at the native UC boundary."""
-    for cls in ('NativeSkill','AidTiming','CombatPlanner','AreaExit','AreaAttackPlanner'):
+    for cls in ('NativeSkill','AidTiming','CombatPlanner','AreaExit','AreaAttackPlanner','RegenerationChoice','EnvironmentTarget'):
         body = body.replace("class'APX_"+cls+"'.static.",cls+'.')
     body = body.replace("class'X2TacticalVisibilityHelpers'.static.",'')
-    for cls in ('X2AbilityTarget_Single','X2TargetingMethod_Cone'):
+    for cls in ('X2AbilityTarget_Single','X2TargetingMethod_Cone','X2AbilityMultiTarget_Radius',
+                'X2AbilityMultiTarget_Cone','X2TargetingMethod_RocketLauncher'):
         body = body.replace("class'"+cls+"'", repr(cls))
+    body = body.replace("new class'APX_EnvironmentTarget'",'NewProtection()')
+    body = body.replace('local VoxelRaytraceCheckResult Trace;', 'Trace=NS();')
+    body = body.replace('Endpoint = Aim;', 'Assign(Endpoint,Aim);')
+    body = body.replace('Effect.GetDamagePreview(Enemy.GetReference(), Ability, false, Low, High, AllowsShield);',
+                        'Low,High,AllowsShield=Effect.GetDamagePreview(Enemy.GetReference(),Ability,false);')
+    if name == 'HeavyValue':
+        body = 'Total=0;' + body
     body = body.replace("class'XComWorldData'.const.WORLD_HalfFloorHeight",'Half')
     body = body.replace('local GameRulesCache_Unit Cache;', 'Cache=NS();')
     body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Other)",
@@ -52,6 +60,8 @@ def bind(env):
     for name,params in re.findall(r'function\s+\w+\s+(\w+)\(([^)]*)\)', SOURCE):
         body = adapt_weapon(name,function_body(SOURCE,name))
         args = ','.join(part.split()[-1] for part in params.split(','))
+        if name == 'Choose':
+            args = args.rsplit(',',1)[0]+",InputName='KillZone'"
         setattr(api,name,compile_fragment(name,args,body,dict(env, **vars(api))))
     return api
 
@@ -178,14 +188,15 @@ class ZoneTests(unittest.TestCase):
             with self.subTest(key=key), patch.object(obj,key,value):
                 self.assertFalse(self.refresh())
 
-    def rank(self, current, safe=True):
+    def rank(self, current, safe=True, explosives=True):
         """Check the real controller comparison and the independent squad reaction veto."""
         source = function_body((CLASSES/'APX_Controller.uc').read_text(encoding='utf-8-sig'),'MakeDecision')
-        start = source.index("if (bSquadOverwatchSafe && UnitState.FindAbility('KillZone')")
+        start = source.index("for (AreaIndex = 0;")
         body = source[start:source.index("CandidatePath.Length = 0;", start)]
-        body = re.sub(r"&& class'APX_WeaponArea'.static.Choose(\([^;]+?MissionRecorder\))",
-                      r"){ Selected,Score=Choose\1; if (Selected",body) + '}'
-        env = dict(bSquadOverwatchSafe=safe, UnitState=self.a.unit, AreaPlanner=self.guard,
+        body = body.replace('for (AreaIndex = 0; AreaIndex < 3; ++AreaIndex)', 'for AreaIndex in range(3)')
+        body = re.sub(r"if \(!class'APX_WeaponArea'.static.Choose(\([^;]+?AreaInput\))",
+                      r"Selected,Score=Choose\1; if (!Selected",body)
+        env = dict(bSquadOverwatchSafe=safe, UseExplosiveGrenades=explosives, UnitState=self.a.unit, AreaPlanner=self.guard,
                    FocusHistoryIndex=42, DelayedThreatEnemies=self.a.f.visible, Candidate=self.action,
                    CandidateAim=self.aim, CandidateLocations=self.locations, MissionRecorder=self.a.case.recorder,
                    CanUseAreaPlan=lambda *_:True, TraceCandidateAction=lambda *_:True, CanUseAction=self.a.budget,

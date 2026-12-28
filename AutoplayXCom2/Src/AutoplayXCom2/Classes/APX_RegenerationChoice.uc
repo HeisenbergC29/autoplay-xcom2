@@ -455,6 +455,42 @@ private static function BuildHitOutcomes(WeaponDamageValue Part, float Armor, ou
     }
 }
 
+/** Price a guaranteed heavy hit before its own shred. Withhold kill credit for native falloff. */
+static function float HeavyHitValue(WeaponDamageValue Part, const out WeaponDamageValue Low,
+    const out WeaponDamageValue High, int AllowsShield, int Pierce, float Armor, float Health, bool bFalloff)
+{
+    local array<DamageWeight> Outcomes;
+    local DamageWeight Roll;
+    local float Loss, Kills, Shred, Total;
+    local int Upper;
+
+    if (!ValidSpreadShot(Part, 100) || Part.Damage <= Part.Spread || Part.Damage > 1000
+        || Armor < 0.0 || Health <= 0.0 || Pierce < 0 || Pierce > 100 || Part.Pierce > 100)
+        return -10000.0;
+    Upper = Part.Damage + Part.Spread;
+    if (Part.PlusOne > 0)
+        ++Upper;
+    if (Low.Damage != Part.Damage - Part.Spread || High.Damage != Upper || AllowsShield != Upper
+        || Low.Pierce != Part.Pierce || High.Pierce != Part.Pierce || Low.Shred != Part.Shred
+        || High.Shred != Part.Shred || Low.BonusDamageInfo.Length > 0 || High.BonusDamageInfo.Length > 0)
+        return -10000.0;
+    Part.Pierce += Pierce;
+    BuildHitOutcomes(Part, Armor, Outcomes);
+    foreach Outcomes(Roll)
+    {
+        Total += Roll.Weight;
+        Loss += Roll.Weight * FMin(Health, Roll.Damage);
+        if (Roll.Damage >= Health)
+            Kills += Roll.Weight;
+    }
+    if (Total <= 0.0)
+        return -10000.0;
+    if (bFalloff)
+        return 4.0 * Loss / Total;
+    Shred = FMin(Armor, float(Part.Shred)) * (1.0 - Kills / Total);
+    return 8.0 * Loss / Total + 65.0 * Kills / Total + 2.0 * Shred;
+}
+
 /** Recover StandardAim's ordered thresholds without rolling. Success may
  * be negative when crit consumes all hits left after graze. XCOM assistance
  * can only convert a miss to ordinary success on that same roll. Writes

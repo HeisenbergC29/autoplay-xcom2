@@ -1,6 +1,6 @@
 /** Native free-aim weapon inputs. Keep the cursor, submitted vector and actual affected tiles distinct. */
 class APX_WeaponArea extends Object
-    dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComWorldData);
+    dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComWorldData, X2GameRulesetVisibilityDataStructures);
 
 /** Match both event triggers and the free reserve cost of the linked single-target shot. */
 static function bool Reaction(XComGameState_Ability Follow)
@@ -146,6 +146,135 @@ static function float ZoneValue(int Opportunities, int Ammo)
     return 14.0 * Potential - 6.0;
 }
 
+/** Match the installed heavy input, resource, cost and shape. Native affordability still has final say. */
+static function bool HeavyInput(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_Ammo Ammo;
+    local X2AbilityCost_HeavyWeaponActionPoints Cost;
+    local X2AbilityToHitCalc_StandardAim Calculator;
+    local X2Effect_ApplyWeaponDamage Damage;
+    local X2AbilityMultiTarget_Radius Shape;
+
+    Template = Ability.GetMyTemplate();
+    if (Template.AbilityCosts.Length != 2 || Template.Hostility != eHostility_Offensive
+        || !class'APX_NativeSkill'.static.FundedWeapon(Soldier, Ability, 1)
+        || Ability.SourceAmmo.ObjectID != 0 || Template.AbilityMultiTargetEffects.Length != 1
+        || Template.AbilityTargetEffects.Length != 0)
+        return false;
+    Ammo = X2AbilityCost_Ammo(Template.AbilityCosts[0]);
+    Cost = X2AbilityCost_HeavyWeaponActionPoints(Template.AbilityCosts[1]);
+    Calculator = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    Damage = X2Effect_ApplyWeaponDamage(Template.AbilityMultiTargetEffects[0]);
+    Shape = X2AbilityMultiTarget_Radius(Template.AbilityMultiTargetStyle);
+    if (Ammo == none || Ammo.iAmmo != 1 || Ammo.bFreeCost || Cost == none || Cost.bFreeCost
+        || Cost.GetPointCost(Ability, Soldier) != 1 || Calculator == none || !Calculator.bGuaranteedHit
+        || Damage == none || !Damage.bExplosiveDamage || Damage.bIgnoreArmor || Damage.bIgnoreBaseDamage
+        || Shape == none || !Shape.bUseWeaponRadius)
+        return false;
+    if (Ability.GetMyTemplateName() == 'RocketLauncher')
+        return Template.TargetingMethod == class'X2TargetingMethod_RocketLauncher'
+            && Shape.Class == class'X2AbilityMultiTarget_Radius';
+    return Ability.GetMyTemplateName() == 'ShredderGun' && Template.TargetingMethod == class'X2TargetingMethod_Cone'
+        && Shape.Class == class'X2AbilityMultiTarget_Cone';
+}
+
+/** Only accept the unobstructed native rocket aim. Never approximate a peek or fire at a blocking tile. */
+static function bool ClearRocket(APX_AreaAttackPlanner Guard, XComGameState_Unit Soldier,
+    XComGameState_Ability Ability, vector Point)
+{
+    local XGUnit Visualizer;
+    local VoxelRaytraceCheckResult Trace;
+    local X2AbilityMultiTarget_Radius Radius;
+
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    Radius = X2AbilityMultiTarget_Radius(Ability.GetMyTemplate().AbilityMultiTargetStyle);
+    return Visualizer != none && Radius != none && Radius.GetTargetRadius(Ability) > 0.0
+        && !`XWORLD.VoxelRaytrace_Locations(Visualizer.Location, Point, Trace)
+        && Guard.BlastIsSafe(Soldier, Ability, Radius, Point, none);
+}
+
+/** Verify the entire native footprint. A cone must be safe at cursor and recalibrated endpoint alike. */
+static function bool HeavyFootprint(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    vector Aim, vector Endpoint, const out array<TTile> Tiles)
+{
+    local APX_EnvironmentTarget Protection;
+    local TTile Tile;
+    local array<TTile> CursorTiles;
+
+    if (Tiles.Length == 0 || Tiles.Length > 512)
+        return false;
+    if (Ability.GetMyTemplateName() == 'RocketLauncher')
+    {
+        foreach Tiles(Tile)
+        {
+            if (!class'APX_EnvironmentTarget'.static.HeavyTileSafe(Tile))
+                return false;
+        }
+        return true;
+    }
+    Protection = new class'APX_EnvironmentTarget';
+    Protection.BeginDecision(`XCOMHISTORY.GetCurrentHistoryIndex());
+    Ability.GetMyTemplate().AbilityMultiTargetStyle.GetValidTilesForLocation(Ability, Aim, CursorTiles);
+    return Protection.ProtectedConeClear(Soldier, Tiles) && Protection.ProtectedConeClear(Soldier, CursorTiles);
+}
+
+/** Preview a multi-target hit using its installed component, actual armor, shield and damage immunity. */
+static function float HeavyHit(XComGameState_Unit Soldier, XComGameState_Ability Ability, XComGameState_Unit Enemy)
+{
+    local X2WeaponTemplate Weapon;
+    local WeaponDamageValue Low, High;
+    local X2Effect Effect;
+    local float Health, Pierce;
+    local int AllowsShield;
+
+    Weapon = X2WeaponTemplate(Ability.GetSourceWeapon().GetMyTemplate());
+    Pierce = Soldier.GetCurrentStat(eStat_ArmorPiercing);
+    if (Weapon == none || Weapon.BaseDamage.DamageType == '' || Enemy.IsImmuneToDamage(Weapon.BaseDamage.DamageType)
+        || Pierce < 0.0 || Pierce > 100.0 || Pierce != float(int(Pierce)))
+        return -10000.0;
+    Health = Enemy.GetCurrentStat(eStat_HP) + Enemy.GetCurrentStat(eStat_ShieldHP);
+    Effect = Ability.GetMyTemplate().AbilityMultiTargetEffects[0];
+    Effect.GetDamagePreview(Enemy.GetReference(), Ability, false, Low, High, AllowsShield);
+    return class'APX_RegenerationChoice'.static.HeavyHitValue(Weapon.BaseDamage, Low, High, AllowsShield,
+        int(Pierce), Enemy.GetArmorMitigationForUnitFlag(), Health, `SecondWaveEnabled('ExplosiveFalloff'));
+}
+
+/** Price each visible enemy once. Do not book a second attack or pre-spend the point retained by Salvo. */
+static function float HeavyValue(APX_AreaAttackPlanner Guard, XComGameState_Unit Soldier,
+    XComGameState_Ability Ability, const out AvailableTarget Target,
+    const out array<StateObjectReference> Visible, const out array<TTile> Tiles)
+{
+    local XComGameState_Unit Enemy;
+    local StateObjectReference Ref;
+    local array<int> Seen;
+    local float Value, Total;
+    local X2AbilityCost_ActionPoints Cost;
+
+    foreach Target.AdditionalTargets(Ref)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none)
+            continue;
+        if (Guard.IsProtectedUnit(Soldier, Enemy) || Enemy.IsMindControlled() || Enemy.HasLoot())
+            return -10000.0;
+        if (Seen.Find(Enemy.ObjectID) != INDEX_NONE || !class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Visible)
+            || !class'APX_AreaExit'.static.ContainsTile(Tiles, Enemy.TileLocation))
+            continue;
+        Value = HeavyHit(Soldier, Ability, Enemy);
+        if (Value <= 0.0)
+            continue;
+        Seen.AddItem(Enemy.ObjectID);
+        Total += Value;
+    }
+    if (Seen.Length == 0 || (Seen.Length == 1 && Total < 65.0))
+        return -10000.0;
+    Cost = X2AbilityCost_ActionPoints(Ability.GetMyTemplate().AbilityCosts[1]);
+    if (Soldier.NumActionPoints() > 1 && !Cost.ConsumeAllPoints(Ability, Soldier))
+        Total += 6.0;
+    return Total - 24.0;
+}
+
 /** Use cursor-selected actors and the final marked tiles, as the targeting method and effect do separately. */
 static function float Evaluate(APX_AreaAttackPlanner Guard, XComGameState_Unit Soldier, XComGameState_Ability Ability,
     vector Aim, const out array<StateObjectReference> Visible, out AvailableTarget Target, out vector Endpoint)
@@ -158,8 +287,15 @@ static function float Evaluate(APX_AreaAttackPlanner Guard, XComGameState_Unit S
     Target = Empty;
     Shape = Ability.GetMyTemplate().AbilityMultiTargetStyle;
     Cursor = X2AbilityTarget_Cursor(Ability.GetMyTemplate().AbilityTargetStyle);
-    if (Cursor == none || !Cursor.bRestrictToWeaponRange || !Guard.IsLegalLocation(Soldier, Ability, Aim)
-        || !ConeLocation(Soldier, Ability, Aim, Endpoint))
+    if (Cursor == none || !Cursor.bRestrictToWeaponRange || !Guard.IsLegalLocation(Soldier, Ability, Aim))
+        return -10000.0;
+    if (Ability.GetMyTemplateName() == 'RocketLauncher')
+    {
+        if (!ClearRocket(Guard, Soldier, Ability, Aim))
+            return -10000.0;
+        Endpoint = Aim;
+    }
+    else if (!ConeLocation(Soldier, Ability, Aim, Endpoint))
         return -10000.0;
     if (Cursor.bRestrictToSquadsightRange && !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(
         Soldier.ControllingPlayer.ObjectID, `XWORLD.GetTileCoordinatesFromPosition(Endpoint)))
@@ -169,6 +305,12 @@ static function float Evaluate(APX_AreaAttackPlanner Guard, XComGameState_Unit S
         || Shape.CheckFilteredMultiTargets(Ability, Target) != 'AA_Success')
         return -10000.0;
     Shape.GetValidTilesForLocation(Ability, Endpoint, Tiles);
+    if (Ability.GetMyTemplateName() != 'KillZone')
+    {
+        if (!HeavyFootprint(Soldier, Ability, Aim, Endpoint, Tiles))
+            return -10000.0;
+        return HeavyValue(Guard, Soldier, Ability, Target, Visible, Tiles);
+    }
     if (!ClearCone(Guard, Soldier, Tiles))
         return -10000.0;
     return ZoneValue(ZoneTargets(Guard, Soldier, Target, Visible, Tiles), Ability.GetSourceWeapon().Ammo);
@@ -180,14 +322,18 @@ static function bool ReadOffer(XComGameState_Unit Soldier, XComGameState_Ability
 {
     local GameRulesCache_Unit Cache;
 
-    return class'APX_RepositionPlanner'.static.MobilityOffer(Soldier, Ability, HistoryIndex, Cache, Order)
-        && Order.bFreeAim && Order.AvailableTargets.Length == 0 && ZoneInput(Soldier, Ability, HistoryIndex);
+    if (!class'APX_RepositionPlanner'.static.MobilityOffer(Soldier, Ability, HistoryIndex, Cache, Order)
+        || !Order.bFreeAim || Order.AvailableTargets.Length != 0)
+        return false;
+    if (Ability.GetMyTemplateName() == 'KillZone')
+        return ZoneInput(Soldier, Ability, HistoryIndex);
+    return HeavyInput(Soldier, Ability);
 }
 
 /** Aim along visible enemy lines. Do not select or execute the triggered reaction. */
 static function bool Choose(APX_AreaAttackPlanner Guard, XComGameState_Unit Soldier, int HistoryIndex,
     const out array<StateObjectReference> Visible, out AvailableAction Action, out vector Aim,
-    out array<vector> Locations, out float Score, APX_MissionRecorder Recorder)
+    out array<vector> Locations, out float Score, APX_MissionRecorder Recorder, optional name InputName = 'KillZone')
 {
     local XComGameState_Ability Ability;
     local XComGameState_Unit Enemy;
@@ -198,8 +344,9 @@ static function bool Choose(APX_AreaAttackPlanner Guard, XComGameState_Unit Sold
     local float Value;
 
     Score = -10000.0;
-    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('KillZone').ObjectID));
-    if (Guard == none || `XWORLD == none || Visible.Length < 2 || Visible.Length > 32
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility(InputName).ObjectID));
+    if (Guard == none || `XWORLD == none || Visible.Length == 0 || Visible.Length > 32
+        || Ability == none || Ability.GetMyTemplateName() != InputName
         || !ReadOffer(Soldier, Ability, HistoryIndex, Order))
         return false;
     foreach Visible(Ref)
@@ -208,7 +355,8 @@ static function bool Choose(APX_AreaAttackPlanner Guard, XComGameState_Unit Sold
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Visible)
             || Guard.IsProtectedUnit(Soldier, Enemy) || !`XWORLD.GetFloorPositionForTile(Enemy.TileLocation, Point))
             continue;
-        Point.Z += class'XComWorldData'.const.WORLD_HalfFloorHeight;
+        if (InputName != 'RocketLauncher')
+            Point.Z += class'XComWorldData'.const.WORLD_HalfFloorHeight;
         Value = Evaluate(Guard, Soldier, Ability, Point, Visible, Target, Endpoint);
         if (Value <= Score)
             continue;
@@ -220,7 +368,12 @@ static function bool Choose(APX_AreaAttackPlanner Guard, XComGameState_Unit Sold
         Aim = Point;
     }
     if (Recorder != none)
-        Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, INDEX_NONE, "zone_tiles", Score);
+    {
+        if (InputName == 'KillZone')
+            Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, INDEX_NONE, "zone_tiles", Score);
+        else
+            Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, INDEX_NONE, "heavy_tiles", Score);
+    }
     return Score > 0.0 && class'APX_NativeSkill'.static.CurrentActor(Soldier, Ability, HistoryIndex);
 }
 

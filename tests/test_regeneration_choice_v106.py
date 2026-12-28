@@ -76,6 +76,8 @@ def install_reader(f):
                           r" ThresholdChance)[:4 + int(Requested)];", body)
         if name == "EstimateSingleShot":
             body = "UnusedShieldLoss = 0;" + body.replace("UnusedShieldLoss);", "UnusedShieldLoss)[:3];")
+        if name == "HeavyHitValue":
+            body = "Part=MakeRow(**vars(Part)); Loss=0; Kills=0; Total=0;" + body
         if name == "BuildHitOutcomes":
             body = body.replace("for (Index = 0; Index <= Last; ++Index)", "for Index in range(Last + 1)")
             # UC adds a copy of the struct. Give each iteration its own Python object.

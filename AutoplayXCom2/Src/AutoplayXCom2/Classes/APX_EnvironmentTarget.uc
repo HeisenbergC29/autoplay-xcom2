@@ -522,7 +522,7 @@ private function string ProtectedReason(XComGameState_Unit Soldier, const out En
         ++Checked;
         if (Checked > 256)
             return "safety_limit";
-        if (!Other.bRemoved && !Other.bRemovedFromPlay
+        if (!Other.bRemoved && !Other.bRemovedFromPlay && (Other != Soldier || Info.Branch != "shredder")
             && (Protection.IsProtectedUnit(Soldier, Other) || Other.HasLoot())
             && Protection.FootprintNearImpact(X2GameRulesetVisibilityInterface(Other), Center, Radius, Other))
             return "protected_or_loot";
@@ -566,6 +566,51 @@ private function string ProtectedReason(XComGameState_Unit Soldier, const out En
             return "loot";
     }
     return "";
+}
+
+/** Reject unverified props on damaged tiles, including effects not represented by radial damage. */
+static function bool HeavyTileSafe(TTile Tile)
+{
+    local array<Actor> Actors;
+    local Actor Entry;
+    local XComDestructibleActor Prop;
+
+    if (`XWORLD.IsTileOutOfRange(Tile))
+        return false;
+    Actors = `XWORLD.GetActorsOnTile(Tile, true);
+    if (Actors.Length > 64)
+        return false;
+    foreach Actors(Entry)
+    {
+        Prop = XComDestructibleActor(Entry);
+        if (Prop != none && !SafeProp(Prop))
+            return false;
+    }
+    return true;
+}
+
+/** Enclose the entire damaged strip. The shooter must be outside the actual cone. */
+function bool ProtectedConeClear(XComGameState_Unit Soldier, const out array<TTile> Tiles)
+{
+    local EnvironmentForecast Info;
+    local TTile Tile;
+
+    if (!IsCurrent() || Tiles.Length == 0 || Tiles.Length > 512 || Soldier.UnitSize != 1)
+        return false;
+    Info.MinTile = Tiles[0];
+    Info.MaxTile = Tiles[0];
+    Info.Origin = Tiles[0];
+    Info.Branch = "shredder";
+    foreach Tiles(Tile)
+    {
+        if (Tile == Soldier.TileLocation || !HeavyTileSafe(Tile))
+            return false;
+        Info.MinTile.X = Min(Info.MinTile.X, Tile.X);
+        Info.MinTile.Y = Min(Info.MinTile.Y, Tile.Y);
+        Info.MaxTile.X = Max(Info.MaxTile.X, Tile.X);
+        Info.MaxTile.Y = Max(Info.MaxTile.Y, Tile.Y);
+    }
+    return ProtectedReason(Soldier, Info) == "" && IsCurrent();
 }
 
 /** Find a currently legal covered shot from the same side of the enemy.
