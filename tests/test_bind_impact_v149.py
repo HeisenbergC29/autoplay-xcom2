@@ -37,10 +37,10 @@ def bind_methods(t):
                APX_UnitStats=NS(OnHitOnly=t.scene.facts.uc["OnHitOnly"]), APX_SquadPlanner=NS(IsLocalSoldier=squad),
                APX_BindMiss=NS(PostShieldDamage=damage), eStat_HP="hp", eStat_ShieldHP="shield",
                eStat_ArmorPiercing="pierce", string=str, Samples=UCArray(), NewRow=row)
-    defaults = dict(PhysicalHit="Hit=none;", ReadInputs="Cache=NS();", Factor="Row=NewRow();",
+    defaults = dict(RescueShot="Cache=NS();",PhysicalHit="Hit=none;", ReadInputs="Cache=NS();", Factor="Row=NewRow();",
                     ReadPreview="Low=NS(); High=NS(); AllowsShield=0;", Multiplier="global Detail;")
     for name, params in re.findall(r"\bfunction\s+\w+\s+(\w+)\s*\(([^)]*)\)\s*\{", SOURCE, re.S):
-        body = function_body(SOURCE, name)
+        body = function_body(SOURCE, name).replace('Suffix = "," $ Row.Support;','Suffix = "," + str(Row.Support);')
         body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)",
                             "foreach XCOMHISTORY.members(Member)")
         body = body.replace("class'X2Condition_UnitValue'", "NativeClasses['X2Condition_UnitValue']")
@@ -74,6 +74,8 @@ class BindTests(unittest.TestCase):
         t.enemy.AffectedByEffects = UCArray()
         t.enemy.GetCurrentStat = lambda _:0
         t.f.h.members = [s,t.f.source,t.f.other]
+        for member in t.f.h.members[1:]:
+            member.Abilities = UCArray()
         self.link = t.f.objects[102]
         self.link.SourceAmmo = ref(0)
         self.hit = hit = t.scene.hold.AbilityTargetEffects[2]
@@ -221,6 +223,37 @@ class BindTests(unittest.TestCase):
         # The UC default struct on missing preview contains only zeros.
         self.v.NS = lambda:NS(Damage=0)
         self.assertEqual("preview_unknown",self.inspect().Gate)
+
+    def test_rescue_now(self):
+        """Check target loss, current AP and stale cache independently of future opportunities."""
+        t, v = self.t,self.v
+        member = t.f.source
+        member.Abilities = UCArray([ref(455)])
+        member.NumActionPoints = lambda:1
+        member.GetReference = lambda:ref(member.ObjectID)
+        t.f.objects[455] = NS(ObjectID=455, bRemoved=False, OwnerStateObject=member.GetReference(),
+                              GetMyTemplateName=lambda:"SniperStandardFire")
+        targets = UCArray([NS(PrimaryTarget=ref(t.enemy.ObjectID),AdditionalTargets=UCArray())])
+        action = NS(AbilityObjectRef=ref(455),bInputTriggered=True, AvailableCode="AA_Success",AvailableTargets=targets)
+        def cache(actor, output):
+            """Expose a legal shot only on the current partner."""
+            output.UnitObjectRef,output.LastUpdateHistoryIndex = actor,t.index
+            output.AvailableActions = UCArray([action])
+            return True
+        t.world.rules.GetGameRulesCache_Unit.side_effect = cache
+        self.assertEqual(1,v.RescueStatus(self.s,t.enemy.ObjectID))
+        targets.clear()
+        self.assertEqual(-1,v.RescueShot(member,t.enemy.ObjectID))
+        t.world.rules.GetGameRulesCache_Unit.side_effect = lambda *_:False
+        self.assertEqual(0,v.RescueShot(member,t.enemy.ObjectID))
+        member.NumActionPoints = lambda:0
+        self.assertEqual(-1,v.RescueShot(member,t.enemy.ObjectID))
+        sample = row(Gate="preview",Health=3,Low=2,High=3,Chance=25,Zero=25,Support=-1)
+        self.assertEqual(1.34375,v.Multiplier(sample))
+        evidence = prior.LOG.EVIDENCE.bind_impact(v.Detail,"bind_possible")
+        self.assertEqual(-1,evidence["rescue_shot_now"])
+        self.assertEqual(1.34375,prior.LOG.EVIDENCE.movement_floors(
+            1,"bind_possible",{},evidence)[0])
 
     def test_pricing_and_cache(self):
         """One conditional floor per actor/link. Cache success and failure, never an old frame."""

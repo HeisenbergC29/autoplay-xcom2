@@ -759,10 +759,15 @@ def bind_impact(token, landing):
     if token in ('hit_unknown', 'source_unknown', 'actions_unknown', 'defense_unknown', 'preview_unknown'):
         return dict(status=token)
     status, *raw = token.lower().split(',')
-    if (status not in ('immune', 'preview') or len(raw) != 11
+    if (status not in ('immune', 'preview') or len(raw) not in (11, 12)
             or not all(re.fullmatch(r'0|-?[1-9][0-9]{0,9}', field) for field in raw)):
         return None
+    if len(raw) == 12 and raw[-1] not in ("-1", "1"):
+        return None
+    support = int(raw.pop()) if len(raw) == 12 else 0
     hp, shield, armor, pierce, low, high, plus, zero, last, inputs, blocked = map(int, raw)
+    if last and support:
+        return None
     if (not 1 <= hp <= 10000 or not 0 <= shield <= 10000 or not 0 <= armor <= 10000
             or not -10000 <= pierce <= 20000 or not 0 <= plus <= 100 or last not in (0, 1)
             or not 0 <= blocked <= inputs <= 2147483647):
@@ -778,7 +783,7 @@ def bind_impact(token, landing):
     return dict(status=status, hp=hp, effective_shield=shield, effective_armor=armor, pierce=pierce,
                 preview=[low, high], plus_pct=plus, hp_damage=damage, hp_loss=[min(hp, n) for n in damage],
                 zero_hp_pct=zero, last_able=bool(last), inputs_now=inputs, excluded=blocked,
-                movement='immobilized', future_inputs='unknown')
+                movement='immobilized', future_inputs='unknown', rescue_shot_now=support)
 
 
 def impact_summary(sample):
@@ -790,12 +795,12 @@ def impact_summary(sample):
         return f" impact={impact['status']}"
     return (f" if_bound={impact['status']} hp={impact['hp']} damage={impact['hp_damage']}"
             f" hp_loss={impact['hp_loss']} zero_hp={impact['zero_hp_pct']}% last_able={impact['last_able']}"
-            f" immobilized inputs_now={impact['inputs_now']} excluded={impact['excluded']} future_inputs=unknown")
+            f" rescue_shot_now={impact['rescue_shot_now']} immobilized inputs_now={impact['inputs_now']} excluded={impact['excluded']} future_inputs=unknown")
 
 
 APPROACH_GAPS = frozenset(('tile_unconfirmed', 'path_missing', 'path_unconfirmed', 'move_cost', 'exhausted'))
 APPROACH_STOPS = frozenset(('source_unknown', 'budget_unknown', 'insufficient_ap', 'immobile', 'move_unknown',
-                            'pull_unknown', 'cooldown', 'cost_unknown', 'source_effect'))
+                            'pull_unknown', 'cooldown', 'cost_unknown', 'source_effect', 'source_condition'))
 APPROACH_LINES = PULL_UNAVAILABLE | frozenset(('too_close', 'too_far', 'blocked', 'beyond_sight', 'sight_unknown',
                                                'path_conflict', 'exhausted'))
 
@@ -864,6 +869,8 @@ def movement_floors(direct, landing, approach, impact):
     if 'zero_hp_pct' in impact:
         probability = impact['zero_hp_pct'] / 100
         factor += probability + (1 - probability) * impact['last_able'] / 2
+        if impact.get('rescue_shot_now') == -1:
+            factor += (1 - probability) / 8
     if landing == 'bind_possible':
         direct *= factor
     future = 0.0
@@ -2294,7 +2301,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']

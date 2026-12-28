@@ -37,6 +37,9 @@ def adapt(name, body):
     body = body.replace("for (Index = 1; Index < Route.Tiles.Length; ++Index)",
                         "for Index in range(1,Route.Tiles.Length)")
     body = body.replace("for (Index = 0; Index < Routes.Length; ++Index)", "for Index in range(len(Routes))")
+    for sequence in ("ExcludeEffects", "RequireEffects"):
+        body = body.replace(f"for (Index = 0; Index < Effects.{sequence}.Length; ++Index)",
+                            f"for Index in range(Effects.{sequence}.Length)")
     for axis in "XY":
         body = body.replace(f"for ({axis} = -1; {axis} <= 1; ++{axis})",f"for {axis} in range(-1,2)")
     body = body.replace("Route.Destination = Source.TileLocation;", "Route.Destination = Copy(Source.TileLocation);")
@@ -218,6 +221,17 @@ class ApproachTests(unittest.TestCase):
         self.assertIn("pull_only",fresh.Positions[0].ApproachDetail)
         self.fixture.hit.GetDamagePreview.assert_not_called()
 
+    def test_dlc_exclusion(self):
+        """Honor the installed status names rather than an unrelated ranged attack filter."""
+        condition = base.pull.exclusions("DLCRestriction")
+        condition.RequireEffects = UCArray([NS(EffectName="RedAlert")])
+        self.e.IsUnitAffectedByEffectName = lambda status:status=="RedAlert"
+        self.assertTrue(self.a.PullEffectsAllow(condition))
+        self.e.IsUnitAffectedByEffectName = lambda status:True
+        self.assertFalse(self.a.PullEffectsAllow(condition))
+        self.e.IsUnitAffectedByEffectName = lambda status:False
+        self.assertFalse(self.a.PullEffectsAllow(condition))
+
     def test_shooter_status(self):
         """A disoriented unit can still move but loses the stock pull while the effect lasts."""
         check = base.pull.exclusions("Disoriented")
@@ -228,6 +242,8 @@ class ApproachTests(unittest.TestCase):
         self.assertFalse(self.a.AllowsShooter(self.t.scene.opener))
         self.assertEqual("not_checked",self.evaluate(tile(36)))
         self.assertEqual("source_effect,0,2,0,0,0,0",self.a.Detail)
+        self.t.scene.opener.AbilityShooterConditions[:] = [None]
+        self.assertEqual("source_condition", self.a.ReadBudget(102,NS(PullID=101,Required=0)))
         self.solver.assert_not_called()
 
     def test_native_paths(self):

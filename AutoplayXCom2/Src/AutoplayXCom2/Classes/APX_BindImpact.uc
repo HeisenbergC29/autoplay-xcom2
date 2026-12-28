@@ -12,7 +12,7 @@ struct BindSample
     var int SoldierID, EnemyID, LinkID;
     var int Health, Shield, Armor, Pierce;
     var int Low, High, Chance, Zero;
-    var int Inputs, Blocked, Last;
+    var int Inputs, Blocked, Last, Support;
     var name Gate;
 };
 
@@ -274,6 +274,71 @@ private static function int LastAble(XComGameState_Unit Soldier)
     return 1;
 }
 
+/**
+ * Check only an actual current player offer against the current puller.
+ * Report 1 for a matching basic shot, -1 for no such offer and 0 for
+ * incomplete knowledge. Neither a next-turn AP grant nor a hit is assumed.
+ */
+private static function int RescueShot(XComGameState_Unit Member, int EnemyID)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Action;
+    local AvailableTarget Target;
+    local XComGameState_Ability Ability;
+    local name Kind;
+
+    if (Member.Abilities.Length == 0 || Member.Abilities.Length > 128)
+        return 0;
+    if (Member.NumActionPoints() <= 0)
+        return -1;
+    if (!`TACTICALRULES.GetGameRulesCache_Unit(Member.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Member.ObjectID
+        || Cache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
+        || Cache.AvailableActions.Length != Member.Abilities.Length)
+        return 0;
+    foreach Cache.AvailableActions(Action)
+    {
+        if (!Action.bInputTriggered || Action.AvailableCode != 'AA_Success')
+            continue;
+        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+        if (Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Member.ObjectID
+            || Ability.ObjectID != Action.AbilityObjectRef.ObjectID
+            || Member.Abilities.Find('ObjectID', Ability.ObjectID) == INDEX_NONE)
+            return 0;
+        Kind = Ability.GetMyTemplateName();
+        if (Kind != 'StandardShot' && Kind != 'SniperStandardFire' && Kind != 'PistolStandardShot')
+            continue;
+        foreach Action.AvailableTargets(Target)
+        {
+            if (Target.PrimaryTarget.ObjectID == EnemyID && Target.AdditionalTargets.Length == 0)
+                return 1;
+        }
+    }
+    return -1;
+}
+
+/** Missing cache evidence cannot establish the absence of a rescue option. */
+private static function int RescueStatus(XComGameState_Unit Soldier, int EnemyID)
+{
+    local XComGameState_Unit Member;
+    local int Found, CheckShot;
+
+    Found = -1;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)
+    {
+        if (Member == Soldier || Member.bRemoved
+            || !class'APX_SquadPlanner'.static.IsLocalSoldier(Member, Soldier.GetAssociatedPlayerID())
+            || !Member.IsAbleToAct())
+            continue;
+        CheckShot = RescueShot(Member, EnemyID);
+        if (CheckShot > 0)
+            return 1;
+        if (CheckShot == 0)
+            Found = 0;
+    }
+    return Found;
+}
+
 /** Resolve one owned link. Never preview an ammo, weapon or sustain attack.
  * Immunity blocks the physical effect independently of the mobility status.
  */
@@ -297,6 +362,8 @@ private static function name Inspect(XComGameState_Unit Soldier, XComGameState_U
         || !Soldier.IsAbleToAct() || !ReadInputs(Soldier, Row))
         return 'actions_unknown';
     Row.Last = LastAble(Soldier);
+    if (Row.Last == 0)
+        Row.Support = RescueStatus(Soldier, Enemy.ObjectID);
     if (Soldier.IsImmuneToDamage(Hit.DamageTypes[0]) || Soldier.IsImmuneToDamage(Hit.EffectDamageValue.DamageType))
         return 'immune';
     if (!ReadPreview(Soldier, Enemy, Ability, Hit, Row))
@@ -309,11 +376,16 @@ private static function name Inspect(XComGameState_Unit Soldier, XComGameState_U
  */
 private static function string Describe(const out BindSample Row)
 {
+    local string Suffix;
+
     if (Row.Gate != 'preview' && Row.Gate != 'immune')
         return string(Row.Gate);
+    Suffix = "";
+    if (Row.Support != 0)
+        Suffix = "," $ Row.Support;
     return Row.Gate $ "," $ Row.Health $ "," $ Row.Shield $ "," $ Row.Armor $ "," $ Row.Pierce
         $ "," $ Row.Low $ "," $ Row.High $ "," $ Row.Chance $ "," $ Row.Zero
-        $ "," $ Row.Last $ "," $ Row.Inputs $ "," $ Row.Blocked;
+        $ "," $ Row.Last $ "," $ Row.Inputs $ "," $ Row.Blocked $ Suffix;
 }
 
 /** Scale the existing bound floor once. Survival while isolated receives
@@ -327,6 +399,9 @@ private function float Multiplier(const out BindSample Row)
     if (Row.Gate != 'preview' && Row.Gate != 'immune')
         return 1.0;
     Exhaustion = float(Row.Zero) / 100.0;
+    // A missing shot right now is weaker evidence than actual isolation.
+    if (Row.Last == 0 && Row.Support < 0)
+        return 1.0 + Exhaustion + 0.125 * (1.0 - Exhaustion);
     return 1.0 + Exhaustion + 0.5 * float(Row.Last) * (1.0 - Exhaustion);
 }
 
