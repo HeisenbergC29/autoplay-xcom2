@@ -369,6 +369,129 @@ static function float ScoreDemolition(XComGameState_Unit Soldier, XComGameState_
     return Value;
 }
 
+/** Match one stock tier interval. A zero upper bound means no maximum. */
+static function bool TierMatches(X2Effect Effect, int Lowest, int Highest)
+{
+    return Effect != none && Effect.bApplyOnHit && Effect.MinStatContestResult == Lowest
+        && Effect.MaxStatContestResult == Highest;
+}
+
+/** Match the installed five-tier partition before using the stock conditional weights. */
+static function bool InsanityEffects(const out array<X2Effect> Effects)
+{
+    local X2Effect_Persistent ShortEffect, LongEffect;
+    local X2Effect_MindControl Control;
+
+    if (Effects.Length != 6 || !TierMatches(Effects[0], 1, 1) || !TierMatches(Effects[1], 2, 2)
+        || !TierMatches(Effects[2], 3, 4) || !TierMatches(Effects[3], 5, 0)
+        || !TierMatches(Effects[4], 5, 0) || !TierMatches(Effects[5], 1, 0))
+        return false;
+    ShortEffect = X2Effect_Persistent(Effects[0]);
+    LongEffect = X2Effect_Persistent(Effects[1]);
+    Control = X2Effect_MindControl(Effects[3]);
+    return ShortEffect != none && LongEffect != none && ShortEffect.iNumTurns == 2 && LongEffect.iNumTurns == 3
+        && ShortEffect.EffectName == class'X2AbilityTemplateManager'.default.DisorientedName
+        && LongEffect.EffectName == ShortEffect.EffectName && X2Effect_Panicked(Effects[2]) != none
+        && Control != none && !Control.bInfiniteDuration && Control.iNumTurns == 1
+        && X2Effect_RemoveEffects(Effects[4]) != none && X2Effect_ApplyWeaponDamage(Effects[5]) != none;
+}
+
+/** The player orders only Insanity, never VoidRiftInsanity or an effect callback. */
+static function bool InsanityInput(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_ActionPoints Cost;
+    local X2AbilityToHitCalc_StatCheck_UnitVsUnit Contest;
+
+    Template = Ability.GetMyTemplate();
+    if (!FundedWeapon(Soldier, Ability, 0) || Template.AbilityCosts.Length != 1
+        || Template.AbilityCooldown == none || Template.AbilityCooldown.iNumTurns <= 0
+        || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_StatCheck_UnitVsUnit')
+        return false;
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    Contest = X2AbilityToHitCalc_StatCheck_UnitVsUnit(Template.AbilityToHitCalc);
+    return Cost != none && !Cost.bFreeCost && Cost.GetPointCost(Ability, Soldier) == 1
+        && Cost.ConsumeAllPoints(Ability, Soldier) && Contest.BaseValue == 50
+        && Contest.AttackerStat == eStat_PsiOffense && Contest.DefenderStat == eStat_Will
+        && InsanityEffects(Template.AbilityTargetEffects);
+}
+
+/** SDK relative weights for the five tiers after a successful contest, without rolling any RNG.
+ * Heuristics in tactical points distinguish two disorientation lengths, panic and one-turn control.
+ */
+static function float InsanityTierValue(int Attack, int Defense)
+{
+    local float Low, High;
+
+    if (Attack <= 0 || Defense <= 0)
+        return -10000.0;
+    Low = float(Defense) / Attack;
+    High = float(Attack) / Defense;
+    return (Low * (12.0 + 17.0) + 32.0 + High * (32.0 + 48.0)) / (2.0 * Low + 1.0 + 2.0 * High);
+}
+
+/** Include Schism only when the linked passive and damage declaration are both current.
+ * Pay for control and rupture only on surviving branches. Damage credit is capped at observed HP.
+ */
+static function float WithSchism(XComGameState_Unit Soldier, XComGameState_Unit Enemy, X2Effect Effect,
+    int HistoryIndex, float ControlValue)
+{
+    local XComGameState_Ability Passive;
+    local X2Effect_ApplyWeaponDamage Damage;
+    local X2Condition_AbilityProperty Requirement;
+    local WeaponDamageValue Amount;
+    local int Health, Low, High;
+    local float Survival, RuptureCredit;
+
+    Passive = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('Schism').ObjectID));
+    if (!CurrentActor(Soldier, Passive, HistoryIndex) || Passive.GetMyTemplateName() != 'Schism'
+        || Passive.GetMyTemplate() == none || !Passive.GetMyTemplate().bIsPassive)
+        return ControlValue;
+    Damage = X2Effect_ApplyWeaponDamage(Effect);
+    if (Damage == none || !Damage.bIgnoreArmor || Damage.TargetConditions.Length != 1)
+        return -10000.0;
+    Requirement = X2Condition_AbilityProperty(Damage.TargetConditions[0]);
+    Amount = Damage.EffectDamageValue;
+    if (Requirement == none || Requirement.OwnerHasSoldierAbilities.Length != 1
+        || Requirement.OwnerHasSoldierAbilities[0] != 'Schism' || Amount.DamageType != 'Psi'
+        || Amount.PlusOne != 0 || Amount.Spread < 0 || Amount.Spread >= Amount.Damage)
+        return -10000.0;
+    Low = Amount.Damage - Amount.Spread;
+    High = Amount.Damage + Amount.Spread;
+    Health = int(Enemy.GetCurrentStat(eStat_HP) + Enemy.GetCurrentStat(eStat_ShieldHP));
+    Survival = FClamp(float(Health - Low) / (High - Low + 1), 0.0, 1.0);
+    RuptureCredit = 2.0 * Clamp(Amount.Rupture - Enemy.GetRupturedValue(), 0, 2);
+    return 7.0 * CappedMean(Low, High, Health) + Survival * (ControlValue + RuptureCredit)
+        + (1.0 - Survival) * 32.0;
+}
+
+/** Read both current stats from the installed calculator. A hit does not imply mind control. */
+static function float ScoreInsanity(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Unit Enemy, int HistoryIndex)
+{
+    local X2AbilityToHitCalc_StatCheck_UnitVsUnit Contest;
+    local int Attack, Defense, Chance;
+    local float Value;
+
+    if (Enemy.IsCivilian() || Enemy.IsRobotic() || Enemy.IsImmuneToDamage('Mental') || Enemy.IsImmuneToDamage('Psi')
+        || Enemy.IsDisoriented() || Enemy.IsPanicked() || Enemy.IsIncapacitated() || Enemy.IsInStasis()
+        || Enemy.IsMindControlled() || Enemy.GetCurrentStat(eStat_HP) <= 0.0)
+        return -10000.0;
+    Contest = X2AbilityToHitCalc_StatCheck_UnitVsUnit(Ability.GetMyTemplate().AbilityToHitCalc);
+    Attack = Contest.GetAttackValue(Ability, Enemy.GetReference());
+    Defense = Contest.GetDefendValue(Ability, Enemy.GetReference());
+    Chance = Clamp(Contest.BaseValue + Attack - Defense, 0, 100);
+    Value = InsanityTierValue(Attack, Defense);
+    if (Chance == 0 || Value <= 0.0)
+        return -10000.0;
+    Value = WithSchism(Soldier, Enemy, Ability.GetMyTemplate().AbilityTargetEffects[5], HistoryIndex, Value);
+    Value = Value * Chance / 100.0 - 4.0;
+    if (Value <= 0.0)
+        return -10000.0;
+    return Value;
+}
+
 /** Validate declared costs and event sources for the selected family after native affordability. */
 static function bool SupportedInput(XComGameState_Unit Soldier, XComGameState_Ability Ability,
     const out AvailableAction Order, int HistoryIndex)
@@ -379,6 +502,8 @@ static function bool SupportedInput(XComGameState_Unit Soldier, XComGameState_Ab
         return SuppressionPair(Soldier, Ability, HistoryIndex);
     if (Ability.GetMyTemplateName() == 'Demolition')
         return DemolitionInput(Soldier, Ability);
+    if (Ability.GetMyTemplateName() == 'Insanity')
+        return InsanityInput(Soldier, Ability);
     return ChainPair(Soldier, Ability, HistoryIndex);
 }
 
@@ -416,6 +541,11 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
             {
                 Stage = "demolition_value";
                 Value = ScoreDemolition(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
+            }
+            else if (Ability.GetMyTemplateName() == 'Insanity')
+            {
+                Stage = "insanity_value";
+                Value = ScoreInsanity(Soldier, Ability, Enemy, HistoryIndex);
             }
             else
             {
@@ -466,6 +596,7 @@ static function bool RefreshOrder(XComGameState_Unit Soldier, XComGameState_Abil
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(Soldier.ControllingPlayer.ObjectID, Visible);
     if (!SafeTarget(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], Visible)
         || (Ability.GetMyTemplateName() == 'Suppression' && ScoreSuppression(Enemy) <= -1000.0)
+        || (Ability.GetMyTemplateName() == 'Insanity' && ScoreInsanity(Soldier, Ability, Enemy, HistoryIndex) <= -1000.0)
         || (Ability.GetMyTemplateName() == 'Demolition'
             && ScoreDemolition(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], HistoryIndex) <= -1000.0)
         || !CurrentActor(Soldier, Ability, HistoryIndex))
