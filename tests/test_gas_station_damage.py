@@ -78,7 +78,7 @@ class DirectEvidenceTests(unittest.TestCase):
         """Reject contradictory native outcomes and gaps regardless of copy order."""
         row = LOG.parse_record(knockout(2))
         actions = {18: [row, dict(row, seq=3)]}
-        summarize = DAMAGE.independent_knockouts
+        summarize = DAMAGE.independent_statuses
         self.assertEqual([DAMAGE.self_knockout(row) | dict(seq=2)], summarize(actions, set(), {}))
         self.assertFalse(summarize(actions, {(1, 18)}, {}))
         self.assertFalse(summarize(actions, set(), {None: [(17, 17)]}))
