@@ -6760,7 +6760,9 @@ function MakeDecision(XComTacticalController PC)
     // Reject stale planning before preparing a receipt. A native refusal
     // remains distinct from this read-only decision boundary.
     bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
-    bCheckApproach = !bArea && (bCheckAid || (bMove && ContactOpening != none)
+    // A pre-stop Sweep move must still belong to the active player and
+    // have a current native StandardMove offer after all route checks.
+    bCheckApproach = !bArea && (bCheckAid || (bMove && (ContactOpening != none || SweepRecoveryUnit != none))
         || (ComparedRepeatArmID > 0 && ((bMove && RepeatGain > 0.0)
             || (!bMove && BestAction.AbilityObjectRef.ObjectID == ComparedRepeatArmID)))
         || (!bMove && CivilianDelay != none && CivilianMargin == 0)
@@ -6782,7 +6784,10 @@ function MakeDecision(XComTacticalController PC)
         || (bCheckAid && !AidTiming.CurrentCast(Approach, PlayerRef.ObjectID, FocusHistoryIndex,
             BestAction, bMove, BestTargetIndex))
         || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,
-            BestAction, BestTargetIndex) || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+            BestAction, BestTargetIndex)
+        || (SweepRecoveryUnit != none && (BestUnit != SweepRecoveryUnit
+            || !class'APX_MissionPlanner'.static.HasSweepMovePoints(SweepRecoveryUnit)))
+        || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
     {
         if (MissionRecorder != none && bCheckAid)
             MissionRecorder.QueueRoutineOverwatchMarker("aid_timing", "reason=order_changed");

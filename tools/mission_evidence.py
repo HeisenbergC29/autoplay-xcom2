@@ -2031,7 +2031,7 @@ def opening_summary(row):
             f"gate={view['gate']} choice={view['choice']} response={response} {notes}")
 
 
-def repeat_tile(token):
+def marker_tile(token):
     """Decode one complete native tile, including signed coordinates."""
     x, y, z = token.split(',')
     return [marker_int(value, -2147483648) for value in (x, y, z)]
@@ -2059,7 +2059,7 @@ def repeat_steps(fields, probes):
     rows = []
     for token in probes:
         tile, reason = token.rsplit(',', 1)
-        destination = repeat_tile(tile)
+        destination = marker_tile(tile)
         if not repeat_step_reason(reason) or any(row['tile'] == destination for row in rows):
             raise ValueError('invalid step')
         rows.append(dict(tile=destination, outcome=reason))
@@ -2068,7 +2068,7 @@ def repeat_steps(fields, probes):
     result = dict(steps=total, checked=checked, skipped=skipped, builds=builds, cut_tie=tie == 'true', probes=rows)
     if result['cut_tie']:
         tile, score = fields['cutoff'].rsplit(',', 1)
-        result['cutoff'] = dict(tile=repeat_tile(tile), squad=marker_number(score))
+        result['cutoff'] = dict(tile=marker_tile(tile), squad=marker_number(score))
         if total <= 4 or (checked == 4 and result['cutoff']['tile'] != rows[3]['tile']):
             raise ValueError('invalid fourth slot')
     return result
@@ -2086,6 +2086,88 @@ def matches_arm_or_move(receipt, unit, arm, destination):
                 and [receipt[k] for k in 'xyz'] == destination)
     return (receipt.get('kind') == 'action' and positive(receipt.get('ability_id')) == arm
             and type(receipt.get('target')) is int and receipt['target'] in (0, unit))
+
+
+def sweep_trial(marker, history, start):
+    """Read one v163 pre-stop attempt. A shared goal never implies a second native query."""
+    fields = detail_fields(marker)
+    if (marker['seq'] <= start or marker_int(fields['history']) != history
+            or fields['first_outcome'] != 'sweep_native_path_unavailable'):
+        raise ValueError('unconfirmed primary failure')
+    query, outcome = fields['sweep_query'], fields['outcome']
+    row = dict(marker_seq=marker['seq'], unit=marker_int(fields['unit'], 1), query=query, outcome=outcome,
+               first=[marker_int(fields['first_goal_' + axis], -2147483648) for axis in 'xyz'],
+               samples_left=marker_int(fields['sweep_samples_left'], 0, 48),
+               probes_left=marker_int(fields['sweep_probes_left'], 0, 6))
+    if query == 'not_checked':
+        if (outcome not in ('sweep_local_partner_goal_unconfirmed', 'sweep_retry_not_qualified',
+                            'sweep_no_authorized_enemy') or 'sweep_end' in fields or 'sweep_local_outcome' in fields
+                or any('sweep_goal_' + axis in fields for axis in 'xyz')):
+            raise ValueError('inconsistent partner skip')
+        return row
+    if query not in ('failed', 'shared_goal', 'shared_other'):
+        raise ValueError('missing second failure or partner confirmation')
+    row['goal'] = [marker_int(fields['sweep_goal_' + axis], -2147483648) for axis in 'xyz']
+    row['sampled'] = marker_int(fields['sweep_local_sampled'], 0, 48)
+    row['probes'] = marker_int(fields['sweep_local_probes'], 0, min(6, row['sampled']))
+    local = fields['sweep_local_outcome']
+    row['path_outcome'] = local
+    qualified = local in ('sweep_local_clear_progress', 'sweep_step_clear')
+    # A deferred step can lose eligibility before the second pass reaches the path check.
+    expired = (local == 'sweep_step_held' and fields.get('sweep_step') == 'failed'
+               and outcome == 'sweep_retry_not_qualified')
+    veto = qualified and outcome == 'sweep_retry_controller_rejected'
+    if (row['first'] == row['goal'] or not re.fullmatch(r'sweep_(?:local|step)_[A-Za-z0-9_-]{1,120}', local)
+            or (outcome != local and not veto and not expired)
+            or qualified != ('sweep_end' in fields) or (qualified and not row['probes'])):
+        raise ValueError('inconsistent local path evidence')
+    if qualified:
+        row['destination'] = marker_tile(fields['sweep_end'])
+    return row
+
+
+def sweep_partners(markers, history, start, receipt):
+    """Join one owner's two failures to distinct partners and a separate native receipt."""
+    if not 2 <= len(markers) <= 6:
+        return None
+    samples, probes = 48, 6
+    try:
+        trials = [sweep_trial(marker, history, start) for marker in markers]
+        first = trials[0]
+        if first['query'] != 'failed' or len({trial['unit'] for trial in trials}) != len(trials):
+            return None
+        proposed = None
+        for index, trial in enumerate(trials):
+            samples -= trial.get('sampled', 0)
+            probes -= trial.get('probes', 0)
+            if ((index and trial['query'] == 'failed') or trial['first'] != first['first']
+                    or trial.get('goal', first['goal']) != first['goal']
+                    or (samples, probes) != (trial['samples_left'], trial['probes_left'])):
+                return None
+            if 'destination' in trial and trial['outcome'] != 'sweep_retry_controller_rejected':
+                if proposed is not None:
+                    return None
+                proposed = trial
+        if proposed is not None:
+            proposed['matches_order'] = matches_arm_or_move(receipt, proposed['unit'], None, proposed['destination'])
+        return trials
+    except (ValueError, KeyError):
+        return None
+
+
+def sweep_summary(row):
+    """Show preference, local qualification and observed reply separately for each actor."""
+    for trial in row['sweep_partners']:
+        line = (f"    D{row['decision']} sweep_stop_alternative unit={trial['unit']} "
+                f"query={trial['query']} first={trial['first']} outcome={trial['outcome']}")
+        if 'goal' in trial:
+            line += f" goal={trial['goal']} path={trial['path_outcome']} probes={trial['probes']}"
+        if 'destination' in trial:
+            line += f" destination={trial['destination']}"
+        if 'matches_order' in trial:
+            match = trial['matches_order']
+            line += " response=" + (row['status'] if match else 'unmatched' if match is False else 'missing')
+        yield line
 
 
 def repeat_choice(row):
@@ -2139,7 +2221,7 @@ def repeat_overwatch(markers, history, turn, start, owner, receipt):
         if row['move_preferred'] != ('destination' in fields):
             return None
         if row['move_preferred']:
-            row['destination'] = repeat_tile(fields['destination'])
+            row['destination'] = marker_tile(fields['destination'])
         if 'steps' in fields:
             row.update(repeat_steps(fields, probes))
         elif probes or any(k in fields for k in ('cut_tie', 'cutoff', 'checked', 'skipped', 'builds')):
@@ -2181,7 +2263,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_repeat = revisions == ['mission-report-v162']
+    with_sweep = revisions == ['mission-report-v163']
+    with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
     with_price = with_opening or revisions == ['mission-report-v160']
     with_fire = with_price or revisions == ['mission-report-v159']
@@ -2215,6 +2298,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     fire = defaultdict(list)
     opening = defaultdict(list)
     repeated = defaultdict(list)
+    sweep = defaultdict(list)
     for row in records:
         decision = positive(row.get('decision'))
         if row['event'] == 'recording_context_lost' and (lost := positive(row.get('unverified_move_decision'))):
@@ -2255,6 +2339,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             opening[decision].append(row)
         elif with_repeat and owner and row['event'] == 'marker' and row.get('kind') == 'repeat_overwatch':
             repeated[decision].append(row)
+        elif with_sweep and owner and row['event'] == 'marker' and row.get('kind') == 'sweep_stop_alternative':
+            sweep[decision].append(row)
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
@@ -2278,12 +2364,15 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
                 choices and (decision in unresolved or (submitted and disagrees(submitted[0], choices[0])))):
             yield dict(item, status='ambiguous', reason='conflicting_evidence')
             continue
-        if not invalid and decision in repeated and starts[decision]:
+        if not invalid and starts[decision] and (decision in repeated or decision in sweep):
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
-                    and patrol.native_index(proposal.get('turn', turn)) == turn
-                    and (review := repeat_overwatch(repeated[decision], history, turn, item['decision_seq'], owner, proposal))):
-                item['repeat_overwatch'] = review
+                    and patrol.native_index(proposal.get('turn', turn)) == turn):
+                if decision in repeated and (review := repeat_overwatch(
+                        repeated[decision], history, turn, item['decision_seq'], owner, proposal)):
+                    item['repeat_overwatch'] = review
+                if decision in sweep and (trials := sweep_partners(sweep[decision], history, item['decision_seq'], proposal)):
+                    item['sweep_partners'] = trials
         if not invalid and decision in opening and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
@@ -2450,6 +2539,8 @@ def summary_lines(report):
             lines.append(f"    D{row['decision']} {wounded_summary(shot)}")
         if 'repeat_overwatch' in row:
             lines.append(repeat_summary(row))
+        if 'sweep_partners' in row:
+            lines.extend(sweep_summary(row))
         if 'opening_support' in row:
             lines.append(opening_summary(row))
         if 'fire_order' in row:
