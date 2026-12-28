@@ -322,6 +322,53 @@ static function float ScoreSuppression(XComGameState_Unit Enemy)
         Enemy.ReserveActionPoints.Length > 0, AffectedAim(Enemy));
 }
 
+/** Admit only the directional cover effect, with the two-round native cost checked separately. */
+static function bool DemolitionInput(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2Effect_ApplyDirectionalWorldDamage WorldEffect;
+
+    Template = Ability.GetMyTemplate();
+    if (!FundedWeapon(Soldier, Ability, 2) || Template.AbilityToHitCalc == none
+        || Template.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_RollStat'
+        || Template.AbilityTargetEffects.Length != 1)
+        return false;
+    WorldEffect = X2Effect_ApplyDirectionalWorldDamage(Template.AbilityTargetEffects[0]);
+    return WorldEffect != none && WorldEffect.bHitTargetTile && !WorldEffect.bHitSourceTile
+        && WorldEffect.bHitAdjacentDestructibles && WorldEffect.PlusNumZTiles == 1
+        && WorldEffect.bApplyToWorldOnHit && !WorldEffect.bApplyToWorldOnMiss
+        && !WorldEffect.bUseWeaponEnvironmentalDamage && WorldEffect.EnvironmentalDamageAmount == 30;
+}
+
+/** Credit a chance at improving covered shots, never target HP or guaranteed cover removal. */
+static function float OpeningValue(int Allies, int Chance)
+{
+    if (Allies <= 0 || Chance <= 0)
+        return -10000.0;
+    return 12.0 * Clamp(Allies, 0, 3) * Clamp(Chance, 0, 100) / 100.0 - 4.0;
+}
+
+/** Rebuild the protected area and allied opportunities at both proposal and dispatch. */
+static function float ScoreDemolition(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Unit Enemy, const out AvailableTarget Target, int HistoryIndex)
+{
+    local APX_EnvironmentTarget Guard;
+    local ShotBreakdown Breakdown;
+    local int Allies, Chance;
+    local float Value;
+
+    Guard = new class'APX_EnvironmentTarget';
+    Guard.BeginDecision(HistoryIndex);
+    Allies = Guard.DemolitionWindow(Soldier, Enemy);
+    if (Allies <= 0)
+        return -10000.0;
+    Chance = Ability.GetShotBreakdown(Target, Breakdown);
+    Value = OpeningValue(Allies, Chance);
+    if (Value <= 0.0)
+        return -10000.0;
+    return Value;
+}
+
 /** Validate declared costs and event sources for the selected family after native affordability. */
 static function bool SupportedInput(XComGameState_Unit Soldier, XComGameState_Ability Ability,
     const out AvailableAction Order, int HistoryIndex)
@@ -330,6 +377,8 @@ static function bool SupportedInput(XComGameState_Unit Soldier, XComGameState_Ab
         return false;
     if (Ability.GetMyTemplateName() == 'Suppression')
         return SuppressionPair(Soldier, Ability, HistoryIndex);
+    if (Ability.GetMyTemplateName() == 'Demolition')
+        return DemolitionInput(Soldier, Ability);
     return ChainPair(Soldier, Ability, HistoryIndex);
 }
 
@@ -362,6 +411,11 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
             {
                 Stage = "suppression_value";
                 Value = ScoreSuppression(Enemy);
+            }
+            else if (Ability.GetMyTemplateName() == 'Demolition')
+            {
+                Stage = "demolition_value";
+                Value = ScoreDemolition(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
             }
             else
             {
@@ -412,6 +466,8 @@ static function bool RefreshOrder(XComGameState_Unit Soldier, XComGameState_Abil
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(Soldier.ControllingPlayer.ObjectID, Visible);
     if (!SafeTarget(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], Visible)
         || (Ability.GetMyTemplateName() == 'Suppression' && ScoreSuppression(Enemy) <= -1000.0)
+        || (Ability.GetMyTemplateName() == 'Demolition'
+            && ScoreDemolition(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], HistoryIndex) <= -1000.0)
         || !CurrentActor(Soldier, Ability, HistoryIndex))
         return false;
     Order = Fresh;
