@@ -13,6 +13,8 @@ struct RecordedUnit
     var int UnitID;
     var string Snapshot;
     var string StatSnapshot;
+    var string EffectScope, EffectRoster;
+    var array<string> EffectRows;
     var string EquipmentSnapshot;
     var array<string> ItemReadings;
     var int EquipmentHistory;
@@ -230,7 +232,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v170|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v171|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1333,6 +1335,120 @@ private function RecordStatChange(XComGameState_Unit Subject, int Index, string 
         Units[Index].StatSnapshot = Fields;
 }
 
+/** Read dynamic changes from the effect state, preserving operation and application rule. */
+private static function string ObservedModifiers(XComGameState_Effect Active)
+{
+    local int Index;
+    local string Result;
+
+    if (Active.StatChanges.Length > 12)
+        return "?";
+    Result = "s";
+    for (Index = 0; Index < Active.StatChanges.Length; ++Index)
+    {
+        Result $= "/" $ Active.StatChanges[Index].StatType $ ":" $ Active.StatChanges[Index].StatAmount
+            $ ":" $ Active.StatChanges[Index].ModOp $ ":" $ Active.StatChanges[Index].ApplicationRule;
+        if (Len(Result) > 360)
+            return "?";
+    }
+    return Result;
+}
+
+/** Preserve application references without resolving them as actors in a later attack. */
+private function string EffectObservation(int TargetID, int EffectID)
+{
+    local XComGameState_Effect Active;
+    local X2Effect_Persistent Definition;
+    local string Fields;
+
+    Active = XComGameState_Effect(RecordedHistory.GetGameStateForObjectID(EffectID));
+    if (Active == none || Active.bRemoved || Active.ObjectID != EffectID
+        || Active.ApplyEffectParameters.TargetStateObjectRef.ObjectID != TargetID)
+        return "";
+    Definition = Active.GetX2Effect();
+    if (Definition == none)
+        return "";
+    Fields = "|effect=" $ EffectID $ "|effect_name=" $ Safe(string(Definition.EffectName))
+        $ "|effect_class=" $ Definition.Class.Name
+        $ "|applied_by=" $ Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID
+        $ "|via_ability=" $ Active.ApplyEffectParameters.AbilityStateObjectRef.ObjectID
+        $ "|via_item=" $ Active.ApplyEffectParameters.ItemStateObjectRef.ObjectID
+        $ "|ticks_left=" $ Active.iTurnsRemaining $ "|infinite=" $ Definition.bInfiniteDuration
+        $ "|tick_rule=" $ Definition.WatchRule $ "|stacks=" $ Active.iStacks;
+    if (Len(Fields) > 320)
+        return "";
+    return Fields $ "|changes=" $ ObservedModifiers(Active);
+}
+
+/** Build an explicit list of verified effect instances. An incomplete list
+ * cannot certify removal of a previously seen instance. */
+private function string ReadEffectRoster(XComGameState_Unit Subject, out array<string> Rows)
+{
+    local int Index, EffectID;
+    local array<int> Seen;
+    local string IDs, Fields;
+    local bool bComplete;
+
+    Rows.Length = 0;
+    IDs = "i";
+    bComplete = Subject.AffectedByEffects.Length <= 64;
+    for (Index = 0; Index < Min(64, Subject.AffectedByEffects.Length); ++Index)
+    {
+        EffectID = Subject.AffectedByEffects[Index].ObjectID;
+        if (EffectID <= 0 || Seen.Find(EffectID) != INDEX_NONE)
+        {
+            bComplete = false;
+            continue;
+        }
+        Seen.AddItem(EffectID);
+        Fields = EffectObservation(Subject.ObjectID, EffectID);
+        if (Fields == "")
+        {
+            bComplete = false;
+            continue;
+        }
+        Rows.AddItem(Fields);
+        IDs $= "/" $ EffectID;
+    }
+    return "|complete=" $ bComplete $ "|instances=" $ IDs;
+}
+
+/** Sample the same unit loop and committed frame as live stats. Scope changes
+ * force a new roster and baseline. Neither ticks nor effects are executed. */
+private function RecordActiveEffects(XComGameState_Unit Subject, int Index, string Scope)
+{
+    local int HistoryIndex;
+    local string Roster, Header, Fields;
+    local array<string> Rows;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || !bStarted || bFinished || bTerminalScoreWritten
+        || bLimitReported || bRecordingEpochInvalid || RecordedHistory == none || RecordedHistory != `XCOMHISTORY
+        || Subject == none || Index < 0 || Index >= Units.Length || Subject.ObjectID != Units[Index].UnitID)
+        return;
+    HistoryIndex = RecordedHistory.GetCurrentHistoryIndex();
+    if (HistoryIndex < 0 || RecordedHistory.GetGameStateForObjectID(Subject.ObjectID) != Subject)
+        return;
+    Roster = "|scope=" $ Scope $ ReadEffectRoster(Subject, Rows);
+    if (RecordedHistory != `XCOMHISTORY || HistoryIndex != RecordedHistory.GetCurrentHistoryIndex())
+        return;
+    Header = "|unit=" $ Subject.ObjectID $ "|history=" $ HistoryIndex;
+    if (Roster != Units[Index].EffectRoster)
+        Emit("effect_roster", Header $ Roster $ "|sealed=1");
+    foreach Rows(Fields)
+    {
+        if (bLimitReported)
+            return;
+        if (Scope != Units[Index].EffectScope || Units[Index].EffectRows.Find(Fields) == INDEX_NONE)
+            Emit("effect_observation", Header $ "|scope=" $ Scope $ Fields $ "|sealed=1");
+    }
+    if (!bLimitReported)
+    {
+        Units[Index].EffectScope = Scope;
+        Units[Index].EffectRoster = Roster;
+        Units[Index].EffectRows = Rows;
+    }
+}
+
 /** Record the current unit and optional observed delayed-field detail in the existing snapshot. */
 function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
     optional string DelayedFieldDiagnostic)
@@ -1395,6 +1511,7 @@ function RecordUnit(XComGameState_Unit UnitState, bool bFriendly, bool bForce,
         Units[Index].Snapshot = Fields;
     }
     RecordStatChange(UnitState, Index, Scope);
+    RecordActiveEffects(UnitState, Index, Scope);
     if (bFriendly)
     {
         RecordEquipment(UnitState, Index);

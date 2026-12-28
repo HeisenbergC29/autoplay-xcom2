@@ -1,4 +1,4 @@
-"""Trace v125 through v170 friendly item and offer evidence without estimating missed opportunities.
+"""Trace v125 through v171 friendly item and offer evidence without estimating missed opportunities.
 
 Replay one deduplicated session in emission order. Native decision matching
 still belongs to mission_evidence. Requiring an instance ID here is stricter
@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -732,6 +732,113 @@ def stat_lines(samples):
                + ' '.join(f"{key}={display(key)}" for key in ('offense', 'defense', 'dodge', 'critchance', 'will', 'psioffense')))
 
 
+def observed_changes(value):
+    """Distinguish unread changes from a verified empty list and retain signed fractional values."""
+    if value == '?':
+        return None
+    if not isinstance(value, str) or len(value) > 360:
+        raise ValueError('malformed changes')
+    tag, *tokens = value.split('/')
+    if tag != 's' or len(tokens) > 12:
+        raise ValueError('invalid changes size')
+    changes = []
+    for token in tokens:
+        stat, amount, op, rule = token.split(':')
+        if (not all(re.fullmatch('[a-zA-Z0-9_]+', key) for key in (stat, op, rule))
+                or not re.fullmatch(r'-?[0-9]+(?:\.[0-9]+)?', amount) or not score(float(amount))):
+            raise ValueError('invalid modifier')
+        changes.append(dict(stat=stat, amount=float(amount), operation=op, application=rule))
+    return changes
+
+
+def roster_ids(value):
+    """Require unique positive effect references within the recorder's fixed limit."""
+    if not isinstance(value, str) or len(value) > 705:
+        return None
+    tag, *tokens = value.split('/')
+    if tag != 'i' or len(tokens) > 64 or not all(re.fullmatch('[1-9][0-9]{0,9}', key) for key in tokens):
+        return None
+    ids = list(map(int, tokens))
+    return ids if len(set(ids)) == len(ids) and all(number(key) for key in ids) else None
+
+
+def effect_detail(row):
+    """Retain the original application references. Zero means no recorded object reference."""
+    refs = ('applied_by', 'via_ability', 'via_item')
+    if (not number(row.get('effect')) or not all(number(row.get(k), 0) for k in refs)
+            or not number(row.get('ticks_left'), -2147483648) or not number(row.get('stacks'), 0)
+            or type(row.get('infinite')) is not bool
+            or not all(isinstance(row.get(k), str) and row[k] for k in ('effect_class', 'tick_rule'))):
+        return None
+    try:
+        changes = observed_changes(row.get('changes'))
+    except ValueError:
+        return None
+    keys = ('effect', 'effect_name', 'effect_class', 'ticks_left', 'infinite', 'tick_rule', 'stacks', *refs)
+    return dict({key: row.get(key) for key in keys}, changes=changes)
+
+
+def effect_samples(records, conflicts, broken_after):
+    """Match observations to the last roster for the same unit and side, without dating removals."""
+    active = {}
+    latest = -1
+    for row in records:
+        event = row['event']
+        if event in ('limit', 'recording_context_lost', 'end'):
+            break
+        if row['seq'] in conflicts or row['seq'] in broken_after or event in ('damage_history_gap', 'patrol_history_gap'):
+            active.clear()
+            continue
+        if event not in ('effect_roster', 'effect_observation'):
+            continue
+        unit = row.get('unit')
+        if not number(unit):
+            active.clear()
+            continue
+        if (not number(row.get('history'), 0) or row.get('scope') not in ('friendly', 'visible_enemy')
+                or not number(row.get('sealed')) or row['sealed'] != 1):
+            active.pop(unit, None)
+            continue
+        if row['history'] < latest:
+            active.clear()
+        latest = row['history']
+        sample = {key: row[key] for key in ('seq', 'history', 'unit', 'scope')}
+        prior = active.get(unit)
+        if prior and (prior['history'] > row['history'] or prior['scope'] != row['scope']):
+            active.pop(unit)
+            prior = None
+        if event == 'effect_roster':
+            ids = roster_ids(row.get('instances'))
+            if ids is None or type(row.get('complete')) is not bool:
+                active.pop(unit, None)
+                continue
+            sample.update(instances=ids, complete=row['complete'])
+            if prior and prior['complete'] and row['complete']:
+                sample['no_longer_listed'] = sorted(set(prior['instances']).difference(ids))
+            active[unit] = sample
+            yield sample
+        elif prior and row.get('effect') in prior['instances'] and (detail := effect_detail(row)):
+            yield dict(sample, roster_seq=prior['seq'], **detail)
+
+
+def effect_lines(samples):
+    """Bound the preview, retaining all changes and rosters in the machine-readable output."""
+    shown = 0
+    for sample in samples:
+        if 'instances' in sample and not sample.get('no_longer_listed') and sample['complete']:
+            continue
+        prefix = f"  Effects unit={sample['unit']} history={sample['history']}"
+        if 'instances' in sample:
+            yield f"{prefix} complete={sample['complete']} no longer listed={sample.get('no_longer_listed', '?')}"
+        else:
+            yield (f"{prefix} instance={sample['effect']} class={sample['effect_class']} "
+                   f"applied by={sample['applied_by']} ability={sample['via_ability']} "
+                   f"ticks left={sample['ticks_left']} infinite={sample['infinite']} changes={sample['changes']}")
+        shown += 1
+        if shown == 16:
+            return
+
+
 def summarize(records, decisions, availability, conflicts, broken_after):
     """Stream ordered batches alongside the session, without expanding repeated lists."""
     start = next((r for r in records if r['event'] == 'start'), None)
@@ -741,7 +848,7 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     elif not any(r['event'] == 'equipment' for r in records):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS),
-                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170')))
+                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171')))
     profiles = []
     samples = []
     revision = start.get('revision') if start else None
@@ -756,15 +863,18 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170')
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171')
                     and (profile := enemy_profile(row))):
-                if (revision == 'mission-report-v170' and profile['area'] and (cone := cone_source(row))):
+                if (revision in ('mission-report-v170', 'mission-report-v171') and profile['area'] and (cone := cone_source(row))):
                     profile['cone_effect'] = cone
                 profiles.append(profile)
-            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170')
+            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171')
                     and (sample := stat_sample(row, start.get('difficulty')))):
                 samples.append(sample)
     report = replay.summary(records)
+    if revision == 'mission-report-v171' and start.get('full_intel_enabled') is True:
+        if effects := list(effect_samples(records, conflicts, broken_after)):
+            report['effect_samples'] = effects
     if profiles:
         report['enemy_profiles'] = profiles
     if samples:
@@ -826,6 +936,7 @@ def summary_lines(report):
         f"  Linked orders={counts['orders']}, accepted={counts['accepted']}, "
         f"confirmed results={counts['resolved']}, gaps={len(report['gaps'])}, unlinked={len(report['unlinked'])}",
         *stat_lines(report.get('unit_stats', ())),
+        *effect_lines(report.get('effect_samples', ())),
         *cone_lines(report.get('enemy_profiles', ())),
         *modifier_lines(report.get('items', ())),
         *(f"  Enemy potential unit={p['enemy']} seq={p['seq']} weapon={p['primary_weapon']} "
