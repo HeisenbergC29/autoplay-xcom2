@@ -84,6 +84,8 @@ var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, Stan
 var privatewrite XComGameState_Item StandardItem;
 var privatewrite float StandardKill, StandardLoss, StandardShieldLoss;
 var privatewrite string StandardFields;
+var privatewrite bool bCheckRecovery;
+var privatewrite float StandardRecovery;
 /** Slot-local sustain and fraction reaching its threshold in one damage event. */
 var private XComGameState_Effect StandardBind;
 var private XComGameState_Unit PricedTarget;
@@ -242,7 +244,11 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
         // Healing after the enemy turn starts is accounted for by ReadTick.
         if (Effect.Class == class'X2Effect_Regeneration' && (bTarget
             || (bDirectTarget && Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID == UnitState.ObjectID)))
+        {
+            if (bDirectTarget)
+                bCheckRecovery = true;
             continue;
+        }
         bPassive = ShotPassive(UnitState, Active, Effect, bTarget || bDirectTarget);
         if (!bPassive && Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
             && Effect.Class != class'X2Effect_EnergyShield')
@@ -660,6 +666,24 @@ private function string StandardInputs(const out ShotBreakdown Breakdown, int Ra
         $ "|shot_miss_ignore_armor=" $ int(bIgnoreMissArmor) $ "|shot_miss_bypass_shields=" $ int(bBypassMissShields);
 }
 
+/**
+ * A surviving hit can create only as many additional recoverable wounds as
+ * remain after healing prior damage. Keep unverified ticks out of the tally.
+ */
+private function float RecoveryBudget(XComGameState_Unit Enemy, float Health)
+{
+    local int Heal;
+    local string Detail;
+    local float Maximum;
+
+    if (!bCheckRecovery)
+        return 0.0;
+    Maximum = Enemy.GetMaxStat(eStat_HP);
+    if (Health > Maximum || class'APX_RegenerationChoice'.static.ReadTick(History, Enemy, Heal, Detail) != "turn_begin")
+        return 0.0;
+    return FMax(0.0, float(Heal) - (Maximum - Health));
+}
+
 /** Consume this slot's existing previews only. On failure expose a reason
  * and keep the original score. Read the output values only on true.
  */
@@ -671,6 +695,8 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     local string Gate;
 
     StandardKill = 0.0;
+    bCheckRecovery = false;
+    StandardRecovery = 0.0;
     PricedTarget = none;
     StandardBind = none;
     StandardThreshold = 0;
@@ -703,7 +729,8 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     if (!class'APX_RegenerationChoice'.static.EstimateProtectedShot(Breakdown, RawChance, StandardHit, true,
         StandardWeapon.BaseDamage, Low, High, AllowsShield, Health, StandardShield,
         FMax(0.0, Armor - StandardPierce), MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields,
-        StandardGraze, StandardKill, StandardLoss, StandardShieldLoss, StandardThreshold, StandardReached))
+        StandardGraze, StandardKill, StandardLoss, StandardShieldLoss, StandardThreshold, StandardReached,
+        RecoveryBudget(Enemy, Health), StandardRecovery))
         return false;
     StandardFields = "|shot_gate=stale";
     if (!StandardCurrent(Soldier, Ability, Enemy))

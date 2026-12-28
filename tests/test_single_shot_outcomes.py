@@ -114,16 +114,17 @@ class SingleShotTests(unittest.TestCase):
     def test_add_damage(self):
         """Zero damage stays zero under armor, a real hit keeps one and overkill is capped."""
         tally = NS(Armor=3, Pierce=1, Shield=0, Health=3, LethalWeight=0, LossWeight=0, ShieldWeight=0,
-                   DamageThreshold=4, ThresholdWeight=0)
+                   DamageThreshold=4, ThresholdWeight=0, HealBudget=2, HealWeight=0)
         for damage, weight in ((0, 13), (1, 5), (9, 2), (7, 0)):
             self.reader.AddSingleShotDamage(damage, weight, tally)
         self.assertEqual((2, 11), (tally.LethalWeight, tally.LossWeight))
         self.assertEqual(2, tally.ThresholdWeight)
+        self.assertEqual(5, tally.HealWeight)
 
     def test_add_roll(self):
         """Armor follows both the critical bonus and integer graze truncation."""
         tally = NS(Armor=1, Pierce=0, Health=5, NormalShare=30, CritShare=10, GrazeShare=25,
-                   Shield=0, LethalWeight=0, LossWeight=0, ShieldWeight=0, DamageThreshold=0)
+                   Shield=0, LethalWeight=0, LossWeight=0, ShieldWeight=0, DamageThreshold=0, HealBudget=0)
         self.reader.AddSingleShotRoll(5, 7, 2, 0.5, tally)
         self.assertEqual((70, 7 * (30 * 4 + 10 * 5 + 25)), (tally.LethalWeight, tally.LossWeight))
 

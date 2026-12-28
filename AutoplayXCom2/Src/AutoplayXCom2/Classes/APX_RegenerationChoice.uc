@@ -33,7 +33,7 @@ struct SingleShotTally
     var float Health, Armor, Shield;
     var int Pierce, LethalWeight;
     var int DamageThreshold, ThresholdWeight;
-    var float LossWeight, ShieldWeight;
+    var float LossWeight, ShieldWeight, HealBudget, HealWeight;
 };
 
 /** Mean result for one observed opening roll, before weighting its probability. */
@@ -576,6 +576,8 @@ private static function AddSingleShotDamage(int Damage, int Weight, out SingleSh
         Tally.ThresholdWeight += Weight;
     if (Loss >= Tally.Health)
         Tally.LethalWeight += Weight;
+    else if (Tally.HealBudget > 0.0)
+        Tally.HealWeight += FMin(Tally.HealBudget, Loss) * float(Weight);
     Tally.LossWeight += FMin(Tally.Health, Loss) * float(Weight);
 }
 
@@ -655,7 +657,8 @@ static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, in
     float Health, float Shield, float Armor, int MissDamage, int MissPierce,
     bool bIgnoreMissArmor, bool bBypassMissShields, float GrazeMultiplier,
     out float KillChance, out float ExpectedLoss, out float ExpectedShieldLoss,
-    optional int DamageThreshold, optional out float ThresholdChance)
+    optional int DamageThreshold, optional out float ThresholdChance,
+    optional float HealBudget, optional out float ExpectedHealing)
 {
     local SingleShotTally Tally;
     local int PointWeight, TotalWeight;
@@ -664,6 +667,8 @@ static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, in
     ExpectedLoss = 0.0;
     ExpectedShieldLoss = 0.0;
     ThresholdChance = 0.0;
+    ExpectedHealing = 0.0;
+    Tally.HealBudget = HealBudget;
     if (DamageThreshold < 0 || DamageThreshold > ExactDamageLimit)
         return false;
     if (!bEffectsConfirmed || !(Health > 0.0 && Health <= ExactDamageLimit)
@@ -687,6 +692,7 @@ static function bool EstimateProtectedShot(const out ShotBreakdown Breakdown, in
     ThresholdChance = float(Tally.ThresholdWeight) / float(TotalWeight);
     ExpectedLoss = FMin(Health, Tally.LossWeight / float(TotalWeight));
     ExpectedShieldLoss = FMin(Shield, Tally.ShieldWeight / float(TotalWeight));
+    ExpectedHealing = Tally.HealWeight / float(TotalWeight);
     return true;
 }
 
@@ -989,6 +995,27 @@ private static function string TickDefaultEvidence(X2Effect_Regeneration Regen)
             FieldBinding != none, Regen.EffectTickedFn == FieldBinding);
 }
 
+/**
+ * Accept the unbound default form only with an independent, explicitly
+ * declared reference to the same inherited function. A delegate bound to
+ * the stock default object would read the wrong amount and is excluded.
+ * TickGate separately verifies the live recipient, player and schedule.
+ */
+private static function bool DeclaredRegenTick(X2Effect_Regeneration Regen)
+{
+    local X2Effect_Regeneration Reference;
+    local delegate<X2Effect_Persistent.EffectTicked> Declared, DefaultMethod;
+
+    Declared = class'APX_RegenBinding'.default.DeclaredTick;
+    if (Declared == none || Regen.EffectTickedFn != Declared)
+        return false;
+    Reference = X2Effect_Regeneration(class'XComEngine'.static.GetClassDefaultObject(class'X2Effect_Regeneration'));
+    if (Reference == none || Reference.Class != class'X2Effect_Regeneration')
+        return false;
+    DefaultMethod = Reference.RegenerationTicked;
+    return DefaultMethod != none && Declared != DefaultMethod && Reference.EffectTickedFn == Declared;
+}
+
 /** Inspect one exact stock-class instance without executing its delegate.
  * Empty means the ordinary callback with a positive HP amount and no
  * additional actions. Otherwise report every check, including simultaneous
@@ -1012,7 +1039,8 @@ private static function string TickRejection(X2Effect_Regeneration Regen, bool b
     HasEvent = 0;
     if (Regen.EventToTriggerOnHeal != '')
         HasEvent = 1;
-    if (Binding == "match" && Regen.ApplyOnTick.Length == 0
+    if ((Binding == "match" || (Binding == "mismatch" && DeclaredRegenTick(Regen)))
+        && Regen.ApplyOnTick.Length == 0
         && Regen.TickTriggers.Length == 0 && HasEvent == 0 && Regen.HealAmount > 0)
         return "";
     Detail = "tick_fn=" $ Binding @ "tick_apply=" $ Regen.ApplyOnTick.Length
@@ -1149,7 +1177,8 @@ private function Remember(XComGameStateHistory History, XComGameState Frame, int
  */
 static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Ability Ability,
     XComGameState_Unit Enemy, float Base, float Low, float High, float EffectiveHP,
-    int HitChance, int Success, optional APX_RegenerationChoice Review)
+    int HitChance, int Success, optional APX_RegenerationChoice Review,
+    optional APX_ShotOffers VerifiedShot)
 {
     local XComGameStateHistory History;
     local XComGameState Frame;
@@ -1180,7 +1209,9 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
     if (Gate == "turn_begin" && class'APX_LastSoldier'.static.PriorityReason(Soldier, false) != "clear")
         Gate = "priority";
     Recovery = 0.0;
-    if (Gate == "turn_begin")
+    if (Gate == "turn_begin" && VerifiedShot != none)
+        Recovery = VerifiedShot.StandardRecovery;
+    else if (Gate == "turn_begin")
         Recovery = ExpectedRecovery(Health, Maximum, EffectiveHP - Health, Low, High, Heal, Success);
     if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex
         || History.GetGameStateFromHistory(HistoryIndex) != Frame)

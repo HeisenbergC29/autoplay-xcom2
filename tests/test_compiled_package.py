@@ -50,16 +50,17 @@ def fstring(value):
 
 def table_fixture(foreign_package="XComGame", extra_classes=None):
     classes = CHECKS.EXPECTED_CLASSES | (extra_classes or {})
+    effects = sorted({parent for parent in classes.values() if parent.startswith("X2Effect_")})
     names = list(dict.fromkeys(["None", "Core", "Engine", foreign_package, "Class", "Package",
                                "Object", "Actor", "UIScreenListener", "UIPanel", "X2DownloadableContentInfo",
-                               *classes]))
+                               *effects, *classes]))
     name_index = {name: index for index, name in enumerate(names)}
     name_table = b"".join(fstring(name) + struct.pack("<Q", 0) for name in names)
     package_names = ["Core", "Engine", foreign_package]
     imports = [("Core", "Package", 0, name) for name in package_names]
     imports += [("Core", "Class", -1, "Object"), ("Core", "Class", -2, "Actor")]
     imports += [("Core", "Class", -3, name) for name in
-                ("UIScreenListener", "UIPanel", "X2DownloadableContentInfo")]
+                ("UIScreenListener", "UIPanel", "X2DownloadableContentInfo", *effects)]
     import_table = b"".join(i32(name_index[cp], 0, name_index[cn], 0, outer, name_index[name], 0)
                             for cp, cn, outer, name in imports)
     export_count = len(classes)
@@ -70,6 +71,7 @@ def table_fixture(foreign_package="XComGame", extra_classes=None):
     header_size = depends_offset + export_count * 4
     supers = {"Object": -4, "Actor": -5, "UIScreenListener": -6,
               "UIPanel": -7, "X2DownloadableContentInfo": -8}
+    supers.update({name: -9 - index for index, name in enumerate(effects)})
     export_table = b""
     for index, (name, superclass) in enumerate(classes.items()):
         export_table += (i32(0, supers[superclass], 0, name_index[name], 0, 0)

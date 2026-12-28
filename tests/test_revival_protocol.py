@@ -116,7 +116,7 @@ class RevivalTests(unittest.TestCase):
         self.fx.defaults.OverwatchAbilities = UCArray(["overwatch"])
         self.env = dict(self.fx.env, eHostility_Defensive="defensive", UnconsciousName="Unconscious",
                         eReturnType_Reference="reference", NewRecovery=empty_recovery,
-                        GetClassDefaultObject=Mock(return_value=None),
+                        GetClassDefaultObject=Mock(return_value=None), CleanseBinding=NS(DeclaredCheck=None),
                         StandardActionPoint="standard", MODOP_Addition="add", eStat_Offense="eStat_Offense",
                         eStat_SightRadius="eStat_SightRadius",
                         DazedName="Dazed", DisorientedName="Disoriented", BoundName="Bound", StunnedName="Stunned",
@@ -133,6 +133,7 @@ class RevivalTests(unittest.TestCase):
                 ("RevivalClassName", "Instance"),
                 ("RevivalInputMismatch", "Template"),
                 ("RevivalCleanseMismatch", "Template"),
+                ("DeclaredCleanse", "Removal"),
                 ("RevivalRestoreMismatch", "Template"),
                 ("ReadRevivalCosts", "Template,PointCost=0,ChargeCost=0"),
                 ("RevivalTemplateMismatch", "Template,PointCost=0,ChargeCost=0"),
@@ -178,6 +179,7 @@ class RevivalTests(unittest.TestCase):
     def compile(self, name, args, body):
         """Adapt native syntax and scalar out parameters while running source control flow."""
         body = body.replace("class'XComEngine'.static.", "")
+        body = body.replace("class'APX_CleanseBinding'.default.", "CleanseBinding.")
         body = body.replace("class'X2StatusEffects'.default.UnconsciousName", "UnconsciousName")
         body = body.replace("class'X2CharacterTemplateManager'.default.StandardActionsPerTurn",
                             "StandardActionsPerTurn")

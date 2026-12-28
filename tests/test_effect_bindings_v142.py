@@ -45,6 +45,35 @@ def default_cases():
 class EffectBindingTests(unittest.TestCase):
     """Distinguish observations from permission to offer, select or apply an effect."""
 
+    def test_redeclared_default(self):
+        """Independent declarations must match each function, while a CDO-bound receiver fails."""
+        fx = revival.stock_offer()
+        tick = regen.RegenerationTests()
+        tick.setUp()
+        live, other = forbidden_callback(), forbidden_callback()
+        cdo = NS(Class=tick.effect.Class, is_regen=True, RegenerationTicked=other, EffectTickedFn=live)
+        tick.reader.GetClassDefaultObject.return_value = cdo
+        tick.effect.EffectTickedFn = live
+        tick.reader.RegenBinding.DeclaredTick = live
+        self.assertTrue(tick.reader.DeclaredRegenTick(tick.effect))
+        self.assertEqual("turn_begin",tick.reader.TickGate(tick.f.enemy,tick.state,tick.effect,"",False)[0])
+        with patch.object(cdo, "RegenerationTicked", live):
+            self.assertFalse(tick.reader.DeclaredRegenTick(tick.effect))
+        with patch.object(tick.effect, "EventToTriggerOnHeal", "Unknown"):
+            self.assertEqual("custom_tick",tick.reader.TickGate(tick.f.enemy,tick.state,tick.effect,"",False)[0])
+        cdo = NS(Class=fx.removal.Class, DamageTypesRelevant=other, ApplyChanceFn=live)
+        fx.env["GetClassDefaultObject"].return_value = cdo
+        fx.removal.ApplyChanceFn = live
+        fx.env["CleanseBinding"].DeclaredCheck = live
+        self.assertTrue(fx.env["DeclaredCleanse"](fx.removal))
+        self.assertIs(fx.choose()[1], fx.revival)
+        with patch.object(cdo, "DamageTypesRelevant", live):
+            self.assertIs(fx.choose()[1], fx.overwatch)
+        fx.revival.AvailableTargets.clear()
+        self.assertIs(fx.choose()[1], fx.overwatch)
+        live.assert_not_called()
+        other.assert_not_called()
+
     def test_comparison_and_independent_class_references(self):
         """One matrix exercises the scalar helper, both typed readers and failed CDO lookups."""
         fx = revival.stock_offer()
