@@ -1239,7 +1239,7 @@ def regeneration_ticks(records, start):
     """Admit one consistent observation per committed tick in a full-intelligence recording."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') != 'mission-report-v165'):
+            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166')):
         return
     gaps = periodic_gaps(records, ())
     ticks = defaultdict(list)
@@ -1253,11 +1253,86 @@ def regeneration_ticks(records, start):
             yield dict(tick, seq=rows[0]['seq'])
 
 
+def side_changes(records):
+    """Report changed observation scopes for the same live template without dating the exchange."""
+    previous = {}
+    for row in records:
+        if row['event'] in ('patrol_history_gap', 'damage_history_gap', 'limit'):
+            previous.clear()
+        if row['event'] != 'unit' or not (unit := index(row.get('id'))):
+            continue
+        earlier = previous.pop(unit, None)
+        if (row.get('scope') not in ('friendly', 'visible_enemy') or row.get('alive') is not True
+                or row.get('removed') is not False or not isinstance(row.get('template'), str) or not row['template']):
+            continue
+        previous[unit] = row
+        if earlier and row['template'] == earlier['template'] and row['scope'] != earlier['scope']:
+            yield dict(unit=unit, template=row['template'], earlier_seq=earlier['seq'], final_seq=row['seq'],
+                       earlier_scope=earlier['scope'], final_scope=row['scope'])
+
+
+def ownership_change(row, player):
+    """Validate an explicit owner exchange involving this local player, independently of any ability."""
+    old, new, unit, history = (index(row.get(key)) for key in ('owner_before', 'owner_after', 'unit', 'history'))
+    before, after = row.get('mind_controlled_before'), row.get('mind_controlled_after')
+    if (not all((old, new, unit, history, index(player))) or old == new or player not in (old, new)
+            or type(before) is not bool or type(after) is not bool):
+        return None
+    return dict(unit=unit, history=history, turn=index(row.get('turn')), owner_before=old, owner_after=new,
+                local_after=new == player, mind_controlled_before=before, mind_controlled_after=after)
+
+
+def ownership_changes(records, start):
+    """Keep distinct owner exchanges in the recorded history, vetoing conflicting copies and adjacent gaps."""
+    initial = index(start.get('history'))
+    if (initial is None or start.get('full_intel_enabled') is not True
+            or start.get('revision') != 'mission-report-v166'):
+        return
+    gaps = periodic_gaps(records, ())
+    groups = defaultdict(list)
+    for row in records:
+        if row['event'] == 'unit_control':
+            groups[row.get('unit'), row.get('history')].append(row)
+    for rows in groups.values():
+        change = ownership_change(rows[0], start.get('player'))
+        if (change and change['history'] > initial
+                and continuous_history(gaps, change['unit'], change['history'] - 1, change['history'])
+                and all(ownership_change(row, start['player']) == change for row in rows[1:])):
+            yield dict(change, seq=rows[0]['seq'])
+
+
+def attach_control(records, damage):
+    """Label existing enemy attacks by units also seen as friendly. Never infer control from Mindspin."""
+    if not records:
+        return
+    if changes := list(side_changes(records)):
+        damage['observed_side_changes'] = changes
+        switched = {change['unit'] for change in changes}
+        for hit in damage.get('observed_attack_damage', ()):
+            if (hit['seq'] <= records[-1]['seq'] and hit['source'] in switched
+                    and hit['source_evidence'] == 'visible_at_result' and hit['source_history'] == hit['history']):
+                hit['enemy_also_seen_friendly'] = True
+    if owners := list(ownership_changes(records, records[0])):
+        damage['ownership_changes'] = owners
+
+
+def control_lines(damage):
+    """Present observed side intervals separately from owner IDs in adjacent committed states."""
+    for row in damage.get('observed_side_changes', ()):
+        yield (f"    Observed side change (unit={row['unit']}, {row['earlier_scope']} at seq={row['earlier_seq']} "
+               f"-> {row['final_scope']} at seq={row['final_seq']}, exact history and cause unknown).")
+    for row in damage.get('ownership_changes', ()):
+        yield (f"    Owner change (unit={row['unit']}, history={row['history']}, seq={row['seq']}, "
+               f"owner {row['owner_before']}->{row['owner_after']}, local after={row['local_after']}, "
+               f"mind controlled {row['mind_controlled_before']}->{row['mind_controlled_after']}).")
+
+
 def attach_enemy_health(records, damage, through):
     """Keep intervals and native events separate. Their values may overlap and must never be added together."""
-    if through <= 0 or records[0]['event'] != 'start':
+    if through <= 0 or not records or records[0]['event'] != 'start':
         return
     prefix = [row for row in records if row['seq'] <= through]
+    attach_control(prefix, damage)
     if intervals := list(enemy_increases(prefix)):
         damage['enemy_hp_increases'] = intervals
     if ticks := list(regeneration_ticks(prefix, records[0])):
@@ -1453,6 +1528,10 @@ def damage_summary_lines(damage):
         yield '  No damage with unidentified source was observed in the recorded portion.'
     for row in damage.get('observed_attack_damage', ()):
         yield attack_summary_line(row)
+        if row.get('enemy_also_seen_friendly'):
+            yield (f"      Enemy attack at resolution ({row['damage_key']}). "
+                   "The source was also observed as friendly during this session.")
+    yield from control_lines(damage)
     for row in periodic:
         yield (f"    Periodic damage (unit={row['unit']}, key={row['damage_key']}, status={row['tick_status']}, "
                f"effect={row['tick_effect_id']}, {native_amounts(row)}, "

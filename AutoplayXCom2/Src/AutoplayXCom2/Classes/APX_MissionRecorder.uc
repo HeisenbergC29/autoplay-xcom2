@@ -228,7 +228,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v165|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v166|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -2358,6 +2358,27 @@ private static function XComGameState_Effect TickedEffectInFrame(XComGameStateCo
     return XComGameState_Effect(TickContext.AssociatedState.GetGameStateForObjectID(TickContext.TickedEffect.ObjectID));
 }
 
+/** Record an observed exchange with the local player's controller, never
+ * the cause of the exchange or eligibility to issue orders. */
+private function RecordOwnershipChange(XComGameState_Unit BeforeUnit, XComGameState_Unit Target, int HistoryIndex)
+{
+    local int OldOwner, NewOwner;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || bLimitReported || bTerminalScoreWritten
+        || BeforeUnit == none || Target == none || Target.ObjectID <= 0 || BeforeUnit.ObjectID != Target.ObjectID)
+        return;
+    OldOwner = BeforeUnit.GetAssociatedPlayerID();
+    NewOwner = Target.GetAssociatedPlayerID();
+    if (OldOwner <= 0 || NewOwner <= 0 || OldOwner == NewOwner
+        || (OldOwner != OwnerPlayerID && NewOwner != OwnerPlayerID)
+        || !BeforeUnit.IsAlive() || !Target.IsAlive() || BeforeUnit.bRemovedFromPlay || Target.bRemovedFromPlay)
+        return;
+    Emit("unit_control", "|history=" $ HistoryIndex $ "|turn=" $ TurnAtHistory(HistoryIndex)
+        $ "|unit=" $ Target.ObjectID $ "|owner_before=" $ OldOwner $ "|owner_after=" $ NewOwner
+        $ "|mind_controlled_before=" $ BeforeUnit.IsMindControlled()
+        $ "|mind_controlled_after=" $ Target.IsMindControlled());
+}
+
 /** Require the same living enemy on both sides of the committed frame.
  * Report only a net HP increase at a stable maximum, never a forecast. */
 private function bool EnemyHealthIncreased(XComGameState_Unit BeforeUnit, XComGameState_Unit Target)
@@ -2997,7 +3018,8 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
         }
         LastResult = Target.DamageResults.Length - 1;
         bHasFreshDamage = LastResult >= 0 && Target.DamageResults[LastResult].Context == FrameContext;
-        if (!bHasFreshDamage && ContextKind != "effect_tick")
+        if (!bHasFreshDamage && ContextKind != "effect_tick"
+            && (bLimitReported || !class'APX_FullIntel'.default.EnableFullIntel))
             continue;
         if (!bCheckedBeforeFrame)
         {
@@ -3009,6 +3031,10 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
         if (bHasBeforeFrame)
             BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
                 Target.ObjectID, eReturnType_Reference, BeforeHistoryIndex));
+        if (BeforeHistoryIndex == HistoryIndex - 1 && FrameContext.InterruptionStatus != eInterruptionStatus_Interrupt)
+            RecordOwnershipChange(BeforeUnit, Target, HistoryIndex);
+        if (!bHasFreshDamage && ContextKind != "effect_tick")
+            continue;
         if (!bHasFreshDamage && BeforeHistoryIndex == HistoryIndex - 1)
             RecordEnemyRegeneration(BeforeUnit, Target, XComGameStateContext_TickEffect(FrameContext), HistoryIndex);
         if (Target.GetAssociatedPlayerID() != OwnerPlayerID
