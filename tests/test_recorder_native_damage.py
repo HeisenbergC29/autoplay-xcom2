@@ -37,6 +37,7 @@ def unit(identity, owner=7, hp=6, shield=0, results=(), bleeding=False):
     stats = {"HP": hp, "ShieldHP": shield}
     return NS(ObjectID=identity, DamageResults=UCArray(results),
               GetAssociatedPlayerID=lambda: owner, GetCurrentStat=stats.__getitem__,
+              IsMindControlled=lambda: False, bRemovedFromPlay=False,
               IsAlive=lambda: hp > 0, IsIncapacitated=lambda: False, IsBleedingOut=lambda: bleeding)
 
 
@@ -250,6 +251,7 @@ class NativeDamageRecorderTests(unittest.TestCase):
             ("TickedDamageStatusFields", "Damage,TargetID,bSourceDisclosed", ""),
             ("TickedEffectInFrame", "TickContext", ""),
             ("EnemyHealthIncreased", "BeforeUnit,Target", ""),
+            ("RecordOwnershipChange", "BeforeUnit,Target,HistoryIndex", ""),
             ("RecordEnemyRegeneration", "BeforeUnit,Target,TickContext,HistoryIndex", ""),
             ("RecordBleedoutDeath", "Target,BeforeUnit,TickContext,HistoryIndex", ""),
             ("EnvironmentReferenceStrength", "Damage,EventState,TargetID,bSingleHit", ""),
