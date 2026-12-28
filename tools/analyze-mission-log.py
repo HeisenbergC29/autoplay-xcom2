@@ -692,6 +692,23 @@ def summarize_session(session: str, records: list[dict], conflicting_records: bo
     }
 
 
+def terminal_boundary(message, ruleset, cursor):
+    """Carry one file's continuous prefix only into the closing state of its own tactical ruleset."""
+    state = NATIVE_OUTCOME.RULESET_STATE.fullmatch(message)
+    if not state:
+        return None, None
+    if state[2] == 'EndTacticalGame':
+        return None, cursor if state[1] == ruleset else None
+    return state[1], None
+
+
+def closes_recording(cursor, row):
+    """Check the final sequence before continuous_record clears its cursor on an end event."""
+    return bool(cursor and row['event'] == 'end' and cursor[0] == row['session']
+                and type(row['v']) is int and type(row['seq']) is int and row['seq'] == cursor[1] + 1
+                and (type(row.get('decision')) is int or (not cursor[2] and 'decision' not in row)))
+
+
 def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     """Parse and deduplicate recordings, then derive each session's evidence and score."""
     sessions = {}
@@ -710,9 +727,10 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
     disputed_gaps = defaultdict(list)
     disputed_histories = defaultdict(set)
     rejected_radial = defaultdict(dict)
+    complete_ends = {}
     for filename, content in logs:
         preceding = {}
-        cursor = None
+        cursor = closing = ruleset = None
         loss_reader = NATIVE_OUTCOME.LegacyLossReader(filename)
         trace_reader = EVIDENCE.TraceReader(filename, NATIVE_OUTCOME, console)
         death_reader = EVIDENCE.SquadDeathReader(filename, NATIVE_OUTCOME, squad_counts)
@@ -720,7 +738,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             try:
                 record = parse_record(line)
             except ValueError as error:
-                cursor = None
+                cursor = closing = None
                 loss_reader.discard_attempt()
                 trace_reader.reset()
                 death_reader.finish('invalid_record')
@@ -732,13 +750,20 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                         broken_after[session].add(preceding[session])
                 continue
             if record is None:
-                if cursor and (native := NATIVE_OUTCOME.NATIVE_LINE.fullmatch(line)):
-                    if EVIDENCE.attempt_boundary(native[1], NATIVE_OUTCOME):
-                        cursor = None
+                native = NATIVE_OUTCOME.NATIVE_LINE.fullmatch(line)
+                if native and EVIDENCE.attempt_boundary(native[1], NATIVE_OUTCOME):
+                    ruleset, closing = terminal_boundary(native[1], ruleset, cursor)
+                    cursor = None
                 loss_reader.observe_native(line, number)
                 trace_reader.observe_native(line, number)
                 death_reader.observe_native(line, number)
                 continue
+            # Only the terminal HP comparison can span EndTacticalGame.
+            # Regular evidence readers retain their original attempt boundaries.
+            if closes_recording(closing or cursor, record) and complete_ends.get(record['session']) != -1:
+                complete_ends[record['session']] = record['seq']
+            if closing:
+                closing = None if record['event'] == 'start' else EVIDENCE.continuous_record(closing, record)
             # Before deduplication, prove that one physical file spans start through this tick.
             # A matching prefix in a backup cannot extend or shorten a complete copy.
             cursor = EVIDENCE.continuous_record(cursor, record)
@@ -771,6 +796,7 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                                                              for field, value in record.items())
                 if typed_conflict:
                     pinions_through[record['session']] = -1
+                    complete_ends[record['session']] = -1
                 # Another sequence can repeat a disputed outcome. Keep only the
                 # affected histories as vetoes for optional frame observations.
                 if typed_conflict or seen[key] != record:
@@ -814,6 +840,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name),
                                     squad_counts.get(name), periodic_through[name], disputed_gaps.get(name, ()),
                                     rejected_radial.get(name), pinions_through[name], disputed_histories.get(name))
+        if complete_ends.get(name) == records[-1]['seq']:
+            DAMAGE.attach_terminal_health(records, summary)
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:
