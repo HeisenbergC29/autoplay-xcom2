@@ -262,15 +262,80 @@ static function int CapabilityFlags(XComGameState_Unit Enemy, optional bool bRea
     return Flags;
 }
 
+/** Select a unique owned, installed melee cone. Multiple references to
+ * the same action never create another damage source. */
+private static function XComGameState_Ability UnarmedCone(XComGameStateHistory WorldHistory,
+    XComGameState_Unit Enemy)
+{
+    local StateObjectReference AbilityRef;
+    local XComGameState_Ability Ability, Selected;
+
+    if (WorldHistory == none || Enemy == none || Enemy.Abilities.Length == 0 || Enemy.Abilities.Length > 64
+        || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive() || !Enemy.IsMeleeOnly()
+        || WorldHistory.GetGameStateForObjectID(Enemy.ObjectID) != Enemy || Enemy.GetPrimaryWeapon() != none)
+        return none;
+    foreach Enemy.Abilities(AbilityRef)
+    {
+        if (AbilityRef.ObjectID <= 0)
+            return none;
+        Ability = XComGameState_Ability(WorldHistory.GetGameStateForObjectID(AbilityRef.ObjectID));
+        if (Ability == none || Ability.ObjectID != AbilityRef.ObjectID || Ability.bRemoved
+            || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
+            return none;
+        if (!class'APX_ConeReplies'.static.InstalledStrike(WorldHistory, Enemy, Ability))
+            continue;
+        if (Ability.SourceWeapon.ObjectID != 0 || Ability.GetSourceWeapon() != none
+            || (Selected != none && Selected != Ability))
+            return none;
+        Selected = Ability;
+    }
+    return Selected;
+}
+
+/** Substitute only a known effect mean for an absent gun. The physical
+ * damage, critical increment and terrain strength are different quantities.
+ */
+private static function float ConeEffectMean(XComGameState_Unit Enemy, out string Detail)
+{
+    local XComGameStateHistory WorldHistory;
+    local XComGameState_Ability Ability;
+    local X2AbilityTemplate Template;
+    local X2Effect_ApplyWeaponDamage Impact;
+    local WeaponDamageValue Part;
+    local int Frame, Low, High, Pierce;
+
+    Detail = "";
+    WorldHistory = `XCOMHISTORY;
+    if (WorldHistory == none)
+        return -1.0;
+    Frame = WorldHistory.GetCurrentHistoryIndex();
+    Ability = UnarmedCone(WorldHistory, Enemy);
+    if (Ability == none)
+        return -1.0;
+    Template = Ability.GetMyTemplate();
+    if (!class'APX_MeleeReplies'.static.ConeDamage(Template, none, Low, High, Pierce)
+        || WorldHistory != `XCOMHISTORY || Frame < 0 || WorldHistory.GetCurrentHistoryIndex() != Frame)
+        return -1.0;
+    Impact = X2Effect_ApplyWeaponDamage(Template.AbilityTargetEffects[0]);
+    Part = Impact.EffectDamageValue;
+    Detail = "|cone_source=effect|cone_ability=" $ Ability.ObjectID $ "|cone_base=" $ Part.Damage
+        $ "|cone_spread=" $ Part.Spread $ "|cone_plus_one=" $ Part.PlusOne
+        $ "|cone_low=" $ Low $ "|cone_high=" $ High $ "|cone_pierce=" $ Pierce
+        $ "|cone_crit=" $ Part.Crit $ "|cone_environment=" $ Impact.EnvironmentalDamageAmount;
+    return MeanWeaponDamage(Part.Damage, Part.PlusOne);
+}
+
 /** Evaluate an already qualified single target from loaded declarations.
  * Current offense is combined with the equipped primary weapon's flat aim.
  * Ability potential only changes the value of an estimated elimination.
  */
 static function float AttackTargetThreat(XComGameState_Unit Enemy,
     optional out int WeaponAim, optional out int MindControlTurns, optional out int Flags,
-    optional out float MeanDamage)
+    optional out float MeanDamage, optional out string ConeDetail)
 {
-    local float Aim;
+    local float Aim, AttackMean;
+
+    ConeDetail = "";
 
     if (Enemy == none)
         return 1.0;
@@ -279,7 +344,10 @@ static function float AttackTargetThreat(XComGameState_Unit Enemy,
     Flags = CapabilityFlags(Enemy, true, MindControlTurns);
     if (Enemy.GetTeam() == eTeam_TheLost)
         return 0.6;
-    return AttackTargetThreatValue(WeaponThreatWeight(MeanDamage, Aim),
+    AttackMean = MeanDamage;
+    if (AttackMean < 0.0 && (Flags & Capability_Area) != 0)
+        AttackMean = ConeEffectMean(Enemy, ConeDetail);
+    return AttackTargetThreatValue(WeaponThreatWeight(AttackMean, Aim),
         (Flags & Capability_Control) != 0, (Flags & Capability_Area) != 0,
         (Flags & Capability_Support) != 0, MindControlTurns);
 }

@@ -105,15 +105,16 @@ private function bool PlainEffects(XComGameState_Unit UnitState)
 /** Require a current, installed player-triggered melee cone with one
  * standard point cost. A separate ammo source changes the damage lookup.
  */
-private function bool SupportedStrike(XComGameState_Unit Enemy, XComGameState_Ability Ability)
+static function bool InstalledStrike(XComGameStateHistory WorldHistory,
+    XComGameState_Unit Enemy, XComGameState_Ability Ability)
 {
     local X2AbilityTemplate Template;
     local X2AbilityCost_ActionPoints Cost;
 
-    if (Ability == none || Ability.bRemoved || Ability.ObjectID <= 0
+    if (WorldHistory == none || Enemy == none || Ability == none || Ability.bRemoved || Ability.ObjectID <= 0
         || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID || Ability.SourceAmmo.ObjectID != 0
         || Ability.SourceWeapon.ObjectID < 0 || Enemy.Abilities.Find('ObjectID', Ability.ObjectID) == INDEX_NONE
-        || History.GetGameStateForObjectID(Ability.ObjectID) != Ability)
+        || WorldHistory.GetGameStateForObjectID(Ability.ObjectID) != Ability)
         return false;
     Template = Ability.GetMyTemplate();
     if (Template == none || Template.AbilityCosts.Length != 1 || Template.AbilityTriggers.Length != 1
@@ -127,6 +128,12 @@ private function bool SupportedStrike(XComGameState_Unit Enemy, XComGameState_Ab
     Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
     return Cost != none && Cost.Class == class'X2AbilityCost_ActionPoints' && Cost.iNumPoints == 1
         && !Cost.bAddWeaponTypicalCost && !Cost.bMoveCost && !Cost.bFreeCost && Cost.bConsumeAllPoints;
+}
+
+/** Bind the shared strike check to the current reply snapshot. */
+private function bool SupportedStrike(XComGameState_Unit Enemy, XComGameState_Ability Ability)
+{
+    return InstalledStrike(History, Enemy, Ability);
 }
 
 /** Resolve only the declared source. A character ability without a bound
