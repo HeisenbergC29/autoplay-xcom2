@@ -45,6 +45,61 @@ private static function KeepOrdinaryAction(AvailableAction Candidate, int Candid
     }
 }
 
+/**
+ * Add only compound exposure beyond ordinary path risk. Count each other
+ * visible attacker once, separately from a new group or the selected target.
+ * The 18/12/18 points are preferences, never predicted damage or path proof.
+ */
+private static function float ScoreLanding(XComGameState_Unit Soldier, XComGameState_Unit Target,
+    TTile Tile, const out array<StateObjectReference> VisibleEnemies,
+    APX_ExplosiveCoverKnowledge Snapshot, out string Detail)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Unit Enemy;
+    local array<int> Seen;
+    local int Witness, OtherLevel, BlastID, FloorRisk, WorldCount;
+    local float Penalty;
+
+    if (VisibleEnemies.Length > 64)
+        return 0.0;
+    foreach VisibleEnemies(Ref)
+    {
+        if (Ref.ObjectID <= 0 || Ref.ObjectID == Target.ObjectID || Seen.Find(Ref.ObjectID) != INDEX_NONE)
+            continue;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || Enemy.ObjectID != Ref.ObjectID || Enemy.bRemoved || !Enemy.IsMeleeOnly()
+            || !IsVisibleHostile(Soldier, Enemy, VisibleEnemies))
+            continue;
+        Witness = class'APX_ConeTerrain'.static.LandingWitness(Enemy, Tile);
+        if (Witness <= 0)
+            continue;
+        Seen.AddItem(Ref.ObjectID);
+        if (Witness == 2)
+            ++WorldCount;
+        if (Enemy.TileLocation.Z != Tile.Z)
+            ++OtherLevel;
+    }
+    if (Seen.Length == 0)
+        return 0.0;
+    if (Seen.Length >= 2)
+        Penalty = 18.0;
+    if (WorldCount > 0)
+    {
+        if (`XWORLD.TileHasFloorThatIsDestructible(Tile))
+        {
+            FloorRisk = 1;
+            Penalty += 12.0;
+        }
+        BlastID = class'APX_ExplosiveCoverKnowledge'.static.PossibleBlastSource(Soldier, Tile, Snapshot);
+        if (BlastID > 0)
+            Penalty += 18.0;
+    }
+    Detail = Detail @ "landing_xy=" $ Seen.Length @ "other_level=" $ OtherLevel
+        @ "world_sources=" $ WorldCount @ "floor_risk=" $ FloorRisk @ "blast_candidate=" $ BlastID
+        @ "landing_penalty=" $ Penalty;
+    return Penalty;
+}
+
 /** Price the added group in ranking points. A surviving primary enemy raises
  * simultaneous pressure. Its elimination value is already in the attack score.
  * Own standard AP discounts the exposure without promising a follow-up shot.
@@ -416,6 +471,11 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             CandidateScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
                                 CandidateScore, ContactPenalty);
                         }
+                        ContactPenalty = ScoreLanding(UnitState, TargetUnit, AttackTile,
+                            VisibleEnemies, ExplosionSnapshot, Detail);
+                        if (ContactPenalty > 0.0)
+                            CandidateScore = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(
+                                CandidateScore, ContactPenalty);
                         Detail = Detail @ "adjusted_score=" $ CandidateScore;
                         MeleeContactEvidence = Detail;
                     }

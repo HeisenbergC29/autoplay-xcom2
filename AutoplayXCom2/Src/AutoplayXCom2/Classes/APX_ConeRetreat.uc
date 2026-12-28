@@ -157,7 +157,8 @@ private function bool StillLethal()
         Reason = "unknown_subset";
         return false;
     }
-    return Here.LossLow >= Health && (ShotKill == 0.0 || SurvivingLow >= Health);
+    return (Here.LossLow >= Health || (Here.LossHigh >= Health && ShotKill == 0.0))
+        && (ShotKill == 0.0 || SurvivingLow >= Health);
 }
 
 /** Require at least two distinct cone sources with complete geometry.
@@ -172,7 +173,7 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
     if (!Here.Evaluate(Soldier, DecisionIndex, Visible, Soldier.TileLocation) || Here.Missing > 0)
         return false;
     Reason = "below_threshold";
-    if (Here.Standing + Here.Approaching < 2 || Here.Threat() != 2)
+    if (Here.Standing + Here.Approaching < 2 || Here.Threat() < 1)
         return false;
     bCompared = true;
     if (!ReadShot(Action, Slot) || !StillLethal())
@@ -184,7 +185,17 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
         HereTerrain = none;
         return false;
     }
-    return HereTerrain.Missing == 0 && HereTerrain.FloorKind >= 0 && HereTerrain.PossibleBlastID >= 0;
+    if (HereTerrain.Missing > 0 || HereTerrain.FloorKind < 0 || HereTerrain.PossibleBlastID < 0)
+        return false;
+    // A possible lethal pair needs additional evidence of environmental
+    // exposure and a shot unable to remove an attacker (StillLethal).
+    if (Here.Threat() == 1 && !HereTerrain.bExposedFloor && !HereTerrain.bReadyBlast
+        && HereTerrain.PossibleBlastID == 0)
+    {
+        Reason = "possible_only";
+        return false;
+    }
+    return true;
 }
 
 /** Keep an absent proposal separate from a known movement veto. The

@@ -375,6 +375,31 @@ class MeleeContactSelectionTests(unittest.TestCase):
         self.assertTrue(found)
         return action.AbilityObjectRef.ObjectID, action.AvailableTargets[target_index].PrimaryTarget.ObjectID, score
 
+    def test_landing_changes_choice(self):
+        """D13 shape with no fresh pod. Two distinct cones outweigh a close rifle alternative."""
+        body = function_body(self.combat.source, "ScoreLanding")
+        body = body.replace("class'APX_ConeTerrain'.static.", "Terrain.")
+        body = re.sub(r"return ([^;]+);", r"return (\1,Detail);", body)
+        enemies = {k:NS(ObjectID=k, bRemoved=False, IsMeleeOnly=lambda:True,
+                        TileLocation=Tile(27,13,5)) for k in (91,92)}
+        env = dict(XCOMHISTORY=NS(GetGameStateForObjectID=enemies.get), XComGameState_Unit=lambda e:e,
+                   Terrain=NS(LandingWitness=lambda e,t:2), IsVisibleHostile=lambda *a:True,
+                   UCArray=UCArray, INDEX_NONE=-1, XWORLD=NS(TileHasFloorThatIsDestructible=lambda t:False),
+                   Cover=NS(PossibleBlastSource=lambda *a:0))
+        score = compile_fragment("ScoreLanding","Soldier,Target,Tile,VisibleEnemies,Snapshot,Detail",
+            "Penalty=0; OtherLevel=0; BlastID=0; FloorRisk=0; WorldCount=0; Seen=UCArray();" + body, env)
+        self.combat.env["ScoreLanding"] = score
+        self.combat.visible.extend([ref(91),ref(91)])
+        self.assertEqual(121,self.winner(RemainingContactTiles=0)[0])
+        self.assertIn("landing_xy=1",self.combat.last_contact_evidence)
+        self.combat.visible.append(ref(92))
+        self.assertEqual(120,self.winner(RemainingContactTiles=0)[0])
+        self.assertIn("other_level=2",self.combat.last_contact_evidence)
+        env["XWORLD"].TileHasFloorThatIsDestructible = lambda t:True
+        env["Cover"].PossibleBlastSource = lambda *a:77
+        self.winner(RemainingContactTiles=0)
+        self.assertIn("landing_penalty=48",self.combat.last_contact_evidence)
+
     def test_other_group_changes_the_winner_and_reuses_native_path(self):
         """A positive estimate can promote the safe legal shot within its score range."""
         self.assertEqual((121, 10), self.winner(MeleeContactChecks=0)[:2])

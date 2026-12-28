@@ -39,6 +39,12 @@ def compile_terrain():
                             "for Index in range(Scan.Standing + Scan.Approaching)")
         body = body.replace("Ability = Scan.StrikeAt(Index, Enemy, Weapon, Position);",
                             "Ability,Enemy,Weapon,Position=Scan.StrikeAt(Index,none,none,-1);")
+        if name == "LandingWitness":
+            body = body.replace("class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy, Strike)",
+                                "ReachOf(Enemy)").replace("Reach = ReachOf", "Reach, Strike, _, _ = ReachOf")
+            body = body.replace("class'APX_ConeReplies'.static.", "Replies.")
+            body = body.replace("class'APX_MeleeReplies'.static.ConeDamage(Strike.GetMyTemplate(), none, Low, High, Pierce)",
+                                "Replies.APX_MeleeReplies.ConeDamage(Strike.GetMyTemplate(), none, 0, 0, 0)[0]")
         if name == "Evaluate":
             body = re.sub(r"return ([^;]+);", r"return (\1,RemainingCoverChecks);", body)
         if name == "ExposureFor":
@@ -136,6 +142,20 @@ class TerrainTests(unittest.TestCase):
         replies = self.c.scan(where)
         self.assertEqual((valid, budget-1), result.Evaluate(self.c.victim, where, replies, self.snapshot, budget))
         return result
+
+    def test_landing_witness(self):
+        """Carry the real unarmed source across floors without promising a path or a collapse."""
+        reader = self.reader()
+        reader.Replies = self.c.reader()
+        reader.ReachOf = self.c.f.plan.GetMeleeThreatReach
+        reader.Square = lambda x:x*x
+        tile = copy(self.tile)
+        tile.Z = 1
+        self.assertEqual(2, reader.LandingWitness(self.c.a, tile))
+        self.c.a.strike.hit.EnvironmentalDamageAmount = 0
+        self.assertEqual(1, reader.LandingWitness(self.c.a, tile))
+        tile.X += 100
+        self.assertEqual(0, reader.LandingWitness(self.c.a, tile))
 
     def test_roof(self):
         """D13–17 roof. Preserve two sources, distinct cover directions and one effect per outcome."""

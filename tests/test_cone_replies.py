@@ -269,6 +269,19 @@ class ConeTests(unittest.TestCase):
             with self.subTest(attr=attr), patch.object(obj, attr, value):
                 self.assertEqual(-1, self.scan().Threat())
 
+    def test_neutral_roles(self):
+        """Never pass an attack damage bonus on the enemy or a renamed protection effect."""
+        reader = self.reader()
+        for cls, name, defense, attack in (
+                ("RedAlert", "RedAlert", True, True),
+                ("PersistentStatChangeRestoreDefault", "RedAlert", True, True),
+                ("RedAlert", "Other", False, False),
+                ("Unkillable", "UnkillableEffect", True, False),
+                ("Squadsight", "", True, False), ("BonusWeaponDamage", "", True, False),
+                ("LaserSight", "", True, False), ("ToHitModifier", "", True, False)):
+            effect = NS(Class="X2Effect_" + cls, EffectName=name)
+            self.assertEqual((defense,attack), tuple(reader.NeutralForImpact(effect,b) for b in (True,False)))
+
     def test_incomplete(self):
         """A second independent effect, invalid source or unknown modifier leaves the first hit intact."""
         t = self.scan()

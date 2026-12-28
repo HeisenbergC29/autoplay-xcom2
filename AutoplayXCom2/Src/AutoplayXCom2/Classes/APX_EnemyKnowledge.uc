@@ -265,17 +265,19 @@ static function int CapabilityFlags(XComGameState_Unit Enemy, optional bool bRea
 /** Select a unique owned, installed melee cone. Multiple references to
  * the same action never create another damage source. */
 private static function XComGameState_Ability UnarmedCone(XComGameStateHistory WorldHistory,
-    XComGameState_Unit Enemy)
+    XComGameState_Unit Enemy, out string Detail)
 {
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability, Selected;
 
+    Detail = "|cone_gate=roster";
     if (WorldHistory == none || Enemy == none || Enemy.Abilities.Length == 0 || Enemy.Abilities.Length > 64
         || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive() || !Enemy.IsMeleeOnly()
         || WorldHistory.GetGameStateForObjectID(Enemy.ObjectID) != Enemy || Enemy.GetPrimaryWeapon() != none)
         return none;
     foreach Enemy.Abilities(AbilityRef)
     {
+        Detail = "|cone_gate=identity|cone_ref=" $ AbilityRef.ObjectID;
         if (AbilityRef.ObjectID <= 0)
             return none;
         Ability = XComGameState_Ability(WorldHistory.GetGameStateForObjectID(AbilityRef.ObjectID));
@@ -284,11 +286,13 @@ private static function XComGameState_Ability UnarmedCone(XComGameStateHistory W
             return none;
         if (!class'APX_ConeReplies'.static.InstalledStrike(WorldHistory, Enemy, Ability))
             continue;
+        Detail = "|cone_gate=source|cone_ref=" $ Ability.ObjectID;
         if (Ability.SourceWeapon.ObjectID != 0 || Ability.GetSourceWeapon() != none
             || (Selected != none && Selected != Ability))
             return none;
         Selected = Ability;
     }
+    Detail = "|cone_gate=installed_strike";
     return Selected;
 }
 
@@ -309,10 +313,11 @@ private static function float ConeEffectMean(XComGameState_Unit Enemy, out strin
     if (WorldHistory == none)
         return -1.0;
     Frame = WorldHistory.GetCurrentHistoryIndex();
-    Ability = UnarmedCone(WorldHistory, Enemy);
+    Ability = UnarmedCone(WorldHistory, Enemy, Detail);
     if (Ability == none)
         return -1.0;
     Template = Ability.GetMyTemplate();
+    Detail = "|cone_gate=impact|cone_ref=" $ Ability.ObjectID;
     if (!class'APX_MeleeReplies'.static.ConeDamage(Template, none, Low, High, Pierce)
         || WorldHistory != `XCOMHISTORY || Frame < 0 || WorldHistory.GetCurrentHistoryIndex() != Frame)
         return -1.0;
