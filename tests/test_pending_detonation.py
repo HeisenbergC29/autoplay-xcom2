@@ -498,7 +498,7 @@ class PendingDetonationTests(unittest.TestCase):
         body=re.sub(r"Fields\s*\$=\s*([^;]*);",
                     lambda m:"Fields = Fields + "+uc_concat(m[1])+";",body)
         env=dict(self.env,Emit=emit,Units=units,UnitIndex=lambda _:0,RecordAvailability=forbidden,
-                 RecordStatChange=lambda *_:None,
+                 RecordStatChange=lambda *_:None,RecordItemDetails=lambda *_:None,
                  Join=lambda *xs:"".join(map(str,xs)),eStat_HP="eStat_HP",eStat_ShieldHP="eStat_ShieldHP")
         return compile_fragment("RecordUnit","UnitState,bFriendly,bForce,DelayedFieldDiagnostic=''",body,env)
 
@@ -528,7 +528,7 @@ class PendingDetonationTests(unittest.TestCase):
         inside.TileLocation=Tile(10,20,4)
         outside.TileLocation=Tile(10,20,2)
         self.objects.update({23:inside,24:outside})
-        units=UCArray([NS(Snapshot="")])
+        units=UCArray([NS(Snapshot="",ItemReadings=UCArray())])
         observe=self.visible_observe(self.record_unit(recorder["Emit"],units),
                                       self.helpers["DescribePendingDetonation"],[ref(23),ref(24),ref(21)])
         observe(UCArray([ref(21)]))
