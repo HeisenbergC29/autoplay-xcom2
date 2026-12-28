@@ -27,7 +27,7 @@ var private APX_PullGeometry Geometry;
 var private array<ApproachRoute> Routes;
 var private array<PullBudget> Budgets;
 var private array<TTile> Tried;
-var private name SourceGate, RouteGap;
+var private name SourceGate, RouteGap, ShooterGate;
 var private bool bScanned;
 var private int ObservedAP, FreshAP, Reads;
 var privatewrite int EnemyID;
@@ -111,6 +111,33 @@ function Initialize(XComGameState_Unit Enemy, APX_PullGeometry Snapshot)
     RouteGap = 'none_seen';
 }
 
+/**
+ * The exact native UnitEffects condition requires every named inclusion
+ * and forbids each exclusion. Read the installed names including DLC,
+ * without executing a condition or guessing when a status will expire.
+ */
+private function bool PullEffectsAllow(X2Condition_UnitEffects Effects)
+{
+    local int Index;
+    local name Key;
+
+    if (Effects.RequireEffects.Length > 16 || Effects.ExcludeEffects.Length > 16)
+        return false;
+    for (Index = 0; Index < Effects.ExcludeEffects.Length; ++Index)
+    {
+        Key = Effects.ExcludeEffects[Index].EffectName;
+        if (Key == '' || Source.IsUnitAffectedByEffectName(Key))
+            return false;
+    }
+    for (Index = 0; Index < Effects.RequireEffects.Length; ++Index)
+    {
+        Key = Effects.RequireEffects[Index].EffectName;
+        if (Key == '' || !Source.IsUnitAffectedByEffectName(Key))
+            return false;
+    }
+    return true;
+}
+
 /** Honor the installed shooter's effect exclusions without running condition
  * callbacks or predicting when a current restriction might disappear.
  */
@@ -119,6 +146,7 @@ private function bool AllowsShooter(X2AbilityTemplate Template)
     local X2Condition Condition;
     local X2Condition_UnitEffects Effects;
 
+    ShooterGate = 'source_condition';
     foreach Template.AbilityShooterConditions(Condition)
     {
         if (Condition == none)
@@ -129,9 +157,11 @@ private function bool AllowsShooter(X2AbilityTemplate Template)
         if (Condition.Class != class'X2Condition_UnitEffects')
             return false;
         Effects = X2Condition_UnitEffects(Condition);
-        if (class'APX_FlankForecast'.static.ReadShotEffectCondition(Effects, Source)
-            != class'APX_FlankForecast'.const.Supported)
+        if (!PullEffectsAllow(Effects))
+        {
+            ShooterGate = 'source_effect';
             return false;
+        }
     }
     return true;
 }
@@ -180,7 +210,7 @@ private function name ReadBudget(int BindID, out PullBudget Row)
     if (Row.Personal > 0 || Row.Shared > 0)
         return 'cooldown';
     if (!AllowsShooter(Template))
-        return 'source_effect';
+        return ShooterGate;
     Status = class'APX_FlankForecast'.static.ReadCost(Template, none, 0, Row.Required);
     if (Status != class'APX_FlankForecast'.const.Supported || Row.Required < 1)
         return 'cost_unknown';

@@ -42,6 +42,20 @@ class LinkTests(unittest.TestCase):
         unrelated.OwnerStateObject.ObjectID = 999
         self.assertEqual("link_unverified",self.opener_row().gate)
 
+    def test_native_link_with_incomplete_roster(self):
+        """One opaque unrelated row no longer hides a confirmed installed slot or a duplicate."""
+        extra = self.fixture.install(64270,None)
+        enemy = self.fixture.fixture.enemy
+        enemy.FindAbility.return_value = NS(ObjectID=64257)
+        row = self.opener_row()
+        self.assertEqual(("declared",64257),(row.gate,row.followup))
+        enemy.FindAbility.assert_called_once_with("Bind")
+        enemy.FindAbility.return_value = NS(ObjectID=64270)
+        self.assertEqual("link_unverified",self.opener_row().gate)
+        enemy.FindAbility.return_value = NS(ObjectID=64257)
+        extra.GetMyTemplateName.return_value = "Bind"
+        self.assertEqual("link_duplicate",self.opener_row().gate)
+
     def test_capture_and_clear(self):
         """Check parallel rows and the exact six-output reset used on a stale read."""
         history = self.fixture.fixture.history

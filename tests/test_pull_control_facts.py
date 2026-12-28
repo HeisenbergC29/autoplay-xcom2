@@ -147,6 +147,7 @@ class PullControlFactsTests(unittest.TestCase):
         self.fixture = abilities.InstalledAbilityTests()
         self.fixture.setUp()
         self.uc = self.fixture.uc
+        self.fixture.enemy.FindAbility = Mock(return_value=NS(ObjectID=0))
         native_names = ("X2Effect_GetOverHere", "X2Effect_ImmediateAbilityActivation",
                         "X2Effect_ViperBindSustained", "X2Effect_PersistentStatChange",
                         "X2Effect_ApplyWeaponDamage", "X2Effect_ApplyDirectionalWorldDamage",
@@ -564,10 +565,13 @@ class PullControlFactsTests(unittest.TestCase):
         consumer = SOURCE.parent / "APX_AidExposure.uc"
         view = consumer.read_text(encoding="utf-8-sig")
         self.assertIn("ReadUnitPullFacts(", function_body(view, "AddEnemy"))
+        self.assertEqual(1, new.count(".FindAbility("))
+        self.assertIn("Subject.FindAbility(Required)",function_body(new,"ConfirmPullSlot"))
+        self.assertNotIn(".FindAbility(",view)
         for token in ("CanActivateAbility(", "CanAfford(", "GetGameRulesCache",
                       "GetCurrentStat(", "NumActionPoints(", "GetHitRange(",
                       "MeetsCondition(", "FindAvailableNeighborTile(", "ModifyStateObject(",
-                      "SubmitGameState(", "GetAmmo", "GetCooldown", "FindAbility("):
+                      "SubmitGameState(", "GetAmmo", "GetCooldown"):
             self.assertNotIn(token,new)
             self.assertNotIn(token,view)
         for token in ("FindAvailableNeighborTileWeighted(", "SetVisibilityLocation(", "GetHitChance(",

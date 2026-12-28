@@ -2015,10 +2015,32 @@ private static function name ReadPullLink(int Row, int Followup, X2Effect_GetOve
     return Gate;
 }
 
+/**
+ * When an unrelated row is incomplete, require the engine's read-only
+ * lookup to identify the very same current owned slot. Never repair a
+ * missing, duplicate, stale, unloaded or conflicting follow-up by name.
+ */
+private static function int ConfirmPullSlot(XComGameState_Unit Subject, name Required,
+    const out array<int> AbilityIDs, const out array<name> VerifiedNames)
+{
+    local StateObjectReference Resolved;
+    local int Index;
+
+    if (Subject == none || Required == '' || Subject.bRemoved || AbilityIDs.Length != VerifiedNames.Length)
+        return -1;
+    Index = VerifiedNames.Find(Required);
+    if (Index == INDEX_NONE || AbilityIDs[Index] <= 0)
+        return -1;
+    Resolved = Subject.FindAbility(Required);
+    if (Resolved.ObjectID != AbilityIDs[Index] || Subject.Abilities.Find('ObjectID', Resolved.ObjectID) == INDEX_NONE)
+        return -1;
+    return Index;
+}
+
 /** Record the immediate declaration even when the recipient or link
  * cannot be confirmed. Missing and ambiguous declarations stay distinct.
  */
-private static function name ReadImmediate(int Row, X2Effect_GetOverHere Pull,
+private static function name ReadImmediate(XComGameState_Unit Subject, int Row, X2Effect_GetOverHere Pull,
     const out array<X2AbilityTemplate> Templates, const out array<int> AbilityIDs,
     const out array<name> VerifiedNames, const out array<name> ControlGates,
     out array<name> FollowupNames, out array<int> FollowupIDs,
@@ -2051,6 +2073,8 @@ private static function name ReadImmediate(int Row, X2Effect_GetOverHere Pull,
         return Gate;
     StoreFact(Values, Status, Start + PullImmediate, 1.0, true, false);
     Followup = FindInstalledPullFollowup(VerifiedNames, Immediate.AbilityName);
+    if (Followup == -1)
+        Followup = ConfirmPullSlot(Subject, Immediate.AbilityName, AbilityIDs, VerifiedNames);
     return ReadPullLink(Row, Followup, Pull, Immediate, Templates, AbilityIDs, ControlGates,
         FollowupIDs, Values, Status);
 }
@@ -2058,7 +2082,7 @@ private static function name ReadImmediate(int Row, X2Effect_GetOverHere Pull,
 /** Price no action here. Record independent primary pull facts and one
  * diagnostic per ability, reusing the direct control check for all links.
  */
-private static function name ReadPullMechanism(int Row,
+private static function name ReadPullMechanism(XComGameState_Unit Subject, int Row,
     const out array<X2AbilityTemplate> Templates, const out array<int> AbilityIDs,
     const out array<name> VerifiedNames, const out array<name> ControlGates,
     out array<name> FollowupNames, out array<int> FollowupIDs,
@@ -2094,7 +2118,7 @@ private static function name ReadPullMechanism(int Row,
     StoreFact(Values, Status, Start + PullOnHit, 0.0, true, false);
     if (Pull.bApplyOnHit)
         Values[Start + PullOnHit] = 1.0;
-    return ReadImmediate(Row, Pull, Templates, AbilityIDs, VerifiedNames, ControlGates,
+    return ReadImmediate(Subject, Row, Pull, Templates, AbilityIDs, VerifiedNames, ControlGates,
         FollowupNames, FollowupIDs, Values, Status);
 }
 
@@ -2177,6 +2201,7 @@ static function bool ReadUnitPullFacts(XComGameStateHistory History, int History
     out array<name> FollowupNames, out array<int> FollowupIDs,
     out array<float> Values, out array<int> Status, out array<name> ChainGates)
 {
+    local XComGameState_Unit Subject;
     local array<name> VerifiedNames;
     local array<name> ControlGates;
     local array<name> TemplateNames;
@@ -2200,6 +2225,12 @@ static function bool ReadUnitPullFacts(XComGameStateHistory History, int History
         ClearPullFacts(AbilityIDs, FollowupNames, FollowupIDs, Values, Status, ChainGates);
         return false;
     }
+    Subject = XComGameState_Unit(History.GetGameStateForObjectID(SubjectID, eReturnType_Reference, HistoryIndex));
+    if (Subject == none || Subject.ObjectID != SubjectID || !IsCurrentSnapshot(History, HistoryIndex))
+    {
+        ClearPullFacts(AbilityIDs, FollowupNames, FollowupIDs, Values, Status, ChainGates);
+        return false;
+    }
     ChainGates.Length = AbilityIDs.Length;
     FollowupNames.Length = AbilityIDs.Length;
     FollowupIDs.Length = AbilityIDs.Length;
@@ -2210,7 +2241,7 @@ static function bool ReadUnitPullFacts(XComGameStateHistory History, int History
         if (!IsCurrentSnapshot(History, HistoryIndex))
             break;
         FollowupNames[Index] = '';
-        ChainGates[Index] = ReadPullMechanism(Index, Templates, AbilityIDs, VerifiedNames, ControlGates,
+        ChainGates[Index] = ReadPullMechanism(Subject, Index, Templates, AbilityIDs, VerifiedNames, ControlGates,
             FollowupNames, FollowupIDs, Values, Status);
     }
     if (!IsCurrentSnapshot(History, HistoryIndex))
