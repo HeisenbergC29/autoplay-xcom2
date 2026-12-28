@@ -81,6 +81,8 @@ static function bool SameSlot(const out AvailableAction Planned, const out Avail
 function bool SameOrder(XComGameState_Unit Soldier, const out AvailableAction Planned, const out AvailableAction Fresh,
     int Slot, bool bArea, const out array<vector> Locations)
 {
+    local vector Center;
+
     if (!Planned.bInputTriggered || Planned.AvailableCode != 'AA_Success'
         || Planned.AbilityObjectRef.ObjectID != Selected.ObjectID || Planned.bFreeAim != Fresh.bFreeAim)
         return false;
@@ -95,8 +97,10 @@ function bool SameOrder(XComGameState_Unit Soldier, const out AvailableAction Pl
         return false;
     if (Selected.GetMyTemplateName() == 'Grapple')
         return Slot == INDEX_NONE;
+    // Copy only after validating the exact number of free-aim locations.
+    Center = Locations[0];
     return Selected.GetMyTemplateName() == 'PlaceEvacZone'
-        && class'APX_EvacPlanner'.static.AreaIsSafe(Soldier, MapData.GetTileCoordinatesFromPosition(Locations[0]));
+        && class'APX_EvacPlanner'.static.AreaIsSafe(Soldier, MapData.GetTileCoordinatesFromPosition(Center));
 }
 
 /** Only an actual player input from the current unit cache may proceed. Avoid ambiguous duplicate rows. */

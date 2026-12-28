@@ -37,10 +37,10 @@ def compile_comparison():
                             "Others=UCArray(); EmptyObjects=UCArray();")
         body = body.replace("APX_CombatPlanner.GetKnownSourceBenefits(",
                             "Released,Linked=APX_CombatPlanner.GetKnownSourceBenefits(")
-        body = body.replace("Chance = WeaponAction.GetShotBreakdown(Action.AvailableTargets[Slot], Breakdown);",
-                            "Chance,Breakdown=WeaponAction.GetShotBreakdown(Action.AvailableTargets[Slot]);")
-        body = body.replace("WeaponAction.GetDamagePreview(Action.AvailableTargets[Slot].PrimaryTarget, Low, High, AllowsShield);",
-                            "Low,High,AllowsShield=WeaponAction.GetDamagePreview(Action.AvailableTargets[Slot].PrimaryTarget);")
+        body = body.replace("Chance = WeaponAction.GetShotBreakdown(ShotTarget, Breakdown);",
+                            "Chance,Breakdown=WeaponAction.GetShotBreakdown(ShotTarget);")
+        body = body.replace("WeaponAction.GetDamagePreview(ShotTarget.PrimaryTarget, Low, High, AllowsShield);",
+                            "Low,High,AllowsShield=WeaponAction.GetDamagePreview(ShotTarget.PrimaryTarget);")
         body = re.sub(r"if \(Routes == none \|\| !(Routes.ReadRetainedMove\(.*?\))\)",
                       r"if (Routes != none) ok,Path,MoveScore=\1; if (Routes == none || !ok)", body)
         body = re.sub(r"if \(!(Driver.VerifyRetainedDetonationPath\(.*?\))\)",

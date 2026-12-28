@@ -513,6 +513,7 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
     int HistoryIndex, APX_MissionRecorder Recorder, out float BestScore)
 {
     local XComGameState_Unit Enemy;
+    local AvailableTarget CandidateTarget;
     local int Slot, Best;
     local float Value;
     local string Stage;
@@ -527,10 +528,12 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
     }
     for (Slot = 0; Slot < Order.AvailableTargets.Length; ++Slot)
     {
-        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Order.AvailableTargets[Slot].PrimaryTarget.ObjectID));
+        // Bind const out inputs to the same local target throughout this iteration.
+        CandidateTarget = Order.AvailableTargets[Slot];
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(CandidateTarget.PrimaryTarget.ObjectID));
         Value = -10000.0;
         Stage = "skill_target";
-        if (SafeTarget(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], Visible))
+        if (SafeTarget(Soldier, Ability, Enemy, CandidateTarget, Visible))
         {
             if (Ability.GetMyTemplateName() == 'Suppression')
             {
@@ -540,7 +543,7 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
             else if (Ability.GetMyTemplateName() == 'Demolition')
             {
                 Stage = "demolition_value";
-                Value = ScoreDemolition(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
+                Value = ScoreDemolition(Soldier, Ability, Enemy, CandidateTarget, HistoryIndex);
             }
             else if (Ability.GetMyTemplateName() == 'Insanity')
             {
@@ -550,7 +553,7 @@ static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability A
             else
             {
                 Stage = "chain_value";
-                Value = ScoreChain(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
+                Value = ScoreChain(Soldier, Ability, Enemy, CandidateTarget, HistoryIndex);
             }
         }
         if (!CurrentActor(Soldier, Ability, HistoryIndex))
@@ -572,6 +575,7 @@ static function bool RefreshOrder(XComGameState_Unit Soldier, XComGameState_Abil
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate, Fresh;
+    local AvailableTarget FreshTarget;
     local XComGameState_Unit Enemy;
     local array<StateObjectReference> Visible;
     local int Count, TargetID;
@@ -592,13 +596,15 @@ static function bool RefreshOrder(XComGameState_Unit Soldier, XComGameState_Abil
     if (Count != 1 || Slot >= Fresh.AvailableTargets.Length || Fresh.AvailableTargets[Slot].PrimaryTarget.ObjectID != TargetID
         || !SupportedInput(Soldier, Ability, Fresh, HistoryIndex))
         return false;
+    // Reload from the verified cache slot even when the target ID did not change.
+    FreshTarget = Fresh.AvailableTargets[Slot];
     Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
     class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(Soldier.ControllingPlayer.ObjectID, Visible);
-    if (!SafeTarget(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], Visible)
+    if (!SafeTarget(Soldier, Ability, Enemy, FreshTarget, Visible)
         || (Ability.GetMyTemplateName() == 'Suppression' && ScoreSuppression(Enemy) <= -1000.0)
         || (Ability.GetMyTemplateName() == 'Insanity' && ScoreInsanity(Soldier, Ability, Enemy, HistoryIndex) <= -1000.0)
         || (Ability.GetMyTemplateName() == 'Demolition'
-            && ScoreDemolition(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], HistoryIndex) <= -1000.0)
+            && ScoreDemolition(Soldier, Ability, Enemy, FreshTarget, HistoryIndex) <= -1000.0)
         || !CurrentActor(Soldier, Ability, HistoryIndex))
         return false;
     Order = Fresh;

@@ -57,6 +57,7 @@ private function bool ReadShot(const out AvailableAction Action, int Slot, optio
     local XComGameState_Unit Target;
     local APX_ShotOffers Shots;
     local GameRulesCache_Unit Cache;
+    local AvailableTarget ShotTarget;
     local ShotBreakdown Breakdown;
     local WeaponDamageValue Low, High;
     local int Chance, AllowsShield;
@@ -69,11 +70,13 @@ private function bool ReadShot(const out AvailableAction Action, int Slot, optio
     ShotAP = Soldier.ActionPoints.Length;
     Shots = new class'APX_ShotOffers';
     Shots.BeginStandard(Soldier, WeaponAction, Cache, DecisionIndex, -1, true, KnownLiving);
-    Chance = WeaponAction.GetShotBreakdown(Action.AvailableTargets[Slot], Breakdown);
-    WeaponAction.GetDamagePreview(Action.AvailableTargets[Slot].PrimaryTarget, Low, High, AllowsShield);
+    // Keep one addressable target for the preview and the const out pricing input.
+    ShotTarget = Action.AvailableTargets[Slot];
+    Chance = WeaponAction.GetShotBreakdown(ShotTarget, Breakdown);
+    WeaponAction.GetDamagePreview(ShotTarget.PrimaryTarget, Low, High, AllowsShield);
     Armor = Target.GetArmorMitigationForUnitFlag();
     Reason = "unpriced";
-    if (!Shots.PriceStandard(Soldier, WeaponAction, Target, Action.AvailableTargets[Slot], Breakdown,
+    if (!Shots.PriceStandard(Soldier, WeaponAction, Target, ShotTarget, Breakdown,
         Chance, Low, High, AllowsShield, Armor))
     {
         Detail = Repl(Shots.StandardFields, "|shot_gate=", "");
@@ -209,6 +212,7 @@ private function bool VerifyRoute(APX_Controller Driver, APX_ExplosiveCoverKnowl
     local float ExtraRisk;
     local int Step;
     local array<TTile> Bounds;
+    local TTile CheckedTile;
 
     Reason = "route_blocked";
     if (!Driver.CanUseMove(Soldier, Path)
@@ -223,8 +227,10 @@ private function bool VerifyRoute(APX_Controller Driver, APX_ExplosiveCoverKnowl
     for (Step = 1; Step < Path.Length; ++Step)
     {
         Reason = "occupied_or_blast";
-        if (`XWORLD.AreOtherUnitsOnTile(Path[Step], Soldier) || `XWORLD.IsTileBlockedByUnitFlag(Path[Step], Soldier)
-            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(Path[Step], Bounds))
+        // The native occupancy queries bind their first argument by reference.
+        CheckedTile = Path[Step];
+        if (`XWORLD.AreOtherUnitsOnTile(CheckedTile, Soldier) || `XWORLD.IsTileBlockedByUnitFlag(CheckedTile, Soldier)
+            || class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(CheckedTile, Bounds))
             return false;
     }
     return true;
