@@ -182,6 +182,7 @@ var private XComGameStateContext_Ability FireContext;
 var private int FireHistory, FirePartner;
 var private XComGameState RejectedFireFrame;
 var private XComGameState RejectedContactFrame;
+var private XComGameState RejectedSkillFrame;
 var private UIHackingScreen OwnedHackScreen;
 var private float HackScreenAge;
 var private APX_ExplorationPlanner ExplorationPlanner;
@@ -1280,6 +1281,7 @@ function StopAutoplay(string Reason, optional bool bPreservePendingHack = false)
     FireContext = none;
     RejectedFireFrame = none;
     RejectedContactFrame = none;
+    RejectedSkillFrame = none;
     RepeatRisk = none;
     Status = StatusOff;
     UntilDecision = 0.0;
@@ -4670,6 +4672,7 @@ function MakeDecision(XComTacticalController PC)
         FireContext = none;
         RejectedFireFrame = none;
         RejectedContactFrame = none;
+        RejectedSkillFrame = none;
         ActionsThisTurn = 0;
         MeaningfulActionsThisTurn = 0;
         ActionUses.Length = 0;
@@ -6995,6 +6998,27 @@ function MakeDecision(XComTacticalController PC)
         OwnedAbilityID = BestAction.AbilityObjectRef.ObjectID;
         OwnedSourceID = BestUnit.ObjectID;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(OwnedAbilityID));
+        // Recheck the selected native input after all comparisons and diagnostic previews.
+        if (Ability == none || Ability.bRemoved || (Ability.GetMyTemplateName() == 'ChainShot'
+            && (bArea || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+                || !class'APX_NativeSkill'.static.RefreshOrder(BestUnit, Ability, BestAction, BestTargetIndex, FocusHistoryIndex)
+                || !CanUseAction(BestUnit, BestAction, BestTargetIndex)
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))))
+        {
+            if (CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
+            {
+                if (MissionRecorder != none)
+                    MissionRecorder.Marker("skill_revalidation_rejected", "ability_id=" $ OwnedAbilityID);
+                if (RejectedSkillFrame == DetonationCaptureFrame)
+                {
+                    StopWithStatus("Ability still unavailable after replanning", StatusNoPlan);
+                    return;
+                }
+                RejectedSkillFrame = DetonationCaptureFrame;
+            }
+            UntilDecision = FMax(0.25, DecisionInterval);
+            return;
+        }
         if (BestTargetIndex >= 0 && BestTargetIndex < BestAction.AvailableTargets.Length)
             ChosenTargetID = BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID;
         if (bPatrolActive && PatrolAmbushPlanner != none)

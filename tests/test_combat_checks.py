@@ -29,6 +29,8 @@ def recorder(env):
 class CombatChecks(unittest.TestCase):
     """Exercise emission, frame matching and reporting without manufacturing an order."""
 
+    revision = 172
+
     def setUp(self):
         """Share a live actor and input instance across the existing cache and combat fixtures."""
         gear = self.gear = inventory.EquipmentIdentity()
@@ -50,7 +52,7 @@ class CombatChecks(unittest.TestCase):
         self.unit.CheckBatch = 0
         self.recorder = recorder(self.env)
         self.lines = gear.fx.lines
-        self.env['Emit']('start', '|revision=mission-report-v172|history=40|mission=Test')
+        self.env['Emit']('start', f'|revision=mission-report-v{self.revision}|history=40|mission=Test')
         self.env['Emit']('decision', '|turn=4|history=42')
         gear.equipment()
         gear.fx.observe(gear.actor, 0)

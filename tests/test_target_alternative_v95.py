@@ -404,7 +404,7 @@ class TargetEvidence(unittest.TestCase):
         f.targets[0].AdditionalTargets.append(attacks.ref(11))
         f.targets[1].AdditionalTargets.append(attacks.ref(10))
         body = function_body(f.source, "ChooseAction")
-        body = body[body.index("if (AbilityName == 'Faceoff')"):body.index("if (AbilityTemplate.AbilityMultiTargetStyle")]
+        body = body[body.index("if (AbilityName == 'Faceoff')"):body.index("if (AbilityName == 'ChainShot')")]
         body = re.sub(r"for \(Index = 0; Index < Candidate.AvailableTargets.Length\s*&& Index < 16; \+\+Index\)",
                       "for Index in range(min(Candidate.AvailableTargets.Length,16))", body)
         body = body.replace("class'APX_NativeMultiTarget'.static.", "Multi.")
