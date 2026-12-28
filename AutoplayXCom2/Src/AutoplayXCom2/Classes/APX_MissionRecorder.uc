@@ -21,6 +21,8 @@ struct RecordedUnit
     var array<int> EquippedIDs;
     var array<string> AbilityRows;
     var int AbilityBatch;
+    var int CheckBatch;
+    var array<string> CheckRows;
     var int AbilityDepth;
     var array<string> RevivalChecks;
     var string Knowledge;
@@ -88,6 +90,7 @@ const TerminalScoreWaitSeconds = 30.0;
 const TerminalScoreProbeSeconds = 0.5;
 var private array<string> RecordedScoreKeys;
 var private array<string> RecordedScoreRules;
+var private int CombatCheckCount;
 var private array<string> CompletedObjectiveIDs;
 var private array<string> FailedObjectiveIDs;
 var private array<int> RescuedCivilianIDs;
@@ -232,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v171|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v172|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1945,6 +1948,55 @@ private function string EquipmentSources(int Index, int HistoryIndex, XComGameSt
     if (AmmoID == 0 && Ability.GetMyTemplate() != none && Ability.GetMyTemplate().bUseLaunchedGrenadeEffects)
         AmmoID = -1;
     return "|source_weapon_id=" $ WeaponID $ "|source_ammo_id=" $ AmmoID;
+}
+
+/** Keep the result of an actual native slot check, including non-winners.
+ * A rejection carries no target reference. Cache identical results within
+ * one availability batch, never across soldiers or newly reported lists.
+ */
+function RecordCombatCheck(XComGameState_Unit Subject, XComGameState_Ability Ability, int HistoryIndex,
+    int Slot, string Rejection, optional float Value = -10000.0)
+{
+    local int Index;
+    local string Fields, Header;
+
+    if (!bStarted || bFinished || bTerminalScoreWritten || bRecordingEpochInvalid || bLimitReported
+        || Sequence + 2 >= DetailLimit() || Decision <= 0 || RecordedHistory == none || RecordedHistory != `XCOMHISTORY
+        || HistoryIndex < 0 || RecordedHistory.GetCurrentHistoryIndex() != HistoryIndex
+        || Subject == none || Subject.GetAssociatedPlayerID() != OwnerPlayerID || Subject.GetTeam() != eTeam_XCom
+        || Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Subject.ObjectID
+        || RecordedHistory.GetGameStateForObjectID(Subject.ObjectID) != Subject
+        || RecordedHistory.GetGameStateForObjectID(Ability.ObjectID) != Ability)
+        return;
+    Index = Units.Find('UnitID', Subject.ObjectID);
+    if (Index == INDEX_NONE || Units[Index].AbilityBatch <= 0 || Units[Index].EquipmentHistory != HistoryIndex)
+        return;
+    if (Units[Index].CheckBatch != Units[Index].AbilityBatch)
+    {
+        Units[Index].CheckBatch = Units[Index].AbilityBatch;
+        Units[Index].CheckRows.Length = 0;
+    }
+    Fields = "|ability_id=" $ Ability.ObjectID $ "|slot=" $ Slot $ "|stage=" $ Rejection
+        $ EquipmentSources(Index, HistoryIndex, Ability);
+    if (Value > -1000.0)
+        Fields $= "|gate=qualified|score=" $ Value;
+    else
+        Fields $= "|gate=" $ Rejection;
+    if (Units[Index].CheckRows.Find(Fields) != INDEX_NONE || CombatCheckCount > 768)
+        return;
+    Header = "|unit=" $ Subject.ObjectID $ "|history=" $ HistoryIndex $ "|batch=" $ Units[Index].AbilityBatch;
+    if (CombatCheckCount == 768)
+    {
+        Emit("combat_check_limit", Header $ "|sealed=1");
+        ++CombatCheckCount;
+        return;
+    }
+    Emit("combat_check", Header $ Fields $ "|sealed=1");
+    if (!bLimitReported)
+    {
+        ++CombatCheckCount;
+        Units[Index].CheckRows.AddItem(Fields);
+    }
 }
 
 /** Link one free-aim scan to the owner's current availability batch.

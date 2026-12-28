@@ -54,7 +54,7 @@ def scan(case, view, competing=None, pair=None):
     tail = CHOOSE[CHOOSE.index('if (AidReview != none)\n        AidReview.EndScan'):]
     tail = tail.replace('return bFound;', 'return (Action.AbilityObjectRef.ObjectID,TargetIndex,Score);')
     env = dict(vars(t), UnitState=f.source, UnitCache=NS(), Visible=lambda: f.visible, APX_AidTiming=t,
-               AidReview=view, EmptyAction=orders.offer(0), StandingShots=None, SupportAbilities=UCArray(['AidProtocol']),
+               AidReview=view, HunkerRecorder=None, EmptyAction=orders.offer(0), StandingShots=None, SupportAbilities=UCArray(['AidProtocol']),
                bRoutineReloadPolicy=False, ScoreSupport=t.APX_CombatPlanner.ScoreSupport, PairOpening=pair)
     env['BestSupportTarget'] = exposure.bind_selection(env)
     defaults = ('bFound=false; CandidateScore=0; AidContacts=UCArray(); AidReactions=UCArray();'

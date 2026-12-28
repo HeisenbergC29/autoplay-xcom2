@@ -143,7 +143,7 @@ static function float ScoreAdditionalMeleeRisk(XComGameState_Unit Soldier, XComG
  * TargetReview observes completed attack and Revival checks without influencing the ranking.
  * StasisEvidence reports the best qualified native target or the first rejected target.
  * StandingShots observes same-target alternatives independently of the recorder.
- * HunkerRecorder receives an optional deferred copy of each current stance score.
+ * HunkerRecorder also receives gate or score observations during the main combat scan.
  */
 static function bool ChooseAction(XComGameState_Unit UnitState,
     out AvailableAction Action, out int TargetIndex, out float Score,
@@ -182,6 +182,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     local array<TTile> ReadyExplosionBounds, MeleePath;
     local TTile AttackTile;
     local name AbilityName;
+    local string AttackGate;
     local int Index, SelfIndex, RevivalPoints, RevivalCharges, RevivalPatientID;
     local float CandidateScore, MeleePenalty, RetainedAttackValue, KillChance, ContactPenalty;
     local float BestStasisEvidenceScore, BestDirectScore, DirectKillChance;
@@ -255,6 +256,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 CandidateScore = class'APX_NativeMultiTarget'.static.ScoreFaceoff(
                     UnitState, Ability, Candidate.AvailableTargets[Index],
                     VisibleEnemies);
+                if (HunkerRecorder != none)
+                    HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                        Index, "multi_gate", CandidateScore);
                 if (TargetReview != none)
                     TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
                         CandidateScore, false, "multi_gate");
@@ -277,11 +281,17 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         if (AbilityTemplate.AbilityMultiTargetStyle != none
             && !AbilityTemplate.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_Volt')
             && !AbilityTemplate.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_BurstFire'))
+        {
+            if (HunkerRecorder != none && default.AttackAbilities.Find(AbilityName) != INDEX_NONE)
+                HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, INDEX_NONE, "unsupported_shape");
             continue;
+        }
 
         if (default.AttackAbilities.Find(AbilityName) != INDEX_NONE)
         {
             // Share only the current native action's inputs across its legal slots.
+            if (HunkerRecorder != none && Candidate.AvailableTargets.Length == 0)
+                HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, INDEX_NONE, "no_targets");
             DirectShots = none;
             if (AbilityName == 'StandardShot' && Candidate.AvailableTargets.Length > 0)
             {
@@ -297,6 +307,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     if (!IsVisibleHostile(UnitState, TargetUnit, VisibleEnemies)
                         || !AdditionalTargetsAreSafe(UnitState, Candidate.AvailableTargets[Index], VisibleEnemies))
                     {
+                        if (HunkerRecorder != none)
+                            HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                                Index, "visibility_or_safety");
                         if (TargetReview != none)
                             TargetReview.Reject(Ability.ObjectID, Index, "visibility_or_safety");
                         continue;
@@ -304,6 +317,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     if (!HasRequiredMeleePath(UnitState, TargetUnit, AbilityTemplate,
                         VisibleEnemies, MeleePenalty, AttackTile, MeleePath))
                     {
+                        if (HunkerRecorder != none)
+                            HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                                Index, "melee_gate");
                         if (TargetReview != none)
                             TargetReview.Reject(Ability.ObjectID, Index, "melee_gate");
                         continue;
@@ -319,6 +335,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         if (class'APX_ExplosiveCoverKnowledge'.static.IsInReadyExplosionBounds(
                             AttackTile, ReadyExplosionBounds))
                         {
+                            if (HunkerRecorder != none)
+                                HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                                    Index, "blast_zone");
                             if (TargetReview != none)
                                 TargetReview.Reject(Ability.ObjectID, Index, "blast_zone");
                             continue;
@@ -327,7 +346,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     CandidateScore = ScoreAttack(Ability, Candidate.AvailableTargets[Index], TargetUnit, true,
                         CivilianMargin, TargetUnit.ObjectID == FinalCivilianThreatID,
                         CivilianMargin >= 0 && class'APX_CivilianRescueKnowledge'.static.IsNearRescueCivilian(
-                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay);
+                            TargetUnit.TileLocation, RescueCivilianTiles), KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay, AttackGate);
                     CandidateScore -= MeleePenalty;
                     // Bonus only AFTER normal native legality, target safety,
                     // movement-melee checks and actual damage scoring. Only
@@ -402,6 +421,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         if (StandingShots != none && !Ability.bRemoved)
                             StandingShots.NoteShot(UnitState, Candidate, Index, CandidateScore, KillChance);
                     }
+                    if (HunkerRecorder != none)
+                        HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                            Index, AttackGate, CandidateScore);
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
                             CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance, DirectShots);
@@ -427,6 +449,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             CandidateScore = class'APX_BerserkerFocus'.static.ContactRelayScore(
                                 CandidateScore, true);
                     }
+                    if (HunkerRecorder != none)
+                        HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                            Index, "objective_gate", CandidateScore);
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
                             CandidateScore, AttackTile != UnitState.TileLocation, "objective_gate");
@@ -471,6 +496,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
+                if (HunkerRecorder != none)
+                    HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                        Index, "medical_value", CandidateScore);
                 if (bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -496,6 +524,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (AidReview != none && AbilityName == 'AidProtocol')
                 AidReview.BeginTargets(Ability.ObjectID, AidReactions.Find(INDEX_NONE) != INDEX_NONE);
             Index = BestSupportTarget(UnitState, Candidate, AbilityName, AidContacts, AidExposure, CandidateScore, AidReview);
+            if (Index == INDEX_NONE && HunkerRecorder != none)
+                HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, INDEX_NONE, "support_gate");
             if (Index != INDEX_NONE)
             {
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
@@ -503,6 +533,9 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                     FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
                 if (AidReview != none && AbilityName == 'AidProtocol')
                     AidReview.SelectRecipient(Index, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue, CandidateScore);
+                if (HunkerRecorder != none)
+                    HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
+                        Index, "support_gate", CandidateScore);
                 if (bRoutineReloadPolicy)
                     KeepOrdinaryAction(Candidate, Index, CandidateScore,
                         OrdinaryAction, OrdinaryTarget, OrdinaryScore);
@@ -575,14 +608,26 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
         {
             SelfIndex = FindSelfTarget(Candidate, UnitState.ObjectID);
             if (Candidate.AvailableTargets.Length > 0 && SelfIndex == INDEX_NONE)
+            {
+                if (HunkerRecorder != none && (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE
+                    || default.HunkerAbilities.Find(AbilityName) != INDEX_NONE))
+                    HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, INDEX_NONE, "self_target");
                 continue;
+            }
             if (default.HunkerAbilities.Find(AbilityName) != INDEX_NONE
                 && (UnitCache.UnitObjectRef.ObjectID != UnitState.ObjectID
                     || UnitCache.LastUpdateHistoryIndex != ContactHistoryIndex))
+            {
+                if (HunkerRecorder != none)
+                    HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, SelfIndex, "stale_hunker_cache");
                 continue;
+            }
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
                 bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate,
                 ContactHistoryIndex, HunkerRecorder);
+            if (HunkerRecorder != none && (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE
+                || default.HunkerAbilities.Find(AbilityName) != INDEX_NONE || default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE))
+                HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, SelfIndex, "self_value", CandidateScore);
             if (CivilianDelay != none && CivilianMargin == 0 && iConditionalCandidate == 0
                 && (AbilityName == 'Reload' || default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE))
                 CivilianDelay.NoteWait(UnitState, Ability, Candidate, SelfIndex, CandidateScore, AbilityName == 'Reload');
@@ -2466,7 +2511,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     optional int CivilianMargin = -1, optional bool bFinalCivilianThreat, optional bool bNearCivilian,
     optional out float KillChance, optional out int BindMissChance,
     optional APX_RegenerationChoice RegenReview, optional APX_ShotOffers DirectShots,
-    optional APX_CivilianDelay CivilianDelay)
+    optional APX_CivilianDelay CivilianDelay, optional out string AttackGate)
 {
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
@@ -2481,17 +2526,21 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     VerifiedShot = none;
     KillChance = 0.0;
     BindMissChance = 0;
+    AttackGate = "hit_calculator";
     if (Ability.GetMyTemplate().AbilityToHitCalc == none)
         return -10000.0;
     SourceUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ability.OwnerStateObject.ObjectID));
     // Prefer disabling/killing the controller and recovering this soldier.
+    AttackGate = "protected_squadmate";
     if (IsReclaimableControlledSquadmate(SourceUnit, TargetUnit))
         return -10000.0;
     RawChance = Ability.GetShotBreakdown(Target, Breakdown);
     HitChance = Clamp(RawChance, 0, 100);
+    AttackGate = "hit_threshold";
     if (HitChance < default.MinimumHitChance)
         return -10000.0;
 
+    AttackGate = "attack_value";
     Ability.GetDamagePreview(Target.PrimaryTarget, MinDamage, MaxDamage, AllowsShield);
     Armor = TargetUnit.GetArmorMitigationForUnitFlag();
     RawArmor = Armor;

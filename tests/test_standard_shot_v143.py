@@ -71,7 +71,7 @@ class StandardShotTests(unittest.TestCase):
             "Threshold, Link = ReadActiveBind(Attacker, Enemy); if (Threshold <= 0")
         self.live.APX_CombatPlanner.ReadBindingSource = self.fx.bind(
             "ReadBindingSource", "Attacker,Enemy,Child", body)
-        for name in ("ScoreAttackWithEvidence", "ScoreBindReleaseAttack", "MissShare"):
+        for name in ("ScoreAttackWithGate", "ScoreBindReleaseAttack", "MissShare"):
             self.fx.env[name].__globals__.update(
                 {"eHit_" + key: i for i, key in enumerate(regen.HIT_RESULTS)})
         self.view = evidence.TargetEvidence()
@@ -203,12 +203,12 @@ class StandardShotTests(unittest.TestCase):
         score = self.fx.env["ScoreAttackWithEvidence"]
         self.assertEqual("", self.begin())
         base, kill, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
-        with patch.dict(score.__globals__, GetKnownSourceBenefits=lambda *_: (1, 0)):
+        with patch.dict(self.fx.env["ScoreAttackWithGate"].__globals__, GetKnownSourceBenefits=lambda *_: (1, 0)):
             linked, chance, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
         self.assertEqual((0.66, 0.66), (kill, chance))
         self.assertAlmostEqual(45 * kill, linked - base)
         self.ability.tables[21] = shot(50, 0, 50)["Breakdown"]
-        with patch.dict(score.__globals__, GetKnownSourceBenefits=Mock(side_effect=AssertionError("not lethal"))):
+        with patch.dict(self.fx.env["ScoreAttackWithGate"].__globals__, GetKnownSourceBenefits=Mock(side_effect=AssertionError("not lethal"))):
             _, chance, _ = score(self.ability, self.link, self.enemy, True, DirectShots=self.store)
         self.assertEqual(0, chance)
         self.assertGreater(self.store.StandardLoss, 0)

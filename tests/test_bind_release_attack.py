@@ -61,8 +61,8 @@ def adapt_attack_contact_outputs(scan):
     scan=scan.replace("AdditionalMeleeGroupID = class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(",
         "AdditionalMeleeGroupID,RemainingContactDetectors,RemainingContactTiles,RemainingContactLOS,MeleeContactEvidence = "
         "class'APX_ContactEnvelope'.static.FindAdditionalMeleeContact(")
-    scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance = ScoreAttackWithEvidence(")
-    scan=scan.replace("KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay);","RegenReview, DirectShots, CivilianDelay);")
+    scan=scan.replace("CandidateScore = ScoreAttack(","CandidateScore, KillChance, BindMissChance, AttackGate = ScoreAttackWithGate(")
+    scan=scan.replace("KillChance, BindMissChance, RegenReview, DirectShots, CivilianDelay, AttackGate);","RegenReview, DirectShots, CivilianDelay);")
     scan=scan.replace("new class'APX_ShotOffers'", "NewDirectShots()")
     return scan.replace("ContactPenalty = ScoreAdditionalMeleeRisk(","ContactPenalty, Detail = ScoreAdditionalMeleeRisk(")
 
@@ -226,9 +226,10 @@ class BindReleaseTests(unittest.TestCase):
         body=body.replace("Result += ScoreBindReleaseAttack(", "{ ReleaseBonus, BindMissChance = ScoreBindReleaseAttack(")
         body=body.replace("MinDamage, RawArmor, BindMissChance, VerifiedShot);",
                           "MinDamage, RawArmor, VerifiedShot); Result += ReleaseBonus; }")
-        body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance);",body)
-        score=self.bind("ScoreAttackWithEvidence","Ability,Target,TargetUnit,bNativeBindRelease=False,"
+        body=re.sub(r"return ([^;]+);",r"return (\1, KillChance, BindMissChance, AttackGate);",body)
+        score=self.bind("ScoreAttackWithGate","Ability,Target,TargetUnit,bNativeBindRelease=False,"
                         "CivilianMargin=-1,bFinalCivilianThreat=False,bNearCivilian=False,RegenReview=None,DirectShots=None,CivilianDelay=None",body)
+        self.env["ScoreAttackWithEvidence"]=lambda *args,**kwargs:score(*args,**kwargs)[:3]
         self.env["ScoreAttackWithKill"]=lambda *args,**kwargs:score(*args,**kwargs)[:2]
         self.env["ScoreAttack"]=lambda *args,**kwargs:score(*args,**kwargs)[0]
         # Native stationary single-target route gate, stopping before any moving-melee search.
