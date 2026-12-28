@@ -107,7 +107,8 @@ def controller(case):
     send = section("SubmittedContext = class'XComGameStateContext_Ability'", "if (bCaptureRoutineArm)")
     send = send.replace("class'XComGameStateContext_Ability'.static.ActivateAbility_ReturnContext", "Submit")
     result = section('if (!bSuccess)\n    {\n        StopWithStatus("Engine rejected', "if (bContactReactionSelected")
-    method(d, "Decide", "BestUnit,BestAction,BestTargetIndex,BestScore", decide + guard + send + result +
+    method(d, "Decide", "BestUnit,BestAction,BestTargetIndex,BestScore",
+           "bGrappling=false;bPreparingRun=false;" + decide + guard + send + result +
            "return (BestUnit.ObjectID,BestAction.AbilityObjectRef.ObjectID,"
            "BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID,BestTargetIndex,BestScore);",
            "OwnedActionContext,RejectedFireFrame")

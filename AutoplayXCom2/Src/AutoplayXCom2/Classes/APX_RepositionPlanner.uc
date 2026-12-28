@@ -4,7 +4,7 @@
 // a hypothetical tile. The controller evaluates real actions again after moving.
 class APX_RepositionPlanner extends Object config(AutoplayXCom2)
     dependson(X2GameRuleset, X2TacticalGameRulesetDataStructures, XComWorldData,
-        X2GameRulesetVisibilityDataStructures);
+        X2GameRulesetVisibilityDataStructures, X2GrapplePuck);
 
 // An elevated tile is a forecast, not a future native hit preview.
 // Keep the historic same-floor candidate search as a reversible fallback.
@@ -314,6 +314,121 @@ static function bool PrepareRun(XComGameState_Unit Soldier, const out array<TTil
     if (Recorder != none)
         Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, 0, "run_lane", bReady ? RouteValue : -10000.0);
     return bReady;
+}
+
+/** Accept exactly the player cursor ability with an equipped source and no unit or area target. */
+static function bool GrappleInput(XComGameState_Unit Soldier, XComGameState_Ability Ability, const out AvailableAction Order)
+{
+    local X2AbilityTemplate Template;
+
+    Template = Ability.GetMyTemplate();
+    return Ability.GetMyTemplateName() == 'Grapple' && Order.bFreeAim && Order.AvailableTargets.Length == 0
+        && Template.Hostility == eHostility_Movement && Template.TargetingMethod == class'X2TargetingMethod_Grapple'
+        && Template.AbilityTargetStyle != none && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Cursor'
+        && Template.AbilityMultiTargetStyle == none && Template.AbilityTargetEffects.Length == 0
+        && Template.AbilityMultiTargetEffects.Length == 0 && FreeMobilityCost(Soldier, Ability)
+        && class'APX_NativeSkill'.static.FundedWeapon(Soldier, Ability, 0);
+}
+
+/** Match the exact picker coordinate, never a reconstructed tile center or a nearby alternative. */
+static function bool GrapplePoint(XComGameState_Unit Soldier, TTile Destination, out vector Point)
+{
+    local array<GrappleTarget> Options;
+    local GrappleTarget Option;
+    local UnitPeekSide Peek;
+    local TTile Overhang;
+    local XComDestructibleActor Window;
+    local int Found;
+
+    if (`XWORLD == none || Destination == Soldier.TileLocation || `XWORLD.IsTileOutOfRange(Destination)
+        || `XWORLD.IsTileOccupied(Destination) || !class'X2GrapplePuck'.static.HasGrappleLocations(Soldier, Options))
+        return false;
+    foreach Options(Option)
+    {
+        if (Option.Tile != Destination)
+            continue;
+        if (Option.WillBreakWindow || `XWORLD.GetTileCoordinatesFromPosition(Option.TileLocation) != Destination)
+            return false;
+        Point = Option.TileLocation;
+        ++Found;
+    }
+    return Found == 1 && `XWORLD.IsValidGrappleDestination(Destination, Soldier, Peek, Overhang, Window)
+        && Window == none;
+}
+
+/** Only an already visible member of a verified, activated group can be omitted from new contact checks. */
+static function bool AlreadyActive(StateObjectReference Ref, const out array<StateObjectReference> Visible, int HistoryIndex)
+{
+    local XComGameState_AIGroup Group;
+    local XComGameState_Unit UnitState;
+
+    if (Visible.Find('ObjectID', Ref.ObjectID) == INDEX_NONE)
+        return false;
+    UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+    Group = class'APX_ContactEnvelope'.static.VerifiedMeleeContactGroup(UnitState, HistoryIndex);
+    return Group != none && Group.bProcessedScamper && !Group.bPendingScamper;
+}
+
+/** Grapple_BuildGameState places the soldier directly. Check that landing against a fresh contact snapshot. */
+static function bool ClearLanding(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> Visible, int HistoryIndex)
+{
+    local array<StateObjectReference> Units;
+    local array<StateObjectReference> Interactives;
+    local array<StateObjectReference> Unconfirmed;
+    local StateObjectReference Ref;
+    local array<TTile> Landing;
+    local int Groups, Members, Detectors, Tiles, Sight;
+    local string SnapshotReason, Reason;
+
+    if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Destination))
+        return false;
+    Groups = Clamp(class'APX_ContactEnvelope'.default.MaxGroups, 1, 32);
+    Members = Clamp(class'APX_ContactEnvelope'.default.MaxMembers, 1, 128);
+    if (!class'APX_ContactEnvelope'.static.BuildSnapshot(Soldier, Units, Interactives, SnapshotReason, Groups, Members))
+        return false;
+    foreach Units(Ref)
+    {
+        if (!AlreadyActive(Ref, Visible, HistoryIndex))
+            Unconfirmed.AddItem(Ref);
+    }
+    Landing.AddItem(Soldier.TileLocation);
+    Landing.AddItem(Destination);
+    Detectors = Clamp(class'APX_ContactEnvelope'.default.MaxDetectors, 1, 64);
+    Tiles = 1;
+    Sight = Clamp(class'APX_ContactEnvelope'.default.MaxLOS, 1, 512);
+    return class'APX_ContactEnvelope'.static.AssessRoute(Soldier, Landing, Unconfirmed, Interactives,
+        true, SnapshotReason, 0, Detectors, Tiles, Sight, Reason, true) == 0;
+}
+
+/** Substitute only the identical, already selected endpoint. Recheck the picker after all previews. */
+static function bool PrepareGrapple(XComGameState_Unit Soldier, TTile Destination,
+    const out array<StateObjectReference> Visible, int HistoryIndex, out AvailableAction Order,
+    out array<vector> Locations, optional int ExpectedID, optional APX_MissionRecorder Recorder, optional float RouteValue)
+{
+    local GameRulesCache_Unit Cache;
+    local XComGameState_Ability Ability;
+    local vector Point;
+    local bool bReady;
+
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('Grapple').ObjectID));
+    if (Ability == none || (ExpectedID > 0 && Ability.ObjectID != ExpectedID)
+        || !MobilityOffer(Soldier, Ability, HistoryIndex, Cache, Order) || !GrappleInput(Soldier, Ability, Order))
+        return false;
+    bReady = Visible.Length > 0 && Visible.Length <= 64 && !HasVisibleRuler(Visible)
+        && !class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier)
+        && Soldier.NumActionPointsForMoving() > 0 && class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
+        && GrapplePoint(Soldier, Destination, Point)
+        && (ExpectedID == 0 || (Locations.Length == 1 && Locations[0] == Point))
+        && ClearLanding(Soldier, Destination, Visible, HistoryIndex)
+        && class'APX_NativeSkill'.static.CurrentActor(Soldier, Ability, HistoryIndex);
+    if (Recorder != none)
+        Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, INDEX_NONE, "grapple_landing", bReady ? RouteValue : -10000.0);
+    if (!bReady)
+        return false;
+    Locations.Length = 0;
+    Locations.AddItem(Point);
+    return true;
 }
 
 /** Inspect installed native action-point costs; reject an ability with another legal retained attack after the first. */
