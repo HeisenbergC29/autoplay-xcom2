@@ -7,3 +7,9 @@ W Gas Station v182 aktywny cel ujawnionej grupy wystarczał do przerwania wszyst
 ## Próba zbiorcza
 
 D15 i D18 przy aktywnym skupieniu mają ocenić pozycję lub wskazać konkretną dalszą przeszkodę. Porównać bezpieczną drogę, dach w zasięgu obu wrogów i pilne leczenie. Po każdej decyzji najwyżej jedno legalne zlecenie.
+
+## Zakres zmian
+
+Preferencja celu ujawnionej grupy nie blokuje już sprawdzenia odwrotu. APX_ConeRetreat.CapturePriorities zapisuje dziewięć flag w cone_retreat, osiem z nich zachowuje blokadę. Termin, ewakuacja i krwawienie pozostają osobnymi kontrolami APX_LastSoldier. Sprawdzono 512 kombinacji flag oraz przepływy wyboru i zlecenia na dachu, przy zejściu i pilnym ratunku.
+
+Dokładne wyniki kontroli tej rewizji i ograniczenia są w powiązanym PR. Testy fragmentów UnrealScript korzystają z kontrolowanych odpowiedzi silnika. Kompilację Windows WOTC i rozgrywkę oceniamy na jednej końcowej wersji.

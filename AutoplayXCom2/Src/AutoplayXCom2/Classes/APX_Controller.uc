@@ -7129,9 +7129,9 @@ private function bool ReviewSelectedRetreat(out DecisionDispatch Plan)
         Plan.ConeReview = new(self) class'APX_ConeRetreat';
         bConeMove = Plan.ConeReview.Compare(self, Plan.BestUnit, Plan.FocusHistoryIndex, Plan.BestAction, Plan.BestTargetIndex,
             Plan.DelayedThreatEnemies, Plan.AidTiming, Plan.ExplosionSnapshot,
-            Plan.bAnyReadyObjective || Plan.bSquadUrgentHealAvailable || Plan.CivilianMargin >= 0 || Plan.bPatrolActive
-                || PatrolAmbushPlanner.HasActiveStaging() || Plan.bFocusedGoal || Plan.bNativeStrikeOnly
-                || Plan.bRangedFocusGoal || DetonationDecisionHistory != INDEX_NONE,
+            Plan.ConeReview.CapturePriorities(Plan.bAnyReadyObjective, Plan.bSquadUrgentHealAvailable,
+                Plan.CivilianMargin >= 0, Plan.bPatrolActive, PatrolAmbushPlanner.HasActiveStaging(),
+                Plan.bFocusedGoal, Plan.bNativeStrikeOnly, Plan.bRangedFocusGoal, DetonationDecisionHistory != INDEX_NONE),
             Plan.ContactSnapshotUnits, Plan.bContactSnapshotComplete, Plan.RemainingConcealmentChecks,
             Plan.RemainingTempoCoverChecks, Plan.RemainingRoutineContactChecks, Plan.RemainingContactTiles, Plan.RemainingContactLOS);
         if (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !Plan.Approach.CurrentMap())

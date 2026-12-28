@@ -21,6 +21,7 @@ var private float ShotKill, MoveCost;
 var private name ShotName;
 var privatewrite string Reason;
 var private string Detail;
+var private string Priorities;
 var privatewrite array<TTile> Path;
 var privatewrite float MoveScore;
 var privatewrite bool bCompared;
@@ -344,6 +345,19 @@ private function bool ReadExit(APX_ExplosiveCoverKnowledge Snapshot, out int Rem
     return true;
 }
 
+/** Keep concurrent controller constraints on this one comparison. A ranged
+ * target guides ranking but has no reservation on the shooter's action.
+ * The mission deadline, evacuation and bleeding checks still run in Compare.
+ */
+function bool CapturePriorities(bool bObjective, bool bHeal, bool bCivilian,
+    bool bPatrol, bool bStaging, bool bMeleeFocus, bool bStrike, bool bRangedFocus, bool bBlast)
+{
+    Priorities = "objective=" $ bObjective @ "heal=" $ bHeal @ "civilian=" $ bCivilian
+        @ "patrol=" $ bPatrol @ "staging=" $ bStaging @ "melee_focus=" $ bMeleeFocus
+        @ "strike=" $ bStrike @ "ranged_focus=" $ bRangedFocus @ "blast=" $ bBlast;
+    return bObjective || bHeal || bCivilian || bPatrol || bStaging || bMeleeFocus || bStrike || bBlast;
+}
+
 /** Enter only for a winning ordinary shot. One comparison, one native
  * path rebuild, at most eight visible contacts. All work shares controller
  * budgets. False keeps the existing order subject to final revalidation.
@@ -456,5 +470,5 @@ function string Describe(float ShotScore)
         @ "miss_kill_pct=" $ MissKill @ "on_survival=" $ ReplyFields(Here)
         @ "on_kill=" $ SurvivingLow $ "/" $ SurvivingHigh @ "after_move=" $ ReplyFields(Away)
         @ "terrain_here=" $ TerrainFields(HereTerrain) @ "terrain_away=" $ TerrainFields(AwayTerrain)
-        @ "detail=" $ Detail;
+        @ Priorities @ "detail=" $ Detail;
 }
