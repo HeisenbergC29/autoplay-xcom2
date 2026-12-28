@@ -3,6 +3,7 @@
 The actual numeric UC policy helpers run here; native paths, cover/detection
 previews, overwatch reactions and activation still require SDK/game validation.
 """
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import unittest
@@ -68,7 +69,7 @@ class AmbushPolicyTests(unittest.TestCase):
 
     def test_coordinator_runs_before_dispatch_and_never_transfers_to_enemy_ai(self):
         source = (CLASSES / 'APX_Controller.uc').read_text()
-        decision = function_body(source, 'MakeDecision')
+        decision = decision_flow(source)
         self.assertLess(decision.index("class'APX_SquadPlanner'.static.ChoosePreparation("),
                         decision.index('MissionRecorder.PrepareChosenAction('))
         self.assertIn('++AmbushPreparationActions;', decision)

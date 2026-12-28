@@ -1,4 +1,5 @@
 """#398. Follow a cloud exit from the native path offers into the squad comparison."""
+from decision_flow import decision_flow
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 import os
@@ -48,7 +49,7 @@ def details(marker, kind):
 
 def controller(f, alternative, first=True, other_exit=None, recording=True, current=True):
     """Run the planner and actual MakeDecision comparison fragments with controlled action scores."""
-    source = function_body(CONTROLLER, "MakeDecision")
+    source = decision_flow(CONTROLLER)
     start = source.index('if (TraceCandidateAction(UnitState, "combat"')
     combat = source[start:source.index("if (MeleeContactEvidence", start)].rstrip().removesuffix("}")
     start = source.index("if (class'APX_MissionPlanner'.static.ChoosePoisonEscape(")

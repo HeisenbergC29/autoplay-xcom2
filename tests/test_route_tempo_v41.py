@@ -2,6 +2,7 @@
 
 Not a Windows WOTC compile or an in-game demonstration of a fast route.
 """
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import unittest
@@ -124,7 +125,7 @@ class RouteSourceContracts(unittest.TestCase):
     def test_only_native_blue_and_shared_current_clear_allow_fast_continuation(self):
         choose = function_body(self.mission, "ChooseMove")
         prefix = function_body(self.mission, "ChooseRoutePrefix")
-        decision = function_body(self.controller, "MakeDecision")
+        decision = decision_flow(self.controller)
         for t in ("HasFirstBlueTicket(", "CanUseSecondBlue(", "bSecondBlue",
                   "NumActionPoints('standard') >= 2", "NumActionPointsForMoving() >= 2",
                   "NeedsPoisonEscape(", "bActivePatrolPreparation",

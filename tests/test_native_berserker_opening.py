@@ -3,6 +3,7 @@
 These tests exercise the actual UC policy helper and source contracts.
 They cannot prove WOTC compilation or a changed action sequence in game.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import unittest
 
@@ -82,7 +83,9 @@ class NativeOpeningOpportunityContracts(unittest.TestCase):
             self.assertNotIn(bad, readiness)
 
     def test_no_new_contact_route_or_relay_suppression(self):
-        decide=function_body(self.ctrl,'MakeDecision')
+        decide=decision_flow(self.ctrl)
+        self.assertEqual(1, decide.count('ResolveMeleeFocus('))
+        decide=function_body(self.ctrl, 'ResolveMeleeFocus') + decide
         choose=function_body(self.combat,'ChooseAction')
         self.assertIn('NativeOpeningStrikesThisTurn = 0;',decide)
         self.assertIn('BerserkerFocusHistory != `XCOMHISTORY',decide)
@@ -113,7 +116,7 @@ class NativeOpeningOpportunityContracts(unittest.TestCase):
                       self.ctrl)
         self.assertIn('ReadActiveTimerTurns()',self.ctrl)
         self.assertIn('NativePlantObjectivePhase(FocusBattle)',self.ctrl)
-        self.assertIn('bNativeStrikeOnly && BestUnit != none',self.ctrl)
+        self.assertIn('Plan.bNativeStrikeOnly && Plan.BestUnit != none',function_body(self.ctrl, 'RecordSubmittedOrder'))
         self.assertIn('bFocusedGoal && FocusPlantPhase != 1',self.ctrl)
         self.assertIn('StopAutoplay("HUD removed")', (CLASSES/'APX_UITacticalControl.uc').read_text())
 

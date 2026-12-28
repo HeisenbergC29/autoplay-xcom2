@@ -1,4 +1,5 @@
 """#402. Join the actor's completed reaction window to the next contact search."""
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -336,7 +337,7 @@ class SearchContracts(unittest.TestCase):
                           CHECKS.forbidden_bare_stop_calls, CHECKS.invalid_cover_query_arguments,
                           CHECKS.multiline_empty_log_conditions):
                 self.assertEqual([], check(source), (name, check.__name__))
-        decision = function_body(repeat.CONTROLLER, "MakeDecision")
+        decision = decision_flow(repeat.CONTROLLER)
         review = decision.index("bPreferRefill = CompareSearchRefill(")
         self.assertLess(decision.index("bCandidateMove = ChooseContactSearchMove("), review)
         self.assertLess(review, decision.index("CompareDetonationExits(", review))

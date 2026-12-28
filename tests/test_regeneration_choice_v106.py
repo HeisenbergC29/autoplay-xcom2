@@ -1,4 +1,5 @@
 """#396, #470, #472, #476, #478, #480, #482, #484. Test shot choices and one-cycle damage estimates."""
+from decision_flow import decision_flow
 from contextlib import contextmanager
 from itertools import product
 from types import SimpleNamespace as NS
@@ -169,7 +170,7 @@ def decide(f, review, move_score=0, move_allowed=False):
     driver = evidence.controller(f, UCArray())
     found, action, index, score = f.choose(include_defense=True, RegenReview=review, ContactHistoryIndex=f.index)
     assert found
-    make = function_body(evidence.CONTROLLER, "MakeDecision")
+    make = decision_flow(evidence.CONTROLLER)
     start = make.index('if (TraceCandidateAction(UnitState, "combat"')
     combat = make[start:make.index("if (MeleeContactEvidence", start)].rstrip().removesuffix("}")
     start = make.index("if (bCandidateMove\n            && TraceCandidateMove(UnitState, CandidatePath, Score)")

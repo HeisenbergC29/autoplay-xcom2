@@ -3,6 +3,7 @@
 The restricted translator is test-only; the history/score APIs are mocked.
 ZIP tests run the real analyzer but do not simulate native WOTC gameplay.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -269,7 +270,7 @@ class TerminalLifecycleTests(unittest.TestCase):
         from test_routine_contact_budget_v55 import compile_fragment, CONTROLLER
         from test_live_unit_stats import UCArray
         source=CONTROLLER.read_text(encoding="utf-8-sig")
-        make=function_body(source,"MakeDecision")
+        make=decision_flow(source)
         self.assertLess(make.index("DispatchedContactEvidence = BuildDispatchedMissionContact"),
                         make.index("bSuccess = PC.GameStateMoveUnitSingle"))
         self.assertLess(make.index("bSuccess = PC.GameStateMoveUnitSingle"),

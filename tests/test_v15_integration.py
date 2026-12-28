@@ -1,4 +1,5 @@
 """Cloud escape, forecast diagnostics and terminal score observation boundaries."""
+from decision_flow import decision_flow
 from pathlib import Path
 import unittest
 
@@ -54,7 +55,7 @@ class V15IntegrationTests(unittest.TestCase):
     def test_cloud_and_offensive_moves_compete_and_use_normal_dispatch(self):
         """Both proposals pass anti-shuffle and score comparison before the engine receives one move."""
         source = (CLASSES / 'APX_Controller.uc').read_text()
-        decision = function_body(source, 'MakeDecision')
+        decision = decision_flow(source)
         cloud = decision[decision.index("class'APX_MissionPlanner'.static.ChoosePoisonEscape("):
                          decision.index("if (ChooseCompetitiveReposition(")]
         self.assertIn('Score > BestScore && CanUseMove(UnitState, CandidatePath, true)', cloud)

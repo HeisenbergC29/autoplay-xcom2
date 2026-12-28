@@ -1,5 +1,6 @@
 """Exercise the Psi Bomb comparison with real UC fragments and native API doubles."""
 
+from decision_flow import decision_flow
 from copy import copy
 import os
 from pathlib import Path
@@ -612,7 +613,7 @@ class DetonationDecisionTests(unittest.TestCase):
 
     def bind_gate(self):
         """Run MakeDecision's real final replacement and assert it precedes native dispatch."""
-        body = function_body(CONTROLLER, "MakeDecision")
+        body = decision_flow(CONTROLLER)
         start = body.index("if (CompareDetonationExits(")
         # Isolate the emergency gate before any optional approach correction.
         stop = body.index('if (bHavePlan && bMove && bSelectedRoute && BestUnit != none', start)

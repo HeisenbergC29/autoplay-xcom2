@@ -102,6 +102,8 @@ class RevealedGroupFocusTests(unittest.TestCase):
 
     def test_one_group_snapshot_per_decision_with_epoch_and_off_reset(self):
         decision=function_body(self.ctrl,'MakeDecision')
+        self.assertEqual(1, decision.count('ResolveRangedFocus('))
+        decision=decision.replace('ResolveRangedFocus(', function_body(self.ctrl, 'ResolveRangedFocus'))
         stop=function_body(self.ctrl,'StopAutoplay')
         self.assertEqual(decision.count("class'APX_RevealedFocus'.static.SelectContact("),1)
         self.assertIn("ResetRangedFocus();",stop)

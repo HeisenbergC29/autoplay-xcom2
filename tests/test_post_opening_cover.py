@@ -1,4 +1,5 @@
 """Exercise the post-opening cover observation using native boundary fixtures."""
+from decision_flow import decision_flow
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import Mock
@@ -186,7 +187,7 @@ class PostOpeningCoverTests(unittest.TestCase):
         """Verify the actual controller reaches the probe and preserves native dispatch."""
         source = CHECKS.without_comments(CONTROLLER.read_text(encoding="utf-8-sig"))
         tick = function_body(source, "Tick")
-        make = function_body(source, "MakeDecision")
+        make = decision_flow(source)
         self.assertLess(tick.index("VisualizerIdleAndUpToDateWithHistory()"), tick.index("MakeDecision(PC)"))
         self.assertLess(tick.index("UnitActionPlayerIsAI()"), tick.index("MakeDecision(PC)"))
         self.assertLess(make.index("HasResolvedOpening("), make.index("PatrolAmbushPlanner.Refresh("))

@@ -4,6 +4,7 @@ The simple sanitizing helper is executed from its actual UC body. Historical
 visibility, read-only behavior and dispatch ordering are checked at their source
 boundaries because the native history/cache are unavailable on Linux.
 """
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import re
@@ -83,7 +84,7 @@ class MissionRecorderContracts(unittest.TestCase):
         action_fields = function_body(SOURCE, 'ActionFields')
         self.assertIn('GetActionReason(UnitState, Ability.GetMyTemplateName(), Ability)', action_fields)
         controller = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
-        decision = function_body(controller, 'MakeDecision')
+        decision = decision_flow(controller)
         self.assertIn('AmbushPatrolRef.ObjectID, StasisEvidence, TargetReview, RegenReview, UnitShots, PullView, AidReview, MissionRecorder, PairOpening, CivilianDelay)',
                       ' '.join(decision.split()))
         self.assertIn('MissionRecorder.Marker("stasis_evaluation",', decision)
@@ -91,7 +92,7 @@ class MissionRecorderContracts(unittest.TestCase):
 
     def test_chosen_preview_is_cached_before_activation(self):
         controller = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
-        decision = function_body(controller, 'MakeDecision')
+        decision = decision_flow(controller)
         self.assertLess(decision.index('MissionRecorder.PrepareChosenAction('),
                         decision.index('ActivateAbility_ReturnContext('))
         self.assertLess(decision.index('MissionRecorder.PrepareChosenMove('),

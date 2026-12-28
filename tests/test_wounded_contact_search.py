@@ -4,6 +4,7 @@ Only the map, paths, risk samples, and native state are fixtures. The existing
 reload fixture executes the current self-action scan, cost and controller gates.
 The contact fixture executes roster validation and detection against supplied rays.
 """
+from decision_flow import decision_flow
 import re
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -434,7 +435,7 @@ class ContactSearchTests(unittest.TestCase):
 
     def test_decision_pressure_and_dispatched_evidence(self):
         """Read the actual urgency branch and the dispatch-only evidence for search moves."""
-        make = function_body(self.source,"MakeDecision")
+        make = decision_flow(self.source)
         start = make.index("bSearchPressure =")
         body = make[start:make.index(";",start)+1].replace("class'APX_MissionPlanner'.static.","Mission.")
         run = compile_fragment("Pressure","bContactSearch,CivilianMargin",body+"return bSearchPressure;",

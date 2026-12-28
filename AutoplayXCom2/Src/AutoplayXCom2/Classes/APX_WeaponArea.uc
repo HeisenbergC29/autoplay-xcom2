@@ -283,6 +283,7 @@ static function float Evaluate(APX_AreaAttackPlanner Guard, XComGameState_Unit S
     local AvailableTarget Empty;
     local X2AbilityMultiTargetStyle Shape;
     local X2AbilityTarget_Cursor Cursor;
+    local TTile EndpointTile;
 
     Target = Empty;
     Shape = Ability.GetMyTemplate().AbilityMultiTargetStyle;
@@ -297,9 +298,14 @@ static function float Evaluate(APX_AreaAttackPlanner Guard, XComGameState_Unit S
     }
     else if (!ConeLocation(Soldier, Ability, Aim, Endpoint))
         return -10000.0;
-    if (Cursor.bRestrictToSquadsightRange && !class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(
-        Soldier.ControllingPlayer.ObjectID, `XWORLD.GetTileCoordinatesFromPosition(Endpoint)))
-        return -10000.0;
+    if (Cursor.bRestrictToSquadsightRange)
+    {
+        // The visibility API takes a const out tile. Check the final endpoint, not the cursor.
+        EndpointTile = `XWORLD.GetTileCoordinatesFromPosition(Endpoint);
+        if (!class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(
+            Soldier.ControllingPlayer.ObjectID, EndpointTile))
+            return -10000.0;
+    }
     Ability.GatherAdditionalAbilityTargetsForLocation(Aim, Target);
     if (Target.PrimaryTarget.ObjectID != 0 || Target.AdditionalTargets.Length > 64
         || Shape.CheckFilteredMultiTargets(Ability, Target) != 'AA_Success')

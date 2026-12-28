@@ -3,6 +3,7 @@
 Numeric tests execute real UnrealScript helpers through uc_math. Source contracts
 and a synthetic record-to-report E2E do NOT replace Windows compilation or WOTC.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import unittest
 
@@ -115,7 +116,7 @@ class ConfirmedPatrolWaitTests(unittest.TestCase):
         self.assertIn("else if (bArmedOverwatch && HasActiveStaging())", submit)
         self.assertIn("if (Phase != 'contact')", submit)
         self.assertNotIn("NoteWaitRequested", submit.split("else if (bMove)")[1].split("else if (bArmedOverwatch")[0])
-        decision = function_body(CONTROLLER.read_text(), "MakeDecision")
+        decision = decision_flow(CONTROLLER.read_text())
         self.assertLess(decision.index("if (!bSuccess)"), decision.index("PatrolAmbushPlanner.NoteSubmitted("))
         roster = function_body(ambush, "FindWaitRosterHistory")
         for guard in ("PendingWaitTurn < 0", "LastHistory + 256", "eGameRule_PlayerTurnEnd",

@@ -3,6 +3,7 @@
 Numeric policy tests execute helper bodies from REAL UnrealScript via uc_math.
 Source contracts check dispatch wiring. These are not Windows/game tests.
 """
+from decision_flow import decision_flow
 from copy import copy
 import os
 from pathlib import Path
@@ -343,7 +344,7 @@ class PatrolAmbushSourceContracts(unittest.TestCase):
     def test_actual_native_shot_before_any_overwatch_support(self):
         support = function_body(self.ambush, "ChooseReactionSupport")
         opener = function_body(self.ambush, "IsActualOpener")
-        decision = function_body(self.controller, "MakeDecision")
+        decision = decision_flow(self.controller)
         for key in ("OpenerTarget >= NativeOpener.AvailableTargets.Length",
                     "Ability.OwnerStateObject.ObjectID != Opener.ObjectID",
                     "eHostility_Offensive", "StandardShot",
@@ -368,7 +369,7 @@ class PatrolAmbushSourceContracts(unittest.TestCase):
                         decision.index("MissionRecorder.PrepareChosenAction("))
 
     def test_safety_mission_priorities_and_no_new_dispatcher(self):
-        decision = function_body(self.controller, "MakeDecision")
+        decision = decision_flow(self.controller)
         for token in ("HasActiveMissionDeadline()", "HasBleedingSquadmate(",
                       "ShouldEvacuate(", "bPatrolActive && !bCombatThreats",
                       "CanUseMove(UnitState, PatrolApproachPath)",

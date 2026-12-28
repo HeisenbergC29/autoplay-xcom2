@@ -154,6 +154,8 @@ class BloodKillerFocusContracts(unittest.TestCase):
 
     def test_squad_focus_is_scope_reset_and_observed_once_per_decision(self):
         decide=function_body(self.control,'MakeDecision')
+        self.assertEqual(1, decide.count('ResolveMeleeFocus('))
+        decide=decide.replace('ResolveMeleeFocus(', function_body(self.control, 'ResolveMeleeFocus'))
         stop=function_body(self.control,'StopAutoplay')
         self.assertIn("ResetBerserkerFocus();",stop)
         self.assertIn('BerserkerFocusHistory != `XCOMHISTORY',decide)

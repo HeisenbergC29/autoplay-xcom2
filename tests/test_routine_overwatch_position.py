@@ -3,6 +3,7 @@
 The fixture runs the production comparison, route capture and final selection
 blocks. SDK doubles own legality, visibility, cover and range observations.
 """
+from decision_flow import decision_flow
 import re
 from types import SimpleNamespace as NS
 import unittest
@@ -324,7 +325,7 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
 
     def test_only_accepted_hold_spends_the_consecutive_turn_allowance(self):
         """A native rejection does not consume the optional hold."""
-        decision = function_body(self.controller, "MakeDecision")
+        decision = decision_flow(self.controller)
         start = decision.index("if (bSuccess && bRoutineOverwatchHold)")
         end = decision.index("`log(\"Ability\"", start)
         after = compile_fragment("RecordPositionHold", "bSuccess,bRoutineOverwatchHold",

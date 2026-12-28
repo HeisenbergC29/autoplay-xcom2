@@ -3,6 +3,7 @@
 Native history, positions, paths, AP responses and LOS are controlled fixtures;
 no game replay, enemy readiness or forecasted native hit list is asserted.
 """
+from decision_flow import decision_flow
 from dataclasses import dataclass
 from math import sqrt
 import os
@@ -1178,7 +1179,7 @@ class PreContactPoisonTests(unittest.TestCase):
                    budget_observation="",capture_markers=None,short_search=None):
         """Execute the actual retention, ordinary comparison, final prep and accept guard."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
-        make=function_body(source,"MakeDecision")
+        make=decision_flow(source)
         squad_loop = make.index("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', UnitState)")
         fields = r"PreContact(?:Unit|Path\.Length|Score|Evidence)|AlternatePreContactUnit|BudgetPreparationUnit"
         initializers = re.findall(r"(?m)^\s*((?:" + fields + r") = [^;\n]+;)", make[:squad_loop])
@@ -2798,7 +2799,7 @@ class PreContactPoisonTests(unittest.TestCase):
     def test_dispatch_and_reset_contract(self):
         """Evidence follows the actual chosen route; limit only after native acceptance."""
         source=previous.CONTROLLER.read_text(encoding="utf-8-sig")
-        make=function_body(source,"MakeDecision")
+        make=decision_flow(source)
         self.assertLess(make.index("BestMissionContactEvidence = PreContactEvidence;"),
                         make.index("BuildDispatchedMissionContact(BestUnit, BestPath"))
         self.assertLess(make.index("if (!bSuccess)"),make.index("if (bMove && bPreContactChoice)"))
@@ -2806,7 +2807,8 @@ class PreContactPoisonTests(unittest.TestCase):
         self.assertEqual(1,make.count("TryFinishBudgetPreparation("))
         self.assertEqual(1,make.count("class'APX_MissionPlanner'.static.ChooseMove("))
         self.assertIn("DispatchedContactEvidence);",make)
-        self.assertGreaterEqual(make.count("bPreContactPoisonPrepared = false;"),2)
+        self.assertIn("bPreContactPoisonPrepared = false;", make)
+        self.assertIn("bPreContactPoisonPrepared = false;", function_body(source, "ResolveMeleeFocus"))
         self.assertIn("bPreContactPoisonPrepared = false;",function_body(source,"StopAutoplay"))
         helper=SOURCE.read_text(encoding="utf-8-sig")
         self.assertEqual(1,make.count("FindShortPreparation("))
