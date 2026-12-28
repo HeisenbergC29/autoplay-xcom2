@@ -36,6 +36,126 @@ var localized string StatusRejected;
 var localized string StatusLimit;
 var localized string StatusUnavailable;
 
+/** Results of the current SabotageTransmitter contact check. */
+struct MeleeFocusResult
+{
+    var int FocusTargetID;
+    var int NativeStrikeAttackerID;
+    var bool bFocusedGoal;
+    var bool bOpeningContact;
+    var bool bNativeStrikeOnly;
+};
+
+/** Owned by one MakeDecision call. Never cache this snapshot on the controller.
+ * Pass by reference so refreshes, rejection and recording all use the same selected order.
+ */
+struct DecisionDispatch
+{
+    // One winning action, plus its route and aim when applicable.
+    var XComGameState_Unit BestUnit;
+    var AvailableAction BestAction;
+    var int BestTargetIndex;
+    var float BestScore;
+    var bool bMove;
+    var bool bArea;
+    var string BestMovePlanner;
+    var string BestMissionContactEvidence;
+    var array<TTile> BestPath;
+    var array<vector> BestLocations;
+    var vector BestAim;
+
+    // Active player, current history and competing mission priorities.
+    var StateObjectReference PlayerRef;
+    var XComGameState_Player PlayerState;
+    var XComGameState_BattleData FocusBattle;
+    var int FocusHistoryIndex;
+    var int FocusTargetID;
+    var int NativeStrikeAttackerID;
+    var int RangedTargetID;
+    var bool bFocusedGoal;
+    var bool bNativeStrikeOnly;
+    var bool bRangedFocusGoal;
+    var bool bAnyReadyObjective;
+    var bool bSquadUrgentHealAvailable;
+    var int CivilianMargin;
+    var APX_CivilianDelay CivilianDelay;
+    var bool bCombatThreats;
+    var bool bVisibleThreats;
+
+    // Budgets left by the scan and the evidence they were computed against.
+    var int RemainingContactLOS;
+    var int RemainingContactTiles;
+    var int RemainingRoutineContactChecks;
+    var int RemainingConcealmentChecks;
+    var int RemainingTempoCoverChecks;
+    var array<StateObjectReference> ContactSnapshotUnits;
+    var bool bContactSnapshotComplete;
+    var array<StateObjectReference> DelayedThreatEnemies;
+    var APX_ExplosiveCoverKnowledge ExplosionSnapshot;
+
+    // Retained comparisons for this decision only.
+    var APX_FireOrder FireOrder;
+    var APX_TargetAlternative TargetReview;
+    var APX_ConeSupport ConeTeam;
+    var APX_AidExposure PullView;
+    var APX_LastSoldier LastSoldier;
+    var APX_ContactApproach Approach;
+    var APX_AidTiming AidTiming;
+    var APX_PairOpening PairOpening;
+    var APX_SquadPlanner ContactOpening;
+    var APX_RegenerationChoice RegenReview;
+    var bool bObservedAid;
+    var int PoisonExitOffers;
+    var int PoisonExitUnitID;
+    var float PoisonExitScore;
+
+    // Movement, patrol and reserve bookkeeping for an accepted order.
+    var int MobilityUnitID;
+    var TTile MobilityDestination;
+    var bool bSelectedRoute;
+    var bool bSelectedFirstBlue;
+    var int SelectedRouteUnitID;
+    var TTile SelectedRouteDestination;
+    var TTile BestRouteGoal;
+    var bool bPreContactChoice;
+    var bool bPatrolActive;
+    var bool bPostOpeningCheck;
+    var bool bPostOpeningCoverMove;
+    var bool bSelectedPatrolMove;
+    var bool bSelectedPatrolReaction;
+    var int PatrolApproachUnitID;
+    var TTile PatrolApproachDestination;
+    var int PatrolReactionUnitID;
+    var int PatrolReactionAbilityID;
+    var bool bCoordinateOpening;
+    var string AmbushOutcome;
+    var bool bContactReactionSelected;
+    var int ComparedRepeatArmID;
+    var float RepeatGain;
+    var bool bRoutineOverwatchContext;
+    var bool bRoutineOverwatchHold;
+    var array<int> SweepRiskActors;
+    var XComGameState_Unit SweepRecoveryUnit;
+    var bool bSweepReserve;
+
+    // Values produced or refreshed between validation and submission.
+    var XComGameState_Ability Ability;
+    var APX_OrderGuard OrderGuard;
+    var XComGameStateContext_Ability SubmittedContext;
+    var APX_ConeRetreat ConeReview;
+    var bool bPairedFire;
+    var bool bCheckApproach;
+    var bool bPreparingRun;
+    var bool bGrappling;
+    var bool bPatrolArm;
+    var bool bPatrolOpener;
+    var int PatrolOrderHistory;
+    var int ChosenTargetID;
+    var string DispatchedContactEvidence;
+    var bool bLeftWhileConcealed;
+    var bool bSuccess;
+};
+
 struct ActionUse
 {
     var int UnitID;
@@ -4511,13 +4631,173 @@ private function RememberOpening(APX_FireOrder Order, XComGameStateContext_Abili
     }
 }
 
+/** Refresh the melee group for this history epoch, distinguishing an immediate punch from pursuit. */
+private function MeleeFocusResult ResolveMeleeFocus(StateObjectReference PlayerRef, XComGameState_Player PlayerState,
+    XComGameState_BattleData FocusBattle, int FocusStartIndex, int FocusHistoryIndex)
+{
+    local MeleeFocusResult Result;
+    local int FocusTargetID, FocusGroupMembers, FocusLiving, FocusTimer;
+    local int FocusPlantPhase, FocusPreviousGroupID;
+    local int NativeStrikeAttackerID;
+    local TTile FocusTile;
+    local float FocusDistance;
+    local bool bOpeningContact, bFocusedGoal;
+    local bool bNativeStrikeOnly;
+
+    if (BerserkerFocusHistory != `XCOMHISTORY
+        || BerserkerFocusStartIndex != FocusStartIndex
+        || (FocusBattle != none && BerserkerFocusBattleID != FocusBattle.ObjectID)
+        || BerserkerFocusPlayerID != PlayerRef.ObjectID
+        || FocusHistoryIndex < BerserkerFocusLastHistory)
+    {
+        BerserkerFocusGroupID = 0;
+        NativeOpeningStrikesThisTurn = 0;
+        bPreContactPoisonPrepared = false;
+        bRevealedContactPrepared = false;
+        // Another battle or a rewind can reuse this turn number, unit ID and tile.
+        VisitedPositions.Length = 0;
+    }
+    BerserkerFocusHistory = `XCOMHISTORY;
+    BerserkerFocusStartIndex = FocusStartIndex;
+    BerserkerFocusLastHistory = FocusHistoryIndex;
+    if (FocusBattle != none)
+        BerserkerFocusBattleID = FocusBattle.ObjectID;
+    else
+        BerserkerFocusBattleID = 0;
+    BerserkerFocusPlayerID = PlayerRef.ObjectID;
+    FocusTargetID = 0;
+    bOpeningContact = false;
+    bFocusedGoal = false;
+    bNativeStrikeOnly = false;
+    NativeStrikeAttackerID = 0;
+    if (FocusBattle != none
+        && FocusBattle.MapData.ActiveMission.sType == "SabotageTransmitter")
+    {
+        FocusPreviousGroupID = BerserkerFocusGroupID;
+        if (class'APX_BerserkerFocus'.static.SelectSquadContact(
+            PlayerRef.ObjectID, FocusPreviousGroupID,
+            BerserkerFocusGroupID, FocusTargetID, FocusTile, FocusDistance,
+            FocusLiving, FocusGroupMembers))
+        {
+            FocusPlantPhase = class'APX_PlantInteractionKnowledge'.static.NativePlantObjectivePhase(FocusBattle);
+            FocusTimer = class'APX_BerserkerFocus'.static.ReadActiveTimerTurns();
+            bFocusedGoal = class'APX_BerserkerFocus'.static.ShouldUseContactGoal(
+                class'APX_BerserkerFocus'.default.EnableBerserkerGroupFocus,
+                FocusPlantPhase == 1, FocusTimer, PlayerState.PlayerTurnCount,
+                FocusDistance, FocusLiving,
+                Clamp(class'APX_BerserkerFocus'.default.OpeningContactTurns, 0, 4),
+                Clamp(class'APX_BerserkerFocus'.default.MinimumContactTimerTurns, 2, 12),
+                FClamp(class'APX_BerserkerFocus'.default.MaximumOpeningContactDistance, 1.0, 24.0));
+            bOpeningContact = bFocusedGoal && FocusPlantPhase != 1;
+            // The distance threshold limits speculative pursuit. An actual
+            // native-legal punch is distinct: it needs no projected path
+            // or reserve AP for a future strike. Never replace the X4 route
+            // or suppress a relay just because one ready punch exists.
+            if (!bFocusedGoal && FocusPlantPhase == 0
+                && class'APX_BerserkerFocus'.static.CanPreferNativeOpeningStrike(
+                    class'APX_BerserkerFocus'.default.EnableBerserkerGroupFocus,
+                    false, FocusTimer, PlayerState.PlayerTurnCount, FocusLiving,
+                    Clamp(class'APX_BerserkerFocus'.default.MinimumContactTimerTurns, 2, 12),
+                    Clamp(class'APX_BerserkerFocus'.default.OpeningContactTurns, 0, 4),
+                    true, NativeOpeningStrikesThisTurn >= 1))
+                bNativeStrikeOnly = class'APX_BerserkerFocus'.static.FindNativeOpeningStrike(
+                    PlayerRef.ObjectID, FocusTargetID, NativeStrikeAttackerID);
+            if (MissionRecorder != none)
+                MissionRecorder.Marker("berserker_focus",
+                    "phase=" $ (FocusPlantPhase == 1 ? "sweep" :
+                        (bOpeningContact ? "contact" : "objective"))
+                    @ "group=" $ BerserkerFocusGroupID
+                    @ "target=" $ FocusTargetID
+                    @ "members=" $ FocusGroupMembers
+                    @ "living=" $ FocusLiving
+                    @ "distance=" $ FocusDistance
+                    @ "timer=" $ FocusTimer
+                    @ "native_strike_ready=" $ string(bNativeStrikeOnly)
+                    @ "native_strikes_this_turn=" $ NativeOpeningStrikesThisTurn);
+        }
+        else
+            BerserkerFocusGroupID = 0;
+    }
+    else
+        BerserkerFocusGroupID = 0;
+
+    Result.FocusTargetID = FocusTargetID;
+    Result.NativeStrikeAttackerID = NativeStrikeAttackerID;
+    Result.bFocusedGoal = bFocusedGoal;
+    Result.bOpeningContact = bOpeningContact;
+    Result.bNativeStrikeOnly = bNativeStrikeOnly;
+    return Result;
+}
+
+/** Resolve a revealed ranged contact independently of the sabotage opening, clearing stale groups. */
+private function bool ResolveRangedFocus(StateObjectReference PlayerRef, XComGameState_BattleData FocusBattle,
+    int FocusStartIndex, int FocusHistoryIndex, out int RangedTargetID)
+{
+    local int RangedPreviousGroupID, RangedMembers, RangedLiving;
+    local TTile RangedTile;
+    local float RangedDistance;
+    local bool bRangedFocusGoal, bRangedConcealed;
+
+    // A separate current-contact goal for already revealed ranged squads.
+    // No speculative pod activation: only native player-visible members
+    // qualify; the same snapshot is reused for every allied decision.
+    if (RangedFocusHistory != `XCOMHISTORY
+        || RangedFocusStartIndex != FocusStartIndex
+        || (FocusBattle != none && RangedFocusBattleID != FocusBattle.ObjectID)
+        || RangedFocusPlayerID != PlayerRef.ObjectID
+        || FocusHistoryIndex < RangedFocusLastHistory)
+        RangedFocusGroupID = 0;
+    RangedFocusHistory = `XCOMHISTORY;
+    RangedFocusStartIndex = FocusStartIndex;
+    if (FocusBattle != none)
+        RangedFocusBattleID = FocusBattle.ObjectID;
+    else
+        RangedFocusBattleID = 0;
+    RangedFocusPlayerID = PlayerRef.ObjectID;
+    RangedFocusLastHistory = FocusHistoryIndex;
+    RangedTargetID = 0;
+    bRangedFocusGoal = false;
+    if (FocusBattle != none
+        && FocusBattle.MapData.ActiveMission.sType != "SabotageTransmitter"
+        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline())
+    {
+        bRangedConcealed = class'APX_SquadPlanner'.static.SquadIsConcealed(PlayerRef.ObjectID);
+        if (!bRangedConcealed)
+        {
+            RangedPreviousGroupID = RangedFocusGroupID;
+            if (class'APX_RevealedFocus'.static.SelectContact(
+                PlayerRef.ObjectID, RangedPreviousGroupID, RangedFocusGroupID,
+                RangedTargetID, RangedTile, RangedLiving, RangedDistance, RangedMembers))
+            {
+                bRangedFocusGoal = class'APX_RevealedFocus'.static.CanFocus(
+                    class'APX_RevealedFocus'.default.EnableRevealedGroupFocus,
+                    class'APX_FullIntel'.default.EnableFullIntel,
+                    bRangedConcealed, false, false, RangedLiving);
+                if (bRangedFocusGoal && MissionRecorder != none)
+                    MissionRecorder.Marker("revealed_focus",
+                        "group=" $ RangedFocusGroupID
+                        @ "target=" $ RangedTargetID
+                        @ "members_visible=" $ RangedMembers
+                        @ "ranged=" $ RangedLiving
+                        @ "distance=" $ RangedDistance);
+            }
+        }
+    }
+    if (!bRangedFocusGoal)
+    {
+        RangedFocusGroupID = 0;
+        RangedTargetID = 0;
+    }
+    return bRangedFocusGoal;
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
-    local APX_OrderGuard OrderGuard;
+    local MeleeFocusResult MeleeFocus;
+    local DecisionDispatch Plan;
     local name AreaInput;
     local int AreaIndex;
-    local int DoorSlot;
     local XComGameState_Unit UnitState, BestUnit, AmbushUnit, PreContactUnit, AlternatePreContactUnit;
     local XComGameState_Player PlayerState;
     local XComGameState_BattleData FocusBattle;
@@ -4527,19 +4807,14 @@ function MakeDecision(XComTacticalController PC)
     local string PairDetail;
     local APX_AreaExit AreaExits;
     local APX_LastSoldier LastSoldier;
-    local APX_ConeRetreat ConeReview;
     local APX_ConeSupport ConeTeam;
-    local bool bPairedFire, bConeMove;
     local APX_StandingShot UnitShots;
     local float LastShotScore;
     local APX_BindReload BindReload, UnitBindReload;
     local int BindChoice;
     local XComGameState_Ability Ability;
-    local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
-    local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction, RunAction;
-    local bool bPreparingRun, bGrappling;
-    local array<vector> GrappleLocations;
+    local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local int MobilityUnitID;
     local TTile MobilityDestination;
     local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition;
@@ -4576,9 +4851,9 @@ function MakeDecision(XComTacticalController PC)
     local bool bMissionMoveAccepted;
     local array<vector> CandidateLocations, BestLocations;
     local vector CandidateAim, BestAim;
-    local int TargetIndex, BestTargetIndex, ChosenTargetID, AmbushTargetIndex, RescuePatientID, MedicalPatientID;
+    local int TargetIndex, BestTargetIndex, AmbushTargetIndex, RescuePatientID, MedicalPatientID;
     local int PatrolReactionIndex, PatrolApproachUnitID;
-    local int PatrolReactionUnitID, PatrolReactionAbilityID, PatrolOrderHistory;
+    local int PatrolReactionUnitID, PatrolReactionAbilityID;
     local TTile PatrolApproachDestination, CandidateRouteGoal, BestRouteGoal;
     local TTile SelectedRouteDestination, PreContactGoal, AlternatePreContactGoal;
     local int SelectedRouteUnitID;
@@ -4589,7 +4864,7 @@ function MakeDecision(XComTacticalController PC)
     local int RemainingContactDetectors, RemainingContactTiles, RemainingContactLOS;
     local int RemainingRoutineContactChecks, RoutineContactAllowance;
     local int MeleeContactChecks, AdditionalMeleeGroupID;
-    local string MeleeContactEvidence, StasisEvidence, TargetFields;
+    local string MeleeContactEvidence, StasisEvidence;
     local APX_TargetAlternative TargetReview;
     local APX_AidReview AidReview;
     local bool bObservedAid;
@@ -4597,19 +4872,16 @@ function MakeDecision(XComTacticalController PC)
     local APX_ContactApproach Approach;
     local APX_AidExposure PullView;
     local string PullEvidence;
-    local bool bCheckApproach, bCheckAid;
     local APX_RegenerationChoice RegenReview;
-    local string RegenEvidence;
     local int PoisonExitOffers, PoisonExitUnitID;
     local float PoisonExitScore;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
-    local string DispatchedContactEvidence, PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
+    local string PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
     local string PreContactRetryStage, BudgetPreparationObservation;
     local int PreContactRetrySteps, PreContactRetryTilesBefore;
-    // One unit's scalar outputs and one retained squad witness; no foreign struct.
     local int UnitPreparationRank, SquadPreparationRank, SquadPreparationUnitID;
     local string UnitPreparationStage, SquadPreparationStage;
     local float UnitPreparationScore, SquadPreparationScore;
@@ -4621,8 +4893,8 @@ function MakeDecision(XComTacticalController PC)
     local array<StateObjectReference> ContactSnapshotUnits, ContactSnapshotInteractives;
     local string ContactSnapshotReason, PatrolSelectionEvidence;
     local bool bContactSnapshotReady, bContactSnapshotComplete;
-    local int FocusTargetID, FocusGroupMembers, FocusLiving, FocusTimer;
-    local int FocusHistoryIndex, FocusStartIndex, FocusPlantPhase, FocusPreviousGroupID;
+    local int FocusTargetID;
+    local int FocusHistoryIndex, FocusStartIndex;
     local int NativeStrikeAttackerID;
     local int CivilianMargin, FinalCivilianThreatID, CivilianProbes, CivilianCandidateID, CivilianApproachID;
     local float CivilianApproachScore;
@@ -4637,15 +4909,14 @@ function MakeDecision(XComTacticalController PC)
     local array<StateObjectReference> RescueCivilians;
     local array<TTile> RescueCivilianTiles;
     local string CivilianEvidence;
-    local int RangedPreviousGroupID, RangedTargetID, RangedMembers, RangedLiving;
-    local TTile FocusTile, RangedTile, AmbushPatrolWaypoint;
-    local float FocusDistance, RangedDistance;
+    local int RangedTargetID;
+    local TTile AmbushPatrolWaypoint;
     local float Score, BestScore, AmbushScore, PatrolReactionScore, PatrolApproachScore;
-    local bool bMove, bArea, bHavePlan, bSuccess, bCanExplore, bCombatThreats, bLeftWhileConcealed;
+    local bool bMove, bArea, bHavePlan, bCanExplore, bCombatThreats;
     local bool bVisibleThreats, bContactSearch, bCandidateMove, bGrenadeCandidate, bSearchPressure;
-    local bool bOpeningContact, bFocusedGoal, bRangedFocusGoal, bRangedConcealed;
+    local bool bOpeningContact, bFocusedGoal, bRangedFocusGoal;
     local bool bPatrolRefreshed, bPatrolActive, bSelectedPatrolMove, bSelectedPatrolReaction;
-    local bool bPatrolOpener, bPatrolArm, bCoordinateOpening;
+    local bool bCoordinateOpening;
     local string AmbushReadiness, AmbushOpenReason, AmbushOutcome;
     local int AmbushReactionLimit;
     local bool bPostOpeningCheck, bPostOpeningCoverMove;
@@ -4658,7 +4929,7 @@ function MakeDecision(XComTacticalController PC)
     local int MoveStopOmitted, MoveStopIndex;
     local XComGameState_Unit PatrolSupporter, PatrolScout;
     local bool bNativeStrikeOnly;
-    local bool bRoutineOverwatchContext, bCaptureRoutineArm, bSweepReserve;
+    local bool bRoutineOverwatchContext, bSweepReserve;
     local string SweepReserveGate;
     local bool bRoutineOverwatchHold, bContactReactionSelected;
     local int RevealedContactSlot;
@@ -4666,9 +4937,6 @@ function MakeDecision(XComTacticalController PC)
     local float ContactArmValue;
     local int RoutinePositionChoice;
     local string RoutinePositionEvidence;
-    local int RoutineArmSource, RoutineArmAbility, RoutineArmHistory, RoutineArmTurn;
-    local int MoveAPBefore;
-    local name RoutineArmName;
 
     // Shared by every unit and every movement/preparation/loot search below.
     RemainingConcealmentChecks = 6;
@@ -4789,133 +5057,13 @@ function MakeDecision(XComTacticalController PC)
             "scope=ordinary_squad reason=required_tactical_objective_pending"
             @ "turn=" $ PlayerState.PlayerTurnCount
             @ "history=" $ FocusHistoryIndex);
-    if (BerserkerFocusHistory != `XCOMHISTORY
-        || BerserkerFocusStartIndex != FocusStartIndex
-        || (FocusBattle != none && BerserkerFocusBattleID != FocusBattle.ObjectID)
-        || BerserkerFocusPlayerID != PlayerRef.ObjectID
-        || FocusHistoryIndex < BerserkerFocusLastHistory)
-    {
-        BerserkerFocusGroupID = 0;
-        NativeOpeningStrikesThisTurn = 0;
-        bPreContactPoisonPrepared = false;
-        bRevealedContactPrepared = false;
-        // Another battle or a rewind can reuse this turn number, unit ID and tile.
-        VisitedPositions.Length = 0;
-    }
-    BerserkerFocusHistory = `XCOMHISTORY;
-    BerserkerFocusStartIndex = FocusStartIndex;
-    BerserkerFocusLastHistory = FocusHistoryIndex;
-    if (FocusBattle != none)
-        BerserkerFocusBattleID = FocusBattle.ObjectID;
-    else
-        BerserkerFocusBattleID = 0;
-    BerserkerFocusPlayerID = PlayerRef.ObjectID;
-    FocusTargetID = 0;
-    bOpeningContact = false;
-    bFocusedGoal = false;
-    bNativeStrikeOnly = false;
-    NativeStrikeAttackerID = 0;
-    if (FocusBattle != none
-        && FocusBattle.MapData.ActiveMission.sType == "SabotageTransmitter")
-    {
-        FocusPreviousGroupID = BerserkerFocusGroupID;
-        if (class'APX_BerserkerFocus'.static.SelectSquadContact(
-            PlayerRef.ObjectID, FocusPreviousGroupID,
-            BerserkerFocusGroupID, FocusTargetID, FocusTile, FocusDistance,
-            FocusLiving, FocusGroupMembers))
-        {
-            FocusPlantPhase = class'APX_PlantInteractionKnowledge'.static.NativePlantObjectivePhase(FocusBattle);
-            FocusTimer = class'APX_BerserkerFocus'.static.ReadActiveTimerTurns();
-            bFocusedGoal = class'APX_BerserkerFocus'.static.ShouldUseContactGoal(
-                class'APX_BerserkerFocus'.default.EnableBerserkerGroupFocus,
-                FocusPlantPhase == 1, FocusTimer, PlayerState.PlayerTurnCount,
-                FocusDistance, FocusLiving,
-                Clamp(class'APX_BerserkerFocus'.default.OpeningContactTurns, 0, 4),
-                Clamp(class'APX_BerserkerFocus'.default.MinimumContactTimerTurns, 2, 12),
-                FClamp(class'APX_BerserkerFocus'.default.MaximumOpeningContactDistance, 1.0, 24.0));
-            bOpeningContact = bFocusedGoal && FocusPlantPhase != 1;
-            // The distance threshold limits speculative pursuit. An actual
-            // native-legal punch is distinct: it needs no projected path
-            // or reserve AP for a future strike. Never replace the X4 route
-            // or suppress a relay just because one ready punch exists.
-            if (!bFocusedGoal && FocusPlantPhase == 0
-                && class'APX_BerserkerFocus'.static.CanPreferNativeOpeningStrike(
-                    class'APX_BerserkerFocus'.default.EnableBerserkerGroupFocus,
-                    false, FocusTimer, PlayerState.PlayerTurnCount, FocusLiving,
-                    Clamp(class'APX_BerserkerFocus'.default.MinimumContactTimerTurns, 2, 12),
-                    Clamp(class'APX_BerserkerFocus'.default.OpeningContactTurns, 0, 4),
-                    true, NativeOpeningStrikesThisTurn >= 1))
-                bNativeStrikeOnly = class'APX_BerserkerFocus'.static.FindNativeOpeningStrike(
-                    PlayerRef.ObjectID, FocusTargetID, NativeStrikeAttackerID);
-            if (MissionRecorder != none)
-                MissionRecorder.Marker("berserker_focus",
-                    "phase=" $ (FocusPlantPhase == 1 ? "sweep" :
-                        (bOpeningContact ? "contact" : "objective"))
-                    @ "group=" $ BerserkerFocusGroupID
-                    @ "target=" $ FocusTargetID
-                    @ "members=" $ FocusGroupMembers
-                    @ "living=" $ FocusLiving
-                    @ "distance=" $ FocusDistance
-                    @ "timer=" $ FocusTimer
-                    @ "native_strike_ready=" $ string(bNativeStrikeOnly)
-                    @ "native_strikes_this_turn=" $ NativeOpeningStrikesThisTurn);
-        }
-        else
-            BerserkerFocusGroupID = 0;
-    }
-    else
-        BerserkerFocusGroupID = 0;
-
-    // A separate current-contact goal for already revealed ranged squads.
-    // No speculative pod activation: only native player-visible members
-    // qualify; the same snapshot is reused for every allied decision.
-    if (RangedFocusHistory != `XCOMHISTORY
-        || RangedFocusStartIndex != FocusStartIndex
-        || (FocusBattle != none && RangedFocusBattleID != FocusBattle.ObjectID)
-        || RangedFocusPlayerID != PlayerRef.ObjectID
-        || FocusHistoryIndex < RangedFocusLastHistory)
-        RangedFocusGroupID = 0;
-    RangedFocusHistory = `XCOMHISTORY;
-    RangedFocusStartIndex = FocusStartIndex;
-    if (FocusBattle != none)
-        RangedFocusBattleID = FocusBattle.ObjectID;
-    else
-        RangedFocusBattleID = 0;
-    RangedFocusPlayerID = PlayerRef.ObjectID;
-    RangedFocusLastHistory = FocusHistoryIndex;
-    RangedTargetID = 0;
-    bRangedFocusGoal = false;
-    if (FocusBattle != none
-        && FocusBattle.MapData.ActiveMission.sType != "SabotageTransmitter"
-        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline())
-    {
-        bRangedConcealed = class'APX_SquadPlanner'.static.SquadIsConcealed(PlayerRef.ObjectID);
-        if (!bRangedConcealed)
-        {
-            RangedPreviousGroupID = RangedFocusGroupID;
-            if (class'APX_RevealedFocus'.static.SelectContact(
-                PlayerRef.ObjectID, RangedPreviousGroupID, RangedFocusGroupID,
-                RangedTargetID, RangedTile, RangedLiving, RangedDistance, RangedMembers))
-            {
-                bRangedFocusGoal = class'APX_RevealedFocus'.static.CanFocus(
-                    class'APX_RevealedFocus'.default.EnableRevealedGroupFocus,
-                    class'APX_FullIntel'.default.EnableFullIntel,
-                    bRangedConcealed, false, false, RangedLiving);
-                if (bRangedFocusGoal && MissionRecorder != none)
-                    MissionRecorder.Marker("revealed_focus",
-                        "group=" $ RangedFocusGroupID
-                        @ "target=" $ RangedTargetID
-                        @ "members_visible=" $ RangedMembers
-                        @ "ranged=" $ RangedLiving
-                        @ "distance=" $ RangedDistance);
-            }
-        }
-    }
-    if (!bRangedFocusGoal)
-    {
-        RangedFocusGroupID = 0;
-        RangedTargetID = 0;
-    }
+    MeleeFocus = ResolveMeleeFocus(PlayerRef, PlayerState, FocusBattle, FocusStartIndex, FocusHistoryIndex);
+    FocusTargetID = MeleeFocus.FocusTargetID;
+    NativeStrikeAttackerID = MeleeFocus.NativeStrikeAttackerID;
+    bFocusedGoal = MeleeFocus.bFocusedGoal;
+    bOpeningContact = MeleeFocus.bOpeningContact;
+    bNativeStrikeOnly = MeleeFocus.bNativeStrikeOnly;
+    bRangedFocusGoal = ResolveRangedFocus(PlayerRef, FocusBattle, FocusStartIndex, FocusHistoryIndex, RangedTargetID);
 
     bVisibleThreats = RefreshContacts(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     FireOrder = BeginFireOrder(bVisibleThreats, DelayedThreatEnemies.Length);
@@ -6797,150 +6945,277 @@ function MakeDecision(XComTacticalController PC)
         return;
     }
 
+    // Transfer the winning plan once, after all unit scans and early turn exits.
+    Plan.BestUnit = BestUnit;
+    Plan.BestAction = BestAction;
+    Plan.BestTargetIndex = BestTargetIndex;
+    Plan.BestScore = BestScore;
+    Plan.bMove = bMove;
+    Plan.bArea = bArea;
+    Plan.BestMovePlanner = BestMovePlanner;
+    Plan.BestMissionContactEvidence = BestMissionContactEvidence;
+    Plan.BestPath = BestPath;
+    Plan.BestLocations = BestLocations;
+    Plan.BestAim = BestAim;
+    Plan.PlayerRef = PlayerRef;
+    Plan.PlayerState = PlayerState;
+    Plan.FocusBattle = FocusBattle;
+    Plan.FocusHistoryIndex = FocusHistoryIndex;
+    Plan.FocusTargetID = FocusTargetID;
+    Plan.NativeStrikeAttackerID = NativeStrikeAttackerID;
+    Plan.RangedTargetID = RangedTargetID;
+    Plan.bFocusedGoal = bFocusedGoal;
+    Plan.bNativeStrikeOnly = bNativeStrikeOnly;
+    Plan.bRangedFocusGoal = bRangedFocusGoal;
+    Plan.bAnyReadyObjective = bAnyReadyObjective;
+    Plan.bSquadUrgentHealAvailable = bSquadUrgentHealAvailable;
+    Plan.CivilianMargin = CivilianMargin;
+    Plan.CivilianDelay = CivilianDelay;
+    Plan.bCombatThreats = bCombatThreats;
+    Plan.bVisibleThreats = bVisibleThreats;
+    Plan.RemainingContactLOS = RemainingContactLOS;
+    Plan.RemainingContactTiles = RemainingContactTiles;
+    Plan.RemainingRoutineContactChecks = RemainingRoutineContactChecks;
+    Plan.RemainingConcealmentChecks = RemainingConcealmentChecks;
+    Plan.RemainingTempoCoverChecks = RemainingTempoCoverChecks;
+    Plan.ContactSnapshotUnits = ContactSnapshotUnits;
+    Plan.bContactSnapshotComplete = bContactSnapshotComplete;
+    Plan.DelayedThreatEnemies = DelayedThreatEnemies;
+    Plan.ExplosionSnapshot = ExplosionSnapshot;
+    Plan.FireOrder = FireOrder;
+    Plan.TargetReview = TargetReview;
+    Plan.ConeTeam = ConeTeam;
+    Plan.PullView = PullView;
+    Plan.LastSoldier = LastSoldier;
+    Plan.Approach = Approach;
+    Plan.AidTiming = AidTiming;
+    Plan.PairOpening = PairOpening;
+    Plan.ContactOpening = ContactOpening;
+    Plan.RegenReview = RegenReview;
+    Plan.bObservedAid = bObservedAid;
+    Plan.PoisonExitOffers = PoisonExitOffers;
+    Plan.PoisonExitUnitID = PoisonExitUnitID;
+    Plan.PoisonExitScore = PoisonExitScore;
+    Plan.MobilityUnitID = MobilityUnitID;
+    Plan.MobilityDestination = MobilityDestination;
+    Plan.bSelectedRoute = bSelectedRoute;
+    Plan.bSelectedFirstBlue = bSelectedFirstBlue;
+    Plan.SelectedRouteUnitID = SelectedRouteUnitID;
+    Plan.SelectedRouteDestination = SelectedRouteDestination;
+    Plan.BestRouteGoal = BestRouteGoal;
+    Plan.bPreContactChoice = bPreContactChoice;
+    Plan.bPatrolActive = bPatrolActive;
+    Plan.bPostOpeningCheck = bPostOpeningCheck;
+    Plan.bPostOpeningCoverMove = bPostOpeningCoverMove;
+    Plan.bSelectedPatrolMove = bSelectedPatrolMove;
+    Plan.bSelectedPatrolReaction = bSelectedPatrolReaction;
+    Plan.PatrolApproachUnitID = PatrolApproachUnitID;
+    Plan.PatrolApproachDestination = PatrolApproachDestination;
+    Plan.PatrolReactionUnitID = PatrolReactionUnitID;
+    Plan.PatrolReactionAbilityID = PatrolReactionAbilityID;
+    Plan.bCoordinateOpening = bCoordinateOpening;
+    Plan.AmbushOutcome = AmbushOutcome;
+    Plan.bContactReactionSelected = bContactReactionSelected;
+    Plan.ComparedRepeatArmID = ComparedRepeatArmID;
+    Plan.RepeatGain = RepeatGain;
+    Plan.bRoutineOverwatchContext = bRoutineOverwatchContext;
+    Plan.bRoutineOverwatchHold = bRoutineOverwatchHold;
+    Plan.SweepRiskActors = SweepRiskActors;
+    Plan.SweepRecoveryUnit = SweepRecoveryUnit;
+    Plan.bSweepReserve = bSweepReserve;
+    Plan.Ability = Ability;
+    DispatchDecision(PC, Plan);
+}
+
+/** Preserve the decision's early exits. A failed gate must never reach the native call or its receipt. */
+private function DispatchDecision(XComTacticalController PC, out DecisionDispatch Plan)
+{
+    if (!RefineSelectedShot(Plan))
+        return;
+    if (!ReviewSelectedRetreat(Plan))
+        return;
+    if (!ValidateSelectedApproach(Plan))
+        return;
+    PrepareSelectedRoute(Plan);
+    CaptureOrderPreview(Plan);
+    if (Plan.bMove)
+    {
+        if (!SubmitSelectedMove(PC, Plan))
+            return;
+    }
+    else
+    {
+        if (!RefreshSelectedArea(Plan))
+            return;
+        if (!RefreshSelectedAbility(Plan))
+            return;
+        if (!SubmitSelectedAbility(PC, Plan))
+            return;
+    }
+    RecordSubmittedOrder(Plan);
+}
+
+/** Refine the winner only after the squad comparison. Stop on stale history or a blocked evacuation. */
+private function bool RefineSelectedShot(out DecisionDispatch Plan)
+{
     // Only refine the winning ordinary shot. Preserve every non-shot winner
     // and never feed a two-action value into the single-action competition.
-    if (FireOrder != none && !bMove && !bArea)
+    if (Plan.FireOrder != none && !Plan.bMove && !Plan.bArea)
     {
-        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
+        if (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID))
         {
             UntilDecision = FMax(0.25, DecisionInterval);
-            return;
+            return false;
         }
-        if (FireOrder.Evaluate(self, TargetReview, DetonationCaptureFrame, DelayedThreatEnemies,
-            bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0 || bPatrolActive
-            || PatrolAmbushPlanner.HasActiveStaging() || bFocusedGoal || bNativeStrikeOnly
-            || DetonationDecisionHistory != INDEX_NONE, (bRangedFocusGoal ? RangedTargetID : 0),
-            BestUnit, BestAction, BestTargetIndex, BestScore))
+        if (Plan.FireOrder.Evaluate(self, Plan.TargetReview, DetonationCaptureFrame, Plan.DelayedThreatEnemies,
+            Plan.bAnyReadyObjective || Plan.bSquadUrgentHealAvailable || Plan.CivilianMargin >= 0 || Plan.bPatrolActive
+            || PatrolAmbushPlanner.HasActiveStaging() || Plan.bFocusedGoal || Plan.bNativeStrikeOnly
+            || DetonationDecisionHistory != INDEX_NONE, (Plan.bRangedFocusGoal ? Plan.RangedTargetID : 0),
+            Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore))
         {
-            BestUnit = FireOrder.ChosenUnit;
-            bPairedFire = true;
-            BestAction = FireOrder.ChosenAction;
-            BestTargetIndex = FireOrder.ChosenSlot;
-            BestScore = FireOrder.ChosenValue;
-            BestLocations.Length = 0;
+            Plan.BestUnit = Plan.FireOrder.ChosenUnit;
+            Plan.bPairedFire = true;
+            Plan.BestAction = Plan.FireOrder.ChosenAction;
+            Plan.BestTargetIndex = Plan.FireOrder.ChosenSlot;
+            Plan.BestScore = Plan.FireOrder.ChosenValue;
+            Plan.BestLocations.Length = 0;
         }
         if (MissionRecorder != none)
-            MissionRecorder.QueueRoutineOverwatchMarker("fire_order", FireOrder.Describe(FocusHistoryIndex, PlayerRef.ObjectID));
-        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || FireOrder.NeedsRetry())
+            MissionRecorder.QueueRoutineOverwatchMarker("fire_order", Plan.FireOrder.Describe(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID));
+        if (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || Plan.FireOrder.NeedsRetry())
         {
-            if (FireOrder.NeedsRetry())
+            if (Plan.FireOrder.NeedsRetry())
                 RejectedFireFrame = DetonationCaptureFrame;
             UntilDecision = FMax(0.25, DecisionInterval);
-            return;
+            return false;
         }
     }
 
     // Re-read the current native mission state at the actual Evac submission
     // boundary, before caching ownership or preparing a chosen action record.
-    if (!bMove)
+    if (!Plan.bMove)
     {
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
-            BestAction.AbilityObjectRef.ObjectID));
-        if (Ability != none && Ability.GetMyTemplateName() == 'Evac'
-            && class'APX_MissionPlanner'.static.IsRequiredSweepEvacuationBlocked(BestUnit))
+        Plan.Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
+            Plan.BestAction.AbilityObjectRef.ObjectID));
+        if (Plan.Ability != none && Plan.Ability.GetMyTemplateName() == 'Evac'
+            && class'APX_MissionPlanner'.static.IsRequiredSweepEvacuationBlocked(Plan.BestUnit))
         {
             if (MissionRecorder != none)
                 MissionRecorder.Marker("evacuation_blocked",
                     "scope=dispatch reason=required_commander_sweep_pending"
-                    @ "unit=" $ BestUnit.ObjectID);
+                    @ "unit=" $ Plan.BestUnit.ObjectID);
             UntilDecision = FMax(0.25, DecisionInterval);
-            return;
+            return false;
         }
     }
+    return true;
+}
+
+/** Compare a retained retreat and team support without replacing a paired shot. */
+private function bool ReviewSelectedRetreat(out DecisionDispatch Plan)
+{
+    local bool bConeMove;
 
     // Only the final stationary winner may yield to its own retained
     // combat route. Do not disturb a partner plan or the last soldier.
-    if (!bMove && !bArea && !bPairedFire && LastSoldier == none && BestUnit != none
-        && bVisibleThreats && DelayedThreatEnemies.Length >= 2 && DelayedThreatEnemies.Length <= 8
-        && BestScore > 2.0 && RejectedContactFrame != DetonationCaptureFrame
-        && Ability != none && (Ability.GetMyTemplateName() == 'StandardShot'
-            || Ability.GetMyTemplateName() == 'SniperStandardFire' || Ability.GetMyTemplateName() == 'PistolStandardShot'))
+    if (!Plan.bMove && !Plan.bArea && !Plan.bPairedFire && Plan.LastSoldier == none && Plan.BestUnit != none
+        && Plan.bVisibleThreats && Plan.DelayedThreatEnemies.Length >= 2 && Plan.DelayedThreatEnemies.Length <= 8
+        && Plan.BestScore > 2.0 && RejectedContactFrame != DetonationCaptureFrame
+        && Plan.Ability != none && (Plan.Ability.GetMyTemplateName() == 'StandardShot'
+            || Plan.Ability.GetMyTemplateName() == 'SniperStandardFire' || Plan.Ability.GetMyTemplateName() == 'PistolStandardShot'))
     {
-        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap())
-            return;
-        ConeReview = new(self) class'APX_ConeRetreat';
-        bConeMove = ConeReview.Compare(self, BestUnit, FocusHistoryIndex, BestAction, BestTargetIndex,
-            DelayedThreatEnemies, AidTiming, ExplosionSnapshot,
-            bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0 || bPatrolActive
-                || PatrolAmbushPlanner.HasActiveStaging() || bFocusedGoal || bNativeStrikeOnly
-                || bRangedFocusGoal || DetonationDecisionHistory != INDEX_NONE,
-            ContactSnapshotUnits, bContactSnapshotComplete, RemainingConcealmentChecks,
-            RemainingTempoCoverChecks, RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS);
-        if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap())
-            return;
+        if (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !Plan.Approach.CurrentMap())
+            return false;
+        Plan.ConeReview = new(self) class'APX_ConeRetreat';
+        bConeMove = Plan.ConeReview.Compare(self, Plan.BestUnit, Plan.FocusHistoryIndex, Plan.BestAction, Plan.BestTargetIndex,
+            Plan.DelayedThreatEnemies, Plan.AidTiming, Plan.ExplosionSnapshot,
+            Plan.bAnyReadyObjective || Plan.bSquadUrgentHealAvailable || Plan.CivilianMargin >= 0 || Plan.bPatrolActive
+                || PatrolAmbushPlanner.HasActiveStaging() || Plan.bFocusedGoal || Plan.bNativeStrikeOnly
+                || Plan.bRangedFocusGoal || DetonationDecisionHistory != INDEX_NONE,
+            Plan.ContactSnapshotUnits, Plan.bContactSnapshotComplete, Plan.RemainingConcealmentChecks,
+            Plan.RemainingTempoCoverChecks, Plan.RemainingRoutineContactChecks, Plan.RemainingContactTiles, Plan.RemainingContactLOS);
+        if (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !Plan.Approach.CurrentMap())
+            return false;
         if (MissionRecorder != none)
-            MissionRecorder.QueueRoutineOverwatchMarker("cone_retreat", ConeReview.Describe(BestScore));
+            MissionRecorder.QueueRoutineOverwatchMarker("cone_retreat", Plan.ConeReview.Describe(Plan.BestScore));
         if (bConeMove)
         {
-            BestPath = ConeReview.Path;
-            BestMovePlanner = "cone_retreat";
-            BestScore = ConeReview.MoveScore;
-            BestMissionContactEvidence = "";
-            BestLocations.Length = 0;
-            bMove = true;
-            bSelectedRoute = false;
-            bSelectedFirstBlue = false;
+            Plan.BestPath = Plan.ConeReview.Path;
+            Plan.BestMovePlanner = "cone_retreat";
+            Plan.BestScore = Plan.ConeReview.MoveScore;
+            Plan.BestMissionContactEvidence = "";
+            Plan.BestLocations.Length = 0;
+            Plan.bMove = true;
+            Plan.bSelectedRoute = false;
+            Plan.bSelectedFirstBlue = false;
         }
-        else if (ConeTeam != none && ConeReview.bSupportWindow)
+        else if (Plan.ConeTeam != none && Plan.ConeReview.bSupportWindow)
         {
-            if (ConeTeam.Evaluate(self, Approach, ConeReview, FocusHistoryIndex, BestUnit, BestAction, BestTargetIndex))
+            if (Plan.ConeTeam.Evaluate(self, Plan.Approach, Plan.ConeReview, Plan.FocusHistoryIndex, Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex))
             {
-                BestUnit = ConeTeam.Selected.Actor;
-                BestAction = ConeTeam.Selected.Action;
-                BestTargetIndex = ConeTeam.Selected.Slot;
-                BestScore = ConeTeam.Selected.Value;
-                BestLocations.Length = 0;
-                TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore);
+                Plan.BestUnit = Plan.ConeTeam.Selected.Actor;
+                Plan.BestAction = Plan.ConeTeam.Selected.Action;
+                Plan.BestTargetIndex = Plan.ConeTeam.Selected.Slot;
+                Plan.BestScore = Plan.ConeTeam.Selected.Value;
+                Plan.BestLocations.Length = 0;
+                Plan.TargetReview.BindWinner(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore);
             }
-            if (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap())
-                return;
+            if (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !Plan.Approach.CurrentMap())
+                return false;
             if (MissionRecorder != none)
-                MissionRecorder.QueueRoutineOverwatchMarker("cone_support", ConeTeam.Describe(BestUnit, BestAction, BestTargetIndex));
+                MissionRecorder.QueueRoutineOverwatchMarker("cone_support", Plan.ConeTeam.Describe(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex));
         }
     }
+    return true;
+}
+
+/** Check current ownership, map, remaining movement and support before any diagnostic preview. */
+private function bool ValidateSelectedApproach(out DecisionDispatch Plan)
+{
+    local bool bCheckAid;
 
     // Reject a comparison that no longer belongs to this decision.
-    if (!bEnabled || (PullView != none && (!PullView.CurrentDecision()
-        || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !Approach.CurrentMap()))
+    if (!bEnabled || (Plan.PullView != none && (!Plan.PullView.CurrentDecision()
+        || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !Plan.Approach.CurrentMap()))
         || (RepeatRisk != none && RepeatRisk.Delayed != none
-        && (!IsCurrentAidDecision(FocusHistoryIndex) || !RepeatRisk.IsCurrent())))
+        && (!IsCurrentAidDecision(Plan.FocusHistoryIndex) || !RepeatRisk.IsCurrent())))
     {
         UntilDecision = FMax(0.25, DecisionInterval);
-        return;
+        return false;
     }
     // Reject stale planning before preparing a receipt. A native refusal
     // remains distinct from this read-only decision boundary.
-    bCheckAid = !bArea && AidTiming != none && AidTiming.MatchesOrder(BestUnit, BestAction, bMove, BestMovePlanner);
+    bCheckAid = !Plan.bArea && Plan.AidTiming != none && Plan.AidTiming.MatchesOrder(Plan.BestUnit, Plan.BestAction, Plan.bMove, Plan.BestMovePlanner);
     // A pre-stop Sweep move must still belong to the active player and
     // have a current native StandardMove offer after all route checks.
-    bCheckApproach = !bArea && (bCheckAid || bSweepReserve || (bMove && (ContactOpening != none || SweepRecoveryUnit != none))
-        || (ComparedRepeatArmID > 0 && ((bMove && RepeatGain > 0.0)
-            || (!bMove && BestAction.AbilityObjectRef.ObjectID == ComparedRepeatArmID)))
-        || (!bMove && CivilianDelay != none && CivilianMargin == 0)
-        || (bMove && (BestMovePlanner == "civilian_rescue" || BestMovePlanner == "civilian_progress")
-            && CivilianMargin == 0)
-        || (PairOpening != none && PairOpening.Tracks(BestUnit, BestAction, BestTargetIndex, bMove, BestMovePlanner))
-        || (PullView != none && PullView.RetreatMoverID == BestUnit.ObjectID)
-        || (bMove && BestMovePlanner == "mission" && PullView != none
-            && PullView.ComparedMovers.Find(BestUnit.ObjectID) != INDEX_NONE)
-        || (ConeReview != none && ConeReview.bCompared)
-        || (!bMove && (AmbushOutcome == "correction" || (bCoordinateOpening && BestTargetIndex >= 0)
-        || bContactReactionSelected || Approach.HasGap()
-        || Approach.TargetsBind(BestAction, BestTargetIndex, FocusHistoryIndex)))
-        || (bMove && (BestMovePlanner == "ambush_preparation" || (bSelectedRoute && Approach.HasGap()))));
-    if (bCheckApproach && (!CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
-        || (ConeTeam != none && !ConeTeam.Ready(self, Approach))
-        || (!bMove && PairOpening != none && PairOpening.Matches(BestUnit, BestAction, BestTargetIndex)
-            && !PairOpening.Ready())
-        || (bCheckAid && !AidTiming.CurrentCast(Approach, PlayerRef.ObjectID, FocusHistoryIndex,
-            BestAction, bMove, BestTargetIndex))
-        || !Approach.Ready(self, PlayerRef.ObjectID, FocusHistoryIndex, BestUnit, bMove, BestPath,
-            BestAction, BestTargetIndex)
-        || (bSweepReserve && SweepReserveReason(BestUnit, BestAction, BestTargetIndex, PlayerRef.ObjectID,
-            PlayerState.PlayerTurnCount, FocusHistoryIndex, FocusBattle, ExplosionSnapshot, SweepRiskActors) != "unsafe_route")
-        || (SweepRecoveryUnit != none && (BestUnit != SweepRecoveryUnit
-            || !class'APX_MissionPlanner'.static.HasSweepMovePoints(SweepRecoveryUnit)))
-        || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+    Plan.bCheckApproach = !Plan.bArea && (bCheckAid || Plan.bSweepReserve || (Plan.bMove && (Plan.ContactOpening != none || Plan.SweepRecoveryUnit != none))
+        || (Plan.ComparedRepeatArmID > 0 && ((Plan.bMove && Plan.RepeatGain > 0.0)
+            || (!Plan.bMove && Plan.BestAction.AbilityObjectRef.ObjectID == Plan.ComparedRepeatArmID)))
+        || (!Plan.bMove && Plan.CivilianDelay != none && Plan.CivilianMargin == 0)
+        || (Plan.bMove && (Plan.BestMovePlanner == "civilian_rescue" || Plan.BestMovePlanner == "civilian_progress")
+            && Plan.CivilianMargin == 0)
+        || (Plan.PairOpening != none && Plan.PairOpening.Tracks(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.bMove, Plan.BestMovePlanner))
+        || (Plan.PullView != none && Plan.PullView.RetreatMoverID == Plan.BestUnit.ObjectID)
+        || (Plan.bMove && Plan.BestMovePlanner == "mission" && Plan.PullView != none
+            && Plan.PullView.ComparedMovers.Find(Plan.BestUnit.ObjectID) != INDEX_NONE)
+        || (Plan.ConeReview != none && Plan.ConeReview.bCompared)
+        || (!Plan.bMove && (Plan.AmbushOutcome == "correction" || (Plan.bCoordinateOpening && Plan.BestTargetIndex >= 0)
+        || Plan.bContactReactionSelected || Plan.Approach.HasGap()
+        || Plan.Approach.TargetsBind(Plan.BestAction, Plan.BestTargetIndex, Plan.FocusHistoryIndex)))
+        || (Plan.bMove && (Plan.BestMovePlanner == "ambush_preparation" || (Plan.bSelectedRoute && Plan.Approach.HasGap()))));
+    if (Plan.bCheckApproach && (!CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)
+        || (Plan.ConeTeam != none && !Plan.ConeTeam.Ready(self, Plan.Approach))
+        || (!Plan.bMove && Plan.PairOpening != none && Plan.PairOpening.Matches(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex)
+            && !Plan.PairOpening.Ready())
+        || (bCheckAid && !Plan.AidTiming.CurrentCast(Plan.Approach, Plan.PlayerRef.ObjectID, Plan.FocusHistoryIndex,
+            Plan.BestAction, Plan.bMove, Plan.BestTargetIndex))
+        || !Plan.Approach.Ready(self, Plan.PlayerRef.ObjectID, Plan.FocusHistoryIndex, Plan.BestUnit, Plan.bMove, Plan.BestPath,
+            Plan.BestAction, Plan.BestTargetIndex)
+        || (Plan.bSweepReserve && SweepReserveReason(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.PlayerRef.ObjectID,
+            Plan.PlayerState.PlayerTurnCount, Plan.FocusHistoryIndex, Plan.FocusBattle, Plan.ExplosionSnapshot, Plan.SweepRiskActors) != "unsafe_route")
+        || (Plan.SweepRecoveryUnit != none && (Plan.BestUnit != Plan.SweepRecoveryUnit
+            || !class'APX_MissionPlanner'.static.HasSweepMovePoints(Plan.SweepRecoveryUnit)))
+        || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
     {
         if (MissionRecorder != none && bCheckAid)
             MissionRecorder.QueueRoutineOverwatchMarker("aid_timing", "reason=order_changed");
@@ -6948,372 +7223,419 @@ function MakeDecision(XComTacticalController PC)
             MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", "gate=order_changed");
         // A persistent, inconsistent native offer cannot cause an endless
         // retry. Pauses, OFF, a new frame or a new player never consume it.
-        if (CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) && Approach.CurrentMap())
+        if (CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) && Plan.Approach.CurrentMap())
         {
             if (RejectedContactFrame == DetonationCaptureFrame)
             {
                 StopWithStatus("Contact order still unavailable after replanning", StatusNoPlan);
-                return;
+                return false;
             }
             RejectedContactFrame = DetonationCaptureFrame;
         }
         UntilDecision = FMax(0.25, DecisionInterval);
-        return;
+        return false;
     }
-    if (MissionRecorder != none && Approach.HasGap())
-        MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", Approach.Describe(BestUnit.ObjectID, bMove, BestScore));
+    if (MissionRecorder != none && Plan.Approach.HasGap())
+        MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", Plan.Approach.Describe(Plan.BestUnit.ObjectID, Plan.bMove, Plan.BestScore));
+    return true;
+}
+
+/** Replace a qualifying route with at most one legal preparation, leaving the next move to replanning. */
+private function PrepareSelectedRoute(out DecisionDispatch Plan)
+{
+    local int DoorSlot;
+    local AvailableAction RunAction;
+    local array<vector> GrappleLocations;
+
     // A non-urgent route may justify one native preparation. Never queue the projected move or shot.
-    if (bMove && !bArea && bVisibleThreats && BestMovePlanner == "mission"
-        && MobilityUnitID == BestUnit.ObjectID && BestPath.Length > 1
-        && BestPath[BestPath.Length - 1] == MobilityDestination
-        && !bCheckApproach && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bPatrolActive
-        && CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && BestScore > 2.0
+    if (Plan.bMove && !Plan.bArea && Plan.bVisibleThreats && Plan.BestMovePlanner == "mission"
+        && Plan.MobilityUnitID == Plan.BestUnit.ObjectID && Plan.BestPath.Length > 1
+        && Plan.BestPath[Plan.BestPath.Length - 1] == Plan.MobilityDestination
+        && !Plan.bCheckApproach && !Plan.bSquadUrgentHealAvailable && !Plan.bAnyReadyObjective && !Plan.bPatrolActive
+        && Plan.CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && Plan.BestScore > 2.0
         && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
-        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
-        && CanUseMove(BestUnit, BestPath) && CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(Plan.BestUnit)
+        && CanUseMove(Plan.BestUnit, Plan.BestPath) && CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID))
     {
         // Prefer reaching the exact endpoint while retaining all AP. Never pay for both preparations.
-        if (BestUnit.FindAbility('Grapple').ObjectID > 0 && Approach.CurrentMap()
-            && class'APX_RepositionPlanner'.static.PrepareGrapple(BestUnit, MobilityDestination, DelayedThreatEnemies,
-                FocusHistoryIndex, RunAction, GrappleLocations, 0, MissionRecorder, BestScore)
-            && CanUseAction(BestUnit, RunAction, INDEX_NONE) && Approach.CurrentMap())
+        if (Plan.BestUnit.FindAbility('Grapple').ObjectID > 0 && Plan.Approach.CurrentMap()
+            && class'APX_RepositionPlanner'.static.PrepareGrapple(Plan.BestUnit, Plan.MobilityDestination, Plan.DelayedThreatEnemies,
+                Plan.FocusHistoryIndex, RunAction, GrappleLocations, 0, MissionRecorder, Plan.BestScore)
+            && CanUseAction(Plan.BestUnit, RunAction, INDEX_NONE) && Plan.Approach.CurrentMap())
         {
-            bGrappling = true;
-            bMove = false;
-            BestLocations = GrappleLocations;
-            BestAction = RunAction;
-            BestTargetIndex = INDEX_NONE;
+            Plan.bGrappling = true;
+            Plan.bMove = false;
+            Plan.BestLocations = GrappleLocations;
+            Plan.BestAction = RunAction;
+            Plan.BestTargetIndex = INDEX_NONE;
         }
-        else if (BestUnit.FindAbility('RunAndGun').ObjectID > 0
-            && class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
-                FocusHistoryIndex, RunAction, 0, MissionRecorder, BestScore)
-            && CanUseAction(BestUnit, RunAction, 0))
+        else if (Plan.BestUnit.FindAbility('RunAndGun').ObjectID > 0
+            && class'APX_RepositionPlanner'.static.PrepareRun(Plan.BestUnit, Plan.BestPath, Plan.DelayedThreatEnemies,
+                Plan.FocusHistoryIndex, RunAction, 0, MissionRecorder, Plan.BestScore)
+            && CanUseAction(Plan.BestUnit, RunAction, 0))
         {
-            bPreparingRun = true;
-            bMove = false;
-            BestLocations.Length = 0;
-            BestAction = RunAction;
-            BestTargetIndex = 0;
+            Plan.bPreparingRun = true;
+            Plan.bMove = false;
+            Plan.BestLocations.Length = 0;
+            Plan.BestAction = RunAction;
+            Plan.BestTargetIndex = 0;
         }
     }
     // Open only the next crossing of a quiet mission route. The movement itself must be planned again.
-    if (bMove && !bArea && !bVisibleThreats && FireOrder == none && BestMovePlanner == "mission"
-        && !bCheckApproach && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bPatrolActive
-        && CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && BestScore > 2.0
-        && BestUnit.FindAbility('Interact_OpenDoor').ObjectID > 0
+    if (Plan.bMove && !Plan.bArea && !Plan.bVisibleThreats && Plan.FireOrder == none && Plan.BestMovePlanner == "mission"
+        && !Plan.bCheckApproach && !Plan.bSquadUrgentHealAvailable && !Plan.bAnyReadyObjective && !Plan.bPatrolActive
+        && Plan.CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && Plan.BestScore > 2.0
+        && Plan.BestUnit.FindAbility('Interact_OpenDoor').ObjectID > 0
         && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
-        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
-        && CanUseMove(BestUnit, BestPath) && CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
-        && Approach.CurrentMap())
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(Plan.BestUnit)
+        && CanUseMove(Plan.BestUnit, Plan.BestPath) && CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)
+        && Plan.Approach.CurrentMap())
     {
-        DoorSlot = class'APX_DoorCrossing'.static.FindSlot(BestUnit, BestPath, FocusHistoryIndex,
-            RunAction, MissionRecorder, BestScore);
-        if (DoorSlot >= 0 && CanUseAction(BestUnit, RunAction, DoorSlot))
+        DoorSlot = class'APX_DoorCrossing'.static.FindSlot(Plan.BestUnit, Plan.BestPath, Plan.FocusHistoryIndex,
+            RunAction, MissionRecorder, Plan.BestScore);
+        if (DoorSlot >= 0 && CanUseAction(Plan.BestUnit, RunAction, DoorSlot))
         {
-            bMove = false;
-            BestLocations.Length = 0;
-            BestAction = RunAction;
-            BestTargetIndex = DoorSlot;
+            Plan.bMove = false;
+            Plan.BestLocations.Length = 0;
+            Plan.BestAction = RunAction;
+            Plan.BestTargetIndex = DoorSlot;
         }
     }
+}
+
+/** Freeze the selected source and capture one diagnostic preview before refreshing the live input. */
+private function CaptureOrderPreview(out DecisionDispatch Plan)
+{
+    local string TargetFields;
+    local string RegenEvidence;
+
     // Pin the owned source before the recorder reads previews and the area planner refreshes targets.
-    OrderGuard = new(self) class'APX_OrderGuard';
-    OrderGuard.Capture(BestUnit, bMove, BestAction);
+    Plan.OrderGuard = new(self) class'APX_OrderGuard';
+    Plan.OrderGuard.Capture(Plan.BestUnit, Plan.bMove, Plan.BestAction);
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
     {
-        if (bObservedAid && IsCurrentAidDecision(FocusHistoryIndex))
+        if (Plan.bObservedAid && IsCurrentAidDecision(Plan.FocusHistoryIndex))
             MissionRecorder.QueueRoutineOverwatchMarker("aid_plan", class'APX_AidReview'.static.Plan(
-                FocusHistoryIndex, BestUnit.ObjectID, bMove, bArea, BestAction.AbilityObjectRef.ObjectID,
-                BestTargetIndex, BestScore));
-        if (PoisonExitOffers > 0 && IsCurrentAidDecision(FocusHistoryIndex))
+                Plan.FocusHistoryIndex, Plan.BestUnit.ObjectID, Plan.bMove, Plan.bArea, Plan.BestAction.AbilityObjectRef.ObjectID,
+                Plan.BestTargetIndex, Plan.BestScore));
+        if (Plan.PoisonExitOffers > 0 && IsCurrentAidDecision(Plan.FocusHistoryIndex))
             MissionRecorder.QueueRoutineOverwatchMarker("poison_exit_choice",
-                DescribePoisonChoice(PoisonExitOffers, PoisonExitUnitID, PoisonExitScore,
-                    BestUnit.ObjectID, BestScore, bMove, bArea, BestMovePlanner));
-        if (RegenReview != none)
+                DescribePoisonChoice(Plan.PoisonExitOffers, Plan.PoisonExitUnitID, Plan.PoisonExitScore,
+                    Plan.BestUnit.ObjectID, Plan.BestScore, Plan.bMove, Plan.bArea, Plan.BestMovePlanner));
+        if (Plan.RegenReview != none)
         {
-            RegenEvidence = RegenReview.Describe(FocusHistoryIndex, BestUnit, BestAction,
-                BestTargetIndex, bMove, bArea, BestScore);
+            RegenEvidence = Plan.RegenReview.Describe(Plan.FocusHistoryIndex, Plan.BestUnit, Plan.BestAction,
+                Plan.BestTargetIndex, Plan.bMove, Plan.bArea, Plan.BestScore);
             if (RegenEvidence != "")
                 MissionRecorder.Marker("regeneration_choice", RegenEvidence);
         }
-        if (bMove)
-            MissionRecorder.PrepareChosenMove(BestUnit, BestPath, BestScore);
-        else if (bArea)
-            MissionRecorder.PrepareChosenArea(BestUnit, BestAction, BestTargetIndex, BestScore,
-                BestAim, BestLocations);
+        if (Plan.bMove)
+            MissionRecorder.PrepareChosenMove(Plan.BestUnit, Plan.BestPath, Plan.BestScore);
+        else if (Plan.bArea)
+            MissionRecorder.PrepareChosenArea(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore,
+                Plan.BestAim, Plan.BestLocations);
         else
         {
-            if (bGrappling)
-                TargetFields = "|grapple_x=" $ MobilityDestination.X $ "|grapple_y=" $ MobilityDestination.Y
-                    $ "|grapple_z=" $ MobilityDestination.Z;
-            else if (TargetReview != none)
-                TargetFields = TargetReview.Describe(self, MissionRecorder, FocusHistoryIndex,
-                    BestUnit, BestAction, BestTargetIndex, BestScore);
-            MissionRecorder.PrepareChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, TargetFields, TargetReview);
+            if (Plan.bGrappling)
+                TargetFields = "|grapple_x=" $ Plan.MobilityDestination.X $ "|grapple_y=" $ Plan.MobilityDestination.Y
+                    $ "|grapple_z=" $ Plan.MobilityDestination.Z;
+            else if (Plan.TargetReview != none)
+                TargetFields = Plan.TargetReview.Describe(self, MissionRecorder, Plan.FocusHistoryIndex,
+                    Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore);
+            MissionRecorder.PrepareChosenAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore, TargetFields, Plan.TargetReview);
         }
     }
-    if (bMove)
+}
+
+/** Attempt exactly one checked native move. Return whether the engine was called, including refusal. */
+private function bool SubmitSelectedMove(XComTacticalController PC, out DecisionDispatch Plan)
+{
+    local int MoveAPBefore;
+
+    // Inspect one already selected route using leftover work, before the
+    // native move replaces the action context and the threat snapshot.
+    if (Plan.bPostOpeningCheck && CanUseMove(Plan.BestUnit, Plan.BestPath))
+        Plan.bPostOpeningCoverMove = class'APX_PatrolAmbushPlanner'.static.QualifiesPostOpeningCoverMove(
+            Plan.BestUnit, Plan.BestPath, Plan.PlayerRef.ObjectID, Plan.FocusHistoryIndex,
+            Plan.RemainingContactLOS, Plan.RemainingTempoCoverChecks, Plan.RemainingConcealmentChecks, Plan.ExplosionSnapshot);
+    OwnedAbilityID = 0;
+    OwnedSourceID = 0;
+    OwnedActionContext = none;
+    if (PC.m_kPathingPawn == none)
     {
-        // Inspect one already selected route using leftover work, before the
-        // native move replaces the action context and the threat snapshot.
-        if (bPostOpeningCheck && CanUseMove(BestUnit, BestPath))
-            bPostOpeningCoverMove = class'APX_PatrolAmbushPlanner'.static.QualifiesPostOpeningCoverMove(
-                BestUnit, BestPath, PlayerRef.ObjectID, FocusHistoryIndex,
-                RemainingContactLOS, RemainingTempoCoverChecks, RemainingConcealmentChecks, ExplosionSnapshot);
-        OwnedAbilityID = 0;
-        OwnedSourceID = 0;
-        OwnedActionContext = none;
-        if (PC.m_kPathingPawn == none)
-        {
-            StopWithStatus("Movement visualizer is unavailable", StatusRejected);
-            return;
-        }
-        bLeftWhileConcealed = BestPath.Length > 1 && BestPath[0] == BestUnit.TileLocation
-            && BestUnit.IsConcealed();
-        if (BestMovePlanner == "mission")
-            DispatchedContactEvidence = BuildDispatchedMissionContact(BestUnit, BestPath, BestMissionContactEvidence,
-                RemainingContactTiles, RemainingRoutineContactChecks, RemainingContactLOS);
-        else if (BestMovePlanner == "contact_search")
-            DispatchedContactEvidence = BestMissionContactEvidence;
-        // The native call can consume AP before the console trace is written.
-        MoveAPBefore = BestUnit.NumActionPoints();
-        if (bCheckApproach && (!Approach.CurrentMap() || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
-        {
-            UntilDecision = FMax(0.25, DecisionInterval);
-            return;
-        }
-        if (!PermitSubmission(PC, OrderGuard, BestUnit, FocusHistoryIndex, PlayerRef.ObjectID, true,
-            BestPath, BestAction, BestTargetIndex, bArea, BestLocations))
-            return;
-        // The native helper copies cursor waypoints. Clear them only for a confirmed local move.
-        PC.m_kPathingPawn.ClearAllWaypoints();
-        bSuccess = PC.GameStateMoveUnitSingle(XGUnit(BestUnit.GetVisualizer()), BestPath);
-        `log("Move unit" @ BestUnit.ObjectID @ "tiles" @ BestPath.Length
-            @ "to" @ BestPath[BestPath.Length - 1].X @ BestPath[BestPath.Length - 1].Y
-            @ BestPath[BestPath.Length - 1].Z @ "score" @ BestScore
-            @ "AP before" @ MoveAPBefore, , 'AutoplayXCom2');
+        StopWithStatus("Movement visualizer is unavailable", StatusRejected);
+        return false;
     }
-    else
+    Plan.bLeftWhileConcealed = Plan.BestPath.Length > 1 && Plan.BestPath[0] == Plan.BestUnit.TileLocation
+        && Plan.BestUnit.IsConcealed();
+    if (Plan.BestMovePlanner == "mission")
+        Plan.DispatchedContactEvidence = BuildDispatchedMissionContact(Plan.BestUnit, Plan.BestPath, Plan.BestMissionContactEvidence,
+            Plan.RemainingContactTiles, Plan.RemainingRoutineContactChecks, Plan.RemainingContactLOS);
+    else if (Plan.BestMovePlanner == "contact_search")
+        Plan.DispatchedContactEvidence = Plan.BestMissionContactEvidence;
+    // The native call can consume AP before the console trace is written.
+    MoveAPBefore = Plan.BestUnit.NumActionPoints();
+    if (Plan.bCheckApproach && (!Plan.Approach.CurrentMap() || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
     {
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(BestAction.AbilityObjectRef.ObjectID));
-        if (bArea && Ability != none && (Ability.GetMyTemplateName() == 'KillZone'
-            || Ability.GetMyTemplateName() == 'RocketLauncher' || Ability.GetMyTemplateName() == 'ShredderGun'))
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return false;
+    }
+    if (!PermitSubmission(PC, Plan.OrderGuard, Plan.BestUnit, Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID, true,
+        Plan.BestPath, Plan.BestAction, Plan.BestTargetIndex, Plan.bArea, Plan.BestLocations))
+        return false;
+    // The native helper copies cursor waypoints. Clear them only for a confirmed local move.
+    PC.m_kPathingPawn.ClearAllWaypoints();
+    Plan.bSuccess = PC.GameStateMoveUnitSingle(XGUnit(Plan.BestUnit.GetVisualizer()), Plan.BestPath);
+    `log("Move unit" @ Plan.BestUnit.ObjectID @ "tiles" @ Plan.BestPath.Length
+        @ "to" @ Plan.BestPath[Plan.BestPath.Length - 1].X @ Plan.BestPath[Plan.BestPath.Length - 1].Y
+        @ Plan.BestPath[Plan.BestPath.Length - 1].Z @ "score" @ Plan.BestScore
+        @ "AP before" @ MoveAPBefore, , 'AutoplayXCom2');
+    return true;
+}
+
+/** Recheck the footprint and any protected scenery, then confirm the live decision. */
+private function bool RefreshSelectedArea(out DecisionDispatch Plan)
+{
+    Plan.Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Plan.BestAction.AbilityObjectRef.ObjectID));
+    if (Plan.bArea && Plan.Ability != none && (Plan.Ability.GetMyTemplateName() == 'KillZone'
+        || Plan.Ability.GetMyTemplateName() == 'RocketLauncher' || Plan.Ability.GetMyTemplateName() == 'ShredderGun'))
+    {
+        if ((Plan.Ability.GetMyTemplateName() == 'KillZone' && !bSquadOverwatchSafe)
+            || (Plan.Ability.GetMyTemplateName() != 'KillZone' && !UseExplosiveGrenades)
+            || Plan.BestTargetIndex != 0 || !Plan.Approach.CurrentMap()
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)
+            || !class'APX_WeaponArea'.static.Refresh(AreaPlanner, Plan.BestUnit, Plan.Ability, Plan.FocusHistoryIndex,
+                Plan.BestAction, Plan.BestAim, Plan.BestLocations, Plan.DelayedThreatEnemies)
+            || !CanUseAction(Plan.BestUnit, Plan.BestAction, 0) || !Plan.Approach.CurrentMap()
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID))
         {
-            if ((Ability.GetMyTemplateName() == 'KillZone' && !bSquadOverwatchSafe)
-                || (Ability.GetMyTemplateName() != 'KillZone' && !UseExplosiveGrenades)
-                || BestTargetIndex != 0 || !Approach.CurrentMap()
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
-                || !class'APX_WeaponArea'.static.Refresh(AreaPlanner, BestUnit, Ability, FocusHistoryIndex,
-                    BestAction, BestAim, BestLocations, DelayedThreatEnemies)
-                || !CanUseAction(BestUnit, BestAction, 0) || !Approach.CurrentMap()
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
-            {
-                RememberRejectedAreaPlan(BestUnit, BestAction);
-                if (MissionRecorder != none)
-                    MissionRecorder.Marker("weapon_area_rejected", "ability_id=" $ BestAction.AbilityObjectRef.ObjectID);
-                UntilDecision = FMax(0.25, DecisionInterval);
-                return;
-            }
-        }
-        else if (bArea && !AreaPlanner.PrepareForActivation(
-            BestUnit, BestAction, BestAim, BestLocations))
-        {
-            RememberRejectedAreaPlan(BestUnit, BestAction);
+            RememberRejectedAreaPlan(Plan.BestUnit, Plan.BestAction);
             if (MissionRecorder != none)
-                MissionRecorder.Marker("area_revalidation_rejected", "unit=" $ BestUnit.ObjectID
-                    @ "ability_id=" $ BestAction.AbilityObjectRef.ObjectID
-                    @ "history=" $ `XCOMHISTORY.GetCurrentHistoryIndex()
-                    @ AreaPlanner.GetPreparationDiagnostic());
-            `log("Grenade preview rejected; replanning:" @ AreaPlanner.GetPreparationDiagnostic(), , 'AutoplayXCom2');
+                MissionRecorder.Marker("weapon_area_rejected", "ability_id=" $ Plan.BestAction.AbilityObjectRef.ObjectID);
             UntilDecision = FMax(0.25, DecisionInterval);
-            return;
+            return false;
         }
-        if (!bArea && ExplosionSnapshot != none && ExplosionSnapshot.Environment != none
-            && !CheckEnvironmentOrder(ExplosionSnapshot.Environment, BestUnit, BestAction,
-                BestTargetIndex, FocusHistoryIndex))
-            return;
-        if (bCheckApproach && (!Approach.CurrentMap() || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
-        {
-            UntilDecision = FMax(0.25, DecisionInterval);
-            return;
-        }
-        if (FireOrder != none && !bArea && !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
-        {
-            UntilDecision = FMax(0.25, DecisionInterval);
-            return;
-        }
-        // Cache ownership before submitting; the action may create a hack UI.
-        OwnedAbilityID = BestAction.AbilityObjectRef.ObjectID;
-        OwnedSourceID = BestUnit.ObjectID;
-        Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(OwnedAbilityID));
-        // Recheck the selected native input after all comparisons and diagnostic previews.
-        if (Ability == none || Ability.bRemoved || (bPreparingRun && (bArea || BestTargetIndex != 0
-            || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !CanUseMove(BestUnit, BestPath)
-            || !class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
-                FocusHistoryIndex, BestAction, OwnedAbilityID)
-            || !CanUseAction(BestUnit, BestAction, 0) || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
-            || (bGrappling && (bArea || BestTargetIndex != INDEX_NONE || !Approach.CurrentMap()
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !CanUseMove(BestUnit, BestPath)
-                || !class'APX_RepositionPlanner'.static.PrepareGrapple(BestUnit, MobilityDestination, DelayedThreatEnemies,
-                    FocusHistoryIndex, BestAction, BestLocations, OwnedAbilityID)
-                || !CanUseAction(BestUnit, BestAction, INDEX_NONE) || !Approach.CurrentMap()
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
-            || (Ability.GetMyTemplateName() == 'Interact_OpenDoor' && (bArea || !Approach.CurrentMap()
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !CanUseMove(BestUnit, BestPath)
-                || !class'APX_DoorCrossing'.static.Refresh(BestUnit, BestPath, FocusHistoryIndex, BestAction, BestTargetIndex)
-                || !CanUseAction(BestUnit, BestAction, BestTargetIndex) || !Approach.CurrentMap()
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
-            || ((Ability.GetMyTemplateName() == 'ChainShot'
-            || Ability.GetMyTemplateName() == 'Suppression' || Ability.GetMyTemplateName() == 'Demolition'
-            || Ability.GetMyTemplateName() == 'Insanity')
-            && (bArea || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
-                || !class'APX_NativeSkill'.static.RefreshOrder(BestUnit, Ability, BestAction, BestTargetIndex, FocusHistoryIndex)
-                || !CanUseAction(BestUnit, BestAction, BestTargetIndex)
-                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))))
-        {
-            if (CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
-            {
-                if (MissionRecorder != none)
-                    MissionRecorder.Marker("skill_revalidation_rejected", "ability_id=" $ OwnedAbilityID);
-                if (RejectedSkillFrame == DetonationCaptureFrame)
-                {
-                    StopWithStatus("Ability still unavailable after replanning", StatusNoPlan);
-                    return;
-                }
-                RejectedSkillFrame = DetonationCaptureFrame;
-            }
-            UntilDecision = FMax(0.25, DecisionInterval);
-            return;
-        }
-        if (BestTargetIndex >= 0 && BestTargetIndex < BestAction.AvailableTargets.Length)
-            ChosenTargetID = BestAction.AvailableTargets[BestTargetIndex].PrimaryTarget.ObjectID;
-        if (bPatrolActive && PatrolAmbushPlanner != none)
-        {
-            // The opener itself can kill the target or scatter its patrol.
-            // Classify the final native action while its source group still exists.
-            PatrolOrderHistory = `XCOMHISTORY.GetCurrentHistoryIndex();
-            bPatrolArm = bSelectedPatrolReaction && BestUnit.ObjectID == PatrolReactionUnitID
-                && BestAction.AbilityObjectRef.ObjectID == PatrolReactionAbilityID;
-            bPatrolOpener = !bPatrolArm && PatrolAmbushPlanner.IsActualOpener(
-                BestAction, BestTargetIndex, BestUnit);
-        }
-        if (!PermitSubmission(PC, OrderGuard, BestUnit, FocusHistoryIndex, PlayerRef.ObjectID, false,
-            BestPath, BestAction, BestTargetIndex, bArea, BestLocations))
-            return;
-        // Freeze IDs and native history before the actual submission, not the candidate scan.
-        bCaptureRoutineArm = !bArea && Ability != none
-            && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Ability.GetMyTemplateName()) != INDEX_NONE;
-        if (bCaptureRoutineArm)
-        {
-            if (!bRoutineOverwatchContext || BestScore > 2.0)
-                RoutineOverwatch.ExcludeFromStreak();
-            RoutineArmSource = OwnedSourceID;
-            RoutineArmAbility = OwnedAbilityID;
-            RoutineArmName = Ability.GetMyTemplateName();
-            RoutineArmTurn = PlayerState.PlayerTurnCount;
-            RoutineArmHistory = `XCOMHISTORY.GetCurrentHistoryIndex();
-        }
-        if (bSweepReserve)
-            SweepReserve.Spend(RoutineArmTurn, RoutineArmSource, RoutineArmHistory);
-        SubmittedContext = class'XComGameStateContext_Ability'.static.ActivateAbility_ReturnContext(
-            BestAction, BestTargetIndex, BestLocations);
-        OwnedActionContext = SubmittedContext;
-        bSuccess = SubmittedContext != none;
-        if (bCaptureRoutineArm)
-        {
-            if (bSuccess)
-                RoutineOverwatch.NoteAccepted(PlayerRef.ObjectID, RoutineArmTurn,
-                    RoutineArmSource, RoutineArmAbility, RoutineArmName, RoutineArmHistory);
-            else
-                RoutineOverwatch.InvalidateTurn();
-        }
-        RecordAction(BestUnit, BestAction, BestTargetIndex);
-        if (bSuccess && bRoutineOverwatchHold)
-        {
-            RoutinePositionHoldPlayerID = PlayerRef.ObjectID;
-            RoutinePositionHoldTurn = PlayerState.PlayerTurnCount;
-        }
-        `log("Ability" @ Ability.GetMyTemplateName() @ "unit" @ BestUnit.ObjectID
-            @ "target" @ ChosenTargetID @ "target index" @ BestTargetIndex @ "score" @ BestScore
-            @ "AP before" @ BestUnit.NumActionPoints(), , 'AutoplayXCom2');
     }
+    else if (Plan.bArea && !AreaPlanner.PrepareForActivation(
+        Plan.BestUnit, Plan.BestAction, Plan.BestAim, Plan.BestLocations))
+    {
+        RememberRejectedAreaPlan(Plan.BestUnit, Plan.BestAction);
+        if (MissionRecorder != none)
+            MissionRecorder.Marker("area_revalidation_rejected", "unit=" $ Plan.BestUnit.ObjectID
+                @ "ability_id=" $ Plan.BestAction.AbilityObjectRef.ObjectID
+                @ "history=" $ `XCOMHISTORY.GetCurrentHistoryIndex()
+                @ AreaPlanner.GetPreparationDiagnostic());
+        `log("Grenade preview rejected; replanning:" @ AreaPlanner.GetPreparationDiagnostic(), , 'AutoplayXCom2');
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return false;
+    }
+    if (!Plan.bArea && Plan.ExplosionSnapshot != none && Plan.ExplosionSnapshot.Environment != none
+        && !CheckEnvironmentOrder(Plan.ExplosionSnapshot.Environment, Plan.BestUnit, Plan.BestAction,
+            Plan.BestTargetIndex, Plan.FocusHistoryIndex))
+        return false;
+    if (Plan.bCheckApproach && (!Plan.Approach.CurrentMap() || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
+    {
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return false;
+    }
+    if (Plan.FireOrder != none && !Plan.bArea && !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID))
+    {
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return false;
+    }
+    return true;
+}
+
+/** Recheck the exact skill, weapon and target after previews, with a bounded retry for stale input. */
+private function bool RefreshSelectedAbility(out DecisionDispatch Plan)
+{
+    // Cache ownership before submitting; the action may create a hack UI.
+    OwnedAbilityID = Plan.BestAction.AbilityObjectRef.ObjectID;
+    OwnedSourceID = Plan.BestUnit.ObjectID;
+    Plan.Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(OwnedAbilityID));
+    // Recheck the selected native input after all comparisons and diagnostic previews.
+    if (Plan.Ability == none || Plan.Ability.bRemoved || (Plan.bPreparingRun && (Plan.bArea || Plan.BestTargetIndex != 0
+        || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !CanUseMove(Plan.BestUnit, Plan.BestPath)
+        || !class'APX_RepositionPlanner'.static.PrepareRun(Plan.BestUnit, Plan.BestPath, Plan.DelayedThreatEnemies,
+            Plan.FocusHistoryIndex, Plan.BestAction, OwnedAbilityID)
+        || !CanUseAction(Plan.BestUnit, Plan.BestAction, 0) || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
+        || (Plan.bGrappling && (Plan.bArea || Plan.BestTargetIndex != INDEX_NONE || !Plan.Approach.CurrentMap()
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !CanUseMove(Plan.BestUnit, Plan.BestPath)
+            || !class'APX_RepositionPlanner'.static.PrepareGrapple(Plan.BestUnit, Plan.MobilityDestination, Plan.DelayedThreatEnemies,
+                Plan.FocusHistoryIndex, Plan.BestAction, Plan.BestLocations, OwnedAbilityID)
+            || !CanUseAction(Plan.BestUnit, Plan.BestAction, INDEX_NONE) || !Plan.Approach.CurrentMap()
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
+        || (Plan.Ability.GetMyTemplateName() == 'Interact_OpenDoor' && (Plan.bArea || !Plan.Approach.CurrentMap()
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !CanUseMove(Plan.BestUnit, Plan.BestPath)
+            || !class'APX_DoorCrossing'.static.Refresh(Plan.BestUnit, Plan.BestPath, Plan.FocusHistoryIndex, Plan.BestAction, Plan.BestTargetIndex)
+            || !CanUseAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex) || !Plan.Approach.CurrentMap()
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
+        || ((Plan.Ability.GetMyTemplateName() == 'ChainShot'
+        || Plan.Ability.GetMyTemplateName() == 'Suppression' || Plan.Ability.GetMyTemplateName() == 'Demolition'
+        || Plan.Ability.GetMyTemplateName() == 'Insanity')
+        && (Plan.bArea || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)
+            || !class'APX_NativeSkill'.static.RefreshOrder(Plan.BestUnit, Plan.Ability, Plan.BestAction, Plan.BestTargetIndex, Plan.FocusHistoryIndex)
+            || !CanUseAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex)
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID))))
+    {
+        if (CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID))
+        {
+            if (MissionRecorder != none)
+                MissionRecorder.Marker("skill_revalidation_rejected", "ability_id=" $ OwnedAbilityID);
+            if (RejectedSkillFrame == DetonationCaptureFrame)
+            {
+                StopWithStatus("Ability still unavailable after replanning", StatusNoPlan);
+                return false;
+            }
+            RejectedSkillFrame = DetonationCaptureFrame;
+        }
+        UntilDecision = FMax(0.25, DecisionInterval);
+        return false;
+    }
+    return true;
+}
+
+/** Submit one checked ability and account for its reaction reserve. Return whether submission was attempted. */
+private function bool SubmitSelectedAbility(XComTacticalController PC, out DecisionDispatch Plan)
+{
+    local bool bCaptureRoutineArm;
+    local int RoutineArmSource, RoutineArmAbility, RoutineArmHistory, RoutineArmTurn;
+    local name RoutineArmName;
+
+    if (Plan.BestTargetIndex >= 0 && Plan.BestTargetIndex < Plan.BestAction.AvailableTargets.Length)
+        Plan.ChosenTargetID = Plan.BestAction.AvailableTargets[Plan.BestTargetIndex].PrimaryTarget.ObjectID;
+    if (Plan.bPatrolActive && PatrolAmbushPlanner != none)
+    {
+        // The opener itself can kill the target or scatter its patrol.
+        // Classify the final native action while its source group still exists.
+        Plan.PatrolOrderHistory = `XCOMHISTORY.GetCurrentHistoryIndex();
+        Plan.bPatrolArm = Plan.bSelectedPatrolReaction && Plan.BestUnit.ObjectID == Plan.PatrolReactionUnitID
+            && Plan.BestAction.AbilityObjectRef.ObjectID == Plan.PatrolReactionAbilityID;
+        Plan.bPatrolOpener = !Plan.bPatrolArm && PatrolAmbushPlanner.IsActualOpener(
+            Plan.BestAction, Plan.BestTargetIndex, Plan.BestUnit);
+    }
+    if (!PermitSubmission(PC, Plan.OrderGuard, Plan.BestUnit, Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID, false,
+        Plan.BestPath, Plan.BestAction, Plan.BestTargetIndex, Plan.bArea, Plan.BestLocations))
+        return false;
+    // Freeze IDs and native history before the actual submission, not the candidate scan.
+    bCaptureRoutineArm = !Plan.bArea && Plan.Ability != none
+        && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Plan.Ability.GetMyTemplateName()) != INDEX_NONE;
+    if (bCaptureRoutineArm)
+    {
+        if (!Plan.bRoutineOverwatchContext || Plan.BestScore > 2.0)
+            RoutineOverwatch.ExcludeFromStreak();
+        RoutineArmSource = OwnedSourceID;
+        RoutineArmAbility = OwnedAbilityID;
+        RoutineArmName = Plan.Ability.GetMyTemplateName();
+        RoutineArmTurn = Plan.PlayerState.PlayerTurnCount;
+        RoutineArmHistory = `XCOMHISTORY.GetCurrentHistoryIndex();
+    }
+    if (Plan.bSweepReserve)
+        SweepReserve.Spend(RoutineArmTurn, RoutineArmSource, RoutineArmHistory);
+    Plan.SubmittedContext = class'XComGameStateContext_Ability'.static.ActivateAbility_ReturnContext(
+        Plan.BestAction, Plan.BestTargetIndex, Plan.BestLocations);
+    OwnedActionContext = Plan.SubmittedContext;
+    Plan.bSuccess = Plan.SubmittedContext != none;
+    if (bCaptureRoutineArm)
+    {
+        if (Plan.bSuccess)
+            RoutineOverwatch.NoteAccepted(Plan.PlayerRef.ObjectID, RoutineArmTurn,
+                RoutineArmSource, RoutineArmAbility, RoutineArmName, RoutineArmHistory);
+        else
+            RoutineOverwatch.InvalidateTurn();
+    }
+    RecordAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex);
+    if (Plan.bSuccess && Plan.bRoutineOverwatchHold)
+    {
+        RoutinePositionHoldPlayerID = Plan.PlayerRef.ObjectID;
+        RoutinePositionHoldTurn = Plan.PlayerState.PlayerTurnCount;
+    }
+    `log("Ability" @ Plan.Ability.GetMyTemplateName() @ "unit" @ Plan.BestUnit.ObjectID
+        @ "target" @ Plan.ChosenTargetID @ "target index" @ Plan.BestTargetIndex @ "score" @ Plan.BestScore
+        @ "AP before" @ Plan.BestUnit.NumActionPoints(), , 'AutoplayXCom2');
+    return true;
+}
+
+/** Record the actual engine result. Only an accepted order advances plan memory and action counters. */
+private function RecordSubmittedOrder(out DecisionDispatch Plan)
+{
     if (MissionRecorder != none)
     {
-        if (bMove)
-            MissionRecorder.ChosenMove(BestUnit, BestPath, BestScore, bSuccess, BestMovePlanner,
-                DispatchedContactEvidence);
+        if (Plan.bMove)
+            MissionRecorder.ChosenMove(Plan.BestUnit, Plan.BestPath, Plan.BestScore, Plan.bSuccess, Plan.BestMovePlanner,
+                Plan.DispatchedContactEvidence);
         else
-            MissionRecorder.ChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, bSuccess);
+            MissionRecorder.ChosenAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore, Plan.bSuccess);
     }
-    if (!bSuccess)
+    if (!Plan.bSuccess)
     {
         StopWithStatus("Engine rejected planned action", StatusRejected);
         return;
     }
-    if (!bMove && !bArea && FireOrder != none && !bGrappling && !bPreparingRun)
-        RememberOpening(FireOrder, SubmittedContext, BestUnit.ObjectID, FocusHistoryIndex);
-    if (bGrappling)
-        RecordMove(BestUnit, BestPath, false);
-    if (bContactReactionSelected || (bMove && BestMovePlanner == "mission"
-        && RevealedOpeningSlot(BestMissionContactEvidence) > 0))
+    if (!Plan.bMove && !Plan.bArea && Plan.FireOrder != none && !Plan.bGrappling && !Plan.bPreparingRun)
+        RememberOpening(Plan.FireOrder, Plan.SubmittedContext, Plan.BestUnit.ObjectID, Plan.FocusHistoryIndex);
+    if (Plan.bGrappling)
+        RecordMove(Plan.BestUnit, Plan.BestPath, false);
+    if (Plan.bContactReactionSelected || (Plan.bMove && Plan.BestMovePlanner == "mission"
+        && RevealedOpeningSlot(Plan.BestMissionContactEvidence) > 0))
         bRevealedContactPrepared = true;
-    if (bMove && bPreContactChoice)
+    if (Plan.bMove && Plan.bPreContactChoice)
         bPreContactPoisonPrepared = true;
-    if (!bMove && bNativeStrikeOnly && BestUnit != none
-        && BestUnit.ObjectID == NativeStrikeAttackerID
-        && ChosenTargetID == FocusTargetID && Ability != none
-        && Ability.GetMyTemplateName() == 'DevastatingPunchMP')
+    if (!Plan.bMove && Plan.bNativeStrikeOnly && Plan.BestUnit != none
+        && Plan.BestUnit.ObjectID == Plan.NativeStrikeAttackerID
+        && Plan.ChosenTargetID == Plan.FocusTargetID && Plan.Ability != none
+        && Plan.Ability.GetMyTemplateName() == 'DevastatingPunchMP')
         ++NativeOpeningStrikesThisTurn;
-    if (bPatrolActive && PatrolAmbushPlanner != none)
+    if (Plan.bPatrolActive && PatrolAmbushPlanner != none)
     {
         if (MissionRecorder != none)
         {
-            if (bPatrolArm)
+            if (Plan.bPatrolArm)
                 MissionRecorder.RecordPatrolArm(PatrolAmbushPlanner.CurrentGroupID(),
-                    BestUnit.ObjectID, Ability.GetMyTemplateName(), PlayerState.PlayerTurnCount, PatrolOrderHistory);
-            else if (bPatrolOpener)
+                    Plan.BestUnit.ObjectID, Plan.Ability.GetMyTemplateName(), Plan.PlayerState.PlayerTurnCount, Plan.PatrolOrderHistory);
+            else if (Plan.bPatrolOpener)
                 MissionRecorder.RecordPatrolWindow(PatrolAmbushPlanner.CurrentGroupID(),
-                    PlayerState.PlayerTurnCount, PatrolOrderHistory, 'open');
+                    Plan.PlayerState.PlayerTurnCount, Plan.PatrolOrderHistory, 'open');
         }
         PatrolAmbushPlanner.NoteSubmitted(
-            bMove && bSelectedPatrolMove && BestUnit != none
-                && BestUnit.ObjectID == PatrolApproachUnitID
-                && BestPath.Length > 1
-                && BestPath[BestPath.Length - 1] == PatrolApproachDestination,
-            bPatrolArm, bPatrolOpener, !bCombatThreats && !bMove && !bArea && Ability != none
-                && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Ability.GetMyTemplateName()) != INDEX_NONE);
+            Plan.bMove && Plan.bSelectedPatrolMove && Plan.BestUnit != none
+                && Plan.BestUnit.ObjectID == Plan.PatrolApproachUnitID
+                && Plan.BestPath.Length > 1
+                && Plan.BestPath[Plan.BestPath.Length - 1] == Plan.PatrolApproachDestination,
+            Plan.bPatrolArm, Plan.bPatrolOpener, !Plan.bCombatThreats && !Plan.bMove && !Plan.bArea && Plan.Ability != none
+                && class'APX_CombatPlanner'.default.OverwatchAbilities.Find(Plan.Ability.GetMyTemplateName()) != INDEX_NONE);
     }
-    if (bMove)
+    if (Plan.bMove)
     {
-        if (bSelectedRoute && RouteTempo != none && BestUnit != none
-            && BestPath.Length > 1
-            && BestUnit.ObjectID == SelectedRouteUnitID
-            && BestPath[BestPath.Length - 1] == SelectedRouteDestination)
+        if (Plan.bSelectedRoute && RouteTempo != none && Plan.BestUnit != none
+            && Plan.BestPath.Length > 1
+            && Plan.BestUnit.ObjectID == Plan.SelectedRouteUnitID
+            && Plan.BestPath[Plan.BestPath.Length - 1] == Plan.SelectedRouteDestination)
         {
-            RouteTempo.RecordAccepted(BestUnit.ObjectID, BestPath[0],
-                BestPath[BestPath.Length - 1], BestRouteGoal,
-                PlayerState.PlayerTurnCount, bSelectedFirstBlue);
+            RouteTempo.RecordAccepted(Plan.BestUnit.ObjectID, Plan.BestPath[0],
+                Plan.BestPath[Plan.BestPath.Length - 1], Plan.BestRouteGoal,
+                Plan.PlayerState.PlayerTurnCount, Plan.bSelectedFirstBlue);
             if (MissionRecorder != none)
                 MissionRecorder.Marker("route_tempo",
-                    "unit=" $ BestUnit.ObjectID
-                    @ "first_blue_clear=" $ string(bSelectedFirstBlue)
-                    @ "goal_x=" $ BestRouteGoal.X
-                    @ "goal_y=" $ BestRouteGoal.Y
-                    @ "goal_z=" $ BestRouteGoal.Z
+                    "unit=" $ Plan.BestUnit.ObjectID
+                    @ "first_blue_clear=" $ string(Plan.bSelectedFirstBlue)
+                    @ "goal_x=" $ Plan.BestRouteGoal.X
+                    @ "goal_y=" $ Plan.BestRouteGoal.Y
+                    @ "goal_z=" $ Plan.BestRouteGoal.Z
                     @ "memory_entries=" $ RouteTempo.CountVisits());
         }
-        RecordMove(BestUnit, BestPath, bLeftWhileConcealed);
-        if (SweepReserve != none && BestScore > 2.0)
-            SweepReserve.NoteMove(PlayerRef.ObjectID, BestUnit.ObjectID, FocusHistoryIndex, DetonationCaptureFrame, BestPath);
+        RecordMove(Plan.BestUnit, Plan.BestPath, Plan.bLeftWhileConcealed);
+        if (SweepReserve != none && Plan.BestScore > 2.0)
+            SweepReserve.NoteMove(Plan.PlayerRef.ObjectID, Plan.BestUnit.ObjectID, Plan.FocusHistoryIndex, DetonationCaptureFrame, Plan.BestPath);
     }
-    if (bPostOpeningCheck && MissionRecorder != none)
+    if (Plan.bPostOpeningCheck && MissionRecorder != none)
         MissionRecorder.Marker("patrol_post_opening_cover",
-            "unit=" $ BestUnit.ObjectID @ "move_selected=" $ string(bMove)
-            @ "qualifies=" $ string(bPostOpeningCoverMove) @ "history=" $ FocusHistoryIndex);
+            "unit=" $ Plan.BestUnit.ObjectID @ "move_selected=" $ string(Plan.bMove)
+            @ "qualifies=" $ string(Plan.bPostOpeningCoverMove) @ "history=" $ Plan.FocusHistoryIndex);
     ++ActionsThisTurn;
-    if (BestScore > 2.0)
+    if (Plan.BestScore > 2.0)
         ++MeaningfulActionsThisTurn;
 }
 

@@ -220,24 +220,28 @@ def value_restrictions(sources: dict[Path, str]) -> list[str]:
     return failures
 
 
-def invalid_cover_query_arguments(source: str) -> list[tuple[int, int]]:
-    """Cover queries require vector variables for both const out inputs.
-
-    WOTC rejects a vector-returning call in either position even though its
-    return type matches. Check this known native API, not arbitrary functions.
-    """
+def invalid_query_inputs(source: str, method: str, positions: set[int]) -> list[tuple[int, int]]:
+    """Find expressions passed to known const out positions requiring addressable variables."""
     masked = mask_non_code(source)
     failures = []
     variable = re.compile(r'\w+(?:\s*\.\s*\w+|\s*\[[^\[\]]+\])*\s*$', re.S)
-    for call in re.finditer(r'\bGetCoverTypeForTarget\s*\(', masked, re.I):
+    for call in re.finditer(r'\b' + re.escape(method) + r'\s*\(', masked, re.I):
         if re.search(r'\bfunction\s+(?:\w+\s+)?$', masked[:call.start()], re.I):
             continue
         for number, (_, argument) in enumerate(call_arguments(masked, call.end()), 1):
-            if number > 2:
-                break
-            if not variable.fullmatch(argument):
+            if number in positions and not variable.fullmatch(argument):
                 failures.append((masked.count('\n', 0, call.start()) + 1, number))
     return failures
+
+
+def invalid_cover_query_arguments(source: str) -> list[tuple[int, int]]:
+    """The native cover query requires two vector variables before its angle output."""
+    return invalid_query_inputs(source, 'GetCoverTypeForTarget', {1, 2})
+
+
+def invalid_squad_visibility_arguments(source: str) -> list[tuple[int, int]]:
+    """The second argument of CanSquadSeeLocation binds a const out TTile in WOTC."""
+    return invalid_query_inputs(source, 'CanSquadSeeLocation', {2})
 
 
 def multiline_empty_log_conditions(source: str) -> list[int]:
@@ -337,6 +341,8 @@ def audit(sdk_root: Path, repo_root: Path) -> list[str]:
             failures.append(f"{file.name}:{line}: bare State assignment conflicts with the state keyword. Rename the variable.")
         for line, argument in invalid_cover_query_arguments(raw_source):
             failures.append(f"{file.name}:{line}: GetCoverTypeForTarget argument {argument} must be a vector variable for const out; assign expressions to locals first.")
+        for line, argument in invalid_squad_visibility_arguments(raw_source):
+            failures.append(f"{file.name}:{line}: CanSquadSeeLocation argument {argument} must be a TTile variable for const out.")
         for line in multiline_empty_log_conditions(raw_source):
             failures.append(f"{file.name}:{line}: empty log macro condition spans a newline; use an explicit true condition to avoid an empty if.")
         inherited = set()

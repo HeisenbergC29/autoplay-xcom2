@@ -3,6 +3,7 @@
 Numeric tests execute the actual pure UnrealScript methods. Path, target and
 Controller tests are source contracts; they do not execute native WOTC.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import unittest
 
@@ -189,7 +190,7 @@ class RevealedShooterSourceContracts(unittest.TestCase):
 
     def test_controller_logs_bounded_diagnostic_and_keeps_actual_native_dispatch(self):
         """The scan compares a proposal to the current leader before normal native dispatch."""
-        main = function_body(self.controller, "MakeDecision")
+        main = decision_flow(self.controller)
         scan = function_body(self.controller, "ChooseCompetitiveReposition")
         for key in ("SupportedShots", "ImprovedShots", "SafeRoutes", "RemainingTempoCoverChecks",
                     'MissionRecorder.Marker("offensive_reposition_scan"', "safe_native_paths=",
@@ -210,7 +211,7 @@ class RevealedShooterSourceContracts(unittest.TestCase):
 
     def test_chosen_move_records_winning_planner_after_every_replacement(self):
         """Each path replacement supplies provenance, including same-tile plans and the X4 fallback."""
-        main = function_body(self.controller, "MakeDecision")
+        main = decision_flow(self.controller)
         for statement in main.split("BestPath = ")[1:]:
             self.assertTrue(statement.split(";", 1)[1].lstrip().startswith("BestMovePlanner = "))
         labels = ["poison_escape", "offensive_reposition", "mission", "contact_search", "rescue",

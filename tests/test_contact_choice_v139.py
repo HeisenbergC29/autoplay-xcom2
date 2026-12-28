@@ -1,4 +1,5 @@
 """Run point 10 through production scoring, route checks and the native order boundary."""
+from decision_flow import decision_flow
 from copy import deepcopy
 import re
 from types import FunctionType, SimpleNamespace as NS
@@ -15,7 +16,7 @@ from test_ui_gating import function_body
 
 SOURCE = (CLASSES / "APX_ContactApproach.uc").read_text()
 CONTROL = CONTROLLER.read_text()
-MAIN = function_body(CONTROL, "MakeDecision")
+MAIN = decision_flow(CONTROL)
 
 
 def with_outputs(name, body):

@@ -3,6 +3,7 @@
 The numerical scorer and status policy execute directly from UnrealScript.
 All source contracts are read-only; no Windows/game run is claimed.
 """
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -329,7 +330,7 @@ class MedicalSource(unittest.TestCase):
             self.assertNotIn(key, move)
 
     def test_controller_ranks_medical_move_then_real_ability_next_decision(self):
-        decision = function_body(self.controller, "MakeDecision")
+        decision = decision_flow(self.controller)
         self.assertIn("class'APX_MissionPlanner'.static.ChooseMedicalMove(", decision)
         self.assertIn("CanUseMove(UnitState, CandidatePath, MedicalPatientID > 0)", decision)
         self.assertIn('MissionRecorder.Marker("medical_approach_candidate"', decision)

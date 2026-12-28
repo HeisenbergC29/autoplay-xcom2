@@ -1,4 +1,5 @@
 """#384. Verify movement receipts using recorder methods with controlled WOTC boundaries."""
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import re
@@ -34,7 +35,7 @@ def move_fields(uc):
 def controller_move(uc, submit, pathing, stop, recording=True):
     """Run the actual move branch and return handoff in MakeDecision on a controlled route."""
     source = CONTROLLER.read_text(encoding="utf-8-sig")
-    make = function_body(source, "MakeDecision")
+    make = decision_flow(source)
     prep = make.index("MissionRecorder.PrepareChosenMove(")
     start = make.index("OwnedAbilityID = 0;", prep)
     call = make.index("bSuccess = PC.GameStateMoveUnitSingle(", start)
@@ -284,7 +285,7 @@ class MovementReceiptTests(unittest.TestCase):
         group = function_body(source, "GameStateMoveUnit")
         self.assertIn("return GameStateMoveUnit(", single)
         self.assertLess(group.index("SubmitGameStateContext(StateChangeContainer);"), group.index("return true;"))
-        make = function_body(CONTROLLER.read_text(encoding="utf-8-sig"), "MakeDecision")
+        make = decision_flow(CONTROLLER.read_text(encoding="utf-8-sig"))
         self.assertEqual(1, make.count("PC.GameStateMoveUnitSingle("))
         self.assertLess(make.index("MoveAPBefore = BestUnit.NumActionPoints()"), make.index("PC.GameStateMoveUnitSingle("))
         self.assertIn('"AP before" @ MoveAPBefore', make)

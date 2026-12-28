@@ -1,4 +1,5 @@
 """A failed grenade preview rejects that plan, without dispatch or global OFF."""
+from decision_flow import decision_flow
 from pathlib import Path
 import unittest
 
@@ -54,7 +55,7 @@ class AreaReplanningTests(unittest.TestCase):
         self.assertIn('bAreaRejectionSaturated', function_body(self.source, 'CanUseAreaPlan'))
 
     def test_revalidation_failure_records_reason_and_returns_before_activation_without_stopping(self):
-        decision = function_body(self.source, 'MakeDecision')
+        decision = decision_flow(self.source)
         start = decision.index('if (bArea && !AreaPlanner.PrepareForActivation(')
         rejected = braced_body(decision, decision.index('{', start))
         for operation in ('RememberRejectedAreaPlan(', 'area_revalidation_rejected',

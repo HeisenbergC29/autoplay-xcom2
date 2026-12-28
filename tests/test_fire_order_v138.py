@@ -1,6 +1,7 @@
 """#490, #548 and #550. Exercise actual UC qualification, comparison and controller fragments.
 Native caches, committed results, action submission and mission priorities are doubles.
 """
+from decision_flow import decision_flow
 from types import FunctionType, SimpleNamespace as NS
 import re
 import unittest
@@ -16,7 +17,7 @@ from test_ui_gating import CLASSES, function_body
 
 SOURCE = (CLASSES / "APX_FireOrder.uc").read_text()
 CONTROLLER = evidence.CONTROLLER
-MAIN = function_body(CONTROLLER, "MakeDecision")
+MAIN = decision_flow(CONTROLLER)
 
 
 def section(first, after):

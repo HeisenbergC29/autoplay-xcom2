@@ -5,6 +5,7 @@ controller endpoint gate and dispatch marker are linked. Native positions,
 reachable paths, preliminary position values and the recorder sink are fixtures.
 No native WOTC gameplay or claim of a safe route in the reported mission.
 """
+from decision_flow import decision_flow
 from types import SimpleNamespace as NS
 import unittest
 
@@ -103,7 +104,7 @@ class PriorityContactTileTests(unittest.TestCase):
             self.assertFalse(guard(*args))
         self.assertEqual("status=-1 reason=decision_budget tile_allowance_left=4 pairs_left=182 los_left=453",
                          self.route.describe(-1,"decision_budget",182,4,453))
-        controller=function_body(previous.CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
+        controller=decision_flow(previous.CONTROLLER.read_text(encoding="utf-8-sig"))
         self.assertLess(controller.index("CountRoutineContactUnits(PlayerRef.ObjectID)"),
                         controller.index("--RoutineUnitsRemaining;"))
         self.assertLess(controller.index("RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance"),

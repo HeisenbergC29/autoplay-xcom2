@@ -1,4 +1,5 @@
 """Exercise the actual last-soldier comparison through MakeDecision with native state doubles."""
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ from uc_math import load_uc_function
 
 SOURCE = (CLASSES / 'APX_LastSoldier.uc').read_text()
 CONTROLLER = (CLASSES / 'APX_Controller.uc').read_text()
-DECISION = function_body(CONTROLLER, 'MakeDecision')
+DECISION = decision_flow(CONTROLLER)
 COMBAT = CLASSES / 'APX_CombatPlanner.uc'
 MISSION = CLASSES / 'APX_MissionPlanner.uc'
 

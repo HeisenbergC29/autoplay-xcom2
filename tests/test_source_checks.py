@@ -318,6 +318,36 @@ class CoverQueryOutArgumentTests(unittest.TestCase):
                 self.assertEqual(CHECKS.invalid_cover_query_arguments(file.read_text()), [])
 
 
+class VisibilityQueryTests(unittest.TestCase):
+    """Reproduce the v182 visibility error and distinguish normal read positions."""
+
+    def test_squad_endpoint_expression(self):
+        """A matching return type does not make a conversion call a variable."""
+        source = ("class'X2TacticalVisibilityHelpers'.static.CanSquadSeeLocation(\n"
+                  "    Soldier.GetAssociatedPlayerID(), `XWORLD.GetTileCoordinatesFromPosition(Endpoint));")
+        self.assertEqual([(1, 2)], CHECKS.invalid_squad_visibility_arguments(source))
+        fixed = source.replace('`XWORLD.GetTileCoordinatesFromPosition(Endpoint)', 'EndpointTile')
+        self.assertEqual([], CHECKS.invalid_squad_visibility_arguments(fixed))
+
+    def test_query_slots_and_scopes(self):
+        """Ignore nested commas, other argument positions, comments, literals and declarations."""
+        source = ('static function bool CanSquadSeeLocation(int ID, const out TTile Tile);\n'
+                  'if (CanSquadSeeLocation(ID(A,B), Impact.Tile, Conditions())) return;\n'
+                  'CanSquadSeeLocation(ID, Path[Step]); // CanSquadSeeLocation(ID, MakeTile())\n'
+                  'Message = "CanSquadSeeLocation(ID, MakeTile())";\n'
+                  'if (cansquadseelocation(ID, MakeTile(A,B))) return;')
+        self.assertEqual([(5, 2)], CHECKS.invalid_squad_visibility_arguments(source))
+        self.assertEqual([(1, 3)], CHECKS.invalid_query_inputs('Read(F(X,Y), Tile, G());', 'Read', {2, 3}))
+
+    def test_all_mod_visibility_queries(self):
+        """Run the scan on every class even without SDK sources on public runners."""
+        files = list((ROOT / 'AutoplayXCom2/Src').rglob('*.uc'))
+        self.assertTrue(files)
+        for file in files:
+            with self.subTest(file=file.name):
+                self.assertEqual([], CHECKS.invalid_squad_visibility_arguments(file.read_text()))
+
+
 class LogMacroConditionTests(unittest.TestCase):
     def test_rejects_multiline_empty_conditions_reported_by_compiler(self):
         source = (

@@ -1,4 +1,5 @@
 """#602. Exercise the common order boundary and replay separate grenade owners in one session."""
+from decision_flow import decision_flow
 from copy import copy
 import re
 from types import SimpleNamespace as NS
@@ -153,7 +154,7 @@ class GuardTests(unittest.TestCase):
     def test_move_submission(self):
         """Run the final move branch and confirm no waypoint clearing or motion after control is lost."""
         self.as_move()
-        body = function_body(CONTROLLER,'MakeDecision')
+        body = decision_flow(CONTROLLER)
         start = body.index('if (!PermitSubmission(')
         end = body.index(';',body.index('bSuccess = PC.GameStateMoveUnitSingle',start))
         dispatch = compile_fragment('Move','',body[start:end+1],dict(PermitSubmission=self.permit,PC=self.pc,
@@ -171,7 +172,7 @@ class GuardTests(unittest.TestCase):
 
     def test_ability_submission(self):
         """Only the still-owned input reaches the controller send and its recording in the ZIP."""
-        body = function_body(CONTROLLER,'MakeDecision')
+        body = decision_flow(CONTROLLER)
         start = body.index('if (!PermitSubmission(',body.index('bSuccess = PC.GameStateMoveUnitSingle'))
         end = body.index('bSuccess = SubmittedContext',start)
         code = body[start:end].replace("class'XComGameStateContext_Ability'.static.ActivateAbility_ReturnContext",'Send')

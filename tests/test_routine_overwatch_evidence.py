@@ -3,6 +3,7 @@
 This tests native history correlation and production controller fragments,
 not WOTC execution. No raw gameplay logs are included.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import re
 from types import SimpleNamespace as NS
@@ -379,7 +380,7 @@ class ControllerWindowTests(unittest.TestCase):
         self.selection.weapon(1).Ammo=6
         self.selection.weapon(2).Ammo=6
         self.source=(CLASSES/"APX_Controller.uc").read_text(encoding="utf-8-sig")
-        self.decision=function_body(self.source,"MakeDecision")
+        self.decision=decision_flow(self.source)
         self.markers=[]
         # Unbounded capture for the existing behavioral fixtures; the real
         # deferred queue and Emit are exercised by the recorder-budget tests.

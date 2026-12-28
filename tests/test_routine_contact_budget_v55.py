@@ -3,6 +3,7 @@
 Native path, actor, LOS and position scoring are controlled fixtures; no
 gameplay prediction or native WOTC execution is claimed.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import re
 from types import SimpleNamespace as NS
@@ -495,7 +496,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
     def controller_selection(self, proposals, initial=2, reject=(), visited=(), traces=None,
                              dispatch=None, remaining=(1024,128,512)):
         """Execute the actual controller comparison and native-validation gate."""
-        make = function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
+        make = decision_flow(CONTROLLER.read_text(encoding="utf-8-sig"))
         start = make.index("if (bCandidateMove\n            && TraceCandidateMove")
         end = make.index("if (MissionMoveOutcome != \"selected\"",start)
         gate = make[start:end]
@@ -971,7 +972,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
 
     def test_scope_and_shared_budget_are_wired_to_real_controller(self):
         """Keep nonroutine consumers, snapshot caps and LOS/tile limits unchanged."""
-        make = function_body(CONTROLLER.read_text(encoding="utf-8-sig"),"MakeDecision")
+        make = decision_flow(CONTROLLER.read_text(encoding="utf-8-sig"))
         self.assertEqual(2,make.count("RemainingRoutineContactChecks = "))
         self.assertIn("RoutineContactAllowance, RoutineTileAllowance, RemainingContactLOS",make)
         self.assertIn("RemainingContactDetectors = RoutineContactAllowance",make)

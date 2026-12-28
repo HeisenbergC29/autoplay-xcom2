@@ -1,5 +1,6 @@
 """Run native skill methods on the shared combat, offer and equipment fixtures."""
 from copy import copy
+from decision_flow import dispatch_stage
 import re
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -128,8 +129,8 @@ class SkillFixture:
     def dispatch(self, slot, **activation):
         """Execute the controller's final recheck with a substitute for sending to WOTC."""
         code = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
-        start = code.index('if (Ability == none', code.index('// Recheck the selected native input'))
-        body = code[start:code.index('if (BestTargetIndex >= 0', start)]
+        validation = dispatch_stage(code, 'RefreshSelectedAbility', True)
+        body = validation[validation.index('if (Ability == none'):]
         body = body.replace("class'APX_NativeSkill'.static.RefreshOrder", "Refresh")
         body = body.replace("class'APX_DoorCrossing'.static.", "DoorCrossing.")
         body = body.replace('"ability_id=" $ OwnedAbilityID', '"ability_id=" + str(OwnedAbilityID)')

@@ -3,6 +3,7 @@
 The UC adapters compile only the statements exercised here. No game, RNG, path
 prediction outside the existing melee fixture or private logs are required.
 """
+from decision_flow import decision_flow
 from copy import deepcopy
 import re
 from types import FunctionType, SimpleNamespace as NS
@@ -114,7 +115,7 @@ class RecordingContract(unittest.TestCase):
         self.assertIn("PreparedChoiceFields $= TargetFields;", prepare)
         self.assertNotIn("TargetFields", function_body(RECORDER, "CandidateAction"))
         self.assertNotIn("TargetFields", function_body(RECORDER, "ChosenAction"))
-        decision = function_body(CONTROLLER, "MakeDecision")
+        decision = decision_flow(CONTROLLER)
         self.assertEqual(1, decision.count("new(self) class'APX_TargetAlternative'"))
         binding = "TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore)"
         self.assertEqual(4, decision.count(binding))
@@ -171,7 +172,7 @@ class TargetEvidence(unittest.TestCase):
 
     def event(self, accepted=True, after=None):
         """Freeze, allow a history change, submit the result and parse a real APXREC entry."""
-        make = function_body(CONTROLLER, "MakeDecision")
+        make = decision_flow(CONTROLLER)
         start = make.rindex("if (TargetReview != none)")
         end = make.index(";", make.index("MissionRecorder.PrepareChosenAction(", start)) + 1
         prepare = compile_fragment("Prepare",

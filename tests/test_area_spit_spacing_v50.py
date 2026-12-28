@@ -3,6 +3,7 @@
 Pure scores execute the UnrealScript source with uc_math. Source contracts
 and a synthetic log E2E are not a compiler or an actual WOTC gameplay test.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 import unittest
 
@@ -102,8 +103,8 @@ class AreaSpitSourceContracts(unittest.TestCase):
         self.assertIn("++SafeRoutes", choose)
         self.assertIn('"area_spit_reposition_retains_shot"', choose)
         self.assertIn('"area_spit_reposition_opens_squad_lane"', choose)
-        self.assertIn("if (ChooseCompetitiveReposition(", function_body(self.controller, "MakeDecision"))
-        self.assertIn("GameStateMoveUnitSingle(", function_body(self.controller, "MakeDecision"))
+        self.assertIn("if (ChooseCompetitiveReposition(", decision_flow(self.controller))
+        self.assertIn("GameStateMoveUnitSingle(", decision_flow(self.controller))
 
     def test_opened_lane_requires_a_real_no_targets_action(self):
         """Rulers, missing caches and blocked abilities cannot appear to be usable shots."""

@@ -1,5 +1,6 @@
 """Exercise the same-turn return exception and its evidence in the public report CLI."""
 
+from decision_flow import decision_flow
 from itertools import product
 from pathlib import Path
 import unittest
@@ -28,11 +29,12 @@ class PostRevealReturnTests(unittest.TestCase):
     def test_newest_matching_record_consumes_return_on_accepted_move_only(self):
         """Check soldier, direction, turn and commit boundaries of the live visit journal."""
         source = CONTROLLER.read_text()
-        main = function_body(source, "MakeDecision")
+        main = decision_flow(source)
         commit = function_body(source, "RecordMove")
         gate = function_body(source, "CanUseMove")
         self.assertIn("VisitedPositions.Length = 0;", main[main.index("if (PlayerState.PlayerTurnCount != LastTurn)"):])
-        epoch = main[main.index("if (BerserkerFocusHistory !="):main.index("BerserkerFocusHistory = `XCOMHISTORY;")]
+        focus = function_body(source, 'ResolveMeleeFocus')
+        epoch = focus[focus.index("if (BerserkerFocusHistory !="):focus.index("BerserkerFocusHistory = `XCOMHISTORY;")]
         for token in ("BerserkerFocusStartIndex != FocusStartIndex", "BerserkerFocusBattleID != FocusBattle.ObjectID",
                       "BerserkerFocusPlayerID != PlayerRef.ObjectID", "FocusHistoryIndex < BerserkerFocusLastHistory",
                       "VisitedPositions.Length = 0;"):

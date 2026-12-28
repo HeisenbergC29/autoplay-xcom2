@@ -1,4 +1,5 @@
 """Execute the real Aid Protocol comparison and controller choice with native-state doubles."""
+from decision_flow import decision_flow
 from itertools import permutations
 import re
 from types import FunctionType, SimpleNamespace as NS
@@ -14,7 +15,7 @@ from uc_math import load_uc_function
 SOURCE = (CLASSES / "APX_AidTiming.uc").read_text(encoding="utf-8-sig")
 CONTROLLER = (CLASSES / "APX_Controller.uc").read_text(encoding="utf-8-sig")
 COMBAT = CLASSES / "APX_CombatPlanner.uc"
-DECISION = function_body(CONTROLLER, "MakeDecision")
+DECISION = decision_flow(CONTROLLER)
 FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID CooldownTurns DefenseBonus " \
          "PointCost OtherValue OriginRisk EndRisk TransitRisk OtherBasis Reaction Reason " \
          "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \

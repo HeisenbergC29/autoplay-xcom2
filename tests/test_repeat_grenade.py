@@ -16,6 +16,7 @@ from test_detonation_escape import CONTROLLER, PLANNER
 from test_live_unit_stats import UCArray
 from test_pending_detonation import Tile, ref
 from test_routine_contact_budget_v55 import CLASSES, compile_fragment
+from decision_flow import decision_flow
 from test_ui_gating import function_body
 from uc_math import load_uc_function
 
@@ -370,7 +371,7 @@ class RepeatDecisionTests(unittest.TestCase):
     def test_source_connects_only_combat_scoring_to_current_dispatch(self):
         """The recorder does not create the observation or dispatch an extra action."""
         choice=function_body(PLANNER,"ChooseMove")
-        decision=function_body(CONTROLLER,"MakeDecision")
+        decision=decision_flow(CONTROLLER)
         self.assertLess(decision.index("RepeatRisk.Refresh("),decision.index("RepeatRisk.Prepare("))
         self.assertLess(decision.index("RepeatRisk.Prepare("),decision.index("FailedSweepReason, RepeatRisk, PullView, PairOpening)"))
         self.assertLess(choice.index("GetMoveAttackOptions("),choice.index("CompareRepeatGrenadeMove("))

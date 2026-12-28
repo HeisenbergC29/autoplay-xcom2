@@ -1,5 +1,6 @@
 """Check native snapshot boundaries, reserve evidence and group identity for v48 patrol windows."""
 
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import unittest
@@ -111,7 +112,7 @@ class PatrolRecorderTests(unittest.TestCase):
 
     def test_accepted_arms_openers_and_confirmed_waits_supply_boundaries(self):
         """Read the pre-dispatch frame, then emit a window only after success or a confirmed wait."""
-        decision = function_body(CONTROLLER, 'MakeDecision')
+        decision = decision_flow(CONTROLLER)
         steps = ['PatrolOrderHistory =', 'ActivateAbility_ReturnContext(', 'if (!bSuccess)',
                  'MissionRecorder.RecordPatrolArm(', 'MissionRecorder.RecordPatrolWindow(']
         indices = [decision.index(term) for term in steps]

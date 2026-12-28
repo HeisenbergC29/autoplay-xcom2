@@ -4,6 +4,7 @@ The limited UC adapter runs the real policy and evacuation branches, not
 UnrealScript bytecode or pathfinding. The ZIP/CLI test exercises the analyzer
 on synthetic observations. Actual Kismet execution and EVAC require WOTC.
 """
+from decision_flow import decision_flow
 import os
 from pathlib import Path
 import re
@@ -312,7 +313,7 @@ class EvacuationIntegrationContracts(unittest.TestCase):
         use = function_body(controller, "CanUseAction")
         self.assertLess(use.index("Ability.OwnerStateObject.ObjectID != UnitState.ObjectID"),
                         use.index("IsRequiredSweepEvacuationBlocked(UnitState)"))
-        decide = function_body(controller, "MakeDecision")
+        decide = decision_flow(controller)
         self.assertIn('Marker("evacuation_blocked"', decide)
         self.assertLess(decide.index("IsRequiredSweepEvacuationBlocked(BestUnit)"),
                         decide.index("MissionRecorder.PrepareChosenAction("))

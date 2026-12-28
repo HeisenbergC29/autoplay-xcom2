@@ -4,6 +4,7 @@ The numeric policy runs actual UnrealScript source, while path/discovery
 assertions are contracts, NOT a simulation of UnrealScript native execution.
 Private game logs are deliberately not copied into the repository.
 """
+from decision_flow import decision_flow
 from pathlib import Path
 from itertools import permutations
 import math
@@ -169,7 +170,7 @@ class NativeRecoverySourceSafety(unittest.TestCase):
 
     def test_recovery_runs_once_after_normal_and_ambush_plans_before_dispatch(self):
         """Bind the gate to squad-wide arbitration and the common native dispatch."""
-        decision = function_body(self.controller, "MakeDecision")
+        decision = decision_flow(self.controller)
         gate = decision.index("ShouldSearchSabotageRecovery(BestScore,")
         for normal in ("ChooseLootMove(", "ExplorationPlanner.ChooseMove(",
                        "PatrolAmbushPlanner.ChooseReactionSupport(", "ChoosePreparation("):

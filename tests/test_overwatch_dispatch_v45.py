@@ -1,4 +1,5 @@
 """Follow native Overwatch selection from squad visibility to each submission path."""
+from decision_flow import decision_flow
 from pathlib import Path
 import re
 import unittest
@@ -21,7 +22,7 @@ class OverwatchDispatchTests(unittest.TestCase):
         cls.combat = (CLASSES / "APX_CombatPlanner.uc").read_text()
         cls.squad = (CLASSES / "APX_SquadPlanner.uc").read_text()
         cls.mission = (CLASSES / "APX_MissionPlanner.uc").read_text()
-        cls.main = function_body(cls.controller, "MakeDecision")
+        cls.main = decision_flow(cls.controller)
 
     def test_one_squad_snapshot_before_any_command(self):
         """Current native squad visibility supplies one answer, refreshed for each decision."""

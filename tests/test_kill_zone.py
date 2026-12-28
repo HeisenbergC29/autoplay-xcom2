@@ -168,6 +168,24 @@ class ZoneTests(unittest.TestCase):
             with self.subTest(key=key), patch.object(obj,key,value):
                 self.assertFalse(self.choose()[0])
 
+    def test_squad_visibility_at_final_endpoint(self):
+        """Check the final tile at scan and refresh, skipping the API for unrestricted cursors."""
+        visible = Mock(return_value=True)
+        self.m.env['CanSquadSeeLocation'] = visible
+        self.api = bind(self.m.env)
+        self.assertTrue(self.choose()[0])
+        visible.assert_not_called()
+        self.cursor.bRestrictToSquadsightRange = True
+        self.assertTrue(self.choose()[0])
+        self.assertGreater(visible.call_count, 0)
+        expected = (self.a.unit.ControllingPlayer.ObjectID, 12)
+        self.assertTrue(all(call.args == expected for call in visible.call_args_list))
+        visible.reset_mock()
+        visible.return_value = False
+        self.assertFalse(self.refresh())
+        visible.assert_called_once_with(*expected)
+        self.assertFalse(self.choose()[0])
+
     def test_geometry_and_targets(self):
         """Filtered civilians remain protected. Repeated or unmarked actors give no extra value."""
         self.assertEqual(22,self.api.ZoneValue(5,2))

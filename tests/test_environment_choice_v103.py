@@ -1,4 +1,5 @@
 """#390. Compare the original four native slots with three confirmed nearby hostiles."""
+from decision_flow import decision_flow
 from copy import copy
 from dataclasses import dataclass
 import math
@@ -468,7 +469,7 @@ class ChoiceTests(unittest.TestCase):
 
     def test_controller_entry_and_replan_without_same_frame_retry(self):
         """Execute the initialization and pre-ownership guard extracted from MakeDecision."""
-        make = function_body(forecast.alt.CONTROLLER, "MakeDecision")
+        make = decision_flow(forecast.alt.CONTROLLER)
         start = make.index("if (bVisibleThreats && RejectedEnvironmentFrame")
         end = make.index("if (bVisibleThreats && DelayedThreatEnemies", start)
         create = make[start:end].replace("new(self) class'APX_EnvironmentTarget'", "Options")

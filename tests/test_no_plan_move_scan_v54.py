@@ -5,6 +5,7 @@ actual scan, path rejection, stop guard and recorder budget are linked.
 These are bounded source-control-flow tests, not a native tactical simulation.
 """
 from pathlib import Path
+from decision_flow import decision_flow
 import re
 from types import SimpleNamespace as NS
 import unittest
@@ -84,7 +85,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         self.controller = CONTROLLER.read_text(encoding="utf-8-sig")
         self.goal_body = function_body(self.mission, "FindGoal")
         self.move_body = function_body(self.mission, "ChooseMove")
-        self.decision = function_body(self.controller, "MakeDecision")
+        self.decision = decision_flow(self.controller)
         self.reposition = REPOSITION.read_text(encoding="utf-8-sig")
         self.unit_reference = NS(ObjectID=1)
         self.unit = NS(ObjectID=1, TileLocation=0, NumActionPoints=lambda: 2,
