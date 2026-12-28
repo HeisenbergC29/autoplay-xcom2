@@ -883,6 +883,7 @@ class RecorderBudgetTests(unittest.TestCase):
         body=self.decision[start:end]
         routes.compile_fragment("ChosenResult","",body,
             dict(MissionRecorder=self.recorder,bMove=move,bArea=False,FireOrder=None,BestUnit=unit_state,
+                 bGrappling=False,bPreparingRun=False,
                  BestAction=action,BestTargetIndex=0,BestScore=score,bSuccess=accepted,
                  bContactReactionSelected=False, StopWithStatus=self.stop,StatusRejected="Rejected"))()
 

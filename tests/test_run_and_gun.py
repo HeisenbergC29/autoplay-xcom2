@@ -67,7 +67,7 @@ class RunTests(unittest.TestCase):
         self.shot.AvailableTargetCurrIndex = 0
         a.cache.AvailableActions = UCArray([a.order,self.shot])
         a.case.gear.fx.observe(u,0)
-        u.FindAbility = lambda name:ref(120 if name == 'RunAndGun' else 122)
+        u.FindAbility = lambda name:ref({'RunAndGun':120,'StandardMove':122}.get(name,0))
         u.IsConcealed = lambda:False
         u.ActionPoints = UCArray(['std','std'])
         u.NumActionPointsForMoving = lambda:2
@@ -80,11 +80,12 @@ class RunTests(unittest.TestCase):
         self.lane = Mock(return_value=1)
         self.planner = NS(HasLegalMove=lambda _:True, ReadDetonationPathAP=Mock(return_value=2),
                           ShouldEvacuate=lambda _:False, CanAttackWithActionPoints=Mock(return_value=True))
-        self.api = mobility_methods(dict(a.f.env, Planner=self.planner, UCArray=UCArray,
+        self.env = dict(a.f.env, Planner=self.planner, UCArray=UCArray,
             Assign=lambda x,y:vars(x).update(vars(y)), Types=NS(RunAndGunActionPoint='run',StandardActionPoint='std'),
             HasVisibleRuler=lambda _:False, X2AbilityCost_ActionPoints=lambda x:x, XGUnit=lambda x:x,
             ValidCost=lambda *_:True, X2Effect_GrantActionPoints=lambda x:x, eHostility_Neutral='neutral',
-            SupportsForecast=lambda x:x == a.link, PoisonExitShotLane=self.lane))
+            SupportsForecast=lambda x:x == a.link, PoisonExitShotLane=self.lane)
+        self.api = mobility_methods(self.env)
 
     def prepare(self):
         """Request one input and retain the real route score with no ordered movement."""
@@ -144,7 +145,7 @@ class RunTests(unittest.TestCase):
         """Exercise actual controller routing for a combat movement outside the routine travel branch."""
         source = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
         body = source[source.index('if (bMove',source.index('// A non-urgent route')):source.index('// Freeze diagnostic')]
-        body = body.replace("class'APX_MissionPlanner'.static.",'')
+        body = re.sub(r'//[^\n]*','',body).replace("class'APX_MissionPlanner'.static.",'')
         env = dict(bVisibleThreats=True,bArea=False,BestMovePlanner='mission',bSelectedRoute=False,
                    MobilityUnitID=1,MobilityDestination=4,bCheckApproach=False,bSquadUrgentHealAvailable=False,
                    bAnyReadyObjective=False,bPatrolActive=False,CivilianMargin=-1,DetonationDecisionHistory=-1,
@@ -153,7 +154,8 @@ class RunTests(unittest.TestCase):
                    FocusHistoryIndex=42,PlayerRef=ref(1),Reposition=self.api,DelayedThreatEnemies=self.a.f.visible,
                    MissionRecorder=self.a.case.recorder,RunAction=NS(),CanUseAction=self.a.budget,BestLocations=UCArray())
         env.update(changes)
-        return compile_fragment('Select','bMove=True,bPreparingRun=False',body+'return bPreparingRun && !bMove;',env)()
+        return compile_fragment('Select','bMove=True,bPreparingRun=False,bGrappling=False,BestLocations=BestLocations',
+                                body+'return (bPreparingRun || bGrappling) && !bMove;',env)()
 
     def test_priorities(self):
         """No substitution after an urgent, different or otherwise disqualified route wins."""

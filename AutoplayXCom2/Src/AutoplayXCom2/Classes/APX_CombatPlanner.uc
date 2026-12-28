@@ -3656,6 +3656,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'Grapple')
+        return "grapple_to_selected_endpoint";
     if (AbilityName == 'RunAndGun')
         return "retain_shot_after_move";
     if (AbilityName == 'Demolition')

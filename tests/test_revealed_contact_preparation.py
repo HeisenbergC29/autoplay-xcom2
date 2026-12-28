@@ -413,6 +413,7 @@ AmbushUnit = none; AmbushAction = none; AmbushTargetIndex = -1; ContactArmValue 
                      PlayerRef=NS(ObjectID=915), FocusHistoryIndex=97, bMove=move, bArea=False,
                      bContactReactionSelected=prepared, AmbushOutcome='', bCoordinateOpening=False,
                      CivilianMargin=-1, ContactOpening=self.planner, FireOrder=None,
+                     bGrappling=False,bPreparingRun=False,
                      MissionRecorder=recorder, DecisionInterval=.1, Native=NS(ActivateAbility_ReturnContext=submit),
                      StopWithStatus=Mock(), StatusNoPlan=9, StatusRejected=10, RejectedContactFrame=rejected,
                      bRevealedContactPrepared=False)

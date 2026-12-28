@@ -129,7 +129,7 @@ class SkillFixture:
         body = body.replace("RejectedSkillFrame", "Case.rejected")
         env = dict(BestUnit=self.unit, BestAction=self.order, Ability=self.first, BestTargetIndex=slot,
                    Case=self, DetonationCaptureFrame=self.f.frame, MissionRecorder=None, StatusNoPlan='no_plan',
-                   bPreparingRun=False,
+                   bPreparingRun=False,bGrappling=False,INDEX_NONE=-1,
                    StopWithStatus=self.stop, OwnedAbilityID=self.first.ObjectID,
                    FocusHistoryIndex=self.f.index, PlayerRef=ref(1), bArea=False, FMax=max, DecisionInterval=0.2,
                    Refresh=lambda *args: self.skill.RefreshOrder(*args)[0], CanUseAction=self.budget,
@@ -139,10 +139,11 @@ class SkillFixture:
 
     def receipt(self, slot, score, outcome):
         """Send a chosen receipt to the real emitter and supply a resolved native context."""
-        target = self.order.AvailableTargets[slot].PrimaryTarget.ObjectID
+        target = self.order.AvailableTargets[slot].PrimaryTarget.ObjectID if slot >= 0 else 0
         env = self.case.env
         env.update(Breakdown=NS(), AllowsShield=0)
-        self.case.gear.objects[target] = self.f.objects[target]
+        if target:
+            self.case.gear.objects[target] = self.f.objects[target]
         self.first.GetShotBreakdown = lambda row, table: self.f.shot_preview(row)[0]
         self.first.GetDamagePreview = lambda *_: None
         env['PrepareChosenAction'](self.unit, self.order, slot, score)

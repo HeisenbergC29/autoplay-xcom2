@@ -4512,7 +4512,8 @@ function MakeDecision(XComTacticalController PC)
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction, RunAction;
-    local bool bPreparingRun;
+    local bool bPreparingRun, bGrappling;
+    local array<vector> GrappleLocations;
     local int MobilityUnitID;
     local TTile MobilityDestination;
     local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition;
@@ -6913,17 +6914,31 @@ function MakeDecision(XComTacticalController PC)
         && CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && BestScore > 2.0
         && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
         && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
-        && BestUnit.FindAbility('RunAndGun').ObjectID > 0 && CanUseMove(BestUnit, BestPath)
-        && CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
-        && class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
-            FocusHistoryIndex, RunAction, 0, MissionRecorder, BestScore)
-        && CanUseAction(BestUnit, RunAction, 0))
+        && CanUseMove(BestUnit, BestPath) && CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
     {
-        bPreparingRun = true;
-        bMove = false;
-        BestLocations.Length = 0;
-        BestAction = RunAction;
-        BestTargetIndex = 0;
+        // Prefer reaching the exact endpoint while retaining all AP. Never pay for both preparations.
+        if (BestUnit.FindAbility('Grapple').ObjectID > 0 && Approach.CurrentMap()
+            && class'APX_RepositionPlanner'.static.PrepareGrapple(BestUnit, MobilityDestination, DelayedThreatEnemies,
+                FocusHistoryIndex, RunAction, GrappleLocations, 0, MissionRecorder, BestScore)
+            && CanUseAction(BestUnit, RunAction, INDEX_NONE) && Approach.CurrentMap())
+        {
+            bGrappling = true;
+            bMove = false;
+            BestLocations = GrappleLocations;
+            BestAction = RunAction;
+            BestTargetIndex = INDEX_NONE;
+        }
+        else if (BestUnit.FindAbility('RunAndGun').ObjectID > 0
+            && class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
+                FocusHistoryIndex, RunAction, 0, MissionRecorder, BestScore)
+            && CanUseAction(BestUnit, RunAction, 0))
+        {
+            bPreparingRun = true;
+            bMove = false;
+            BestLocations.Length = 0;
+            BestAction = RunAction;
+            BestTargetIndex = 0;
+        }
     }
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
@@ -6951,7 +6966,10 @@ function MakeDecision(XComTacticalController PC)
                 BestAim, BestLocations);
         else
         {
-            if (TargetReview != none)
+            if (bGrappling)
+                TargetFields = "|grapple_x=" $ MobilityDestination.X $ "|grapple_y=" $ MobilityDestination.Y
+                    $ "|grapple_z=" $ MobilityDestination.Z;
+            else if (TargetReview != none)
                 TargetFields = TargetReview.Describe(self, MissionRecorder, FocusHistoryIndex,
                     BestUnit, BestAction, BestTargetIndex, BestScore);
             MissionRecorder.PrepareChosenAction(BestUnit, BestAction, BestTargetIndex, BestScore, TargetFields, TargetReview);
@@ -7035,6 +7053,12 @@ function MakeDecision(XComTacticalController PC)
             || !class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
                 FocusHistoryIndex, BestAction, OwnedAbilityID)
             || !CanUseAction(BestUnit, BestAction, 0) || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+            || (bGrappling && (bArea || BestTargetIndex != INDEX_NONE || !Approach.CurrentMap()
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !CanUseMove(BestUnit, BestPath)
+                || !class'APX_RepositionPlanner'.static.PrepareGrapple(BestUnit, MobilityDestination, DelayedThreatEnemies,
+                    FocusHistoryIndex, BestAction, BestLocations, OwnedAbilityID)
+                || !CanUseAction(BestUnit, BestAction, INDEX_NONE) || !Approach.CurrentMap()
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
             || ((Ability.GetMyTemplateName() == 'ChainShot'
             || Ability.GetMyTemplateName() == 'Suppression' || Ability.GetMyTemplateName() == 'Demolition')
             && (bArea || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
@@ -7118,8 +7142,10 @@ function MakeDecision(XComTacticalController PC)
         StopWithStatus("Engine rejected planned action", StatusRejected);
         return;
     }
-    if (!bMove && !bArea && FireOrder != none)
+    if (!bMove && !bArea && FireOrder != none && !bGrappling && !bPreparingRun)
         RememberOpening(FireOrder, SubmittedContext, BestUnit.ObjectID, FocusHistoryIndex);
+    if (bGrappling)
+        RecordMove(BestUnit, BestPath, false);
     if (bContactReactionSelected || (bMove && BestMovePlanner == "mission"
         && RevealedOpeningSlot(BestMissionContactEvidence) > 0))
         bRevealedContactPrepared = true;
