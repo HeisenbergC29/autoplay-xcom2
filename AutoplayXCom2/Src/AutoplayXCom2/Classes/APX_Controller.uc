@@ -4511,7 +4511,10 @@ function MakeDecision(XComTacticalController PC)
     local XComGameState_Ability Ability;
     local XComGameStateContext_Ability SubmittedContext;
     local StateObjectReference PlayerRef, AmbushPatrolRef;
-    local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
+    local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction, RunAction;
+    local bool bPreparingRun;
+    local int MobilityUnitID;
+    local TTile MobilityDestination;
     local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition;
     local SearchRefill SearchReview;
     local XComWorldData SearchWorld;
@@ -5562,6 +5565,14 @@ function MakeDecision(XComTacticalController PC)
         }
         if (bMissionMoveAccepted)
         {
+            // The routine flag excludes immediate combat. Retain the actual non-emergency winner instead.
+            MobilityUnitID = 0;
+            if (MissionMovePlanner == "mission" && iCandidateEmergencyRoute == 0 && !bPenalizedMissionMove
+                && CandidatePath.Length > 1)
+            {
+                MobilityUnitID = UnitState.ObjectID;
+                MobilityDestination = CandidatePath[CandidatePath.Length - 1];
+            }
             BestPath = CandidatePath;
             BestMovePlanner = MissionMovePlanner;
             BestMissionContactEvidence = CandidateContactEvidence;
@@ -6894,6 +6905,26 @@ function MakeDecision(XComTacticalController PC)
     }
     if (MissionRecorder != none && Approach.HasGap())
         MissionRecorder.QueueRoutineOverwatchMarker("contact_choice", Approach.Describe(BestUnit.ObjectID, bMove, BestScore));
+    // A non-urgent route may justify one native preparation. Never queue the projected move or shot.
+    if (bMove && !bArea && bVisibleThreats && BestMovePlanner == "mission"
+        && MobilityUnitID == BestUnit.ObjectID && BestPath.Length > 1
+        && BestPath[BestPath.Length - 1] == MobilityDestination
+        && !bCheckApproach && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bPatrolActive
+        && CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && BestScore > 2.0
+        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
+        && BestUnit.FindAbility('RunAndGun').ObjectID > 0 && CanUseMove(BestUnit, BestPath)
+        && CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
+        && class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
+            FocusHistoryIndex, RunAction, 0, MissionRecorder, BestScore)
+        && CanUseAction(BestUnit, RunAction, 0))
+    {
+        bPreparingRun = true;
+        bMove = false;
+        BestLocations.Length = 0;
+        BestAction = RunAction;
+        BestTargetIndex = 0;
+    }
     // Freeze diagnostic previews before submitting; the resulting history may
     // change hit chances and health before the accepted-result record is made.
     if (MissionRecorder != none)
@@ -6999,7 +7030,12 @@ function MakeDecision(XComTacticalController PC)
         OwnedSourceID = BestUnit.ObjectID;
         Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(OwnedAbilityID));
         // Recheck the selected native input after all comparisons and diagnostic previews.
-        if (Ability == none || Ability.bRemoved || ((Ability.GetMyTemplateName() == 'ChainShot'
+        if (Ability == none || Ability.bRemoved || (bPreparingRun && (bArea || BestTargetIndex != 0
+            || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID) || !CanUseMove(BestUnit, BestPath)
+            || !class'APX_RepositionPlanner'.static.PrepareRun(BestUnit, BestPath, DelayedThreatEnemies,
+                FocusHistoryIndex, BestAction, OwnedAbilityID)
+            || !CanUseAction(BestUnit, BestAction, 0) || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+            || ((Ability.GetMyTemplateName() == 'ChainShot'
             || Ability.GetMyTemplateName() == 'Suppression' || Ability.GetMyTemplateName() == 'Demolition')
             && (bArea || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)
                 || !class'APX_NativeSkill'.static.RefreshOrder(BestUnit, Ability, BestAction, BestTargetIndex, FocusHistoryIndex)

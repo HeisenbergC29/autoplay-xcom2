@@ -119,7 +119,7 @@ class SkillFixture:
         """Confirm the native slot again immediately before dispatch."""
         return self.skill.RefreshOrder(self.unit, self.first, self.order, slot, self.f.index)[0]
 
-    def dispatch(self, slot):
+    def dispatch(self, slot, **activation):
         """Execute the controller's final recheck with a substitute for sending to WOTC."""
         code = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
         start = code.index('if (Ability == none', code.index('// Recheck the selected native input'))
@@ -129,10 +129,12 @@ class SkillFixture:
         body = body.replace("RejectedSkillFrame", "Case.rejected")
         env = dict(BestUnit=self.unit, BestAction=self.order, Ability=self.first, BestTargetIndex=slot,
                    Case=self, DetonationCaptureFrame=self.f.frame, MissionRecorder=None, StatusNoPlan='no_plan',
+                   bPreparingRun=False,
                    StopWithStatus=self.stop, OwnedAbilityID=self.first.ObjectID,
                    FocusHistoryIndex=self.f.index, PlayerRef=ref(1), bArea=False, FMax=max, DecisionInterval=0.2,
                    Refresh=lambda *args: self.skill.RefreshOrder(*args)[0], CanUseAction=self.budget,
                    CurrentFireDecision=self.current)
+        env.update(activation)
         return compile_fragment('Dispatch', '', body + 'return BestAction.AbilityObjectRef.ObjectID;', env)()
 
     def receipt(self, slot, score, outcome):

@@ -162,6 +162,160 @@ static function int PoisonExitShotLane(XComGameState_Unit Soldier, TTile Tile,
     return 1;
 }
 
+/** Match one current ability instance in this player's input cache, rejecting duplicates. */
+static function bool MobilityOffer(XComGameState_Unit Soldier, XComGameState_Ability Ability, int HistoryIndex,
+    out GameRulesCache_Unit Cache, out AvailableAction Order)
+{
+    local AvailableAction Candidate;
+    local int Count;
+
+    if (!class'APX_NativeSkill'.static.CurrentActor(Soldier, Ability, HistoryIndex)
+        || Soldier.IsConcealed() || Ability.GetMyTemplate() == none
+        || !class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Ability.GetMyTemplate())
+        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex)
+        return false;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (Candidate.AbilityObjectRef.ObjectID == Ability.ObjectID)
+        {
+            Order = Candidate;
+            ++Count;
+        }
+    }
+    return Count == 1 && Order.bInputTriggered && Order.AvailableCode == 'AA_Success'
+        && Ability.CanActivateAbility(Soldier) == 'AA_Success';
+}
+
+/** Free activation still needs one usable point and the actual cooldown to be available. */
+static function bool FreeMobilityCost(XComGameState_Unit Soldier, XComGameState_Ability Ability)
+{
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_ActionPoints Cost;
+
+    Template = Ability.GetMyTemplate();
+    if (Template.AbilityCosts.Length != 1 || Template.AbilityCooldown == none
+        || Template.AbilityCooldown.iNumTurns <= 0 || Template.bIsPassive)
+        return false;
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    return class'APX_BindReload'.static.ValidCost(Cost, false) && Cost.bFreeCost
+        && Cost.GetPointCost(Ability, Soldier) == 1
+        && class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Ability, Soldier, Soldier.ActionPoints);
+}
+
+/** Require precisely the stock self grant. Never write points or invoke the effect. */
+static function bool RunInput(XComGameState_Unit Soldier, XComGameState_Ability Ability, const out AvailableAction Order)
+{
+    local X2AbilityTemplate Template;
+    local X2Effect_GrantActionPoints Grant;
+
+    Template = Ability.GetMyTemplate();
+    if (Ability.GetMyTemplateName() != 'RunAndGun' || Order.bFreeAim || Order.AvailableTargets.Length != 1
+        || Order.AvailableTargets[0].PrimaryTarget.ObjectID != Soldier.ObjectID
+        || Order.AvailableTargets[0].AdditionalTargets.Length != 0 || !FreeMobilityCost(Soldier, Ability)
+        || Template.Hostility != eHostility_Neutral || Template.AbilityTargetStyle == none
+        || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Self' || Template.AbilityMultiTargetStyle != none
+        || Template.AbilityTargetEffects.Length != 1 || Template.CheckTargetConditions(Ability, Soldier, Soldier) != 'AA_Success')
+        return false;
+    Grant = X2Effect_GrantActionPoints(Template.AbilityTargetEffects[0]);
+    return Grant != none && Grant.NumActionPoints == 1 && !Grant.bApplyOnlyWhenOut
+        && Grant.SkipWithEffect.Length == 0 && Grant.PointType == class'X2CharacterTemplateManager'.default.RunAndGunActionPoint;
+}
+
+/** Verify ordinary points are exhausted on this exact path. Mixed point types are ambiguous. */
+static function bool SpendsLastMove(XComGameState_Unit Soldier, const out array<TTile> Path)
+{
+    local XGUnit Visualizer;
+    local X2ReachableTilesCache Cache;
+    local XComGameState_Ability Move;
+    local X2AbilityCost_ActionPoints Cost;
+    local int Available;
+    local float Mobility, MaxCost;
+    local TTile Origin;
+
+    Available = Soldier.NumActionPointsForMoving();
+    if (Path.Length < 2 || Path.Length > 64 || Path[0] != Soldier.TileLocation || Available < 1 || Available > 2
+        || Soldier.ActionPoints.Length != Available
+        || Soldier.NumActionPoints(class'X2CharacterTemplateManager'.default.StandardActionPoint) != Available
+        || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier))
+        return false;
+    Move = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('StandardMove').ObjectID));
+    if (Move == none || Move.bRemoved || Move.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || Move.GetMyTemplate() == none || Move.GetMyTemplate().AbilityCosts.Length != 1)
+        return false;
+    Cost = X2AbilityCost_ActionPoints(Move.GetMyTemplate().AbilityCosts[0]);
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (!class'APX_BindReload'.static.ValidCost(Cost, true)
+        || Cost.AllowedTypes.Find(class'X2CharacterTemplateManager'.default.RunAndGunActionPoint) != INDEX_NONE
+        || Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return false;
+    Cache = Visualizer.m_kReachableTilesCache;
+    Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);
+    Mobility = Visualizer.GetMobility();
+    return Origin == Soldier.TileLocation && Mobility > 0.0 && MaxCost > 0.0
+        && class'APX_MissionPlanner'.static.ReadDetonationPathAP(Cache, Path, Mobility, Available, , , MaxCost) == Available;
+}
+
+/** Test one legal direct shot against a private list of point types and the prospective endpoint. */
+static function bool RunShot(XComGameState_Unit Soldier, const out AvailableAction Candidate,
+    const out array<StateObjectReference> Visible, TTile Destination, int HistoryIndex)
+{
+    local array<name> Points;
+    local XComGameState_Ability Shot;
+    local XComGameState_Unit Enemy;
+    local AvailableTarget Target;
+
+    if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
+        return false;
+    Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+    Points.AddItem(class'X2CharacterTemplateManager'.default.RunAndGunActionPoint);
+    if (!SupportsForecast(Shot) || !class'APX_NativeSkill'.static.CurrentActor(Soldier, Shot, HistoryIndex)
+        || !class'APX_NativeSkill'.static.DirectInput(Soldier, Shot, Candidate)
+        || !class'APX_NativeSkill'.static.FundedWeapon(Soldier, Shot, 0)
+        || !class'APX_NativeSkill'.static.DirectWeapon(Shot)
+        || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Shot, Soldier, Points))
+        return false;
+    foreach Candidate.AvailableTargets(Target)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Target.PrimaryTarget.ObjectID));
+        if (class'APX_NativeSkill'.static.SafeTarget(Soldier, Shot, Enemy, Target, Visible)
+            && PoisonExitShotLane(Soldier, Destination, Shot, Enemy) == 1)
+            return true;
+    }
+    return false;
+}
+
+/** Keep the existing route's score. Only request the self action, then plan again from actual history. */
+static function bool PrepareRun(XComGameState_Unit Soldier, const out array<TTile> Path,
+    const out array<StateObjectReference> Visible, int HistoryIndex, out AvailableAction Order,
+    optional int ExpectedID, optional APX_MissionRecorder Recorder, optional float RouteValue)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local XComGameState_Ability Ability;
+    local bool bReady;
+
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('RunAndGun').ObjectID));
+    if (Ability == none || (ExpectedID > 0 && Ability.ObjectID != ExpectedID)
+        || !MobilityOffer(Soldier, Ability, HistoryIndex, Cache, Order) || !RunInput(Soldier, Ability, Order))
+        return false;
+    if (Visible.Length > 0 && Visible.Length <= 64 && !HasVisibleRuler(Visible)
+        && !class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier) && SpendsLastMove(Soldier, Path))
+    {
+        foreach Cache.AvailableActions(Candidate)
+        {
+            if (RunShot(Soldier, Candidate, Visible, Path[Path.Length - 1], HistoryIndex))
+            {
+                bReady = class'APX_NativeSkill'.static.CurrentActor(Soldier, Ability, HistoryIndex);
+                break;
+            }
+        }
+    }
+    if (Recorder != none)
+        Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, 0, "run_lane", bReady ? RouteValue : -10000.0);
+    return bReady;
+}
+
 /** Inspect installed native action-point costs; reject an ability with another legal retained attack after the first. */
 static function bool EndsTurnForForecast(XComGameState_Ability Ability,
     XComGameState_Unit UnitState)

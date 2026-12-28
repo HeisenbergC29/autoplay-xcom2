@@ -176,6 +176,7 @@ def decide(f, review, move_score=0, move_allowed=False):
     record = make[start:make.index("if (bMove)", start)]
     marker = Mock()
     env = dict(f.env, CanUseAction=driver.CanUseAction, CanUseMove=lambda *_: move_allowed,
+               bPenalizedMissionMove=False,
                MissionRecorder=NS(Marker=marker), RegenReview=review, FocusHistoryIndex=f.index,
                TargetReview=None, TraceCandidateAction=lambda *_: True, TraceCandidateMove=lambda *_: True)
     body = ('BestScore = 2; BestLocations = UCArray(); BestUnit = none; bMove = false; bArea = false;'

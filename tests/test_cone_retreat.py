@@ -56,7 +56,7 @@ def controller():
     main = orders.MAIN
     start = main.index("if (!bMove && !bArea && !bPairedFire")
     gate = main.index("bCheckAid =", start)
-    body = main[start:main.index("if (MissionRecorder != none)\n    {", gate)]
+    body = main[start:orders.mobility_start()]
     body = body.replace("new(self) class'APX_ConeRetreat'", "NewReview()")
     body = body.replace("class'APX_LastSoldier'.static.", "Last.")
     move = main.index("MoveAPBefore = BestUnit.NumActionPoints();", gate)

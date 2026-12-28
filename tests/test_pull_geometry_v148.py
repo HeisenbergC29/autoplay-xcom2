@@ -453,7 +453,7 @@ class PullGeometryTests(unittest.TestCase):
                    MissionRecorder=None,PC=NS(GameStateMoveUnitSingle=self.send))
         main = orders.MAIN
         start = main.index("if (!bEnabled || (PullView")
-        gate = main[start:main.index("if (MissionRecorder != none)\n    {",start)]
+        gate = main[start:orders.orders.mobility_start()]
         start = main.index("MoveAPBefore = BestUnit.NumActionPoints();",start)
         call = main[start:main.index(";",main.index("bSuccess = PC.GameStateMoveUnitSingle",start))+1]
         return compile_fragment("Dispatch","RejectedContactFrame=None",gate+call,env)
