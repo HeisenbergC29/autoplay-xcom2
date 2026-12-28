@@ -12,7 +12,7 @@ from uc_math import load_uc_function
 def new_readiness():
     """Initialize the local UnrealScript struct without reusing any previous decision."""
     return NS(Threats=UCArray(), Rows=UCArray(), Response=0, SupportID=0, AfterMoveAP=0,
-              bPartial=False, bFragileExposed=False, LostCost=0)
+              bPartial=False, bFragileExposed=False, LostCost=0, ReserveCost=0)
 
 
 def bind_ordinary(s):
@@ -43,7 +43,7 @@ def bind_ordinary(s):
     def mover(*args):
         """Only the mover requests the optional cost lost to a blue action."""
         result = s.env["Poison"].OpeningShotLanes(*args)
-        return result if len(result) == 3 else (*result, 0)
+        return (*result, *([0] * (4-len(result))))
     s.env["ReadMover"] = mover
     s.env.update(SupportsAnchorVisibility=s.contact.uc.SupportsAnchorVisibility,
                  HasMeleeContactGeometry=s.contact.uc.HasMeleeContactGeometry)
@@ -79,8 +79,8 @@ def bind_ordinary(s):
         "Partner,Review,RemainingChecks,RemainingLOS",exposure.replace("return;",out)+out,s.env)
     s.bind("ReadOpeningResponses","Soldier,Path,ReadyBounds,Review,RemainingChecks,RemainingLOS",(
         ("Lanes = class'APX_PreContactPoison'.static.OpeningShotLanes(\n            Soldier,",
-         "Lanes,RemainingLOS,Review.LostCost = ReadMover(Soldier,"),
-        ("false, RemainingLOS, Review.LostCost);", "false, RemainingLOS);"),
+         "Lanes,RemainingLOS,Review.LostCost,Review.ReserveCost = ReadMover(Soldier,"),
+        ("false, RemainingLOS, Review.LostCost, Review.ReserveCost);", "false, RemainingLOS);"),
         ("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Partner)","foreach Roster(Partner)"),
         ("class'APX_SquadPlanner'.static.","Squad."),
         ("Lanes = class'APX_PreContactPoison'","Lanes,RemainingLOS = class'APX_PreContactPoison'"),

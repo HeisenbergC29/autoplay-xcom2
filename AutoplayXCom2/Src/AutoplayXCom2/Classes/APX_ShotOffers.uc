@@ -59,6 +59,7 @@ struct FirePlan
 var private XComGameStateHistory History;
 var privatewrite XComGameState Frame;
 var private int HistoryIndex, PlayerID, SoldierA, SoldierB;
+var private int RifleA, RifleB;
 var private array<DirectShotOffer> Offers;
 var private ReplyRisk RiskX, RiskY;
 var private array<FirePlan> Plans;
@@ -922,7 +923,7 @@ private function string SourceBlock(XComGameState_Unit Soldier, XComGameState_Ab
 
     if (!bStable)
         return "actor_effect";
-    if (!class'APX_RepositionPlanner'.static.SupportsForecast(Ability)
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(Ability, true)
         || X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bHitsAreCrits
         || X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc).bMultiTargetOnly)
         return "aim";
@@ -934,7 +935,7 @@ private function string SourceBlock(XComGameState_Unit Soldier, XComGameState_Ab
     return "";
 }
 
-/** Only StandardShot and PistolStandardShot can be priced. Preserve other
+/** Price the stationary rifle and pistol families. Preserve other
  * direct attack options as unpriced so they cannot imply exclusive access.
  */
 private function bool ReadAction(XComGameState_Unit Soldier, const out AvailableAction Action,
@@ -961,7 +962,8 @@ private function bool ReadAction(XComGameState_Unit Soldier, const out Available
     if (!Action.bInputTriggered || Action.bFreeAim || Template.Hostility != eHostility_Offensive
         || Template.AbilityTargetStyle == none || Template.AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
     {
-        if (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot')
+        if (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot'
+            && Ability.GetMyTemplateName() != 'SniperStandardFire')
             return true;
         return BlockScan("scan", "input", Soldier.ObjectID, Ability.ObjectID, Ability.SourceWeapon.ObjectID, 0);
     }
@@ -983,6 +985,59 @@ private function bool ReadAction(XComGameState_Unit Soldier, const out Available
         SeenTargets.AddItem(TargetID);
     }
     return true;
+}
+
+/**
+ * Scope this decision's comparison to the weapons that won the ordinary
+ * ranking. Each rifle still has to pass every native and projected AP check.
+ */
+function SelectRifles(int FirstID, int SecondID)
+{
+    RifleA = FirstID;
+    RifleB = SecondID;
+}
+
+/**
+ * A pistol sharing all its targets with this actor's winning rifle adds no
+ * new target to the order comparison. A pistol-only target, area rider or
+ * invalid reference keeps the original conservative scan. Never mask other
+ * attack families, or infer the rifle will remain legal after moving.
+ */
+private function bool CoveredPistol(XComGameState_Unit Soldier, const out AvailableAction Action,
+    const out GameRulesCache_Unit Cache)
+{
+    local XComGameState_Ability Pistol, Rifle;
+    local AvailableAction Winner;
+    local AvailableTarget Target;
+    local int ID;
+
+    if ((RifleA <= 0 && RifleB <= 0) || Action.AvailableCode != 'AA_Success'
+        || !Action.bInputTriggered || Action.bFreeAim || Action.AvailableTargets.Length == 0
+        || Action.AvailableTargets.Length > 2)
+        return false;
+    Pistol = XComGameState_Ability(History.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Pistol == none || Pistol.bRemoved || Pistol.ObjectID != Action.AbilityObjectRef.ObjectID
+        || Pistol.OwnerStateObject.ObjectID != Soldier.ObjectID || Pistol.GetMyTemplate() == none
+        || Pistol.GetMyTemplateName() != 'PistolStandardShot')
+        return false;
+    foreach Cache.AvailableActions(Winner)
+    {
+        ID = Winner.AbilityObjectRef.ObjectID;
+        if (ID <= 0 || (ID != RifleA && ID != RifleB))
+            continue;
+        Rifle = XComGameState_Ability(History.GetGameStateForObjectID(ID));
+        if (Rifle == none || Rifle.OwnerStateObject.ObjectID != Soldier.ObjectID
+            || Rifle.GetMyTemplateName() != 'SniperStandardFire' || Winner.AvailableCode != 'AA_Success')
+            return false;
+        foreach Action.AvailableTargets(Target)
+        {
+            if (Target.AdditionalTargets.Length != 0 || Target.PrimaryTarget.ObjectID <= 0
+                || Winner.AvailableTargets.Find('PrimaryTarget', Target.PrimaryTarget) == INDEX_NONE)
+                return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 /** Read the unit's own complete native cache once. Missing or duplicate
@@ -1016,7 +1071,7 @@ private function bool ReadSoldier(XComGameState_Unit Soldier, const out array<St
             || Soldier.Abilities.Find('ObjectID', AbilityID) == INDEX_NONE)
             return BlockScan("scan", "ability_list", Soldier.ObjectID, AbilityID, 0, 0);
         Seen.AddItem(AbilityID);
-        if (!ReadAction(Soldier, Action, Visible, bStable))
+        if (!CoveredPistol(Soldier, Action, Cache) && !ReadAction(Soldier, Action, Visible, bStable))
             return false;
     }
     return true;

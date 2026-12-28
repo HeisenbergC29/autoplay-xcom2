@@ -1365,7 +1365,7 @@ private static function X2WeaponTemplate OpeningPistol(XComGameState_Unit Soldie
  */
 static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
     const out array<StateObjectReference> Threats, bool bStationary, out int RemainingLOS,
-    optional out int LostCost)
+    optional out int LostCost, optional out int ReserveCost)
 {
     local XComGameStateHistory History;
     local XComGameState Frame;
@@ -1380,6 +1380,7 @@ static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
     local int HistoryIndex, Index, Lanes, Option;
 
     LostCost = 0;
+    ReserveCost = 0;
     History = `XCOMHISTORY;
     if (History == none || !class'APX_FullIntel'.default.EnableFullIntel
         || Soldier == none || !Soldier.IsAbleToAct() || (bStationary && Soldier.TileLocation != Position)
@@ -1409,10 +1410,11 @@ static function int OpeningShotLanes(XComGameState_Unit Soldier, TTile Position,
                 continue;
             if (Option == LosesWeaponAction)
             {
-                // Isolate the AP restriction. A rifle that could not even
-                // reach this contact does not justify the extra penalty.
+                // ReserveCost is the option of retaining this loaded weapon
+                // for a partner's contact. LostCost needs a specific lane.
                 if (LostCost == 0 && FullOpeningCost(Soldier, Shot) > 0)
                 {
+                    ReserveCost = Soldier.ActionPoints.Length;
                     if (RemainingLOS <= 0)
                         return -1;
                     Focus[0] = Threats[0];
