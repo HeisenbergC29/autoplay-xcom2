@@ -1,0 +1,321 @@
+/** Validate and rank native player-input abilities with a single hostile target.
+ * Automated follow-ups are never passed to the activation API.
+ */
+class APX_NativeSkill extends Object
+    dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures);
+
+/** Independent single-round estimate in HP after mitigation. */
+struct RoundEstimate
+{
+    var int Low, High, FullHit;
+    var bool bShield;
+};
+
+/** Require current local control of the actor, its ability and any referenced equipment. */
+static function bool CurrentActor(XComGameState_Unit Soldier, XComGameState_Ability Ability, int HistoryIndex)
+{
+    local int PlayerID;
+
+    if (`XCOMHISTORY == none || `TACTICALRULES == none || HistoryIndex < 0
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex || Soldier == none || Ability == none)
+        return false;
+    PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
+    return PlayerID > 0 && `TACTICALRULES.GetCachedUnitActionPlayerRef().ObjectID == PlayerID
+        && Soldier.GetAssociatedPlayerID() == PlayerID && Soldier.ControllingPlayer.ObjectID == PlayerID
+        && Soldier.GetTeam() == eTeam_XCom && !Soldier.bRemoved && !Soldier.bRemovedFromPlay
+        && Soldier.IsAbleToAct() && `XCOMHISTORY.GetGameStateForObjectID(Soldier.ObjectID) == Soldier
+        && !Ability.bRemoved && Ability.OwnerStateObject.ObjectID == Soldier.ObjectID
+        && Soldier.Abilities.Find('ObjectID', Ability.ObjectID) != INDEX_NONE
+        && `XCOMHISTORY.GetGameStateForObjectID(Ability.ObjectID) == Ability;
+}
+
+/** Require a live equipped weapon with the actual ammunition minimum. */
+static function bool FundedWeapon(XComGameState_Unit Soldier, XComGameState_Ability Ability, int Minimum)
+{
+    local XComGameState_Item Item;
+
+    Item = Ability.GetSourceWeapon();
+    return Item != none && !Item.bRemoved && !Item.bMergedOut && Item.Ammo >= Minimum
+        && Item.OwnerStateObject.ObjectID == Soldier.ObjectID && Item.ObjectID == Ability.SourceWeapon.ObjectID
+        && `XCOMHISTORY.GetGameStateForObjectID(Item.ObjectID) == Item
+        && Soldier.InventoryItems.Find('ObjectID', Item.ObjectID) != INDEX_NONE
+        && class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot);
+}
+
+/** Restrict the input surface to direct, single-unit offers from the live cache. */
+static function bool DirectInput(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    const out AvailableAction Order)
+{
+    local X2AbilityTemplate Template;
+
+    Template = Ability.GetMyTemplate();
+    return Order.bInputTriggered && !Order.bFreeAim && Order.AvailableCode == 'AA_Success'
+        && Order.AbilityObjectRef.ObjectID == Ability.ObjectID && Template != none && !Template.bIsPassive
+        && Template.Hostility == eHostility_Offensive && Template.AbilityTargetStyle != none
+        && Template.AbilityTargetStyle.Class == class'X2AbilityTarget_Single'
+        && Template.AbilityMultiTargetStyle == none && Template.AbilityMultiTargetEffects.Length == 0
+        && class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Template)
+        && Ability.CanActivateAbility(Soldier) == 'AA_Success';
+}
+
+/** Check the primary independently from general intelligence and the visibility of other units. */
+static function bool SafeTarget(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Unit Enemy, const out AvailableTarget Target, const out array<StateObjectReference> Visible)
+{
+    return Enemy != none && !Enemy.bRemoved && !Enemy.bRemovedFromPlay && !Enemy.IsMindControlled()
+        && Target.AdditionalTargets.Length == 0 && Target.PrimaryTarget.ObjectID == Enemy.ObjectID
+        && `XCOMHISTORY.GetGameStateForObjectID(Enemy.ObjectID) == Enemy
+        && class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Visible)
+        && Ability.GetMyTemplate().CheckTargetConditions(Ability, Soldier, Enemy) == 'AA_Success';
+}
+
+/** Match a linked non-input instance to the same actor and weapon used by the engine. */
+static function XComGameState_Ability LinkedShot(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    name LinkedName, int HistoryIndex)
+{
+    local StateObjectReference Link;
+    local XComGameState_Ability Follow;
+
+    Link = Soldier.FindAbility(LinkedName);
+    if (Link.ObjectID <= 0 || Link.ObjectID == Ability.ObjectID)
+        return none;
+    Follow = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Link.ObjectID));
+    if (!CurrentActor(Soldier, Follow, HistoryIndex) || Follow.GetMyTemplateName() != LinkedName
+        || Follow.SourceWeapon.ObjectID != Ability.SourceWeapon.ObjectID || Follow.GetMyTemplate() == none
+        || class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Follow.GetMyTemplate()))
+        return none;
+    return Follow;
+}
+
+/** Reject an area damage channel in the target effects, ammunition or equipped weapon. */
+private static function bool DirectEffects(const out array<X2Effect> Effects)
+{
+    local X2Effect Effect;
+
+    foreach Effects(Effect)
+    {
+        if (Effect == none || Effect.IsExplosiveDamage())
+            return false;
+    }
+    return true;
+}
+
+/** Verify ordinary weapon and ammo riders before treating a shot as single-target. */
+static function bool DirectWeapon(XComGameState_Ability Ability)
+{
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local X2AmmoTemplate Ammo;
+
+    Item = Ability.GetSourceWeapon();
+    if (Item == none)
+        return false;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || !DirectEffects(Weapon.BonusWeaponEffects))
+        return false;
+    Ammo = X2AmmoTemplate(Item.GetLoadedAmmoTemplate(Ability));
+    return (Ammo == none || DirectEffects(Ammo.TargetEffects))
+        && DirectEffects(Ability.GetMyTemplate().AbilityTargetEffects);
+}
+
+/** Validate the stock conditional pair. The event, not the player, owns the follow-up. */
+static function bool ChainPair(XComGameState_Unit Soldier, XComGameState_Ability Ability, int HistoryIndex)
+{
+    local XComGameState_Ability Follow;
+    local X2AbilityTemplate FirstTemplate, SecondTemplate;
+    local X2AbilityTrigger_EventListener Listener;
+
+    FirstTemplate = Ability.GetMyTemplate();
+    if (Ability.GetMyTemplateName() != 'ChainShot' || !FundedWeapon(Soldier, Ability, 2) || !DirectWeapon(Ability)
+        || FirstTemplate.AbilityToHitCalc == none
+        || FirstTemplate.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_StandardAim'
+        || FirstTemplate.PostActivationEvents.Find('ChainShot2') == INDEX_NONE)
+        return false;
+    Follow = LinkedShot(Soldier, Ability, 'ChainShot2', HistoryIndex);
+    if (Follow == none || !DirectWeapon(Follow))
+        return false;
+    SecondTemplate = Follow.GetMyTemplate();
+    if (SecondTemplate.AbilityTriggers.Length != 1 || SecondTemplate.AbilityTargetStyle == none
+        || SecondTemplate.AbilityTargetStyle.Class != class'X2AbilityTarget_Single'
+        || SecondTemplate.AbilityToHitCalc == none
+        || SecondTemplate.AbilityToHitCalc.Class != class'X2AbilityToHitCalc_StandardAim'
+        || SecondTemplate.AbilityMultiTargetStyle != none || SecondTemplate.AbilityMultiTargetEffects.Length != 0)
+        return false;
+    Listener = X2AbilityTrigger_EventListener(SecondTemplate.AbilityTriggers[0]);
+    return Listener != none && Listener.ListenerData.EventID == 'ChainShot2';
+}
+
+/** Read one preview into new locals. GetDamagePreview on the first instance would add both rounds.
+ * Limit the projection to ordinary and critical hit mass, without awarding any bonus critical damage.
+ */
+private static function bool ReadRound(XComGameState_Ability Ability, const out AvailableTarget Target,
+    float Armor, out RoundEstimate Sample)
+{
+    local ShotBreakdown Breakdown;
+    local WeaponDamageValue Low, High;
+    local int AllowsShield, Raw;
+
+    Raw = Ability.GetShotBreakdown(Target, Breakdown);
+    Sample.FullHit = Min(Clamp(Raw, 0, 100),
+        Clamp(Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit], 0, 100));
+    if (Sample.FullHit < class'APX_CombatPlanner'.default.MinimumHitChance || Sample.FullHit <= 0)
+        return false;
+    Ability.NormalDamagePreview(Target.PrimaryTarget, Low, High, AllowsShield);
+    Sample.bShield = AllowsShield > 0;
+    Sample.Low = int(class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(Low.Damage, Armor, Low.Pierce, 1));
+    Sample.High = int(class'APX_CombatPlanner'.static.PreviewDamageAfterArmor(High.Damage, Armor, High.Pierce, 1));
+    return Sample.Low > 0 && Sample.High >= Sample.Low && Sample.High - Sample.Low <= 128;
+}
+
+/** Mean capped loss under a uniform integer preview. Avoid a nested scan of the second round. */
+static function float CappedMean(int Low, int High, int Health)
+{
+    local int Count, Below;
+
+    if (Health <= 0 || Low <= 0 || High < Low)
+        return 0.0;
+    Count = High - Low + 1;
+    Below = Clamp(Health - Low, 0, Count);
+    return (0.5 * float(Below) * (2.0 * Low + Below - 1.0) + float(Count - Below) * Health) / Count;
+}
+
+/** Sum disjoint cases for first-round kills and surviving targets.
+ * The second shot has value only on the latter branch, at its own hit chance.
+ */
+static function float ChainValue(const out RoundEstimate First, const out RoundEstimate Second, int Health,
+    float Threat, float WoundFraction)
+{
+    local int Damage, Remaining;
+    local float Probability, Loss, Kill, ExtraAmmo;
+
+    if (Health <= 0 || First.Low <= 0 || First.High < First.Low || First.High - First.Low > 128
+        || Second.Low <= 0 || Second.High < Second.Low || First.bShield != Second.bShield)
+        return -10000.0;
+    Probability = FClamp(float(First.FullHit) / 100.0, 0.0, 1.0) / (First.High - First.Low + 1);
+    for (Damage = First.Low; Damage <= First.High; ++Damage)
+    {
+        Loss += Probability * Min(Damage, Health);
+        Remaining = Health - Damage;
+        if (Remaining <= 0)
+            Kill += Probability;
+        else
+        {
+            ExtraAmmo += Probability;
+            Loss += Probability * CappedMean(Second.Low, Second.High, Remaining)
+                * FClamp(float(Second.FullHit) / 100.0, 0.0, 1.0);
+            Kill += Probability * class'APX_CombatPlanner'.static.EstimatedKillChance(
+                Second.Low, Second.High, Remaining, Second.FullHit);
+        }
+    }
+    // Preserve a routine shot on ties. Charge a cooldown and only the conditional extra round.
+    return class'APX_CombatPlanner'.static.ScoreDamage(First.Low, First.High, Health, First.FullHit,
+        Threat, WoundFraction, true, Loss, FClamp(Kill, 0.0, 1.0), true) - 4.0 - 3.0 * ExtraAmmo;
+}
+
+/** Price only the original legal target. Both previews refer to the current frame before the order. */
+private static function float ScoreChain(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    XComGameState_Unit Enemy, const out AvailableTarget Target, int HistoryIndex)
+{
+    local XComGameState_Ability Follow;
+    local RoundEstimate First, Second;
+    local float Armor, Life, Wounds;
+    local int Health;
+
+    Follow = LinkedShot(Soldier, Ability, 'ChainShot2', HistoryIndex);
+    if (Follow == none)
+        return -10000.0;
+    Armor = Enemy.GetArmorMitigationForUnitFlag();
+    if (!ReadRound(Ability, Target, Armor, First) || !ReadRound(Follow, Target, Armor, Second))
+        return -10000.0;
+    Life = Enemy.GetCurrentStat(eStat_HP);
+    Health = int(Life);
+    if (First.bShield)
+        Health += int(Enemy.GetCurrentStat(eStat_ShieldHP));
+    Wounds = 1.0 - Life / FMax(1.0, Enemy.GetMaxStat(eStat_HP));
+    return ChainValue(First, Second, Health, class'APX_EnemyKnowledge'.static.AttackTargetThreat(Enemy), Wounds);
+}
+
+/** Validate declared costs and event sources for the selected family after native affordability. */
+static function bool SupportedInput(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    const out AvailableAction Order, int HistoryIndex)
+{
+    if (!CurrentActor(Soldier, Ability, HistoryIndex) || !DirectInput(Soldier, Ability, Order))
+        return false;
+    return ChainPair(Soldier, Ability, HistoryIndex);
+}
+
+/** Preserve native target order and return the best score without submitting any action. */
+static function int BestSlot(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    const out AvailableAction Order, const out array<StateObjectReference> Visible,
+    int HistoryIndex, APX_MissionRecorder Recorder, out float BestScore)
+{
+    local XComGameState_Unit Enemy;
+    local int Slot, Best;
+    local float Value;
+    local string Stage;
+
+    Best = INDEX_NONE;
+    BestScore = -10000.0;
+    if (!SupportedInput(Soldier, Ability, Order, HistoryIndex) || Order.AvailableTargets.Length == 0)
+    {
+        if (Recorder != none)
+            Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, INDEX_NONE, "skill_input");
+        return INDEX_NONE;
+    }
+    for (Slot = 0; Slot < Order.AvailableTargets.Length; ++Slot)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Order.AvailableTargets[Slot].PrimaryTarget.ObjectID));
+        Value = -10000.0;
+        Stage = "skill_target";
+        if (SafeTarget(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], Visible))
+        {
+            Stage = "chain_value";
+            Value = ScoreChain(Soldier, Ability, Enemy, Order.AvailableTargets[Slot], HistoryIndex);
+        }
+        if (!CurrentActor(Soldier, Ability, HistoryIndex))
+            return INDEX_NONE;
+        if (Recorder != none)
+            Recorder.RecordCombatCheck(Soldier, Ability, HistoryIndex, Slot, Stage, Value);
+        if (Value > -1000.0 && Value > BestScore)
+        {
+            Best = Slot;
+            BestScore = Value;
+        }
+    }
+    return Best;
+}
+
+/** Refresh a unique matching action and exact target slot. Do not repair a changed or ambiguous list. */
+static function bool RefreshOrder(XComGameState_Unit Soldier, XComGameState_Ability Ability,
+    out AvailableAction Order, int Slot, int HistoryIndex)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate, Fresh;
+    local XComGameState_Unit Enemy;
+    local array<StateObjectReference> Visible;
+    local int Count, TargetID;
+
+    if (!CurrentActor(Soldier, Ability, HistoryIndex) || Slot < 0 || Slot >= Order.AvailableTargets.Length
+        || Order.AbilityObjectRef.ObjectID != Ability.ObjectID || Order.AvailableTargets[Slot].AdditionalTargets.Length != 0
+        || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+        || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex)
+        return false;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (Candidate.AbilityObjectRef.ObjectID != Ability.ObjectID)
+            continue;
+        Fresh = Candidate;
+        ++Count;
+    }
+    TargetID = Order.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    if (Count != 1 || Slot >= Fresh.AvailableTargets.Length || Fresh.AvailableTargets[Slot].PrimaryTarget.ObjectID != TargetID
+        || !SupportedInput(Soldier, Ability, Fresh, HistoryIndex))
+        return false;
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
+    class'X2TacticalVisibilityHelpers'.static.GetAllVisibleEnemiesForPlayer(Soldier.ControllingPlayer.ObjectID, Visible);
+    if (!SafeTarget(Soldier, Ability, Enemy, Fresh.AvailableTargets[Slot], Visible)
+        || !CurrentActor(Soldier, Ability, HistoryIndex))
+        return false;
+    Order = Fresh;
+    return true;
+}

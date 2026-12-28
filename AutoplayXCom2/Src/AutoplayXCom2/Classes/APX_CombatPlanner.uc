@@ -277,6 +277,29 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             continue;
         }
 
+        // The player orders only the first entry. Its listener owns any follow-up.
+        if (AbilityName == 'ChainShot')
+        {
+            if (UnitCache.UnitObjectRef.ObjectID != UnitState.ObjectID
+                || UnitCache.LastUpdateHistoryIndex != ContactHistoryIndex)
+                continue;
+            Index = class'APX_NativeSkill'.static.BestSlot(UnitState, Ability, Candidate,
+                VisibleEnemies, ContactHistoryIndex, HunkerRecorder, CandidateScore);
+            if (Index == INDEX_NONE)
+                continue;
+            if (bRoutineReloadPolicy)
+                KeepOrdinaryAction(Candidate, Index, CandidateScore, OrdinaryAction, OrdinaryTarget, OrdinaryScore);
+            if (CandidateScore > Score)
+            {
+                Action = Candidate;
+                TargetIndex = Index;
+                Score = CandidateScore;
+                bFound = true;
+                iConditionalPaidReload = 0;
+            }
+            continue;
+        }
+
         // Free-aim/radius/cone attacks need a separate collateral-damage solver.
         if (AbilityTemplate.AbilityMultiTargetStyle != none
             && !AbilityTemplate.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_Volt')
@@ -3633,6 +3656,8 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
     local StateObjectReference AbilityRef;
     local XComGameState_Ability Ability;
 
+    if (AbilityName == 'ChainShot')
+        return "conditional_second_shot";
     if (default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE)
         return "reserve_reaction_shot";
     if (default.HunkerAbilities.Find(AbilityName) != INDEX_NONE)
