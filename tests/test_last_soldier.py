@@ -27,6 +27,7 @@ def adapt(body):
     body = body.replace("local string StandingDetail;", 'StandingDetail="";')
     body = body.replace("new(self) class'APX_MeleeReplies'", "NewReplyForecast()")
     body = body.replace("new(self) class'APX_LastSoldier'", "NewStandingPreview()")
+    body = body.replace("new class'APX_LastSoldier'", "NewStandingPreview()")
     body = body.replace("local TTile MoveTile;", "MoveTile=None;")
     body = body.replace("foreach \x60XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)",
                         "foreach Members(Member)")

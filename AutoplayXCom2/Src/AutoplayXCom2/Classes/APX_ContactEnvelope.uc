@@ -28,6 +28,8 @@ struct ContactObserver
     var bool bLimited;
     var bool bCannotDetectHidden;
     var bool bRecentGoal;
+    var bool bObservedHeading;
+    var TTile ContinuedHeading;
     var array<TTile> Directions;
 };
 
@@ -137,7 +139,32 @@ private function AddFieldObserver(int UnitID)
         Observer.bRecentGoal = HasRecentDestination(Group, Enemy.GetAssociatedPlayerID());
         PatrolCandidates(Group, FieldFrame, Enemy.GetAssociatedPlayerID(), Observer.Directions);
     }
+    // The fallback belongs to this member only, never to the shared list.
+    if (!bOpeningView && !Observer.bRecentGoal && Observer.Advance > 0.0)
+        Observer.bObservedHeading = ContinueHeading(Enemy.TurnStartLocation, Observer.Origin,
+            Observer.Advance, Observer.ContinuedHeading);
     Observers.AddItem(Observer);
+}
+
+/** Add a possible continuation of an observed planar displacement. Reject
+ * default starts, vertical transitions, impossible jumps and off-map samples.
+ * This never establishes a registered patrol, a route, or a future AI choice.
+ */
+private function bool ContinueHeading(TTile Start, TTile Origin, float Allowance, out TTile Future)
+{
+    local float Length;
+
+    if (Start == Origin || Start.Z != Origin.Z || (Start.X == 0 && Start.Y == 0 && Start.Z == 0)
+        || FieldWorld == none || FieldWorld.IsTileOutOfRange(Start))
+        return false;
+    Length = VSize(FieldWorld.GetPositionFromTileCoordinates(Origin)
+        - FieldWorld.GetPositionFromTileCoordinates(Start));
+    if (Length <= 0.0 || Length > Allowance)
+        return false;
+    Future = Origin;
+    Future.X += Origin.X - Start.X;
+    Future.Y += Origin.Y - Start.Y;
+    return !FieldWorld.IsTileOutOfRange(Future);
 }
 
 /** Initialize a single-use comparison. A truncated snapshot is never a green field. */
@@ -298,6 +325,22 @@ private function int ForecastWitness(TTile Tile)
             Result = -1;
             if (SampleGroups.Length == 0)
                 FieldReason = "missing_direction";
+        }
+        if (Observer.bObservedHeading && SampleGroups.Find(Observer.GroupID) == INDEX_NONE)
+        {
+            Exposure = ApproachWitness(Observer, Observer.ContinuedHeading, Tile);
+            if (Exposure > 0)
+            {
+                if (SampleGroups.Length == 0)
+                {
+                    FieldViewer = Observer.UnitID;
+                    FieldReason = "observed_displacement";
+                }
+                SampleGroups.AddItem(Observer.GroupID);
+                continue;
+            }
+            if (Exposure < 0)
+                Result = -1;
         }
         foreach Observer.Directions(Goal)
         {

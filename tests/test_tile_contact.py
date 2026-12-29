@@ -17,13 +17,15 @@ def bind_fields(geometry, rules):
                ExposedMembers=UCArray(), AdditionalGroups=UCArray(), FixedGroups=UCArray(), SampleGroups=UCArray())
     env = dict(vars(geometry.uc), State=state, TACTICALRULES=rules, eTeam_XCom=1, CT_None=0,
                Min=min, Max=max, Len=len, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False, RevealGroups=UCArray(), PossibleGroups=UCArray()),
-               ObserverDefaults=lambda: NS(Directions=UCArray(), Detection=0))
+               ObserverDefaults=lambda: NS(Directions=UCArray(), Detection=0, bObservedHeading=False,
+                                           bRecentGoal=False, ContinuedHeading=None),
+               FrozenTile=Tile, TileCopy=NS, VSize=lambda p: (p.X**2 + p.Y**2 + p.Z**2)**0.5, StartTile=lambda u: getattr(u, "TurnStartLocation", u.TileLocation))
     properties = "FieldMover FieldWorld FieldHistory FieldFrame FieldRebuilds bFieldIncomplete Observers Fields ForecastRays RoadBand RoadGroup LandingBand LandingGroup"
     properties += " AfterRevealCount bOpeningView IntendedGroup LosingConcealment ExposedMembers AdditionalGroups RevealWitnesses bUncertainReveal"
     properties += " FieldViewer FieldReason RoadViewer LandingViewer LandingReason"
     properties += " FixedGroups SampleGroups bCompareTeam bMoreFronts TeamCount"
     for name, args in (
-        ("FieldIsCurrent", ""), ("AddFieldObserver", "UnitID"),
+        ("ContinueHeading", "Start,Origin,Allowance,Future"), ("FieldIsCurrent", ""), ("AddFieldObserver", "UnitID"),
         ("BeginFields", "Soldier,KnownUnits,bComplete,HistoryIndex,bForOpening=False"),
         ("EntryWitness", "Tile,RevealGroups"), ("ApproachWitness", "Observer,Goal,Tile"),
         ("ForecastWitness", "Tile"), ("AddFronts", "Sources,UnionGroups"),
@@ -33,7 +35,12 @@ def bind_fields(geometry, rules):
         ("NeedsRevealMove", "UnitID"), ("SafeAfterOpening", "UnitID,Tile"), ("DescribeReveal", ""),
     ):
         body = function_body(source, name)
+        if name == "ContinueHeading":
+            body = body.replace("Future = Origin;", "Future = TileCopy(X=Origin.X,Y=Origin.Y,Z=Origin.Z);")
+            body = body.replace("return false;", "return (False,None);").replace(
+                "return !FieldWorld.IsTileOutOfRange(Future);", "return (!FieldWorld.IsTileOutOfRange(Future), FrozenTile(Future.X,Future.Y,Future.Z));")
         for old, new in (
+                ("Observer.bObservedHeading = ContinueHeading", "Observer.bObservedHeading,Observer.ContinuedHeading = ContinueHeading"),
                 ("class'APX_FullIntel'.default.", "FullIntel."),
                 ("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)", "foreach XCOMHISTORY.roster(Member)"),
                 ("class'APX_SquadPlanner'.static.", "Squad."),
@@ -45,6 +52,7 @@ def bind_fields(geometry, rules):
                 ("local int Segment, Result;", "Result = 0; Angle = 0;"),
                 ("local int Result, Exposure;", "Result = 0;"),
                 ("local ContactObserver Observer;", "Observer = ObserverDefaults();"),
+                ("Enemy.TurnStartLocation", "StartTile(Enemy)"),
                 ("local ContactField Cell;", "Cell = CellDefaults();"),
                 ("foreach Fields[Index].RevealGroups(GroupID)", "Groups = Fields[Index].RevealGroups; foreach Groups(GroupID)"),
                 ('RevealWitnesses $= " exposed=" $ Member.ObjectID $ ":" $ GroupID;',
@@ -156,6 +164,19 @@ class FieldCases(unittest.TestCase):
         self.goal(Tile(35, 18, 1))
         self.begin()
         self.assertEqual(0, self.route(self.end))
+
+    def test_observed_heading_without_recent_goal(self):
+        """Use only the last bounded displacement. Reject floor jumps, pauses and implausible speeds."""
+        self.fx.groups[42].TurnCountForLastDestination = 0
+        self.enemy.TurnStartLocation = Tile(32, 17, 1)
+        self.begin()
+        observer = self.map.State.Observers[0]
+        self.assertTrue(observer.bObservedHeading)
+        self.assertEqual(24, observer.ContinuedHeading.X)
+        self.assertEqual(1, self.route(self.end))
+        self.assertIn("observed_displacement", self.map.DescribeFields(UCArray([self.start, self.end])))
+        for start in (Tile(28, 17, 1), Tile(29, 17, 2), Tile(9, 17, 1)):
+            self.assertFalse(self.map.ContinueHeading(start, self.enemy.TileLocation, observer.Advance, None)[0])
 
     def test_group_contact_is_not_mutual_sight(self):
         """An engaged group is irrelevant. Basic visibility of a new observer beats forecasts."""

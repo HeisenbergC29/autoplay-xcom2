@@ -1249,3 +1249,60 @@ function string Describe(float ShotScore, bool bPreferMove)
         @ "required_reduction=" $ RequiredReduction @ "escaped=" $ Escaped @ "enemy_readiness=unknown"
         @ DescribeRetreat() @ DescribeMelee() @ ScanEvidence;
 }
+
+/** A confirmed nonlethal pistol shot that spends the turn beside a potential
+ * binder may lose a near tie to a much less exposed blue move. No readiness
+ * or guaranteed safety is inferred from the enemy's installed ability.
+ */
+static function float BindEscapePremium(float HealthLeft, float MaxImpact, float BeforeRisk,
+    float AfterRisk, float RangeUnits, float StartUnits, float FinishUnits)
+{
+    if (HealthLeft <= MaxImpact || MaxImpact <= 0.0 || RangeUnits <= 0.0
+        || StartUnits > RangeUnits || FinishUnits <= RangeUnits || AfterRisk < 0.0
+        || AfterRisk * 2.0 >= BeforeRisk)
+        return 0.0;
+    return FClamp((BeforeRisk - AfterRisk - 40.0) * 0.1, 0.0, 8.0);
+}
+
+/** Query stock pistol costs on a private AP copy and include critical
+ * upgrades, shield, armor and miss damage in the upper bound. Only the
+ * ordinary, unmodified Bind range is used. Always replan after moving.
+ */
+static function float BindEscapeValue(XComGameState_Unit Soldier, XComGameState_Ability Shot,
+    XComGameState_Unit Enemy, AvailableTarget Target, TTile Destination,
+    float BeforeRisk, float AfterRisk)
+{
+    local APX_LastSoldier Preview;
+    local X2Effect_ApplyWeaponDamage Hit;
+    local XComGameState_Item Item;
+    local array<name> Points;
+    local vector Center;
+    local float StartUnits, FinishUnits;
+
+    if (Shot == none || Shot.GetMyTemplateName() != 'PistolStandardShot' || Shot.bRemoved
+        || Soldier == none || Soldier.IsRobotic() || Soldier.IsAlien() || Soldier.IsIncapacitated()
+        || Enemy == none || !Enemy.IsAlive() || Target.PrimaryTarget.ObjectID != Enemy.ObjectID
+        || Target.AdditionalTargets.Length != 0
+        || Enemy.FindAbility(class'X2Ability_Viper'.default.BindAbilityName).ObjectID <= 0
+        || `XWORLD == none || !class'APX_RepositionPlanner'.static.SupportsForecast(Shot)
+        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Shot, Soldier, Points, false, true)
+        || Points.Length != 0 || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier))
+        return 0.0;
+    Item = Shot.GetSourceWeapon();
+    Hit = class'APX_CombatPlanner'.static.BindSingleHitEffect(Shot.GetMyTemplate());
+    if (Item == none || Item.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || Hit == none || Hit.bIgnoreBaseDamage || Hit.DamageTag != '')
+        return 0.0;
+    Preview = new class'APX_LastSoldier';
+    Preview.bStandingPreview = true;
+    if (!Preview.ReadBonuses(Item, Shot, Hit) || Preview.FreeKill > 0 || Preview.FreeFire > 0
+        || !Preview.ReadImpact(Shot, Target, Enemy, Hit, false))
+        return 0.0;
+    Center = `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation);
+    StartUnits = VSize(`XWORLD.GetPositionFromTileCoordinates(Soldier.TileLocation) - Center);
+    FinishUnits = VSize(`XWORLD.GetPositionFromTileCoordinates(Destination) - Center);
+    return BindEscapePremium(Preview.TargetHealth, FMax(Preview.High + Preview.CritBonus, Preview.MissFloor),
+        BeforeRisk, AfterRisk, class'X2Ability_Viper'.default.BIND_RANGE, StartUnits, FinishUnits);
+}

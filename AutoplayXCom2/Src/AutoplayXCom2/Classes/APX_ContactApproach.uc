@@ -31,12 +31,25 @@ function bool CurrentMap()
     return World != none && World == `XWORLD && World.NumRebuilds == Rebuilds;
 }
 
-/** Store only the ID and endpoint of a confirmed gap. The squad ranking
+/** Break close opening ties by preferring less likely extra contact while
+ * keeping an uncertain field below a clear one. Only the surplus above
+ * the ordinary floor is at risk. Urgent missions never enter this comparison.
+ */
+static function float OpeningFieldScore(float Score, int Band)
+{
+    if (Band == 0 || Score <= 2.0)
+        return Score;
+    if (Band == 2)
+        return FMin(Score, FMax(2.01, Score - 4.0));
+    return FMin(Score, FMax(2.01, Score - 2.0));
+}
+
+/** Store only the ID and endpoint of an uncovered or unpriced approach. The squad ranking
  * still sees the normal candidate even beyond the six-entry review limit.
  */
 function Observe(int UnitID, const out array<TTile> Path, int Gap)
 {
-    if (Gap != 1 || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
+    if ((Gap != 1 && Gap != 2) || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
         || GapUnits.Find(UnitID) != INDEX_NONE)
         return;
     GapUnits.AddItem(UnitID);

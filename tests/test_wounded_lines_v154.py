@@ -28,6 +28,10 @@ def new_lines(scene):
     for name, params in re.findall(r'\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{', SOURCE, re.S):
         body = function_body(SOURCE, name).replace("class'APX_PullGeometry'.static.", 'Geometry.')
         body = body.replace('local ShotPair Pair;', 'Pair=MakePair();')
+        body = re.sub(r"class'(\w+)'\.(?:static|default|const)\.", r"\1.", body)
+        body = body.replace('++Unknown;', 'Unknown += 1;').replace('++Excluded;', 'Excluded += 1;')
+        if name == 'PriceSupport':
+            body = 'Unknown=0; Excluded=0; Possible=0; Escape=0; bControl=false;' + body
         body = body.replace('for (Index = 0; Index < Pairs.Length; ++Index)', 'for Index in range(Pairs.Length)')
         args = ','.join(v.split()[-1] for v in params.split(',') if v.strip())
         fn = compile_fragment(name, args, 'global ' + FIELDS + ';' + body, env)

@@ -809,6 +809,8 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.bind_endpoint_counts(env)
         self.worth_step=load_uc_function(previous.MISSION,"WorthSweepStep")
         env["WorthSweepStep"]=self.worth_step
+        self.sole_sweeper = False
+        env["IsAlone"] = lambda soldier: self.sole_sweeper
         collect_args=("UnitState,Cache,MaxCost,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,"
                       "ReadyExplosionBounds,Enemies,Reaches,Weights,RouteTempo,CurrentTurn,Hazards,"
                       "Candidates,Sampled,Reason,SampleLimit=48,ShortCheck=None")
@@ -817,6 +819,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=re.sub(r"\+\+(Counts\.\w+);", r"\1 += 1;", body)
         body="if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
         body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
+        body=body.replace("class'APX_LastSoldier'.static.", "")
         body=body.replace("local LocalRouteCandidate Candidate;","Candidate = MakeCandidate();")
         body=body.replace("for (Sample = 0; Sample < Count; ++Sample)","for Sample in range(Count)")
         body=body.replace("(Sample * Max(0, Tiles.Length - 1)) / Max(1, Count - 1)",
@@ -852,7 +855,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         args=("UnitState,UnitVisualizer,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,ReadyExplosionBounds,"
               "Enemies,Reaches,Weights,ContactUnits,ContactInteractives,bContactSnapshotComplete,"
               "ContactSnapshotReason,RouteTempo,CurrentTurn,Hazards,"+remaining+",Path,Score,Evidence,Reason,Sampled,Probes,SampleLimit=48,ProbeLimit=6,ShortCheck=None,ExplosionSnapshot=None,bStepPass=False")
-        body=function_body(source,"TrySweepLocalStep")
+        body=function_body(source,"TrySweepLocalStep").replace("class'APX_LastSoldier'.static.", "")
         body="PeakRisk = 0; InitialRisk = 0; if (ShortCheck == none) ShortCheck = NewShortTrace();"+body
         body=body.replace("class'APX_PlantInteractionKnowledge'.static.","")
         body=body.replace("++ShortCheck.Probes;","ShortCheck.Probes += 1;")
@@ -1281,6 +1284,14 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.stop_frame=object()
         self.assertEqual([-100,0,100,200],decide()[1])
         self.assertEqual(2,self.solver.call_count-before)
+
+    def test_solo_turn_uses_blue_detour(self):
+        """A longer path to a nearby tile requires the ordinary sweep gain and all path checks."""
+        decide, partners, lists = self.cemetery_squad()
+        self.sole_sweeper = True
+        lists[-1][1] = 200
+        partners[-1].cache.GetPathCostToTile = lambda t: 4.8 if t == 200 else self.distance(t, -100)
+        self.assertEqual([-100, 0, 100, 200], decide()[1])
 
     def test_short_sweep_rechecks_cost_safety_and_live_state(self):
         """A close coordinate cannot override the ordinary checks or a stale claim."""

@@ -1388,7 +1388,8 @@ static function GetThreatWeights(XComGameState_Unit UnitState,
             // At most once per visible contact per movement search:
             // the public installed ability templates reveal potential AoE,
             // control and support. Never read enemy cooldown, AP or intent.
-            Weights[Index] = class'APX_EnemyKnowledge'.static.TargetThreat(Enemy);
+            Weights[Index] = class'APX_EnemyKnowledge'.static.TargetThreat(Enemy)
+                + class'APX_EnemyKnowledge'.static.SoloPressure(UnitState, Enemy);
     }
 }
 
@@ -5562,7 +5563,10 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             continue;
         }
         Cost = Cache.GetPathCostToTile(Tile);
-        if (Cost <= 0.0 || Cost > MaxCost || (bShort && Cost > ShortCheck.CostLimit))
+        // A geometrically close endpoint may need a detour. It can still
+        // compete as an ordinary blue route, never as a low-gain short step.
+        if (Cost <= 0.0 || Cost > MaxCost || (bShort && Cost > ShortCheck.CostLimit
+            && !class'APX_LastSoldier'.static.IsAlone(UnitState)))
         {
             ++Counts.BadCost;
             NoteShortEndpoint(Counts, bShort, "cost");
@@ -6210,7 +6214,8 @@ private static function bool TrySweepLocalStep(XComGameState_Unit UnitState, XGU
         PathLimit = MaxCost;
         if (bShort)
             ++ShortCheck.Probes;
-        if (bShort || bStepPass)
+        if (bStepPass || (bShort && (Cache.GetPathCostToTile(Destination) <= ShortCheck.CostLimit
+            || !class'APX_LastSoldier'.static.IsAlone(UnitState))))
             PathLimit = FMin(MaxCost, ShortCheck.CostLimit);
         ++Probes;
         CandidatePath.Length = 0;
@@ -7422,10 +7427,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     {
         Score = ScoreCombatReposition(BestScore - CurrentScore, CurrentRisk, BestRisk,
             HealthFraction, UnitState.NumActionPoints());
-        if (HealthFraction < 0.5 && iEmergencyRoute == 0)
+        if (iEmergencyRoute == 0)
             WoundedShots = new class'APX_WoundedShots';
         GetMoveAttackOptions(UnitState, VisibleEnemies, BestAttackNow, BestAttackAfterMove, WoundedShots);
-        if (WoundedShots != none)
+        if (HealthFraction < 0.5 && iEmergencyRoute == 0)
         {
             Score = class'APX_RepositionPlanner'.static.CompareWoundedMove(UnitState,
                 Path[Path.Length - 1], VisibleEnemies, Score, CurrentRisk, BestRisk,
@@ -7437,8 +7442,19 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 MoveDiagnostic = MoveDiagnostic @ WoundedMoveEvidence;
         }
         else
+        {
             Score -= MoveOpportunityPenalty(BestAttackNow, BestAttackAfterMove,
                 HealthFraction, CurrentRisk - BestRisk);
+            if (WoundedShots != none && BestAttackAfterMove > 0.0 && Score > 2.0
+                && !bCoverUrgent && !UnitState.IsConcealed()
+                && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
+            {
+                Score = WoundedShots.PriceSupport(UnitState, Path[Path.Length - 1], Score,
+                    BestAttackAfterMove, CurrentRisk, BestRisk, WoundedMoveEvidence);
+                if (WoundedMoveEvidence != "")
+                    MoveDiagnostic = MoveDiagnostic @ WoundedMoveEvidence;
+            }
+        }
     }
     else
         Score = ScoreOrdinaryRouteCandidate(BestScore - CurrentScore);

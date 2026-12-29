@@ -1108,6 +1108,14 @@ private function float ReviewOpening(XComGameState_Unit Soldier, const out array
     else if (!Review.bPartial && Review.Response == 0 && Review.SupportID == 0
         && Review.ReserveCost >= 2 && Review.AfterMoveAP > 0 && Review.AfterMoveAP < Review.ReserveCost)
         Cost = FMax(Cost, 9.0);
+    // Distinguish an unpriced team response from a proven full-AP loss.
+    // Either may request one independently checked shorter route.
+    if (Gap == 0 && Review.bPartial && Review.Threats.Length > 0 && Matched == 0
+        && Review.Response <= 0 && Review.SupportID <= 0 && Review.AfterMoveAP > 0)
+    {
+        Gap = 2;
+        Cost = FMax(Cost, 6.0);
+    }
     Detail = "max_hp=" $ Maximum @ "after_move_ap=" $ Review.AfterMoveAP
         @ "contact_id=" $ Contacts[Slot - 1].ObjectID @ "opening_forecast=True"
         @ "response_lane=" $ Review.Response @ "support_id=" $ Review.SupportID @ "readiness_cost=" $ Cost
@@ -3551,7 +3559,9 @@ private function string SweepReserveReason(XComGameState_Unit Soldier, const out
         || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
         || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
         || class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier)
-        || PatrolAmbushPlanner == none || PatrolAmbushPlanner.CurrentPhase() != 'none'
+        || PatrolAmbushPlanner == none || (PatrolAmbushPlanner.CurrentPhase() != 'none'
+            && (PatrolAmbushPlanner.CurrentPhase() != 'abort' || PatrolAmbushPlanner.HasActiveStaging()
+                || !class'APX_LastSoldier'.static.IsAlone(Soldier)))
         || PatrolAmbushPlanner.CanWaitForContact() || !bSquadOverwatchSafe)
         return "priority";
     if (SweepReserve == none || !SweepReserve.Available(PlayerID, Turn, Soldier.ObjectID, HistoryIndex, Battle))
@@ -5129,6 +5139,8 @@ function MakeDecision(XComTacticalController PC)
     if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && !bSquadUrgentHealAvailable
         && CivilianMargin < 0 && IsCurrentAidDecision(FocusHistoryIndex))
         AidTiming = new(self) class'APX_AidTiming';
+    if (AidTiming != none && bRangedFocusGoal)
+        AidTiming.StationaryFocusID = RangedTargetID;
     if (bVisibleThreats && UseExplosiveGrenades && AreaPlanner != none)
     {
         AreaExits = new(self) class'APX_AreaExit';
@@ -5649,6 +5661,8 @@ function MakeDecision(XComTacticalController PC)
             }
             if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " wounded_compare=") != INDEX_NONE)
                 MissionRecorder.Marker("wounded_move_comparison", MissionMoveDiagnostic);
+            if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " support_line=") != INDEX_NONE)
+                MissionRecorder.Marker("support_line", MissionMoveDiagnostic);
             // Observation of a position cost precedes the final squad choice.
             if (MissionRecorder != none && InStr(MissionMoveDiagnostic, " blast_origin_risk=") != INDEX_NONE)
                 MissionRecorder.Marker("blast_origin", MissionMoveDiagnostic);
@@ -5694,6 +5708,13 @@ function MakeDecision(XComTacticalController PC)
                 FocusHistoryIndex, ExplosionSnapshot, RemainingContactLOS, CandidateContactEvidence,
                 RemainingRoutineContactChecks, RoutineTileAllowance, RoutineUnitsRemaining, Approach);
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
+            if (Score > 2.0 && TileMap != none && Approach != none
+                && Approach.Matches(UnitState.ObjectID, CandidatePath))
+            {
+                Score = class'APX_ContactApproach'.static.OpeningFieldScore(Score, TileMap.PlanningBand(CandidatePath));
+                if (MissionRecorder != none)
+                    MissionRecorder.Marker("opening_rank", "unit=" $ UnitState.ObjectID @ "adjusted=" $ Score);
+            }
             if (Score == -10000.0)
                 bCandidateMove = false;
         }
