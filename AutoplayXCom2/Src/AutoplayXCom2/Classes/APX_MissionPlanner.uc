@@ -71,6 +71,7 @@ struct LocalRouteCandidate
     var TTile Destination;
     var float PositionValue;
     var float Risk;
+    var bool bRally;
 };
 
 /** One distinct advancing tile in the current repeated Overwatch decision.
@@ -1618,6 +1619,53 @@ static function float NearestSupportDistance(XComGameState_Unit UnitState, TTile
     }
     // A lone survivor must remain able to advance.
     return bFound ? Nearest : 0.0;
+}
+
+/** Snapshot all able teammates once, including soldiers who have spent their AP. */
+static function CollectRallyPositions(XComGameState_Unit Mover, out array<TTile> Positions)
+{
+    local XComGameState_Unit Ally;
+
+    Positions.Length = 0;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
+    {
+        if (Ally.ObjectID != Mover.ObjectID
+            && class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, Mover.GetAssociatedPlayerID())
+            && Mover.IsFriendlyUnit(Ally))
+            Positions.AddItem(Ally.TileLocation);
+    }
+}
+
+/** Price both a stranded flank and two separated pairs. Inside support range
+ * only the existing blast and separation scores should influence spacing. */
+static function float SquadStretch(TTile Position, const out array<TTile> Positions)
+{
+    local TTile Ally;
+    local float Gap, TotalGap, LargestGap;
+
+    TotalGap = 0.0;
+    LargestGap = 0.0;
+    foreach Positions(Ally)
+    {
+        Gap = FMax(0.0, TileDistance(Position, Ally) - 10.0);
+        TotalGap += Gap;
+        LargestGap = FMax(LargestGap, Gap);
+    }
+    return 0.5 * (LargestGap + TotalGap / Max(1, Positions.Length));
+}
+
+/** Offer a detour only for material progress towards the whole formation.
+ * The native path, memory and all safety checks still have to pass. */
+static function float RallyGain(XComGameState_Unit Mover, TTile Destination,
+    const out array<TTile> Positions, float InitialStretch, float InitialSpacing)
+{
+    local float Reduction;
+
+    Reduction = InitialStretch - SquadStretch(Destination, Positions);
+    if (Reduction < 1.5 || SquadPositionScore(Mover, Destination) < InitialSpacing
+        || NearestSupportDistance(Mover, Destination) <= 2.0 * default.SquadAreaRiskRadiusTiles)
+        return 0.0;
+    return FMin(26.0, 5.0 + 3.0 * Reduction);
 }
 
 static function bool IsSupportedAdvanceStep(float StartDistance, float Distance)
@@ -6454,6 +6502,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local array<TTile> ReadyExplosionBounds;
     local array<TTile> Tiles, CandidatePath, RiskyRoute, LocalFallbackPath, MemoryFallbackPath;
     local array<LocalRouteCandidate> LocalCandidates;
+    local array<TTile> RallyPositions;
+    local float InitialStretch, InitialSpacing, RallyValue;
     local bool bPricePull;
     local float BaseOrigin, BaseEnd;
     local LocalRouteCandidate LocalCandidate;
@@ -6890,6 +6940,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         bCombatGoal, VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk);
     // Only a verified reduction may justify a sideways step. Keep the
     // unpenalized progress threshold for the last-resort route.
+    if (bSingleBlue && bPrioritizeRoutineContact && GoalSource == "map_objective"
+        && TileMap != none && iEmergencyRoute == 0)
+    {
+        CollectRallyPositions(UnitState, RallyPositions);
+        InitialStretch = SquadStretch(UnitState.TileLocation, RallyPositions);
+        InitialSpacing = SquadPositionScore(UnitState, UnitState.TileLocation);
+        MoveDiagnostic = MoveDiagnostic @ "squad_stretch=" $ InitialStretch;
+    }
     LocalFallbackScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
     CurrentScore -= StandingCoverRisk;
     BestScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
@@ -6976,6 +7034,16 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         // could spend the shared route work; keep original sampling and order.
         if (bPrioritizeRoutineContact && HasRoutineLocalDestination(LocalCandidates, Tile))
             continue;
+        LocalCandidate.bRally = false;
+        if (InitialStretch >= 1.5 && CandidateRisk <= CurrentRisk && CandidateScore <= BestScore)
+        {
+            RallyValue = RallyGain(UnitState, Tile, RallyPositions, InitialStretch, InitialSpacing);
+            if (RallyValue > 0.0)
+            {
+                CandidateScore = CurrentScore + RallyValue;
+                LocalCandidate.bRally = true;
+            }
+        }
         LocalCandidate.Destination = Tile;
         LocalCandidate.PositionValue = CandidateScore;
         LocalCandidate.Risk = CandidateRisk;
@@ -7004,7 +7072,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         CandidatePath.Length = 0;
         if (!UnitVisualizer.m_kReachableTilesCache.BuildPathToTile(Tile, CandidatePath)
             || CandidatePath.Length < 2
-            || ((bLimitLocalExposure || (bCombatGoal && bPricePull)) && CandidatePath[CandidatePath.Length - 1] != Tile))
+            || ((LocalCandidate.bRally || bLimitLocalExposure || (bCombatGoal && bPricePull)) && CandidatePath[CandidatePath.Length - 1] != Tile))
         {
             ++NativePathRejected;
             continue;
@@ -7064,7 +7132,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     continue;
             }
             if (!bCoverUrgent && UnitState.IsConcealed()
-                && (bSecondBlue || bNoisyPrefix)
+                && (bSecondBlue || bNoisyPrefix || LocalCandidate.bRally)
                 && class'APX_DoorCrossing'.static.CrossingRisk(UnitState, CandidatePath) != 0)
                 continue;
             if (TileMap != none)
@@ -7089,10 +7157,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot);
             if (bSecondBlue && !bTempoCurrentPathSafe)
                 continue;
+            if (LocalCandidate.bRally && (!bTempoCurrentPathSafe || FieldBand != 0
+                || ContactStatus != 0 || MemoryPenalty > 0.0))
+                continue;
             // Preserve one real, legal local move BEFORE soft cover/stealth
             // penalties, including in revealed missions such as GasStation.
             // Otherwise the only path could be discarded and the squad idle.
-            if (!bSecondBlue
+            if (!bSecondBlue && !LocalCandidate.bRally
                 && (!bConcealmentUrgent
                 || (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover))
                 && CandidateScore > LocalFallbackScore)
@@ -7170,6 +7241,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 if (MemoryPenalty <= 0.0 && CandidateScore <= BestScore)
                     continue;
             }
+            if (LocalCandidate.bRally && (bStealthRisk || CoverRisk > 0.0))
+                continue;
             if (bSecondBlue && CoverRisk > 0.0)
                 continue;
             // Compare only qualified, fully assessed alternatives against a
@@ -7237,7 +7310,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             BestScore = CandidateScore;
             BestRisk = CandidateRisk;
             BestContactEvidence = CurrentContactEvidence;
-            bBestBlueFullyClear = bInspectContact && ContactStatus == 0
+            if (LocalCandidate.bRally)
+                BestContactEvidence = BestContactEvidence @ "formation=rally";
+            bBestBlueFullyClear = !LocalCandidate.bRally && bInspectContact && ContactStatus == 0
                 && CoverRisk <= 0.0 && !bStealthRisk
                 && bTempoCurrentPathSafe;
             Path = CandidatePath;
