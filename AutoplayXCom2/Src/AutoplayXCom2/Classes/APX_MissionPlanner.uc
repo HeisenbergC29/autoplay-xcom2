@@ -6504,6 +6504,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local array<LocalRouteCandidate> LocalCandidates;
     local array<TTile> RallyPositions;
     local float InitialStretch, InitialSpacing, RallyValue;
+    local bool bStretchesPrefix;
     local bool bPricePull;
     local float BaseOrigin, BaseEnd;
     local LocalRouteCandidate LocalCandidate;
@@ -6638,6 +6639,15 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         && UnitState.NumActionPoints() >= 2
         && UnitState.NumActionPoints('standard') >= 2
         && UnitState.NumActionPointsForMoving() >= 2;
+    if (bSingleBlue && bPrioritizeRoutineContact && GoalSource == "map_objective"
+        && TileMap != none && iEmergencyRoute == 0)
+    {
+        TileMap.BeginTeamComparison();
+        CollectRallyPositions(UnitState, RallyPositions);
+        InitialStretch = SquadStretch(UnitState.TileLocation, RallyPositions);
+        InitialSpacing = SquadPositionScore(UnitState, UnitState.TileLocation);
+        MoveDiagnostic = MoveDiagnostic @ "squad_stretch=" $ InitialStretch;
+    }
     StartSupport = NearestSupportDistance(UnitState, UnitState.TileLocation);
     bRoutineRoute = bSabotageRush || bSecondBlue
         || CanUseRoutineRoute(Goal.bImmediateThreats,
@@ -6743,6 +6753,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     && class'APX_DoorCrossing'.static.CrossingRisk(UnitState, Path) > 0;
                 if (bInspectContact && TileMap != none)
                     FieldBand = TileMap.PlanningBand(Path);
+                // Keep a lone widening route in reserve while looking for a compact alternative.
+                bStretchesPrefix = RallyPositions.Length > 0
+                    && SquadStretch(Path[Path.Length - 1], RallyPositions) >= InitialStretch + 1.5;
                 CoverRisk = 0.0;
                 if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
                     CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
@@ -6788,14 +6801,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         MoveDiagnostic = MoveDiagnostic @ "prefix_full_blue_safe=not_checked";
                     Path.Length = 0;
                 }
-                else if (bInspectContact && (ContactStatus == 1 || FieldBand > 0 || bNoisyPrefix))
+                else if (bInspectContact && (ContactStatus == 1 || FieldBand > 0 || bNoisyPrefix || bStretchesPrefix))
                 {
                     // Confirmed contact is less attractive than a verified
                     // safe local alternative; it remains a legal fallback.
                     RiskyRoute = Path;
                     // A yellow prefix already passed the current route checks.
                     // Keep it unless a fully checked safer path can replace it.
-                    bSeekGreen = ContactStatus == 0 && FieldBand == 1;
+                    bSeekGreen = ContactStatus == 0 && (FieldBand == 1 || bStretchesPrefix);
                     RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
                     if (ContactStatus == 0 && TileMap != none)
@@ -6940,14 +6953,6 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         bCombatGoal, VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk);
     // Only a verified reduction may justify a sideways step. Keep the
     // unpenalized progress threshold for the last-resort route.
-    if (bSingleBlue && bPrioritizeRoutineContact && GoalSource == "map_objective"
-        && TileMap != none && iEmergencyRoute == 0)
-    {
-        CollectRallyPositions(UnitState, RallyPositions);
-        InitialStretch = SquadStretch(UnitState.TileLocation, RallyPositions);
-        InitialSpacing = SquadPositionScore(UnitState, UnitState.TileLocation);
-        MoveDiagnostic = MoveDiagnostic @ "squad_stretch=" $ InitialStretch;
-    }
     LocalFallbackScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
     CurrentScore -= StandingCoverRisk;
     BestScore = CurrentScore + FMax(1.0, default.MinimumPositionGain);
@@ -7034,6 +7039,14 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         // could spend the shared route work; keep original sampling and order.
         if (bPrioritizeRoutineContact && HasRoutineLocalDestination(LocalCandidates, Tile))
             continue;
+        if (RallyPositions.Length > 0
+            && SquadStretch(Tile, RallyPositions) >= InitialStretch + 1.5)
+        {
+            if (bStretchesPrefix)
+                continue;
+            if (CandidateScore > BestScore)
+                CandidateScore = BestScore + (CandidateScore - BestScore) * 0.35;
+        }
         LocalCandidate.bRally = false;
         if (InitialStretch >= 1.5 && CandidateRisk <= CurrentRisk && CandidateScore <= BestScore)
         {

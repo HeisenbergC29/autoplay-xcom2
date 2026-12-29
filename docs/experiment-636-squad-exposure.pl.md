@@ -7,3 +7,9 @@ Uzupełnić ocenę pól #628, ryzyka utraty ukrycia #630 i wspólnego ostrzału 
 ## Próba zbiorcza
 
 C D150–158, kolejność patroli, dwa rozdzielone zespoły, jeden patrol, termin oraz wariant bez danych. Obserwować koszt rozejścia i ryzyko nowej grupy.
+
+## Zakres zmian
+
+Przy pierwszym spokojnym ruchu ku celowi mapy porównanie pól obejmuje pozostałych sprawnych żołnierzy, także bez AP. Ten sam patrol ma jeden identyfikator niezależnie od kolejności obserwatorów. Dla par bez ukrycia dochodzą punkty podejścia. Widok w ukryciu oznacza warunkowe zagrożenie po odsłonięciu. Nowa grupa obok istniejącego zagrożenia zostawia 10% zysku ponad próg. Wyjście rozciągające szyk o co najmniej 1,5 pola ustępuje sprawdzonej alternatywie. Jedyna droga pozostaje w rezerwie. Obowiązują wcześniejsze ograniczenia dla świeżego alarmu i aktywnej zasadzki. Wspólny ostrzał pozostaje oceniany oddzielnie. Wartości fixed_fronts, team_fronts i adds_front opisują próbki, bez gwarancji przewidzenia wszystkich patroli.
+
+Dokładne wyniki kontroli tej rewizji i ograniczenia są w powiązanym PR. Testy fragmentów UnrealScript korzystają z kontrolowanych odpowiedzi silnika. Kompilację Windows WOTC i rozgrywkę oceniamy na jednej końcowej wersji.

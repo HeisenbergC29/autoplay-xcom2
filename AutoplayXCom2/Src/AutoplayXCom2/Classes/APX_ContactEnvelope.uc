@@ -39,6 +39,7 @@ struct ContactField
     var bool bForecast;
     var int EndBand;
     var int EndGroup;
+    var array<int> PossibleGroups;
     var array<int> RevealGroups;
 };
 
@@ -53,6 +54,9 @@ var private array<ContactField> Fields;
 var private int ForecastRays;
 var private int RoadBand, RoadGroup, LandingBand, LandingGroup;
 var private int AfterRevealCount;
+var private array<int> FixedGroups, SampleGroups;
+var private bool bCompareTeam, bMoreFronts;
+var private int TeamCount;
 var private bool bOpeningView;
 var private int IntendedGroup;
 var private array<int> LosingConcealment, ExposedMembers, AdditionalGroups;
@@ -136,6 +140,10 @@ function BeginFields(XComGameState_Unit Soldier, const out array<StateObjectRefe
     FieldHistory = `XCOMHISTORY;
     FieldFrame = HistoryIndex;
     bOpeningView = bForOpening;
+    bCompareTeam = false;
+    bMoreFronts = false;
+    FixedGroups.Length = 0;
+    TeamCount = 0;
     IntendedGroup = 0;
     LosingConcealment.Length = 0;
     ExposedMembers.Length = 0;
@@ -256,6 +264,7 @@ private function int ForecastWitness(TTile Tile)
     local float Reach;
     local int Result, Exposure;
 
+    SampleGroups.Length = 0;
     Position = FieldWorld.GetPositionFromTileCoordinates(Tile);
     foreach Observers(Observer)
     {
@@ -273,12 +282,79 @@ private function int ForecastWitness(TTile Tile)
         {
             Exposure = ApproachWitness(Observer, Goal, Tile);
             if (Exposure > 0)
-                return Observer.GroupID;
+            {
+                if (SampleGroups.Find(Observer.GroupID) == INDEX_NONE)
+                    SampleGroups.AddItem(Observer.GroupID);
+                break;
+            }
             if (Exposure < 0)
                 Result = -1;
         }
     }
+    if (SampleGroups.Length > 0)
+        return SampleGroups[0];
     return Result;
+}
+
+/** Union by actual AI group, independent of observer order and roster size. */
+private static function AddFronts(const out array<int> Sources, out array<int> UnionGroups)
+{
+    local int Identity;
+
+    foreach Sources(Identity)
+    {
+        if (Identity > 0 && UnionGroups.Find(Identity) == INDEX_NONE)
+            UnionGroups.AddItem(Identity);
+    }
+}
+
+/** Cache the other positions once. Basic sight is conditional on revealing
+ * the squad. Only use ordinary movement forecasts for already visible pairs.
+ * No AP or reaction requirement for a stationary soldier to be at risk. */
+function BeginTeamComparison()
+{
+    local XComGameState_Unit Member;
+    local array<int> SightGroups;
+    local int Count, SavedRays;
+
+    if (!FieldIsCurrent() || bOpeningView || bFieldIncomplete || bCompareTeam)
+        return;
+    bCompareTeam = true;
+    SavedRays = ForecastRays;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)
+    {
+        if (Member == FieldMover || Member.UnitSize != 1
+            || !class'APX_SquadPlanner'.static.IsLocalSoldier(Member, FieldMover.GetAssociatedPlayerID()))
+            continue;
+        if (Count >= 8)
+            break;
+        Count += 1;
+        EntryWitness(Member.TileLocation, SightGroups);
+        if (!Member.IsConcealed() || FieldMover.IsConcealed())
+            AddFronts(SightGroups, FixedGroups);
+        if (!Member.IsConcealed() && !FieldMover.IsConcealed() && ForecastRays < 48)
+        {
+            ForecastWitness(Member.TileLocation);
+            AddFronts(SampleGroups, FixedGroups);
+        }
+    }
+    // Keep an independent ceiling for the moving unit's 96 rays.
+    ForecastRays = SavedRays;
+}
+
+/** An extra group matters even if another soldier covers the first one.
+ * Do not charge a second time for a front already facing the static squad. */
+private function bool ExtendsFronts(const out ContactField Cell)
+{
+    local array<int> Combined;
+
+    Combined = FixedGroups;
+    AddFronts(Cell.PossibleGroups, Combined);
+    AddFronts(Cell.RevealGroups, Combined);
+    if (Cell.EndGroup > 0 && Combined.Find(Cell.EndGroup) == INDEX_NONE)
+        Combined.AddItem(Cell.EndGroup);
+    TeamCount = Combined.Length;
+    return TeamCount > Max(1, FixedGroups.Length);
 }
 
 /** Store at most 48 distinct XYZ queries per mover. A cached crossing
@@ -311,6 +387,7 @@ private function int ReadField(TTile Tile, bool bLanding)
     if (bLanding && !Fields[Index].bForecast && Fields[Index].EntryBand != 2)
     {
         Witness = ForecastWitness(Tile);
+        Fields[Index].PossibleGroups = SampleGroups;
         Fields[Index].bForecast = true;
         if (Witness > 0)
         {
@@ -330,6 +407,8 @@ function int RouteBand(const out array<TTile> Path)
 {
     local int Step, Index;
 
+    bMoreFronts = false;
+    TeamCount = 0;
     RoadBand = -1;
     LandingBand = -1;
     AfterRevealCount = -1;
@@ -342,6 +421,8 @@ function int RouteBand(const out array<TTile> Path)
     {
         LandingBand = Fields[Index].EndBand;
         LandingGroup = Fields[Index].EndGroup;
+        if (bCompareTeam)
+            bMoreFronts = ExtendsFronts(Fields[Index]);
         if (!bFieldIncomplete || Fields[Index].RevealGroups.Length > 0)
             AfterRevealCount = Fields[Index].RevealGroups.Length;
     }
@@ -360,6 +441,8 @@ function int RouteBand(const out array<TTile> Path)
     }
     if (!FieldIsCurrent())
     {
+        bMoreFronts = false;
+        TeamCount = 0;
         RoadBand = -1;
         LandingBand = -1;
         AfterRevealCount = -1;
@@ -380,7 +463,7 @@ function int PlanningBand(const out array<TTile> Path)
     local int Band;
 
     Band = RouteBand(Path);
-    if (Band <= 0 && AfterRevealCount > 1 && FieldMover.IsConcealed())
+    if (Band <= 0 && (bMoreFronts || (AfterRevealCount > 1 && FieldMover.IsConcealed())))
         return 1;
     return Band;
 }
@@ -392,9 +475,11 @@ function float RankField(int Band, float Value, float Threshold, int ChargedStat
 {
     local float Weight;
 
-    if (Value <= Threshold || Band == 0 || ChargedStatus == 1)
+    if (Value <= Threshold || Band == 0 || (ChargedStatus == 1 && !bMoreFronts))
         return Value;
-    if (Band == 2)
+    if (bMoreFronts)
+        Weight = 0.10;
+    else if (Band == 2)
         Weight = 0.25;
     else if (Band == 1)
         Weight = 0.60;
@@ -422,6 +507,8 @@ function string DescribeFields(const out array<TTile> Path)
         @ "crossing=" $ RoadBand @ "crossing_group=" $ RoadGroup
         @ "landing=" $ LandingBand @ "landing_group=" $ LandingGroup
         @ "ordinary_sight_groups=" $ AfterRevealCount
+        @ "fixed_fronts=" $ FixedGroups.Length @ "team_fronts=" $ TeamCount
+        @ "adds_front=" $ string(bMoreFronts)
         @ "partial=" $ string(bFieldIncomplete)
         @ "fields=" $ Fields.Length @ "forecast_rays=" $ ForecastRays;
 }
