@@ -96,7 +96,22 @@ class DirectDetoxTests(unittest.TestCase):
                               ReadActivePoisonClock=lambda *args:self.read_clock(*args)[0])))
         self.combat.env.update(XCOMHISTORY=self.history, Medical=NS(
             HasRemovableEffect=self.general, HasConfirmedPoisonRemoval=self.confirm,
+            PreserveLastTreatment=compile_fragment("PreserveLastTreatment", "Heal,Patient,Value,Threats",
+                function_body(source, "PreserveLastTreatment"), dict(eStat_HP="eStat_HP")),
             ScoreUsefulHealing=load_uc_function(MED, "ScoreUsefulHealing")))
+
+    def test_last_charge_and_last_item(self):
+        """Use ability charges for remote heals and actual item ammo for a hand kit."""
+        value = self.combat.env["Medical"].PreserveLastTreatment
+        kit = NS(Ammo=1, ObjectID=88, bRemoved=False)
+        patient = NS(GetCurrentStat=lambda _:5, GetMaxStat=lambda _:7)
+        for name in ("GremlinHeal", "MedikitHeal", "NanoMedikitHeal", "Repair"):
+            ability = NS(GetMyTemplateName=lambda:name, GetSourceWeapon=lambda:kit,
+                         SourceWeapon=NS(ObjectID=88), GetCharges=lambda:kit.Ammo)
+            for kit.Ammo in (1, 2):
+                self.assertEqual(value(ability,patient,28,0), 1 if kit.Ammo == 1 and name != "Repair" else 28)
+                for score, threats in ((28,1), (148,0), (170,0), (-10000,0)):
+                    self.assertEqual(value(ability,patient,score,threats), score)
 
     def lookup(self, object_id, *reference):
         """Use shared history for the native cache scan and verify indexed evidence reads."""

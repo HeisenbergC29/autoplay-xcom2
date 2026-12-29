@@ -313,12 +313,40 @@ class StandardShotTests(unittest.TestCase):
         with patch.object(template.AbilityToHitCalc, "bReactionFire", True):
             self.assertEqual("calculator", self.begin())
         self.unit.perks.add("Shredder")
-        self.assertEqual("source_hit_or_rider", self.begin())
+        self.assertEqual("", self.begin())
+        self.assertFalse(self.price())  # contradictory preview still has zero shred
         self.unit.perks.clear()
         with patch.dict(self.unit.stats, eStat_ArmorPiercing=0.25):
             self.assertEqual("pierce", self.begin())
         with patch.object(self.item, "HasLoadedAmmo", return_value=True):
             self.assertEqual("weapon_or_upgrade", self.begin())
+
+    def test_armor_is_not_removed_before_the_impact(self):
+        """Price the same shot with and without shred and retain native preview inputs."""
+        self.add_passive(self.enemy, "ToHitModifier", "CounterattackDodgeEffect")
+        self.add_passive(self.enemy, "Persistent", "CounterattackDescription")
+        self.assertEqual("", self.begin())
+        args = (self.unit, self.ability, self.enemy, self.link, self.ability.tables[21], 98)
+        self.assertTrue(self.live.PriceStandard(*args, *offers.bounds(), 2))
+        plain = self.store.StandardLoss
+        self.unit.perks.add("Shredder")
+        weapon = self.item.GetMyTemplate()
+        for tier, amount in (("conventional",1), ("magnetic",2), ("beam",3)):
+            weapon.WeaponTech = tier
+            self.assertEqual(amount, self.live.InstalledShred(weapon))
+            self.assertEqual("", self.begin())
+            low, high, shield = offers.bounds()
+            low.Shred = high.Shred = amount
+            self.assertTrue(self.live.PriceStandard(*args,low,high,shield,2))
+            self.assertEqual((low.Shred, high.Shred), (amount, amount))
+            self.assertAlmostEqual(self.store.StandardLoss, plain)
+            self.assertGreater(self.store.SurvivingShred, 0)
+            self.assertLessEqual(self.store.SurvivingShred, min(2,amount))
+            self.assertIn("shot_shred=" + str(amount), self.store.StandardFields)
+            high.Shred += 1
+            self.assertFalse(self.live.PriceStandard(*args,low,high,shield,2))
+        weapon.WeaponTech = "unknown"
+        self.assertEqual("shred_tech", self.begin())
 
     def test_stale_after_estimate(self):
         """An epoch change during a preview invalidates even a completed numerical result."""

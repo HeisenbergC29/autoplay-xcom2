@@ -576,6 +576,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             || class'APX_MedicalApproach'.static.HasRemovableEffect(Ability, TargetUnit, 'Poison'),
                         bRemovesPoison, TargetUnit.IsBleedingOut(),
                         TargetUnit.bRemoved || TargetUnit.bRemovedFromPlay);
+                    CandidateScore = class'APX_MedicalApproach'.static.PreserveLastTreatment(
+                        Ability, TargetUnit, CandidateScore, VisibleEnemies.Length);
                 }
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
@@ -2702,6 +2704,8 @@ static function float ScoreAttack(XComGameState_Ability Ability,
         Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
             WoundFraction, false, 0.0, 0.0, bDirectTarget);
     }
+    if (VerifiedShot != none)
+        Result += 2.0 * DirectShots.SurvivingShred;
     // Preserve immediate kill and shield values. Only surviving HP loss
     // can be offset by the next tick, and only beyond the existing wound.
     if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0

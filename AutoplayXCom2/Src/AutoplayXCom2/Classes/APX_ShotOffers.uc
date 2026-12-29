@@ -84,6 +84,8 @@ var private bool bRetreatPreview;
 var privatewrite int StandardItemID, StandardHit, StandardRaw, StandardMin, StandardMax;
 var privatewrite XComGameState_Item StandardItem;
 var privatewrite float StandardKill, StandardLoss, StandardShieldLoss;
+var private int StandardShred;
+var privatewrite float SurvivingShred;
 var privatewrite string StandardFields;
 var privatewrite bool bCheckRecovery;
 var privatewrite float StandardRecovery;
@@ -197,7 +199,13 @@ private function bool ShotPassive(XComGameState_Unit UnitState, XComGameState_Ef
     {
         if (Effect.Class == class'X2Effect_RedAlert' || Effect.Class == class'X2Effect_PersistentStatChangeRestoreDefault')
             return Effect.EffectName == 'RedAlert';
-        return (Effect.Class == class'X2Effect_MeleeDamageAdjust' && Effect.EffectName == 'VulnerabilityMelee')
+        // The stock Muton modifier is restricted to StandardMelee.
+        // This reader prices ranged shots only. Never transfer it to melee.
+        if (Effect.Class == class'X2Effect_ToHitModifier'
+            && Effect.EffectName == class'X2Ability'.default.CounterattackDodgeEffectName)
+            return true;
+        return (Effect.Class == class'X2Effect_Persistent' && Effect.EffectName == 'CounterattackDescription')
+            || (Effect.Class == class'X2Effect_MeleeDamageAdjust' && Effect.EffectName == 'VulnerabilityMelee')
             || (Effect.Class == class'X2Effect_Persistent' && Effect.EffectName == 'Regeneration')
             || (Effect.Class == class'X2Effect_DamageImmunity' && Effect.EffectName == 'ZombieInitialization');
     }
@@ -408,7 +416,7 @@ private static function bool InactiveRider(XComGameState_Unit Soldier, X2Effect 
  * The pair scan requires that miss to be dormant. StandardLoadout can
  * also prove one deterministic stock for a direct attack.
  */
-private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState_Unit Soldier, X2AbilityTemplate Template)
+private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState_Unit Soldier, X2AbilityTemplate Template, optional bool bPriceShred)
 {
     local X2Effect Effect;
     local X2Effect_ApplyWeaponDamage Hit, Miss;
@@ -418,7 +426,7 @@ private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState
         || Hit.bIgnoreArmor || Hit.bBypassShields || !EmptyPart(Hit.EffectDamageValue)
         || Hit.TargetConditions.Length != 0 || Hit.DamageTypes.Length != 0
         || Template.AbilityShooterEffects.Length != 0
-        || (Hit.Class == class'X2Effect_Shredder' && Soldier.HasSoldierAbility('Shredder')))
+        || (!bPriceShred && Hit.Class == class'X2Effect_Shredder' && Soldier.HasSoldierAbility('Shredder')))
         return none;
     Miss = class'APX_BindMiss'.static.MissEffect(Template);
     foreach Template.AbilityTargetEffects(Effect)
@@ -523,16 +531,28 @@ private function X2WeaponTemplate StandardLoadout()
     return Weapon;
 }
 
-/** Verify the hit and its multiplier independently of any miss damage.
- * The shooter contributes piercing once to each mutually exclusive event.
- */
+/** Read the installed stock Shredder values for supported weapon technologies. */
+private static function int InstalledShred(X2WeaponTemplate Weapon)
+{
+    if (Weapon.WeaponTech == 'magnetic')
+        return class'X2Effect_Shredder'.default.MagneticShred;
+    if (Weapon.WeaponTech == 'beam')
+        return class'X2Effect_Shredder'.default.BeamShred;
+    if (Weapon.WeaponTech == 'conventional')
+        return class'X2Effect_Shredder'.default.ConventionalShred;
+    return -1;
+}
+
+/** Bind only a stock standalone shot. The pair comparison still rejects
+ * changes to armor between hypothetical attacks. */
 private function string StandardSource()
 {
     local X2Effect_ApplyWeaponDamage Hit;
 
     if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility, bRetreatPreview))
         return "calculator";
-    Hit = OrdinaryEffects(StandardShooter, StandardAbility.GetMyTemplate());
+    StandardShred = 0;
+    Hit = OrdinaryEffects(StandardShooter, StandardAbility.GetMyTemplate(), !bRetreatPreview);
     if (Hit == none)
         return "source_hit_or_rider";
     if (!StableEffects(StandardShooter, false))
@@ -541,6 +561,12 @@ private function string StandardSource()
     StandardWeapon = StandardLoadout();
     if (StandardWeapon == none)
         return "weapon_or_upgrade";
+    if (Hit.Class == class'X2Effect_Shredder' && StandardShooter.HasSoldierAbility('Shredder'))
+    {
+        StandardShred = InstalledShred(StandardWeapon);
+        if (StandardShred <= 0)
+            return "shred_tech";
+    }
     StandardPierce = StandardShooter.GetCurrentStat(eStat_ArmorPiercing);
     if (!(StandardPierce >= 0.0 && StandardPierce < float(MaxInt)) || StandardPierce != float(int(StandardPierce))
         || int(StandardPierce) > MaxInt - Max(StandardWeapon.BaseDamage.Pierce, MissPierce))
@@ -662,6 +688,7 @@ private function string StandardInputs(const out ShotBreakdown Breakdown, int Ra
         $ "|shot_hp=" $ Health $ "|shot_armor=" $ Armor $ "|shot_pierce=" $ StandardPierce
         $ "|shot_part=" $ Part.Damage $ "/" $ Part.Spread $ "/" $ Part.PlusOne $ "/" $ Part.Crit $ "/" $ Part.Pierce
         $ "|shot_mult=" $ StandardGraze $ "|shot_kill=" $ StandardKill $ "|shot_loss=" $ StandardLoss
+        $ "|shot_shred=" $ StandardShred $ "|shot_surviving_shred=" $ SurvivingShred
         $ "|shot_shield=" $ StandardShield $ "|shot_shield_loss=" $ StandardShieldLoss
         $ "|shot_stock=" $ StockName $ "|shot_miss_damage=" $ MissDamage $ "|shot_miss_pierce=" $ MissPierce
         $ "|shot_miss_ignore_armor=" $ int(bIgnoreMissArmor) $ "|shot_miss_bypass_shields=" $ int(bBypassMissShields);
@@ -695,6 +722,9 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     local float Health;
     local string Gate;
 
+    local WeaponDamageValue ImpactLow, ImpactHigh;
+
+    SurvivingShred = 0.0;
     StandardKill = 0.0;
     bCheckRecovery = false;
     StandardRecovery = 0.0;
@@ -727,8 +757,16 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
         return false;
     Health = Enemy.GetCurrentStat(eStat_HP);
     StandardFields = "|shot_gate=preview_or_table";
+    if (Low.Shred != StandardShred || High.Shred != StandardShred)
+        return false;
+    // The impact sees the original armor. Only remove the independently
+    // verified shred component from private copies of the native preview.
+    ImpactLow = Low;
+    ImpactHigh = High;
+    ImpactLow.Shred = 0;
+    ImpactHigh.Shred = 0;
     if (!class'APX_RegenerationChoice'.static.EstimateProtectedShot(Breakdown, RawChance, StandardHit, true,
-        StandardWeapon.BaseDamage, Low, High, AllowsShield, Health, StandardShield,
+        StandardWeapon.BaseDamage, ImpactLow, ImpactHigh, AllowsShield, Health, StandardShield,
         FMax(0.0, Armor - StandardPierce), MissDamage, MissPierce, bIgnoreMissArmor, bBypassMissShields,
         StandardGraze, StandardKill, StandardLoss, StandardShieldLoss, StandardThreshold, StandardReached,
         RecoveryBudget(Enemy, Health), StandardRecovery))
@@ -736,6 +774,8 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     StandardFields = "|shot_gate=stale";
     if (!StandardCurrent(Soldier, Ability, Enemy))
         return false;
+    // A conservative lower bound when even the stock could kill on a miss.
+    SurvivingShred = FMin(Armor, float(StandardShred)) * FMax(0.0, StandardHit * 0.01 - StandardKill);
     StandardFields = StandardInputs(Breakdown, RawChance, Health, Armor, StandardWeapon.BaseDamage);
     PricedTarget = Enemy;
     return true;
