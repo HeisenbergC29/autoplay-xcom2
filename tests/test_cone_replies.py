@@ -19,7 +19,7 @@ from uc_math import load_uc_function
 
 SOURCE = CHECKS.without_comments((CLASSES / "APX_ConeReplies.uc").read_text())
 FIELDS = "History Frame Victim AssessedTile OriginScan HistoryIndex PlayerID Health Shield Armor Contacts Hits bReady " \
-         "Missing Outside Standing Approaching RawLow RawHigh LossLow LossHigh ShieldLow ShieldHigh"
+         "FirstGate RejectedUnit RejectedObject Missing Outside Standing Approaching RawLow RawHigh LossLow LossHigh ShieldLow ShieldHigh"
 tile, ref = melee.tile, melee.ref
 
 
@@ -152,7 +152,7 @@ class ConeTests(unittest.TestCase):
         view = NS(**bindings)
         env = vars(view)
         env.update({k:0 for k in FIELDS.split()})
-        env.update(History=None, Hits=UCArray(), Contacts=UCArray(), TACTICALRULES=self.rules,
+        env.update(FirstGate="", History=None, Hits=UCArray(), Contacts=UCArray(), TACTICALRULES=self.rules,
                    APX_MeleeReplies=replies, APX_BindMiss=NS(PostShieldDamage=self.damage),
                    APX_SquadPlanner=NS(IsLocalSoldier=self.local),
                    XComGameState_Effect=lambda x:x, eStat_HP="hp", eStat_ShieldHP="shield", NS=NS)
@@ -281,6 +281,27 @@ class ConeTests(unittest.TestCase):
                 ("LaserSight", "", True, False), ("ToHitModifier", "", True, False)):
             effect = NS(Class="X2Effect_" + cls, EffectName=name)
             self.assertEqual((defense,attack), tuple(reader.NeutralForImpact(effect,b) for b in (True,False)))
+
+    def test_defender_effects_and_first_refusal(self):
+        """Aid and non-melee immunity preserve damage. Unknown effects retain their identity."""
+        for index, name in enumerate(("AidProtocol", "DamageImmunity"), 300):
+            template = NS(Class="X2Effect_" + name, EffectName=name, EffectTickedFn=None,
+                TickTriggers=UCArray(), ApplyOnTick=UCArray(), bCanTickEveryAction=False,
+                bEffectForcesBleedout=False, bRemoveWhenSourceDamaged=False)
+            self.objects[index] = NS(ObjectID=index, bRemoved=False, GetX2Effect=lambda t=template:t,
+                ApplyEffectParameters=NS(TargetStateObjectRef=ref(self.victim.ObjectID)))
+            self.victim.AffectedByEffects.append(ref(index))
+        self.assertEqual(self.scan().LossLow, 5)
+        self.victim.IsImmuneToDamage = lambda kind: kind == "Melee"
+        self.assertEqual(self.scan(valid=False).FirstGate, "defense")
+        template.Class = "Unknown"
+        result = self.scan(valid=False)
+        self.assertFalse(result.Decline("later", 3, 5))
+        self.assertEqual(result.FirstGate, "effect_modifier")
+        detail = result.DescribeRefusal()
+        self.assertIn("actor=" + str(self.victim.ObjectID), detail)
+        self.assertIn("object=301", detail)
+        self.assertIn("tile=", detail)
 
     def test_incomplete(self):
         """A second independent effect, invalid source or unknown modifier leaves the first hit intact."""

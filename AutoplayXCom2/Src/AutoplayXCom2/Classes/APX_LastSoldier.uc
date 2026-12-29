@@ -15,6 +15,7 @@ var string RouteEvidence, Reason, RouteStatus, ScanEvidence, Priority;
 var int StartingAP, StandardAP, RemainingAP, Lane, FocusID, KnownCount, ShotID, ShotIndex;
 var float ShotScoreBefore, FinishChance;
 var bool bAffordable, bMoveWon, bRestoreShot;
+var float AddedExposure;
 var array<float> InitialExposure;
 
 // Decision-local geometry for the ranged comparison. A negative step means
@@ -532,6 +533,7 @@ function float StepExposure(XComGameState_Unit Soldier, int Step,
         else if (Risk >= 8.0 && Risk > InitialExposure[Index])
         {
             Reason = "new_exposure";
+            AddedExposure = Risk - InitialExposure[Index];
             StopSource = Enemy.ObjectID;
             return -1.0;
         }
@@ -1209,7 +1211,13 @@ function bool PreferMove(XComGameState_Unit Soldier, AvailableAction Action, int
     if (StartingAP == 1 && PreserveShot())
         return false;
     if (!PriceRoute(Soldier, Action, HistoryIndex))
+    {
+        // A new firing lane can invalidate the general planner's narrow win.
+        // Never reinterpret a missing forecast as a positive threat.
+        bRestoreShot = bMoveWon && Reason == "new_exposure" && StopSource > 0
+            && AddedExposure > 0.0 && ShotScoreBefore + FMin(18.0, AddedExposure) >= MoveScore;
         return false;
+    }
     if (FocusID > 0 && (TargetID != FocusID || !bAffordable || Lane != 1))
     {
         Reason = "preserve_focus";
@@ -1231,6 +1239,7 @@ function string Describe(float ShotScore, bool bPreferMove)
         @ "route_status=" $ RouteStatus @ "priority=" $ Priority @ "start_ap=" $ StartingAP
         @ "standard_ap=" $ StandardAP @ "after_move_ap=" $ RemainingAP @ "shot_ap_ok=" $ string(bAffordable)
         @ "lane=" $ Lane @ "finish_estimate=" $ FinishChance @ "move_won=" $ string(bMoveWon)
+        @ "added_exposure=" $ AddedExposure
         @ "restore_shot=" $ string(bRestoreShot) @ "shot_score=" $ ShotScore @ "move_score=" $ MoveScore @ "health=" $ Health
         @ "target_health=" $ TargetHealth @ "hit=" $ HitChance @ "full_hit=" $ FullHit
         @ "nominal_min=" $ Low @ "nominal_max=" $ High @ "miss_floor=" $ MissFloor

@@ -25,6 +25,29 @@ var private int HistoryIndex, PlayerID, Health, Shield, Armor;
 var private array<ConeHit> Contacts;
 var private array<ConeHit> Hits;
 var private bool bReady;
+var private string FirstGate;
+var private int RejectedUnit, RejectedObject;
+
+/** Keep the earliest refusal, even if a later enemy also fails validation. */
+private function bool Decline(string Gate, int UnitID, int ObjectRef)
+{
+    if (FirstGate == "")
+    {
+        FirstGate = Gate;
+        RejectedUnit = UnitID;
+        RejectedObject = ObjectRef;
+    }
+    return false;
+}
+
+/** Report the attempted tile, failed reference and known partial attacks separately. */
+function string DescribeRefusal()
+{
+    return "gate=" $ FirstGate @ "actor=" $ RejectedUnit @ "object=" $ RejectedObject
+        @ "tile=" $ AssessedTile.X $ "/" $ AssessedTile.Y $ "/" $ AssessedTile.Z
+        @ "known_hits=" $ Hits.Length @ "unknown_hits=" $ Missing
+        @ "armor=" $ Armor @ "shield=" $ Shield;
+}
 var privatewrite int Missing, Outside, Standing, Approaching;
 var privatewrite int RawLow, RawHigh, LossLow, LossHigh, ShieldLow, ShieldHigh;
 
@@ -80,7 +103,11 @@ private function bool NeutralForImpact(X2Effect_Persistent Effect, bool bDefendi
         return Effect.EffectName == 'RedAlert';
     if (!bDefending)
         return false;
-    return Effect.Class == class'X2Effect_Squadsight' || Effect.Class == class'X2Effect_LaserSight'
+    // DamageImmunity is queried for the actual Melee component in ReadDefense.
+    // Aid changes hit probability, never the HP of an already landed hit.
+    return Effect.Class == class'X2Effect_DamageImmunity'
+        || (Effect.Class == class'X2Effect_AidProtocol' && Effect.EffectName == 'AidProtocol')
+        || Effect.Class == class'X2Effect_Squadsight' || Effect.Class == class'X2Effect_LaserSight'
         || Effect.Class == class'X2Effect_ToHitModifier' || Effect.Class == class'X2Effect_BonusWeaponDamage'
         || (Effect.Class == class'X2Effect_Unkillable' && Effect.EffectName == 'UnkillableEffect');
 }
@@ -95,18 +122,18 @@ private function bool PlainEffects(XComGameState_Unit UnitState)
     local X2Effect_Persistent Effect;
 
     if (UnitState.AffectedByEffects.Length > 64)
-        return false;
+        return Decline("effect_budget", UnitState.ObjectID, 0);
     foreach UnitState.AffectedByEffects(Ref)
     {
         if (Ref.ObjectID <= 0)
-            return false;
+            return Decline("effect_reference", UnitState.ObjectID, Ref.ObjectID);
         Active = XComGameState_Effect(History.GetGameStateForObjectID(Ref.ObjectID));
         if (Active == none || Active.bRemoved || Active.ObjectID != Ref.ObjectID
             || Active.ApplyEffectParameters.TargetStateObjectRef.ObjectID != UnitState.ObjectID)
-            return false;
+            return Decline("effect_owner", UnitState.ObjectID, Ref.ObjectID);
         Effect = Active.GetX2Effect();
         if (Effect == none)
-            return false;
+            return Decline("effect_template", UnitState.ObjectID, Ref.ObjectID);
         if (UnitState != Victim && Effect.Class == class'X2Effect_Regeneration')
             continue;
         if ((Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
@@ -114,7 +141,7 @@ private function bool PlainEffects(XComGameState_Unit UnitState)
             || Effect.EffectTickedFn != none
             || Effect.TickTriggers.Length != 0 || Effect.ApplyOnTick.Length != 0 || Effect.bCanTickEveryAction
             || Effect.bEffectForcesBleedout || Effect.bRemoveWhenSourceDamaged)
-            return false;
+            return Decline("effect_modifier", UnitState.ObjectID, Ref.ObjectID);
     }
     return true;
 }
@@ -199,8 +226,21 @@ private function int Probe(XComGameState_Unit Enemy, TTile Destination, out Cone
     if (Enemy.UnitSize != 1 || !PointsKnown(Enemy.GetCurrentStat(eStat_Mobility)))
         return -1;
     Reach = class'APX_MissionPlanner'.static.GetMeleeThreatReach(Enemy, Ability, OuterTiles, MoveAP);
-    if (Reach < 0.0 || !SupportedStrike(Enemy, Ability) || !ReadHit(Enemy, Ability, Hit))
+    if (Reach < 0.0 || Ability == none)
+    {
+        Decline("reach", Enemy.ObjectID, 0);
         return -1;
+    }
+    if (!SupportedStrike(Enemy, Ability))
+    {
+        Decline("strike_family", Enemy.ObjectID, Ability.ObjectID);
+        return -1;
+    }
+    if (!ReadHit(Enemy, Ability, Hit))
+    {
+        Decline("impact", Enemy.ObjectID, Ability.ObjectID);
+        return -1;
+    }
     // A height change alone gives no escape credit. For a strike already
     // validated on the origin floor, XY alone may exceed its entire reach.
     if (OriginScan != none && Enemy.TileLocation.Z != Destination.Z
@@ -235,7 +275,10 @@ private function Observe(int SourceID, const out array<StateObjectReference> Vis
     }
     Contacts.AddItem(Hit);
     if (Hit.Position < 0)
+    {
+        Decline("geometry_or_actor", SourceID, 0);
         ++Missing;
+    }
     else if (Hit.Position == 0)
         ++Outside;
     else
@@ -348,25 +391,26 @@ function bool Evaluate(XComGameState_Unit Soldier, int DecisionIndex,
     local StateObjectReference Ref;
 
     bReady = false;
+    AssessedTile = Destination;
     if (History != none || Soldier == none || Soldier.bRemoved || Soldier.ObjectID <= 0 || DecisionIndex < 0
         || `XCOMHISTORY == none || `TACTICALRULES == none || `XWORLD == none
         || `XCOMHISTORY.GetCurrentHistoryIndex() != DecisionIndex
         || VisibleEnemies.Length == 0 || VisibleEnemies.Length > 8)
-        return false;
+        return Decline("stale_or_budget", 0, 0);
     History = `XCOMHISTORY;
     HistoryIndex = DecisionIndex;
     Victim = Soldier;
-    AssessedTile = Destination;
     if (Origin != none && !Origin.Matches(Soldier, Soldier.TileLocation))
-        return false;
+        return Decline("stale_origin", Soldier.ObjectID, 0);
     OriginScan = Origin;
     PlayerID = `TACTICALRULES.GetLocalClientPlayerObjectID();
     Frame = History.GetGameStateFromHistory(HistoryIndex);
     if (!SameFrame() || !class'APX_SquadPlanner'.static.IsLocalSoldier(Victim, PlayerID)
         || Victim.IsMindControlled() || Victim.IsConcealed()
-        || !class'APX_FullIntel'.static.CanPlanAtTile(Victim, Destination)
-        || !PlainEffects(Victim) || !ReadDefense())
-        return false;
+        || !class'APX_FullIntel'.static.CanPlanAtTile(Victim, Destination))
+        return Decline("frame_or_actor", Victim.ObjectID, 0);
+    if (!PlainEffects(Victim) || !ReadDefense())
+        return Decline("defense", Victim.ObjectID, 0);
     foreach VisibleEnemies(Ref)
     {
         Observe(Ref.ObjectID, VisibleEnemies, Destination);
