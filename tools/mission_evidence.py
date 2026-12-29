@@ -331,9 +331,8 @@ def find_result(order, following, frames, patrol, evidence):
         return None, 'manual_control'
     if following is not None and following <= start:
         return None, 'uncertain_boundary'
-    end, boundary, unlocated = patrol.window_boundary(order, None, evidence)
-    if unlocated:
-        return None, 'undated_pause'
+    window = dict(order, seq=order.get('decision_seq', order['seq']))
+    end, boundary, unlocated = patrol.window_boundary(window, None, evidence)
     if following is not None and (end is None or following < end):
         end, boundary = following, None
     gap = bisect_right(evidence.gaps, start, key=itemgetter(1))
@@ -342,6 +341,12 @@ def find_result(order, following, frames, patrol, evidence):
     group = frames.get((turn, unit, ability), ())
     first = bisect_right(group, start, key=itemgetter(0))
     last = len(group) if end is None else bisect_right(group, end, key=itemgetter(0))
+    if unlocated:
+        if last != first + 1:
+            return None, 'undated_pause'
+        through = max(order['seq'], group[first][2]['seq'])
+        if patrol.window_boundary(window, None, evidence, through_seq=through)[2]:
+            return None, 'undated_pause'
     if last <= first:
         return None, boundary or 'result_not_observed'
     if last != first + 1:
@@ -2312,7 +2317,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2534,6 +2539,129 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         yield dict(item, status='matched_result', result_seq=result['seq'], result_history=result['history'])
 
 
+def read_xyz_route(token):
+    """Accept only a complete bounded XYZ path. Preserve the recorder's refusal separately."""
+    if not isinstance(token, str) or len(token) > 1800 or not token.startswith('p/'):
+        return None
+    tiles = token[2:].split('/')
+    if 2 <= len(tiles) <= 48:
+        try:
+            return [marker_tile(tile) for tile in tiles]
+        except ValueError:
+            pass
+    return None
+
+
+def movement_review(choice, actors, fields):
+    """Compare the planned and SDK input paths independently of the unit's committed tile."""
+    raw = choice['planned_route']
+    path = read_xyz_route(raw)
+    goal = [choice.get(axis) for axis in 'xyz']
+    if path and (path[-1] != goal or len(path) != choice.get('path_tiles')):
+        path = None
+    review = dict(plan=path, path_comparison='unknown', endpoint_matches=None, forecast=None)
+    if not path:
+        review['plan_reason'] = raw if raw in ('over_limit', 'missing') else 'invalid'
+    else:
+        matches = [f for f in fields if f.get('unit') == str(choice['unit'])
+                   and f.get('history') == str(choice.get('history_before'))
+                   and f.get('tile') == ','.join(map(str, goal)) and f.get('route') == raw]
+        if len(matches) == 1:
+            review['forecast'] = {k: v for k, v in matches[0].items() if k != 'route'}
+    if len(actors) != 1:
+        review['context_reason'] = 'ambiguous' if actors else 'missing'
+        return review
+    actor = actors[0]
+    tile = [actor.get(axis) for axis in 'xyz']
+    if all(type(axis) is int for axis in tile + goal):
+        review.update(committed=tile, endpoint_matches=tile == goal)
+    token = actor.get('context_route')
+    context = read_xyz_route(token)
+    if context:
+        review['context'] = context
+        if path:
+            review['path_comparison'] = 'same' if path == context else 'different'
+    else:
+        review['context_reason'] = token if token in ('over_limit', 'missing', 'ambiguous') else 'unavailable'
+    return review
+
+
+def alert_window(item, moves, alerts, evidence, patrol, drains):
+    """Collect observations through the enemy phase or first subsequent move. Never infer causation."""
+    start, finish = item['history'], item['result_history']
+    end, reason, undated = patrol.window_boundary(item, None, evidence)
+    if end is None:
+        return dict(status='open_window', observations=[])
+    next_move = bisect_right(moves, finish)
+    if next_move < len(moves) and moves[next_move] <= end:
+        end, reason = moves[next_move] - 1, 'later_move'
+    gap = bisect_right(evidence.gaps, start, key=itemgetter(1))
+    if gap < len(evidence.gaps) and evidence.gaps[gap][0] <= end:
+        end, reason = evidence.gaps[gap][0] - 1, 'missing_history'
+    if undated:
+        drained = bisect_right(drains, end - 1, key=itemgetter(0))
+        if drained == len(drains) or patrol.window_boundary(
+                item, None, evidence, through_seq=drains[drained][1])[2]:
+            return dict(status='undated_pause', observations=[])
+    events = []
+    first = bisect_right(alerts, start, key=itemgetter('history'))
+    last = bisect_right(alerts, end, key=itemgetter('history'))
+    for alert in alerts[first:last]:
+        analyzed = patrol.native_index(alert.get('analyzed_history'))
+        if start < analyzed <= alert['history'] and positive(alert.get('observer')):
+            events.append(dict(observer=alert['observer'], history=alert['history'], analyzed=analyzed,
+                               cause=alert.get('cause'), known_before=alert.get('known_before'),
+                               phase='movement' if analyzed <= finish else 'later'))
+    return dict(status=reason or 'bounded', through=end, observations=events)
+
+
+def attach_routes(records, decisions, patrol):
+    """Join only a confirmed movement and unique native frame, excluding unchosen alternative paths."""
+    orders = {r['seq']: r for r in records if r['event'] == 'chosen' and 'planned_route' in r}
+    if not orders:
+        return
+    results, actors, fields = {}, defaultdict(list), defaultdict(list)
+    moves, alerts, positions = defaultdict(list), defaultdict(list), defaultdict(list)
+    drains = []
+    for row in records:
+        event, history = row['event'], patrol.native_index(row.get('history'))
+        if event == 'phase' and 0 <= (through := patrol.native_index(row.get('history_drained'))) <= history:
+            drains.append((through, row['seq']))
+        if event == 'marker' and row.get('kind') == 'tile_contact':
+            fields[row.get('decision')].append((row['seq'], detail_fields(row)))
+        elif event == 'result':
+            results[row['seq']] = row
+        elif history >= 0 and (source := positive(row.get('source'))):
+            if event == 'red_alert_evidence':
+                alerts[source].append(row)
+            elif event == 'move_actor':
+                moves[source].append(history)
+                if positive(row.get('ability_id')):
+                    actors[source, history, row['ability_id']].append(row)
+                    if all(type(row.get(axis)) is int for axis in 'xyz'):
+                        positions[source, row['ability_id']].append((history, [row[k] for k in 'xyz']))
+    drains.sort()
+    for rows in alerts.values():
+        rows.sort(key=itemgetter('history'))
+    for times in (*moves.values(), *positions.values()):
+        times.sort()
+    evidence = patrol.collect_evidence(records)
+    for item in decisions:
+        if item.get('kind') != 'move' or item['status'] != 'matched_result' or item['seq'] not in orders:
+            continue
+        actor, finish = item['unit'], item['result_history']
+        key = actor, finish, positive(results[item['result_seq']].get('ability_id'))
+        samples = [f for seq, f in fields[item['decision']] if item.get('decision_seq', 0) < seq < item['seq']]
+        review = movement_review(orders[item['seq']], actors[key], samples)
+        frames = positions[actor, key[2]]
+        first = bisect_right(frames, item['history'], key=itemgetter(0))
+        last = bisect_right(frames, finish, key=itemgetter(0))
+        review['recorded_positions'] = [dict(history=h, tile=t) for h, t in frames[first:last]
+                                        if len(actors[actor, h, key[2]]) == 1]
+        review['alerts'] = alert_window(item, moves[actor], alerts[actor], evidence, patrol, drains)
+        item['movement_review'] = review
+
+
 def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp):
     """Keep anonymous death notices disjoint from identified casualties and health changes."""
     traces, deaths = [], []
@@ -2541,6 +2669,7 @@ def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp)
         if entry and entry['after_seq'] not in invalid and entry['after_seq'] + 1 not in invalid:
             (deaths if entry['kind'] == 'death_notice' else traces).append(entry)
     decisions = list(decision_rows(records, clocks, traces, patrol, overwatch, invalid))
+    attach_routes(records, decisions, patrol)
     paired = {row['result_seq'] for row in decisions if 'result_seq' in row}
     unpaired = [r['seq'] for r in records if r['event'] == 'result' and r.get('source_scope') == 'friendly'
                 and str(r.get('interruption', '')).casefold() != 'einterruptionstatus_interrupt'

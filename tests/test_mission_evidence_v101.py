@@ -45,6 +45,20 @@ def cli(*logs):
 class DecisionEvidenceTests(unittest.TestCase):
     """Compare explicit submissions with independent execution evidence."""
 
+    def test_synchronous_stop_closes_only_open_intervals(self):
+        """A terminal stop preserves a completed result. Manual or undated gaps still veto matching."""
+        pause = 'marker|kind=autoplay_stop'
+        manual = 'phase|phase=manual|history=9|turn=1'
+        cases = ((MOVE, RESULT, pause), (MOVE, pause, RESULT), (RESULT, pause, MOVE),
+                 (manual, MOVE, RESULT), (MOVE, RESULT, RESULT.replace('12', '13'), pause))
+        logs = [render([(0, START.replace('101', '202')), (1, D1)] +
+                       [(1, row) for row in events], session=f'pause{i}') for i, events in enumerate(cases)]
+        _, report = cli(*logs)
+        views = {s['session']: s['decision_evidence']['decisions'][0] for s in report['sessions']}
+        self.assertEqual('matched_result', views['pause0']['status'])
+        self.assertEqual(['undated_pause', 'undated_pause', 'manual_control', 'undated_pause'],
+                         [views[f'pause{i}']['reason'] for i in range(1, 5)])
+
     def test_zip_delayed_receipt_and_distinct_gaps(self):
         """Receipt D1 follows D2. The result has D2's emission context but D1's native time."""
         log = render([(0, START), (1, D1), TRACE, (2, D2), (2, RESULT),

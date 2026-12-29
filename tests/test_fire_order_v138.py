@@ -402,6 +402,21 @@ class FireOrderTests(unittest.TestCase):
         self.assertEqual("unpriced", order.Gate)
         self.assertIsNone(self.d.FireContext)
 
+    def test_unique_shooter_keeps_choice_on_small_positive_gain(self):
+        """Only a measured advantage on the same enemy can relax the one-point margin."""
+        order = self.prepare((90, 70, 80))
+        self.d.Decide(self.o.a, self.action(1), 0, 90)
+        plans = self.world.store.Plans
+        for plan in plans:
+            plan.Flexible.Score = 20
+        plans[2].Flexible.Score += 0.25
+        self.assertEqual(order.SelectRow(0), 2)
+        self.assertTrue(order.PreservesSecondTarget())
+        plans[2].Flexible.Score = 20.05
+        self.assertEqual(order.SelectRow(0), order.BaseRow)
+        order.BaseRow = 1
+        self.assertFalse(order.PreservesSecondTarget())
+
     def test_small_gain_and_tie(self):
         """Keep B against a 0.2225 advantage. The two separate tolerances have different roles."""
         self.o.cover.clear()

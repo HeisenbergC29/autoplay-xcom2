@@ -263,6 +263,25 @@ class DoorTests(unittest.TestCase):
         self.assertEqual(window, choose(unit, window, [], [128,32,64], [], doors=self.api)[1])
         self.assertFalse(choose(unit, window, [], [128,32,64], [], doors=self.api, second=True)[0])
 
+    def test_quiet_rally_requires_safe_approach_and_arrival(self):
+        """One legal detour reunites the squad only with a quiet transit and a green destination."""
+        import test_routine_contact_budget_v55 as routes
+        fixture = routes.RoutineContactBudgetTests()
+        for traversal, band in [('normal', 0), ('kick', 0), ('glass', 0), ('normal', 1), ('normal', -1)]:
+            fixture.setUp()
+            unit = fixture.fixture.soldier(concealed=True)
+            unit.GetMyTemplate = lambda: NS(bCanTakeCover=True)
+            self.traversals = ['normal', traversal, 'normal']
+            field = NS(PlanningBand=lambda _: band, RankField=lambda _, value, *__: value)
+            evidence = []
+            result = fixture.choose_route(unit, [], [[0, -100, -200]], [64, 128, 512], [],
+                                          doors=self.api, tile_map=field, local_gain=-9,
+                                          evidence=evidence, rally=lambda *_: 12)
+            self.assertEqual(traversal == 'normal' and band == 0, result[0], (traversal, band))
+            if result[0]:
+                self.assertIn('formation=rally', evidence[0])
+                self.assertEqual([0, -100, -200], result[1])
+
     def test_concealed_door_offer(self):
         """An exposed friend or native concealment warning stops the interaction, not all concealed actors."""
         unit, enemy = self.a.unit, self.a.f.enemy

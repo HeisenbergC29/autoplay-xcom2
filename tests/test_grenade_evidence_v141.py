@@ -32,7 +32,7 @@ def bind_emitter(env):
 
 def empty_offer():
     """Supply zero-initialized local struct values on each new ability."""
-    return NS(Tested=0, Accepted=0, BestPoint=0, BestScore=0, RejectedPoint=0, Stage='', Reason='')
+    return NS(Tested=0, Accepted=0, BestPoint=0, BestScore=0, BestGeometry='', RejectedPoint=0, Stage='', Reason='')
 
 
 def bind_points(fx):
@@ -40,7 +40,7 @@ def bind_points(fx):
     fx.env.update(NewOffer=empty_offer, Join=lambda *xs: ''.join(map(str, xs)))
     body = function_body(fx.source, 'NoteGrenadePoint')
     body = re.sub(r'\+\+Evidence\.(\w+);', r'Evidence.\1 += 1;', body)
-    note = fx.bind('NoteGrenadePoint', 'Evidence,bAccepted,PointScore=0', body)
+    note = fx.bind('NoteGrenadePoint', 'Evidence,bAccepted,PointScore=0,Geometry=""', body)
     fx.bind('GrenadePointFields', 'Evidence', wire_body(fx.source, 'GrenadePointFields'))
     prefix = function_body(fx.source, 'RejectScan').split('if (!bCollectDiagnostics)')[0]
     code = 'def RejectScan(Stage,Reason):\n    global LastEvaluationStage,LastEvaluationReason\n'
@@ -352,7 +352,7 @@ class GrenadeReplayTests(unittest.TestCase):
         aggregate = 'marker|kind=grenade_scan|details=unit=1 evaluated=1 range=1'
         logs = [render([(d, e.replace('v141', version)) for d, e in BASE] + [(1, aggregate)], version)
                 for version in ('v111', 'v125', 'v140', 'v141')]
-        versions = ('v141', 'v142', 'v143', 'v144', 'v145', 'v146', 'v147', 'v148', 'v149', 'v150', 'v151', 'v152', 'v153', 'v154', 'v155', 'v156', 'v157', 'v158', 'v159', 'v160', 'v161', 'v162', 'v163', 'v164', 'v165', 'v166', 'v167', 'v168', 'v169', 'v170', 'v171', 'v172', 'v173', 'v174', 'v175', 'v176', 'v177', 'v178', 'v179', 'v180', 'v181', 'v182', 'v183', 'v184', 'v185', 'v186', 'v187', 'v188', 'v189', 'v190', 'v191', 'v192', 'v193', 'v194', 'v195', 'v196', 'v197', 'v198')
+        versions = ('v141', 'v142', 'v143', 'v144', 'v145', 'v146', 'v147', 'v148', 'v149', 'v150', 'v151', 'v152', 'v153', 'v154', 'v155', 'v156', 'v157', 'v158', 'v159', 'v160', 'v161', 'v162', 'v163', 'v164', 'v165', 'v166', 'v167', 'v168', 'v169', 'v170', 'v171', 'v172', 'v173', 'v174', 'v175', 'v176', 'v177', 'v178', 'v179', 'v180', 'v181', 'v182', 'v183', 'v184', 'v185', 'v186', 'v187', 'v188', 'v189', 'v190', 'v191', 'v192', 'v193', 'v194', 'v195', 'v196', 'v197', 'v198', 'v199', 'v200', 'v201', 'v202')
         for version in versions:
             rows = [(d, e.replace('v141', version)) for d, e in BASE]
             logs.append(render(rows + [(1, SCAN)], 'observed-' + version))

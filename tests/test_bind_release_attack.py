@@ -176,7 +176,7 @@ class BindReleaseTests(unittest.TestCase):
                                ContactRelayScore=lambda score,*_:score),
                       XComGameState_Destructible=lambda _:None,
                       Economy=NS(ScoreWithRetainedAttack=lambda unit,ability,score,*_:(score,0,0,0)),
-                      Medical=NS(HasRemovableEffect=lambda *_:False,ScoreUsefulHealing=lambda score,*_:score),
+                      Medical=NS(HasRemovableEffect=lambda *_:False,PreserveLastTreatment=lambda a,t,value,n:value, ScoreUsefulHealing=lambda score,*_:score),
                       Civilian=NS(CivilianAttackScore=load_uc_function(
                           COMBAT.with_name("APX_CivilianRescueKnowledge.uc"), "CivilianAttackScore"),
                           IsNearRescueCivilian=lambda *_:False))

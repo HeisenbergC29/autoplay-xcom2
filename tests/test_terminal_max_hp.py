@@ -41,6 +41,26 @@ def scenario():
 class TerminalHealthTests(unittest.TestCase):
     """Check each observation boundary, individual comparison and subtotal."""
 
+    def test_finish_can_include_an_unassigned_gain_and_off_map_loss(self):
+        """Only a physically continuous same-ruleset ZIP can extend observations into cleanup."""
+        lines = [CREATE, scenario()[0], record(2, 'phase', 'history=14|phase=autoplay'), sample(3, 1, 1, 8),
+                 CLOSE, record(4, 'impact_delta', 'history=20|target=8|hp_before=10|hp_after=7|x=-1|y=-1|z=-1'),
+                 record(5, 'phase', 'phase=finish|history=20|history_drained=20'), sample(6, 1, 2, 8),
+                 record(7, 'end', 'outcome=loss|reason=tactical_game_ended|history=20|history_pending=0'
+                        '|details_truncated=False|damage_reserve_exhausted=False')]
+        for ruleset in ('4', '5'):
+            _, report = cli('\n'.join(lines).replace('4 EndTacticalGame', ruleset+' EndTacticalGame'))
+            damage = report['sessions'][0]['unattributed_damage']
+            if ruleset == '5':
+                self.assertFalse(damage.get('unmatched_friendly_gains') or damage.get('impact_links'))
+                continue
+            gain, = damage['unmatched_friendly_gains']
+            self.assertEqual((1, 'finish', None), (gain['net_gain'], gain['phase'], gain['source']))
+            hit, = damage['impact_links']
+            self.assertTrue(hit['finish_frame'] and hit['off_map'])
+            treatment = dict(unit=1, history=19, hp_before=1, hp_after=2)
+            self.assertFalse(list(DAMAGE.friendly_increases(report['sessions'][0]['records'], [treatment])))
+
     def setUp(self):
         """Use real scalar parsing and the same two units in every variation."""
         self.rows = [LOG.parse_record(line) for line in scenario()]

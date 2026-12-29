@@ -137,7 +137,7 @@ class AttackTargetThreatTests(unittest.TestCase):
         self.install(self.fx.other, 200, [mind_control(3)])
         score = self.fx.env['ScoreAttackWithKill']
         exact = NS(PriceStandard=lambda *_: True, StandardLoss=1, StandardShieldLoss=1,
-                   StandardHit=75, StandardKill=0)
+                   StandardHit=75, StandardKill=0, SurvivingShred=0)
         shots = [(self.fx.ability, self.fx.targets[i], u) for i, u in enumerate((self.fx.enemy, self.fx.other))]
         plain, special = [score(*args, DirectShots=exact) for args in shots]
         self.assertEqual(0, special[1])

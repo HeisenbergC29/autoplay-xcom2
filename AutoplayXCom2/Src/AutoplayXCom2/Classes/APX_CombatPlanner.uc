@@ -576,6 +576,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             || class'APX_MedicalApproach'.static.HasRemovableEffect(Ability, TargetUnit, 'Poison'),
                         bRemovesPoison, TargetUnit.IsBleedingOut(),
                         TargetUnit.bRemoved || TargetUnit.bRemovedFromPlay);
+                    CandidateScore = class'APX_MedicalApproach'.static.PreserveLastTreatment(
+                        Ability, TargetUnit, CandidateScore, VisibleEnemies.Length);
                 }
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
@@ -2233,7 +2235,8 @@ static function bool IsReclaimableControlledSquadmate(XComGameState_Unit SourceU
 // A death-linked zombie is not also counted as a rescued ally if both effects
 // exist on it. No source effect is removed here; the game resolves every result.
 static function GetKnownSourceBenefits(XComGameState_Unit SourceUnit,
-    XComGameState_Unit Enemy, out int ReleasedAllies, out int LinkedEnemies)
+    XComGameState_Unit Enemy, out int ReleasedAllies, out int LinkedEnemies,
+    optional out string LinkIDs, optional const out array<StateObjectReference> DirectTargets)
 {
     local array<StateObjectReference> VisibleEnemies;
     local array<int> CountedTargets;
@@ -2246,6 +2249,7 @@ static function GetKnownSourceBenefits(XComGameState_Unit SourceUnit,
 
     ReleasedAllies = 0;
     LinkedEnemies = 0;
+    LinkIDs = "";
     if (SourceUnit == none || Enemy == none)
         return;
     PlayerID = SourceUnit.ControllingPlayer.ObjectID;
@@ -2282,6 +2286,17 @@ static function GetKnownSourceBenefits(XComGameState_Unit SourceUnit,
                 && LinkedUnit.IsMindControlled()
                 && WasControlledByPlayerBeforeEffect(LinkedUnit, EffectState, PlayerID))
                 bReleased = true;
+        }
+        // Preserve the actual relationship even when that zombie is also
+        // inside the blast. It cannot earn a second independent kill bonus.
+        if (bLinked)
+            LinkIDs $= "z" $ LinkedUnit.ObjectID $ ",";
+        else if (bReleased)
+            LinkIDs $= "a" $ LinkedUnit.ObjectID $ ",";
+        if (bLinked && DirectTargets.Find('ObjectID', LinkedUnit.ObjectID) != INDEX_NONE)
+        {
+            CountedTargets.AddItem(TargetRef.ObjectID);
+            continue;
         }
         if (bLinked)
             ++LinkedEnemies;
@@ -2689,6 +2704,8 @@ static function float ScoreAttack(XComGameState_Ability Ability,
         Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, HitChance, Threat,
             WoundFraction, false, 0.0, 0.0, bDirectTarget);
     }
+    if (VerifiedShot != none)
+        Result += 2.0 * DirectShots.SurvivingShred;
     // Preserve immediate kill and shield values. Only surviving HP loss
     // can be offset by the next tick, and only beyond the existing wound.
     if (Shots == 1 && Target.AdditionalTargets.Length == 0 && TargetUnit.AffectedByEffects.Length > 0

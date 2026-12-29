@@ -21,7 +21,7 @@ SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
 FIELDS = "RifleA|RifleB|ScanFailure|ComparisonFailure|Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
            "|EffectFailure|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
-           "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
+           "|StandardShred|SurvivingShred|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
            "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview"
            "|bCheckRecovery|StandardRecovery|StandardBind|StandardThreshold|StandardReached|PricedTarget")
 ref = attacks.ref
@@ -96,6 +96,7 @@ def adapt(name, body):
     if name == "StandardLoadout":
         body = body.replace("Item = APX_BindMiss.StockSource(", "Item, Store.StandardStock = APX_BindMiss.StockSource(")
     if name == "PriceStandard":
+        body = body.replace("ImpactLow = Low;", "ImpactLow = Copy(Low);").replace("ImpactHigh = High;", "ImpactHigh = Copy(High);")
         body = body.replace('"|shot_gate=" $ ', '"|shot_gate=" + ')
         body = re.sub(r"if \(!APX_RegenerationChoice.EstimateProtectedShot\((.*?)\)\)",
                       r"ok,Store.StandardKill,Store.StandardLoss,Store.StandardShieldLoss,Store.StandardReached,Store.StandardRecovery="
@@ -148,6 +149,8 @@ def bind_offers(world, reader):
     squad = function_body((CLASSES / "APX_SquadPlanner.uc").read_text(), "IsLocalSoldier")
     env = dict(f.env, XCOMHISTORY=world.history, TACTICALRULES=world.rules, XWORLD=world.geometry,
                Replies=reply_inputs, APX_EnemyKnowledge=world.knowledge, APX_MissionPlanner=world.mission,
+               X2Effect_Shredder=NS(ConventionalShred=1, MagneticShred=2, BeamShred=3),
+               X2Ability=NS(CounterattackDodgeEffectName="CounterattackDodgeEffect"),
                Max=max, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
                X2Effect_EnergyShield=lambda obj: obj, XComGameState_Item=lambda obj: obj,
@@ -186,6 +189,8 @@ def bind_offers(world, reader):
         "HasVisibleRulerReaction", "UnitState,VisibleEnemies", adapt("HasVisibleRulerReaction", ruler), env))
     for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
+        if name == "OrdinaryEffects":
+            params = params.replace("bPriceShred", "bPriceShred=False")
         if name == "CarriedWeapon":
             params = params.replace("Reason", "Reason=None")
         if name == "AddOffer":
@@ -242,7 +247,7 @@ def actor(scene, ability, targets):
     unit.ActionPoints = UCArray(["standard", "standard"])
     unit.GetReference = lambda: ref(owner)
     unit.Abilities = UCArray([ref(ability.ObjectID)])
-    weapon = NS(BaseDamage=weapon_damage(), ExtraDamage=UCArray(), BonusWeaponEffects=UCArray())
+    weapon = NS(WeaponTech="conventional", BaseDamage=weapon_damage(), ExtraDamage=UCArray(), BonusWeaponEffects=UCArray())
     weapon.BaseDamage.BonusDamageInfo = UCArray()
     item = NS(ObjectID=owner+30, bRemoved=False, OwnerStateObject=ref(owner), InventorySlot="primary",
               GetMyTemplate=lambda: weapon, HasLoadedAmmo=lambda: False, upgrades=UCArray())

@@ -1133,6 +1133,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
     int ReactionLimit, out int RemainingLOS, out string Evidence, optional APX_ContactEnvelope Reveal)
 {
     local XComGameState_Unit Soldier, Enemy, ArmUnit, MoveUnit;
+    local array<XComGameState_Unit> OtherMovers;
     local GameRulesCache_Unit Cache;
     local AvailableAction ArmAction, CandidateAction, EmptyAction;
     local array<XComGameState_Ability> MoveShots;
@@ -1197,12 +1198,17 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
                     Role = "no_legal_role";
                     if (Soldier.NumActionPoints() == 0)
                         Role = "unavailable:ap_spent";
-                    if (OpenReason == "" && MoveUnit == none && Soldier.NumAllReserveActionPoints() == 0
+                    if (OpenReason == "" && Soldier.NumAllReserveActionPoints() == 0
                         && Soldier.NumActionPoints() >= 2 && class'APX_MissionPlanner'.static.HasLegalMove(Soldier))
                     {
-                        CollectAmbushMoveShots(Soldier, Enemy, Cache, bCanArm, MoveShots, Role);
-                        if (MoveShots.Length > 0)
-                            MoveUnit = Soldier;
+                        if (MoveUnit == none)
+                        {
+                            CollectAmbushMoveShots(Soldier, Enemy, Cache, bCanArm, MoveShots, Role);
+                            if (MoveShots.Length > 0)
+                                MoveUnit = Soldier;
+                        }
+                        else if (OtherMovers.Length < 7)
+                            OtherMovers.AddItem(Soldier);
                     }
                 }
                 else if (Role != "arm_available")
@@ -1258,7 +1264,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
             if (!IsAmbushDirectShot(MoveShots[Index].GetMyTemplateName()))
                 MoveShots.Remove(Index, 1);
         }
-        if (MoveShots.Length == 0)
+        if (MoveShots.Length == 0 && OtherMovers.Length == 0)
         {
             Evidence $= "patrol_reaction_limit";
             return false;
@@ -1278,16 +1284,42 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
         Evidence $= "no_gain";
         return false;
     }
-    if (!ChoosePreparationMove(MoveUnit, Opener, Enemy, MoveShots, PreparedPath,
-        RemainingConcealmentChecks, RemainingLOS, MoveReason, Reveal)
-        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+    // A blocked soldier is not proof that the rest have no staging tile.
+    // Share both budgets and stop at the first successful one-AP correction.
+    OtherMovers.InsertItem(0, MoveUnit);
+    MoveReason = "route_los_unavailable";
+    if (RemainingConcealmentChecks <= 0)
+        MoveReason = "route_safety_budget";
+    foreach OtherMovers(Soldier)
     {
-        PreparedPath.Length = 0;
-        Evidence $= "opening" @ "move_unit=" $ MoveUnit.ObjectID @ "move_reason=" $ MoveReason;
-        return false;
+        if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+            || RemainingLOS <= 0 || RemainingConcealmentChecks <= 0)
+            break;
+        if (Soldier != MoveUnit)
+        {
+            if (!`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+                || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex
+                || Cache.AvailableActions.Length > 128)
+                break;
+            bCanArm = bSquadOverwatchSafe && ReadAmbushReactionConcealment(Soldier) == 'revealed'
+                && (ReactionLimit < 0 || Armed < ReactionLimit);
+            CollectAmbushMoveShots(Soldier, Enemy, Cache, bCanArm, MoveShots, Role);
+        }
+        if (MoveShots.Length == 0)
+            continue;
+        MoveUnit = Soldier;
+        if (!ChoosePreparationMove(Soldier, Opener, Enemy, MoveShots, PreparedPath,
+            RemainingConcealmentChecks, RemainingLOS, MoveReason, Reveal)
+            || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        {
+            PreparedPath.Length = 0;
+            continue;
+        }
+        PreparedUnit = Soldier;
+        PreparedScore = 30.0;
+        Evidence $= "move:" $ Soldier.ObjectID @ "move_role=" $ MoveReason;
+        return true;
     }
-    PreparedUnit = MoveUnit;
-    PreparedScore = 30.0;
-    Evidence $= "move:" $ MoveUnit.ObjectID @ "move_role=" $ MoveReason;
-    return true;
+    Evidence $= "opening" @ "move_unit=" $ MoveUnit.ObjectID @ "move_reason=" $ MoveReason;
+    return false;
 }

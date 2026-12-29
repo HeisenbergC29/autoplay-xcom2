@@ -23,6 +23,7 @@ class NativeContext:
     def __init__(self, kind, source=0, primary=0, extra=()):
         """Expose normal ability input only if the underlying context is an ability."""
         self.kind = kind
+        self.Class = NS(Name=kind)
         self.InputContext = NS(SourceObject=ref(source), PrimaryTarget=ref(primary),
                                AbilityTemplateName="FrameAttack", AbilityRef=ref(42),
                                MultiTargets=UCArray(map(ref, extra)))

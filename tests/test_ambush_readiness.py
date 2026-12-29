@@ -81,6 +81,7 @@ def bind(function, parameters, body, environment, scalar_outputs=()):
                         'Index = Sample * Max(0, Tiles.Length - 1) // Max(1, SampleCount - 1)')
     body = body.replace('--RemainingLOS;', 'RemainingLOS -= 1;')
     body = body.replace('Evidence $=', 'Evidence +=')
+    body = body.replace("OtherMovers.InsertItem(", "OtherMovers.insert(")
     body = body.replace('MoveShots.Remove(Index, 1)', 'MoveShots.pop(Index)')
     body = body.replace('Shot.GetValidWeaponRange(MinRange, MaxRange);',
                         'MinRange, MaxRange = Shot.GetValidWeaponRange(MinRange, MaxRange);')
@@ -371,6 +372,19 @@ class AmbushReadinessTests(unittest.TestCase):
         self.assertEqual(f.builds, [2])
         self.assertIn('target=90 available=3 ready=1', evidence)
         self.assertIn('move_role=move:StandardShot selection=correction', evidence)
+
+    def test_later_shooter_can_stage_after_unreachable_first(self):
+        """One unreachable candidate must not prevent a later legal correction."""
+        f = AmbushFixture()
+        f.ability(f.rear, "StandardShot", code="AA_NoTargets")
+        f.ability(f.ally, "StandardShot", code="AA_NoTargets")
+        f.rear.GetVisualizer = lambda: None
+        unit, _, _, path, preparations, evidence = f.select()
+        self.assertIs(unit, f.ally)
+        self.assertEqual(preparations, 1)
+        self.assertEqual([3], f.builds)
+        self.assertTrue(path)
+        self.assertIn("move:3", evidence)
 
     def test_no_gain_at_cover_or_with_a_path_that_costs_two_ap(self):
         """Reject a peek-only tile and an intermediate step outside the blue range."""

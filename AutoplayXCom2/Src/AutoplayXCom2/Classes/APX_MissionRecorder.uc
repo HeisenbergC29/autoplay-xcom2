@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v198|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v202|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3481,9 +3481,11 @@ private function RecordImpactDelta(XComGameState_Unit BeforeUnit, XComGameState_
         else
             SourceRef = Target.DamageResults[LastResult].SourceEffect.SourceStateObjectRef.ObjectID;
     }
-    if (FreshCount == 0 && Target.GetCurrentStat(eStat_HP) >= BeforeUnit.GetCurrentStat(eStat_HP))
+    // Include gains even during mission cleanup. A positive delta alone cannot identify a healer.
+    if (FreshCount == 0 && Target.GetCurrentStat(eStat_HP) == BeforeUnit.GetCurrentStat(eStat_HP))
         return;
     Detail = "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID
+        $ "|context_class=" $ FrameContext.Class.Name $ "|removed=" $ string(Target.bRemovedFromPlay)
         $ "|local_owner=" $ string(Target.GetAssociatedPlayerID() == OwnerPlayerID)
         $ "|damage_context=" $ ContextKind $ "|hits_lower_bound=" $ FreshCount
         $ "|source_ref=" $ SourceRef $ "|hp_before=" $ BeforeUnit.GetCurrentStat(eStat_HP)
@@ -3491,6 +3493,9 @@ private function RecordImpactDelta(XComGameState_Unit BeforeUnit, XComGameState_
         $ "|from_x=" $ BeforeUnit.TileLocation.X $ "|from_y=" $ BeforeUnit.TileLocation.Y
         $ "|from_z=" $ BeforeUnit.TileLocation.Z $ "|x=" $ Target.TileLocation.X
         $ "|y=" $ Target.TileLocation.Y $ "|z=" $ Target.TileLocation.Z;
+    if (Target.GetMyTemplate() != none)
+        Detail = Detail $ "|template=" $ Target.GetMyTemplateName()
+            $ "|cosmetic=" $ string(Target.GetMyTemplate().bIsCosmetic);
     Emit("impact_delta", Detail);
 }
 
@@ -3537,6 +3542,7 @@ private function RecordTerrainFrame(XComGameState Frame)
                 $ "|owner=" $ Mover.GetAssociatedPlayerID() $ "|cosmetic=" $ Mover.GetMyTemplate().bIsCosmetic
                 $ "|ability_id=" $ AbilityContext.InputContext.AbilityRef.ObjectID
                 $ "|x=" $ Mover.TileLocation.X $ "|y=" $ Mover.TileLocation.Y $ "|z=" $ Mover.TileLocation.Z;
+            Detail = Detail $ "|context_route=" $ MoveContextRoute(AbilityContext, Mover.ObjectID);
             Emit("move_actor", Detail);
         }
     }
@@ -4016,10 +4022,37 @@ private static function string ObservedTargetHealthFields(XComGameState_Unit Bef
         $ "|target_shield_after=" $ AfterUnit.GetCurrentStat(eStat_ShieldHP);
 }
 
-/** Describe a candidate or selected action using its exact native ability and target. */
-/** Prefer this decision's verified StandardShot slot. Other sources keep
- * the native preview read and the same raw pre-armor field meanings.
- */
+/** Count visible links on the native area list. These are potential effects
+ * of killing each source, separate from the per-target lethal floor. */
+private static function CountAreaLinks(XComGameState_Unit Soldier, AvailableTarget Target,
+    out int Released, out int Linked)
+{
+    local array<int> Seen;
+    local StateObjectReference Ref;
+    local int Friends, Zombies;
+    local XComGameState_Unit Enemy;
+
+    Released = 0;
+    Linked = 0;
+    foreach Target.AdditionalTargets(Ref)
+    {
+        if (Seen.Length >= 64)
+            break;
+        if (Seen.Find(Ref.ObjectID) != INDEX_NONE)
+            continue;
+        Seen.AddItem(Ref.ObjectID);
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || !Soldier.IsEnemyUnit(Enemy))
+            continue;
+        class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Soldier, Enemy, Friends, Zombies);
+        Released += Friends;
+        Linked += Zombies;
+    }
+}
+
+/** Freeze the current actor, action and target evidence before activation.
+ * Prefer this decision's verified StandardShot slot. Other sources keep
+ * the native preview read and the same raw pre-armor field meanings. */
 function string ActionFields(XComGameState_Unit UnitState, string Kind,
     AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
 {
@@ -4060,6 +4093,8 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
     if (TargetIndex >= 0 && TargetIndex < Action.AvailableTargets.Length)
     {
         TargetID = Action.AvailableTargets[TargetIndex].PrimaryTarget.ObjectID;
+        if (TargetID == 0 && Reason == "explosive_area_attack")
+            CountAreaLinks(UnitState, Action.AvailableTargets[TargetIndex], ReleasedAllies, LinkedEnemies);
         TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
         if (Ability != none && Ability.GetMyTemplate() != none && TargetUnit != none
             && Ability.GetMyTemplate().AbilityToHitCalc != none)
@@ -4095,6 +4130,47 @@ function CandidateAction(XComGameState_Unit UnitState, string Kind,
 }
 
 /** Describe a candidate or selected route while its AP and tactical context are still current. */
+/** Encode XYZ without dropping height. Never present a truncated path as complete. */
+static function string RouteTiles(array<TTile> Tiles)
+{
+    local TTile Step;
+    local string Route;
+
+    if (Tiles.Length < 2)
+        return "missing";
+    if (Tiles.Length > 48)
+        return "over_limit";
+    Route = "p";
+    foreach Tiles(Step)
+    {
+        Route = Route $ "/" $ Step.X $ "," $ Step.Y $ "," $ Step.Z;
+    }
+    return Route;
+}
+
+/** Read the unit's own SDK path, excluding autonomous Gremlin movement.
+ * Context path and committed location are separate facts on interruption. */
+private static function string MoveContextRoute(XComGameStateContext_Ability Context, int ActorID)
+{
+    local int Index, Found;
+
+    Found = -1;
+    if (Context.InputContext.MovementPaths.Length > 16)
+        return "over_limit";
+    for (Index = 0; Index < Context.InputContext.MovementPaths.Length; ++Index)
+    {
+        if (Context.InputContext.MovementPaths[Index].MovingUnitRef.ObjectID != ActorID)
+            continue;
+        if (Found >= 0)
+            return "ambiguous";
+        Found = Index;
+    }
+    if (Found < 0)
+        return "missing";
+    return RouteTiles(Context.InputContext.MovementPaths[Found].MovementTiles);
+}
+
+/** Record the candidate path at evaluation time alongside its projected destination. */
 function string MoveFields(XComGameState_Unit UnitState, const out array<TTile> Path, float Score)
 {
     local array<StateObjectReference> VisibleEnemies;
@@ -4116,6 +4192,7 @@ function string MoveFields(XComGameState_Unit UnitState, const out array<TTile> 
     bHasForecast = class'APX_RepositionPlanner'.static.EvaluateDestination(UnitState, Destination,
         ForecastTarget, NativeChance, ProjectedChance, NativeAttackValue, ProjectedAttackValue);
     return "|kind=move|unit=" $ UnitState.ObjectID $ "|score=" $ Score
+        $ "|planned_route=" $ RouteTiles(Path)
         $ "|path_tiles=" $ Path.Length $ "|x=" $ Path[Path.Length - 1].X
         $ "|y=" $ Path[Path.Length - 1].Y $ "|z=" $ Path[Path.Length - 1].Z
         $ "|ap_before=" $ UnitState.NumActionPoints() $ "|visible_threats=" $ VisibleEnemies.Length

@@ -27,6 +27,7 @@ struct ContactObserver
     var float Advance;
     var bool bLimited;
     var bool bCannotDetectHidden;
+    var bool bRecentGoal;
     var array<TTile> Directions;
 };
 
@@ -36,6 +37,8 @@ struct ContactField
     var TTile Location;
     var int EntryBand;
     var int EntryGroup;
+    var int EntryViewer, EndViewer;
+    var string EndReason;
     var bool bForecast;
     var int EndBand;
     var int EndGroup;
@@ -57,6 +60,8 @@ var private int AfterRevealCount;
 var private array<int> FixedGroups, SampleGroups;
 var private bool bCompareTeam, bMoreFronts;
 var private int TeamCount;
+var private int FieldViewer, RoadViewer, LandingViewer;
+var private string FieldReason, LandingReason;
 var private bool bOpeningView;
 var private int IntendedGroup;
 var private array<int> LosingConcealment, ExposedMembers, AdditionalGroups;
@@ -123,9 +128,15 @@ private function AddFieldObserver(int UnitID)
     Observer.Origin = Enemy.TileLocation;
     Index = Observers.Find('GroupID', Observer.GroupID);
     if (Index != INDEX_NONE && Observers[Index].Directions.Length > 0)
+    {
         Observer.Directions = Observers[Index].Directions;
+        Observer.bRecentGoal = Observers[Index].bRecentGoal;
+    }
     else if (!bOpeningView && Observer.Advance > 0.0)
+    {
+        Observer.bRecentGoal = HasRecentDestination(Group, Enemy.GetAssociatedPlayerID());
         PatrolCandidates(Group, FieldFrame, Enemy.GetAssociatedPlayerID(), Observer.Directions);
+    }
     Observers.AddItem(Observer);
 }
 
@@ -179,6 +190,7 @@ private function int EntryWitness(TTile Tile, out array<int> RevealGroups)
     local GameRulesCache_VisibilityInfo Info;
     local int Index, Result;
 
+    FieldViewer = 0;
     RevealGroups.Length = 0;
     if (bFieldIncomplete)
         Result = -1;
@@ -197,7 +209,10 @@ private function int EntryWitness(TTile Tile, out array<int> RevealGroups)
         if (Observers[Index].bLimited && Info.DefaultTargetDist < 0.0)
             Result = -1;
         else if (!Observers[Index].bLimited || Info.DefaultTargetDist <= Square(Observers[Index].Detection))
+        {
             Result = Observers[Index].GroupID;
+            FieldViewer = Info.SourceID;
+        }
     }
     return Result;
 }
@@ -264,6 +279,8 @@ private function int ForecastWitness(TTile Tile)
     local float Reach;
     local int Result, Exposure;
 
+    FieldViewer = 0;
+    FieldReason = "no_sample_contact";
     SampleGroups.Length = 0;
     Position = FieldWorld.GetPositionFromTileCoordinates(Tile);
     foreach Observers(Observer)
@@ -277,18 +294,33 @@ private function int ForecastWitness(TTile Tile)
             > Square(Reach + Observer.Advance + 200.0))
             continue;
         if (Observer.Directions.Length == 0)
+        {
             Result = -1;
+            if (SampleGroups.Length == 0)
+                FieldReason = "missing_direction";
+        }
         foreach Observer.Directions(Goal)
         {
             Exposure = ApproachWitness(Observer, Goal, Tile);
             if (Exposure > 0)
             {
+                if (SampleGroups.Length == 0)
+                {
+                    FieldViewer = Observer.UnitID;
+                    FieldReason = "sample_without_recent_goal";
+                    if (Observer.bRecentGoal)
+                        FieldReason = "sample_with_recent_goal";
+                }
                 if (SampleGroups.Find(Observer.GroupID) == INDEX_NONE)
                     SampleGroups.AddItem(Observer.GroupID);
                 break;
             }
             if (Exposure < 0)
+            {
                 Result = -1;
+                if (SampleGroups.Length == 0)
+                    FieldReason = "geometry_or_budget";
+            }
         }
     }
     if (SampleGroups.Length > 0)
@@ -379,6 +411,9 @@ private function int ReadField(TTile Tile, bool bLanding)
         }
         else
             Cell.EntryBand = Witness;
+        Cell.EntryViewer = FieldViewer;
+        Cell.EndViewer = FieldViewer;
+        Cell.EndReason = "entry";
         Cell.EndBand = Cell.EntryBand;
         Cell.EndGroup = Cell.EntryGroup;
         Index = Fields.Length;
@@ -388,6 +423,8 @@ private function int ReadField(TTile Tile, bool bLanding)
     {
         Witness = ForecastWitness(Tile);
         Fields[Index].PossibleGroups = SampleGroups;
+        Fields[Index].EndViewer = FieldViewer;
+        Fields[Index].EndReason = FieldReason;
         Fields[Index].bForecast = true;
         if (Witness > 0)
         {
@@ -409,6 +446,9 @@ function int RouteBand(const out array<TTile> Path)
 
     bMoreFronts = false;
     TeamCount = 0;
+    RoadViewer = 0;
+    LandingViewer = 0;
+    LandingReason = "missing_field";
     RoadBand = -1;
     LandingBand = -1;
     AfterRevealCount = -1;
@@ -421,6 +461,8 @@ function int RouteBand(const out array<TTile> Path)
     {
         LandingBand = Fields[Index].EndBand;
         LandingGroup = Fields[Index].EndGroup;
+        LandingViewer = Fields[Index].EndViewer;
+        LandingReason = Fields[Index].EndReason;
         if (bCompareTeam)
             bMoreFronts = ExtendsFronts(Fields[Index]);
         if (!bFieldIncomplete || Fields[Index].RevealGroups.Length > 0)
@@ -436,6 +478,7 @@ function int RouteBand(const out array<TTile> Path)
         {
             RoadBand = 2;
             RoadGroup = Fields[Index].EntryGroup;
+            RoadViewer = Fields[Index].EntryViewer;
             break;
         }
     }
@@ -443,6 +486,9 @@ function int RouteBand(const out array<TTile> Path)
     {
         bMoreFronts = false;
         TeamCount = 0;
+        RoadViewer = 0;
+        LandingViewer = 0;
+        LandingReason = "stale";
         RoadBand = -1;
         LandingBand = -1;
         AfterRevealCount = -1;
@@ -506,6 +552,8 @@ function string DescribeFields(const out array<TTile> Path)
         @ "tile=" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z @ "band=" $ Band
         @ "crossing=" $ RoadBand @ "crossing_group=" $ RoadGroup
         @ "landing=" $ LandingBand @ "landing_group=" $ LandingGroup
+        @ "crossing_viewer=" $ RoadViewer @ "landing_viewer=" $ LandingViewer
+        @ "direction=observer_to_tile forecast=" $ LandingReason
         @ "ordinary_sight_groups=" $ AfterRevealCount
         @ "fixed_fronts=" $ FixedGroups.Length @ "team_fronts=" $ TeamCount
         @ "adds_front=" $ string(bMoreFronts)
@@ -1838,19 +1886,21 @@ private static function bool LanePartners(XComGameState_Unit Soldier, out array<
     return Supports.Length > 0;
 }
 
-/** One supporter is sufficient, but only on the exact sample in question. */
-private static function bool SupportOnSample(const out array<TTile> Supports,
+/** Count all available reactions on one and the same sampled tile.
+ * The caller reserves enough LOS checks for every member before comparing. */
+private static function int SupportOnSample(const out array<TTile> Supports,
     const out array<float> Ranges, TTile Sample, out int RemainingLOS)
 {
-    local int Index;
+    local int Index, Count;
 
+    Count = 0;
     for (Index = 0; Index < Supports.Length; ++Index)
     {
         --RemainingLOS;
         if (SharedRay(Supports[Index], Sample, Ranges[Index]))
-            return true;
+            ++Count;
     }
-    return false;
+    return Count;
 }
 
 /** The SDK goal is not necessarily the next tile. Sample the segment
@@ -1902,16 +1952,24 @@ private static function int SharedSegment(TTile Origin, TTile Destination, const
     local int SharedNow, SharedAfter, AloneNow, AloneAfter;
     local TTile Sample;
     local bool bNow, bAfter, bSupport;
+    local int Participants, BestNow, BestAfter;
 
     if (Supports.Length == 0 || Supports.Length != Ranges.Length
         || RemainingLOS < Samples.Length * (2 + Supports.Length))
         return 0;
+    BestNow = 0;
+    BestAfter = 0;
     foreach Samples(Sample)
     {
         RemainingLOS -= 2;
         bNow = SharedRay(Origin, Sample, Sight);
         bAfter = SharedRay(Destination, Sample, Sight);
-        bSupport = SupportOnSample(Supports, Ranges, Sample, RemainingLOS);
+        Participants = SupportOnSample(Supports, Ranges, Sample, RemainingLOS);
+        bSupport = Participants > 0;
+        if (bNow && bSupport)
+            BestNow = Max(BestNow, Participants + 1);
+        if (bAfter && bSupport)
+            BestAfter = Max(BestAfter, Participants + 1);
         if (bNow && bSupport)
             ++SharedNow;
         if (bAfter && bSupport)
@@ -1922,7 +1980,12 @@ private static function int SharedSegment(TTile Origin, TTile Destination, const
             ++AloneAfter;
     }
     Detail = "shared_now=" $ SharedNow @ "shared_after=" $ SharedAfter
-        @ "alone_now=" $ AloneNow @ "alone_after=" $ AloneAfter;
+        @ "alone_now=" $ AloneNow @ "alone_after=" $ AloneAfter
+        @ "shooters_now=" $ BestNow @ "shooters_after=" $ BestAfter;
+    if (BestAfter < BestNow)
+        return -1;
+    if (BestAfter > BestNow && AloneAfter <= AloneNow)
+        return 1;
     if (SharedAfter < SharedNow || (SharedAfter == 0 && AloneAfter > AloneNow))
         return -1;
     if (SharedAfter > SharedNow && AloneAfter <= AloneNow)

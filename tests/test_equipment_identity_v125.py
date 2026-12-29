@@ -20,7 +20,7 @@ def bind_recorder(env):
                eInvSlot_Unknown="eInvSlot_Unknown", InStr=str.find,
                InventorySlotIsEquipped=lambda slot: slot not in ("eInvSlot_Loot", "eInvSlot_Backpack"),
                IsSupportedPreparation=lambda _: False, DescribeReloadReserve=lambda *_: "",
-               RecordAreaTargetPreviews=lambda *_: 0)
+               RecordAreaTargetPreviews=lambda *_: 0, CountAreaLinks=lambda *_: (0, 0))
     for name, args in (
             ("EquipmentFields", "UnitState,Index"), ("RecordEquipment", "UnitState,Index"),
             ("ActionFields", "UnitState,Kind,Action,TargetIndex,Score,Review=None"),
@@ -36,6 +36,7 @@ def bind_recorder(env):
                       lambda m: m[1] + uc_concat(m[2]) + ";", body)
         code = f"def {name}({args}):\n    global PreparedChoiceFields\n"
         if name == "ActionFields":
+            body = body.replace("CountAreaLinks(UnitState,", "ReleasedAllies, LinkedEnemies = CountAreaLinks(UnitState,")
             code += ("    TargetID = ComboAbilityID = ComboTargetID = ReleasedAllies = LinkedEnemies = 0\n"
                      "    RetainedAttackValue = 0.0\n    bHasAPCombo = False\n"
                      "    MinDamage, MaxDamage = NS(Damage=0), NS(Damage=0)\n")

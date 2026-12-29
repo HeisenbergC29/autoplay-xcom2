@@ -10,10 +10,15 @@ from test_regeneration_history import enemy, sample
 
 def bind_frames(fixture):
     """Extend the normal damage harness with production methods and native delta iterators."""
-    for name, args, setup in (("RecordTerrainFrame", "Frame", "Visited=0;"),
+    from test_move_receipt_v101 import route_tiles
+    fixture.uc["RouteTiles"] = route_tiles()
+    for name, args, setup in (("MoveContextRoute", "Context,ActorID", ""),
+                              ("RecordTerrainFrame", "Frame", "Visited=0;"),
                               ("RecordImpactDelta", "BeforeUnit,Target,FrameContext,HistoryIndex,ContextKind,LastResult",
                                "SourceRef=0; FreshCount=0;")):
         body = native.function_body(native.recorder.SOURCE, name)
+        body = body.replace("for (Index = 0; Index < Context.InputContext.MovementPaths.Length; ++Index)",
+                            "for Index in range(Context.InputContext.MovementPaths.Length)")
         body = body.replace("foreach Frame.IterateByClassType(class'XComGameState_EnvironmentDamage', Subject)",
                             "for Subject in Frame.EnvironmentEvents").replace(
             "foreach Frame.IterateByClassType(class'XComGameState_Destructible', Piece)", "for Piece in Frame.OtherObjects")
@@ -56,6 +61,37 @@ class ImpactLedger(unittest.TestCase):
         self.assertIn('cause ref=45', text)
         self.assertFalse(report['sessions'][0]['unattributed_damage']['resolved_target_losses'])
 
+    def test_positive_frame_keeps_identity_without_inventing_treatment(self):
+        """The runtime retains a positive frame, template and cleanup state even without a hit."""
+        before, after = enemy(1), enemy(2)
+        after.TileLocation = before.TileLocation = self.tile
+        after.bRemovedFromPlay = True
+        self.fx.uc['RecordImpactDelta'](before, after, native.NativeContext('cleanup'), 31, 'other', -1)
+        link, = DAMAGE.terrain_links([LOG.parse_record(line) for line in self.fx.logs])
+        self.assertEqual(('Faceless', 'cleanup', True, 0, 1, None), (link['template'], link['context_class'],
+                         link['removed'], link['hp_loss'], link['hp_gain'], link['source_ref']))
+
+    def test_changed_hp_chain_rejects_conflicts_and_old_history(self):
+        """Resolve a capped heal followed by a hit, even when the frame details arrive in reverse order."""
+        rows = [LOG.parse_record(sample(i, hp)) for i, hp in ((2, 9), (4, 5))]
+        stats = dict(event='unit_stats', unit=81, history=14, decision=rows[0]['decision'], seq=3)
+        rows.insert(1, stats)
+        rows.append(dict(stats, seq=5, history=32))
+        event = dict(event='impact_delta', history=26, seq=6, target=81, local_owner=False,
+                     hp_before=10, hp_after=5, decision=stats['decision'])
+        rows += [event, dict(event, seq=7, event='result', target_hp_before=10, target_hp_after=5),
+                 dict(event, seq=8, event='enemy_regeneration', history=18)]
+        ticks = [dict(seq=8, hp_before=9, hp_after=10)]
+        cycles, states, events = DAMAGE.hp_transitions(rows, ticks)
+        self.assertEqual({2: 14, 4: 32}, DAMAGE.sample_histories(rows))
+        interval, = DAMAGE.enemy_increases(rows, decreases=True)
+        self.assertEqual([18, 26], DAMAGE.reconciled_hp(interval, events[cycles[4], 81], states))
+        self.assertFalse(list(DAMAGE.unmatched_enemy_drops(rows, ticks)))
+        for variant in (rows + [dict(event, seq=9, hp_after=3)], rows[:-1],
+                        rows[:-1] + [dict(rows[-1], history=12)], rows[:-1] + [dict(rows[-1], history=27)]):
+            drop, = DAMAGE.unmatched_enemy_drops(variant, ticks)
+            self.assertEqual(4, drop['net_loss'])
+
     def test_fall_and_unassigned_explosion(self):
         """A parent destruction is a candidate. Six nominal points at 1 HP can produce zero loss."""
         fall = native.NativeContext('falling')
@@ -85,6 +121,17 @@ class ImpactLedger(unittest.TestCase):
         """Pair only the first matching accepted actor. Preserve a second mover without attributing an order."""
         move = native.NativeContext("ability", 63525)
         move.InputContext.AbilityTemplateName = "StandardMove"
+        tiles = native.UCArray([NS(X=1,Y=2,Z=3), NS(X=3,Y=2,Z=1)])
+        move.InputContext.MovementPaths = native.UCArray([
+            NS(MovingUnitRef=native.ref(55), MovementTiles=native.UCArray()),
+            NS(MovingUnitRef=native.ref(63525), MovementTiles=tiles)])
+        read = self.fx.uc["MoveContextRoute"]
+        self.assertEqual(read(move,63525), "p/1,2,3/3,2,1")
+        self.assertEqual(read(move,33), "missing")
+        self.assertEqual(self.fx.uc["RouteTiles"](native.UCArray(tiles * 25)), "over_limit")
+        move.InputContext.MovementPaths.append(move.InputContext.MovementPaths[-1])
+        self.assertEqual(read(move,63525), "ambiguous")
+        move.InputContext.MovementPaths.pop()
         actor = native.unit(63525)
         actor.TileLocation = self.tile
         actor.GetMyTemplate = lambda: NS(bIsCosmetic=True)

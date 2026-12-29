@@ -246,7 +246,7 @@ def turn_boundary(turn, history, evidence):
     return cutoff, None
 
 
-def window_boundary(window, following_history, evidence):
+def window_boundary(window, following_history, evidence, *, through_seq=None):
     """Return inclusive last history, reason for an early cutoff and the presence of an undated pause."""
     history, seq, turn = native_index(window.get('history')), window['seq'], native_index(window.get('turn'))
     cutoff, boundary = turn_boundary(turn, history, evidence)
@@ -259,6 +259,10 @@ def window_boundary(window, following_history, evidence):
     before = None
     if evidence.reserve and evidence.reserve.first.get(turn + 1, -1) > history:
         before = evidence.reserve.first_seq.get(turn + 1)
+    # A drained ordinary result can close its own observation interval.
+    # A reserve/reaction window stays open until the native turn boundary.
+    if through_seq is not None:
+        before = through_seq + 1 if before is None else min(before, through_seq + 1)
     for scope in scopes:
         pauses = evidence.pauses.get(scope, ())
         first = bisect_right(pauses, (history, seq))

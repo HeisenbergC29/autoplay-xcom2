@@ -20,6 +20,7 @@ def bind_fields(geometry, rules):
                ObserverDefaults=lambda: NS(Directions=UCArray(), Detection=0))
     properties = "FieldMover FieldWorld FieldHistory FieldFrame FieldRebuilds bFieldIncomplete Observers Fields ForecastRays RoadBand RoadGroup LandingBand LandingGroup"
     properties += " AfterRevealCount bOpeningView IntendedGroup LosingConcealment ExposedMembers AdditionalGroups RevealWitnesses bUncertainReveal"
+    properties += " FieldViewer FieldReason RoadViewer LandingViewer LandingReason"
     properties += " FixedGroups SampleGroups bCompareTeam bMoreFronts TeamCount"
     for name, args in (
         ("FieldIsCurrent", ""), ("AddFieldObserver", "UnitID"),
@@ -142,6 +143,9 @@ class FieldCases(unittest.TestCase):
     def test_projected_turn_and_height(self):
         """Only one of two possible stops intersects a sampled patrol direction."""
         self.assertTrue(self.map.FieldIsCurrent())
+        predicted = self.map.DescribeFields(UCArray([self.start, self.end]))
+        self.assertIn("landing_viewer=25", predicted)
+        self.assertIn("forecast=sample_with_recent_goal", predicted)
         self.assertEqual([42], [o.GroupID for o in self.map.State.Observers])
         observer = self.map.State.Observers[0]
         self.assertEqual(1, self.map.ApproachWitness(observer, observer.Directions[0], self.end))
@@ -207,6 +211,8 @@ class FieldCases(unittest.TestCase):
         detail = self.map.DescribeFields(UCArray([self.start, self.end, self.safe]))
         self.assertIn("crossing=2 crossing_group=42 landing=0 landing_group=0", detail)
         self.assertIn("tile=21,16,1 band=2", detail)
+        self.assertIn("crossing_viewer=25 landing_viewer=0", detail)
+        self.assertIn("direction=observer_to_tile", detail)
         self.assertEqual(2, self.reads.count(self.end))
 
     def test_missing_data_budgets_and_freshness(self):
@@ -214,6 +220,7 @@ class FieldCases(unittest.TestCase):
         self.fx.groups[42].TurnCountForLastDestination = 0
         self.begin()
         self.assertEqual(-1, self.route(self.end))
+        self.assertIn("forecast=missing_direction", self.map.DescribeFields(UCArray([self.start, self.end])))
         self.assertEqual(0, self.route(Tile(1, 1, 1)))
         self.begin(False)
         self.assertEqual(-1, self.route(self.safe))
