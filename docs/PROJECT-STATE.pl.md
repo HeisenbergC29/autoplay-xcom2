@@ -1,4 +1,27 @@
-# Stan przekazania projektu — 22 listopada 2026
+# Stan przekazania projektu — 29 grudnia 2026
+
+**Źródła do wspólnej próby to v202.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v202.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
+
+## Co już było w źródłach
+
+- [PR #477](https://github.com/HeisenbergC29/autoplay-xcom2/pull/477) uwzględnił rozkłady obrażeń. [#532](experiment-532-bind-shot-chance.pl.md) dotyczył szansy trafienia przy Bind. Zmiany trafiły na main.
+- Do [v182](experiment-606-build-v182.pl.md) doszły m.in. porównania odwrotu i osłony, egzekwowanie kontroli gracza, diagnostyka skutków oraz poprawki po kompilacji. Przy ocenie raportu odróżniaj rewizję rejestratora od SHA źródeł.
+- W v195 prace [#608](experiment-608-focus-retreat.pl.md)–[#626](experiment-626-legacy-validation.pl.md) objęły zagrożenia, wycenę strzału, odzyskanie kontroli, kolejność zespołową, drugi kontakt, [wspólne podejście patrolu](experiment-622-shared-approach.pl.md) i historię HP. Doszły [ocena pól](experiment-628-tile-contact.pl.md), [ujawnienie całej drużyny](experiment-630-squad-reveal.pl.md) oraz [okna i drzwi](experiment-632-quiet-doors.pl.md).
+- [Raport v195](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4#issuecomment-8185510164) z bazy `f3ab1c8db3452dc8aa99a6ecc62e22e87917a989` zawiera zwycięstwo Gas Station +200 i porażkę Cemetery −12 000. Suma −11 800. Starsza kopia v182 jest osobną sesją. Interwencje nie przekreślają obserwacji z potwierdzonych odcinków automatycznych. Brakuje potwierdzenia samodzielnego ukończenia siedmiu etapów.
+
+## Co sprawdzić po v202
+
+[Plan dziewięciu zadań](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1#issuecomment-8185511745) obejmuje #634, #636, #638, #640, #642, #644, #646, #647 i #648. W [karcie próby](trial-v202.pl.md) do każdego obszaru dołączono dokument zmian. Przy ograniczonym budżecie Actions końcowe tematy połączono w [PR #645](https://github.com/HeisenbergC29/autoplay-xcom2/pull/645). Używaj dokładnego SHA wskazanego w #4.
+
+- Przy spokojnym podejściu oceniaj udział całej drużyny, możliwe kierunki kilku grup oraz konsekwencje utraty ukrycia. Pod presją sprawdzaj też koszt zwłoki. Warunki mają działać niezależnie od mapy i kolejności grup.
+- Rozkazy są ograniczone do legalnych akcji aktualnie kontrolowanych przez gracza. Informacje o innych jednostkach służą wyłącznie do odczytu i oceny. Nie wywołujemy ruchu ani losowania AI.
+- Analiza zaktualizowanym narzędziem odtwarza 234 różne wyniki v195 i pozostawia 32 działania ręczne poza rozkazami automatu. W [#647](experiment-647-evidence-window.pl.md) są trzy zmiany HP z niepotwierdzonym źródłem. Dalsza ocena wymaga nowych zapisów, zwłaszcza gdy wystąpi zmiana przy zakończeniu.
+- Testy kodu i kontrolowane odpowiedzi silnika nie rozstrzygają rzeczywistej dostępności pól, wykrycia, wyzwolenia reakcji ani punktacji. Oceniaj brak okazji, brak danych i błędną decyzję osobno.
+
+---
+
+# Archiwum przekazania z 22 listopada 2026
+
 
 To punkt startowy po pierwszym przeglądzie importu pomocnika. Bieżące issue i PR-y mogą zawierać nowsze
 ustalenia; po integracji aktualizuj ten dokument, gdy zmienia się baza lub
