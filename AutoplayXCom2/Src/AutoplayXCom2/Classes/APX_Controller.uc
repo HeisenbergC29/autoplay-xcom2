@@ -4883,7 +4883,7 @@ function MakeDecision(XComTacticalController PC)
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
-    local string CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
+    local string SecondContactDetail, CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local string PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
     local string PreContactRetryStage, BudgetPreparationObservation;
     local int PreContactRetrySteps, PreContactRetryTilesBefore;
@@ -5662,6 +5662,19 @@ function MakeDecision(XComTacticalController PC)
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (Score == -10000.0)
                 bCandidateMove = false;
+        }
+        if (bCandidateMove && bVisibleThreats && bContactSnapshotComplete && MissionMovePlanner == "mission"
+            && iCandidateEmergencyRoute == 0 && !bPatrolActive && !HasAmbushStationaryHazard(UnitState))
+        {
+            Score = class'APX_ContactEnvelope'.static.ScoreSecondContact(UnitState, CandidatePath, Score,
+                CivilianMargin >= 0 || bAnyReadyObjective || bSquadUrgentHealAvailable
+                || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+                || class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
+                || class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState),
+                ContactSnapshotUnits, DelayedThreatEnemies, MeleeObservedUnits, FocusHistoryIndex,
+                RemainingRoutineContactChecks, RemainingContactTiles, RemainingContactLOS, SecondContactDetail);
+            if (SecondContactDetail != "" && MissionRecorder != none)
+                MissionRecorder.Marker("second_contact", SecondContactDetail);
         }
         bPenalizedMissionMove = false;
         if (bCandidateMove)

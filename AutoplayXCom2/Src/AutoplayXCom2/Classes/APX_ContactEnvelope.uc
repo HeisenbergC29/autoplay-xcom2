@@ -664,6 +664,86 @@ static function CollectNewMeleeDetectors(XComGameState_Unit Soldier, int TargetG
     }
 }
 
+/** Return direct sight (2) or an exposed stop within one ordinary enemy move (1).
+ * The second case is a possibility, never proof of patrol motion or activation.
+ */
+static function int SecondContactRay(XComGameState_Unit Detector, TTile Tile,
+    bool bAllowApproach, out int RemainingLOS)
+{
+    local GameRulesCache_VisibilityInfo Visibility;
+    local float Sight, Reach, Mobility;
+
+    if (RemainingLOS <= 0 || Detector.GetCurrentStat(eStat_AlertLevel) >= `ALERT_LEVEL_RED
+        || !SupportsAnchorVisibility(1, Detector.UnitSize)
+        || `XWORLD.IsTileOutOfRange(Tile) || `XWORLD.IsTileOutOfRange(Detector.TileLocation))
+        return 0;
+    Sight = `METERSTOUNITS(Detector.GetVisibilityRadius());
+    Reach = Sight;
+    if (bAllowApproach)
+    {
+        Mobility = FMax(0.0, Detector.GetCurrentStat(eStat_Mobility));
+        Reach += `METERSTOUNITS(Mobility);
+    }
+    if (Sight <= 0.0)
+        return 0;
+    --RemainingLOS;
+    if (!`XWORLD.CanSeeTileToTile(Detector.TileLocation, Tile, Visibility)
+        || Visibility.DefaultTargetDist < 0.0 || Visibility.DefaultTargetDist > Square(Reach))
+        return 0;
+    if (Visibility.DefaultTargetDist <= Square(Sight))
+        return 2;
+    return 1;
+}
+
+/** Lower only an ordinary low-value combat approach. Compare the projected
+ * endpoint with staying put. A real immediate crossing also counts mid-path.
+ */
+static function float ScoreSecondContact(XComGameState_Unit Soldier, const out array<TTile> Path,
+    float Score, bool bUrgent, const out array<StateObjectReference> KnownUnits,
+    const out array<StateObjectReference> VisibleEnemies, const out array<int> ObservedUnits,
+    int HistoryIndex, out int RemainingDetectors, out int RemainingTiles, out int RemainingLOS,
+    out string Detail)
+{
+    local array<XComGameState_Unit> Detectors;
+    local XComGameState_Unit Detector;
+    local int Step, Exposure;
+    local string Evidence;
+
+    Detail = "";
+    if (bUrgent || Score <= 2.0 || Score > 30.0 || Soldier == none || Soldier.UnitSize != 1
+        || Soldier.IsConcealed() || Soldier.GetCurrentStat(eStat_HP) <= 1
+        || !class'APX_FullIntel'.default.EnableFullIntel || `XWORLD == none || `XCOMHISTORY == none
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || `XCOMHISTORY.GetGameStateForObjectID(Soldier.ObjectID) != Soldier
+        || Path.Length < 2 || Path.Length > 32 || Path[0] != Soldier.TileLocation
+        || VisibleEnemies.Length == 0 || VisibleEnemies.Length > 64 || ObservedUnits.Length > 128
+        || RemainingTiles < Path.Length - 1 || RemainingLOS < 1
+        || !HasRoutinePairBudget(Path.Length, KnownUnits.Length, RemainingDetectors))
+        return Score;
+    CollectNewMeleeDetectors(Soldier, 0, KnownUnits, VisibleEnemies, ObservedUnits,
+        HistoryIndex, RemainingDetectors, RemainingLOS, Detectors, Evidence);
+    for (Step = 1; Step < Path.Length; ++Step)
+    {
+        --RemainingTiles;
+        foreach Detectors(Detector)
+        {
+            --RemainingDetectors;
+            Exposure = SecondContactRay(Detector, Path[Step], Step == Path.Length - 1, RemainingLOS);
+            if (Exposure == 1 && (RemainingLOS <= 0
+                || SecondContactRay(Detector, Soldier.TileLocation, true, RemainingLOS) > 0))
+                continue;
+            if (Exposure > 0 && `XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex)
+            {
+                Detail = "unit=" $ Soldier.ObjectID @ "history=" $ HistoryIndex
+                    @ "group=" $ Detector.GroupMembershipID @ "detector=" $ Detector.ObjectID
+                    @ "step=" $ Step @ "sight_or_approach=" $ Exposure @ "prior=" $ Score;
+                return 2.0;
+            }
+        }
+    }
+    return Score;
+}
+
 /** Return the group ID supported by new geometry along the validated native
  * melee path. Zero leaves contact unconfirmed. Already observed contacts,
  * including arrivals during the opposing turn, are outside this surcharge.
