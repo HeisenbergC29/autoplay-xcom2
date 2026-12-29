@@ -61,6 +61,37 @@ class ImpactLedger(unittest.TestCase):
         self.assertIn('cause ref=45', text)
         self.assertFalse(report['sessions'][0]['unattributed_damage']['resolved_target_losses'])
 
+    def test_positive_frame_keeps_identity_without_inventing_treatment(self):
+        """The runtime retains a positive frame, template and cleanup state even without a hit."""
+        before, after = enemy(1), enemy(2)
+        after.TileLocation = before.TileLocation = self.tile
+        after.bRemovedFromPlay = True
+        self.fx.uc['RecordImpactDelta'](before, after, native.NativeContext('cleanup'), 31, 'other', -1)
+        link, = DAMAGE.terrain_links([LOG.parse_record(line) for line in self.fx.logs])
+        self.assertEqual(('Faceless', 'cleanup', True, 0, 1, None), (link['template'], link['context_class'],
+                         link['removed'], link['hp_loss'], link['hp_gain'], link['source_ref']))
+
+    def test_changed_hp_chain_rejects_conflicts_and_old_history(self):
+        """Resolve a capped heal followed by a hit, even when the frame details arrive in reverse order."""
+        rows = [LOG.parse_record(sample(i, hp)) for i, hp in ((2, 9), (4, 5))]
+        stats = dict(event='unit_stats', unit=81, history=14, decision=rows[0]['decision'], seq=3)
+        rows.insert(1, stats)
+        rows.append(dict(stats, seq=5, history=32))
+        event = dict(event='impact_delta', history=26, seq=6, target=81, local_owner=False,
+                     hp_before=10, hp_after=5, decision=stats['decision'])
+        rows += [event, dict(event, seq=7, event='result', target_hp_before=10, target_hp_after=5),
+                 dict(event, seq=8, event='enemy_regeneration', history=18)]
+        ticks = [dict(seq=8, hp_before=9, hp_after=10)]
+        cycles, states, events = DAMAGE.hp_transitions(rows, ticks)
+        self.assertEqual({2: 14, 4: 32}, DAMAGE.sample_histories(rows))
+        interval, = DAMAGE.enemy_increases(rows, decreases=True)
+        self.assertEqual([18, 26], DAMAGE.reconciled_hp(interval, events[cycles[4], 81], states))
+        self.assertFalse(list(DAMAGE.unmatched_enemy_drops(rows, ticks)))
+        for variant in (rows + [dict(event, seq=9, hp_after=3)], rows[:-1],
+                        rows[:-1] + [dict(rows[-1], history=12)], rows[:-1] + [dict(rows[-1], history=27)]):
+            drop, = DAMAGE.unmatched_enemy_drops(variant, ticks)
+            self.assertEqual(4, drop['net_loss'])
+
     def test_fall_and_unassigned_explosion(self):
         """A parent destruction is a candidate. Six nominal points at 1 HP can produce zero loss."""
         fall = native.NativeContext('falling')

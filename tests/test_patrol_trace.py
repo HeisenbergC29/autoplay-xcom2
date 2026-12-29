@@ -34,7 +34,8 @@ class PatrolTrace(unittest.TestCase):
                    ACTOR.replace('x=4', 'x=3') + alternate,
                    RESULT + '|ability_id=15', ALERT.replace('observer=24','observer=25').replace('history=13','history=11'),
                    ALERT, ACTOR.replace('history=12','history=19') + PLAN,
-                   ALERT.replace('history=14','history=22').replace('history=13','history=20'), END]
+                   ALERT.replace('history=14','history=22').replace('history=13','history=20'),
+                   'phase|phase=autoplay|history=24|history_drained=23|turn=1', 'marker|kind=autoplay_stop', END]
         _, data = cli(render([(0, START.replace('101','202'))] + [(1, row) for row in entries]))
         review = data['sessions'][0]['decision_evidence']['decisions'][0]['movement_review']
         self.assertEqual('different', review['path_comparison'])

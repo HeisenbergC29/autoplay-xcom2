@@ -14,6 +14,8 @@ START = record(1, 'start', 'history=10|mission=Test|revision=mission-report-v165
 def enemy(hp, maximum=10, side='alien', shield=0):
     """Supply a changed game state for enemy 81 and the previous revision of the same unit."""
     target = runtime.unit(81, owner=9, hp=hp, shield=shield)
+    target.GetMyTemplateName = lambda: "Faceless"
+    target.GetMyTemplate = lambda: NS(bIsCosmetic=False)
     target.GetMaxStat = lambda stat: maximum
     target.GetTeam = lambda: side
     target.IsMindControlled = lambda: False

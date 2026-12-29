@@ -331,9 +331,8 @@ def find_result(order, following, frames, patrol, evidence):
         return None, 'manual_control'
     if following is not None and following <= start:
         return None, 'uncertain_boundary'
-    end, boundary, unlocated = patrol.window_boundary(order, None, evidence)
-    if unlocated:
-        return None, 'undated_pause'
+    window = dict(order, seq=order.get('decision_seq', order['seq']))
+    end, boundary, unlocated = patrol.window_boundary(window, None, evidence)
     if following is not None and (end is None or following < end):
         end, boundary = following, None
     gap = bisect_right(evidence.gaps, start, key=itemgetter(1))
@@ -342,6 +341,12 @@ def find_result(order, following, frames, patrol, evidence):
     group = frames.get((turn, unit, ability), ())
     first = bisect_right(group, start, key=itemgetter(0))
     last = len(group) if end is None else bisect_right(group, end, key=itemgetter(0))
+    if unlocated:
+        if last != first + 1:
+            return None, 'undated_pause'
+        through = max(order['seq'], group[first][2]['seq'])
+        if patrol.window_boundary(window, None, evidence, through_seq=through)[2]:
+            return None, 'undated_pause'
     if last <= first:
         return None, boundary or 'result_not_observed'
     if last != first + 1:
@@ -2581,18 +2586,23 @@ def movement_review(choice, actors, fields):
     return review
 
 
-def alert_window(item, moves, alerts, evidence, patrol):
+def alert_window(item, moves, alerts, evidence, patrol, drains):
     """Collect observations through the enemy phase or first subsequent move. Never infer causation."""
     start, finish = item['history'], item['result_history']
     end, reason, undated = patrol.window_boundary(item, None, evidence)
-    if undated or end is None:
-        return dict(status='undated_pause' if undated else 'open_window', observations=[])
+    if end is None:
+        return dict(status='open_window', observations=[])
     next_move = bisect_right(moves, finish)
     if next_move < len(moves) and moves[next_move] <= end:
         end, reason = moves[next_move] - 1, 'later_move'
     gap = bisect_right(evidence.gaps, start, key=itemgetter(1))
     if gap < len(evidence.gaps) and evidence.gaps[gap][0] <= end:
         end, reason = evidence.gaps[gap][0] - 1, 'missing_history'
+    if undated:
+        drained = bisect_right(drains, end - 1, key=itemgetter(0))
+        if drained == len(drains) or patrol.window_boundary(
+                item, None, evidence, through_seq=drains[drained][1])[2]:
+            return dict(status='undated_pause', observations=[])
     events = []
     first = bisect_right(alerts, start, key=itemgetter('history'))
     last = bisect_right(alerts, end, key=itemgetter('history'))
@@ -2612,8 +2622,11 @@ def attach_routes(records, decisions, patrol):
         return
     results, actors, fields = {}, defaultdict(list), defaultdict(list)
     moves, alerts, positions = defaultdict(list), defaultdict(list), defaultdict(list)
+    drains = []
     for row in records:
         event, history = row['event'], patrol.native_index(row.get('history'))
+        if event == 'phase' and 0 <= (through := patrol.native_index(row.get('history_drained'))) <= history:
+            drains.append((through, row['seq']))
         if event == 'marker' and row.get('kind') == 'tile_contact':
             fields[row.get('decision')].append((row['seq'], detail_fields(row)))
         elif event == 'result':
@@ -2627,6 +2640,7 @@ def attach_routes(records, decisions, patrol):
                     actors[source, history, row['ability_id']].append(row)
                     if all(type(row.get(axis)) is int for axis in 'xyz'):
                         positions[source, row['ability_id']].append((history, [row[k] for k in 'xyz']))
+    drains.sort()
     for rows in alerts.values():
         rows.sort(key=itemgetter('history'))
     for times in (*moves.values(), *positions.values()):
@@ -2644,7 +2658,7 @@ def attach_routes(records, decisions, patrol):
         last = bisect_right(frames, finish, key=itemgetter(0))
         review['recorded_positions'] = [dict(history=h, tile=t) for h, t in frames[first:last]
                                         if len(actors[actor, h, key[2]]) == 1]
-        review['alerts'] = alert_window(item, moves[actor], alerts[actor], evidence, patrol)
+        review['alerts'] = alert_window(item, moves[actor], alerts[actor], evidence, patrol, drains)
         item['movement_review'] = review
 
 

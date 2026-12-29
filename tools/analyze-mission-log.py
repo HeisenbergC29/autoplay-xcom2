@@ -844,10 +844,13 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                                     invalid_damage_sequences.get(name), native_losses.get(name), console.get(name),
                                     squad_counts.get(name), periodic_through[name], disputed_gaps.get(name, ()),
                                     rejected_radial.get(name), pinions_through[name], disputed_histories.get(name))
+        finish = None
         if complete_ends.get(name) == records[-1]['seq']:
             DAMAGE.attach_terminal_health(records, summary)
+            if summary['unattributed_damage']['coverage']['status'] == 'recorded_portion':
+                finish = DAMAGE.terminal_finish(records, summary.get('recording_context'))
         if not invalid_damage_sequences.get(name):
-            DAMAGE.attach_enemy_health(records, summary['unattributed_damage'], enemy_through[name])
+            DAMAGE.attach_enemy_health(records, summary['unattributed_damage'], enemy_through[name], finish)
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:

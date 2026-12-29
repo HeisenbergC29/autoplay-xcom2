@@ -1352,28 +1352,115 @@ def connect_regeneration(records, intervals, ticks):
             tick['sample_seq'] = sample['final_seq']
 
 
-def unmatched_enemy_drops(records):
-    """Keep unexplained net drops separate from hits. Same-decision results may follow a snapshot."""
-    covered, cycles = set(), {}
-    epoch = 0
+def sample_histories(records):
+    """Prefer a unit's immediately adjacent stat frame over an older phase notification."""
+    stamps = {}
+    for row, stats in zip(records, records[1:]):
+        if (row['event'] == 'unit' and stats['event'] == 'unit_stats'
+                and row['seq'] + 1 == stats['seq'] and index(row.get('id')) == stats.get('unit')
+                and row.get('decision') == stats.get('decision') and index(stats.get('history')) is not None):
+            stamps[row['seq']] = stats['history']
+    return stamps
+
+
+def hp_transitions(records, ticks):
+    """Index per-target HP frames by observation cycle. An impact and its result describe one delta."""
+    cycles, events, states = {}, defaultdict(lambda: defaultdict(set)), {}
+    stamps, epoch = sample_histories(records), 0
+    measured = {tick['seq']: tick for tick in ticks}
     for row in records:
-        if row['event'] in ('patrol_history_gap', 'damage_history_gap', 'limit'):
+        event, seq = row['event'], row['seq']
+        if event in ('patrol_history_gap', 'damage_history_gap', 'limit'):
             epoch += 1
         cycle = epoch, index(row.get('decision'))
-        cycles[row['seq']] = cycle
-        if row['event'] in RESULT_EVENTS:
+        if event == 'unit':
+            cycles[seq] = cycle
+            states[seq] = index(row.get('history', stamps.get(seq)))
+            continue
+        target, frame = index(row.get('target')), index(row.get('history'))
+        if not target or not frame or cycle[1] is None:
+            continue
+        if event in RESULT_EVENTS and row.get('interruption') != 'eInterruptionStatus_Interrupt':
             pair = health_pair(row.get('target_hp_before'), row.get('target_hp_after'))
-        elif row['event'] == 'impact_delta' and row.get('local_owner') is False:
+        elif event == 'impact_delta' and row.get('local_owner') is False:
             pair = health_pair(row.get('hp_before'), row.get('hp_after'))
+        elif seq in measured:
+            pair = measured[seq]['hp_before'], measured[seq]['hp_after']
         else:
             continue
-        if pair and index(row.get('history')) and index(row.get('target')) and cycle[1] is not None:
-            covered.add((cycle, row['target'], pair))
+        if pair and min(pair) >= 0 and pair[0] != pair[1]:
+            events[cycle, target][frame].add(pair)
+    return cycles, states, events
+
+
+def reconciled_hp(interval, frames, states):
+    """Require a unique continuous chain in native time, rejecting forks, gaps and stale frames."""
+    current, maximum = interval['hp_before'], interval['max_hp']
+    start = states[interval['earlier_seq']]
+    end = states[interval['final_seq']]
+    used = []
+    for frame, pairs in sorted(frames.items()):
+        if (start is not None and frame <= start) or (end is not None and frame > end):
+            continue
+        if len(pairs) != 1:
+            return []
+        before, after = next(iter(pairs))
+        if before != current or max(before, after) > maximum:
+            return []
+        current = after
+        used.append(frame)
+    return used if current == interval['hp_after'] else []
+
+
+def unmatched_enemy_drops(records, ticks=None, resolved=None):
+    """Report only uncovered losses. Native hits and observed net changes are never additive."""
+    if ticks is None:
+        ticks = regeneration_ticks(records, records[0]) if records else ()
+    cycles, states, events = hp_transitions(records, ticks)
     for interval in enemy_increases(records, decreases=True):
-        pair = interval['hp_before'], interval['hp_after']
-        if (cycles[interval['final_seq']], interval['unit'], pair) not in covered:
-            interval['net_loss'] = -interval.pop('net_gain')
-            yield interval
+        key = cycles[interval['final_seq']], interval['unit']
+        chain = reconciled_hp(interval, events.get(key, {}), states)
+        if chain:
+            if len(chain) > 1 and resolved is not None:
+                resolved.append(dict(interval, histories=chain))
+            continue
+        interval['net_loss'] = -interval.pop('net_gain')
+        yield interval
+
+
+def friendly_increases(records, medical):
+    """Flag unexplained live HP gains, including the final snapshot. Do not assign a healer by proximity."""
+    previous, treatments, stamps = {}, defaultdict(list), sample_histories(records)
+    for treatment in medical:
+        treatments[treatment['unit']].append(treatment)
+    history, phase = None, None
+    for row in records:
+        if row['event'] in ('patrol_history_gap', 'damage_history_gap', 'limit'):
+            previous.clear()
+            history, phase = None, None
+        if row['event'] == 'phase':
+            history, phase = index(row.get('history')), row.get('phase')
+        if row['event'] != 'unit' or not (unit := index(row.get('id'))):
+            continue
+        past = previous.pop(unit, None)
+        hp = health_pair(row.get('hp'), row.get('max_hp'))
+        if (row.get('scope') != 'friendly' or row.get('alive') is not True or row.get('removed') is not False
+                or row.get('mind_controlled', False) is not False or not hp or not 0 < hp[0] <= hp[1]):
+            continue
+        end = index(row.get('history', stamps.get(row['seq'], history)))
+        previous[unit] = row, end
+        if not past:
+            continue
+        before, start = past
+        if (before.get('template') != row.get('template') or before['max_hp'] != hp[1]
+                or before['hp'] >= hp[0]):
+            continue
+        matches = [r for r in treatments[unit] if start is not None and end is not None
+                   and start < r['history'] <= end and r['hp_before'] == before['hp'] and r['hp_after'] == hp[0]]
+        if len(matches) != 1:
+            yield dict(unit=unit, template=row.get('template'), earlier_seq=before['seq'], final_seq=row['seq'],
+                       hp_before=before['hp'], hp_after=hp[0], net_gain=hp[0]-before['hp'],
+                       start_history=start, end_history=end, phase=phase, source=None)
 
 
 def unmatched_moves(records):
@@ -1407,10 +1494,15 @@ def unmatched_moves(records):
 def terrain_links(records):
     """Bind exact event or source references. Preserve parent candidates and never promote proximity."""
     terrain, broken, falls, destroyed = defaultdict(list), set(), {}, defaultdict(list)
+    templates, terminal = defaultdict(set), set()
     for row in records:
+        if row['event'] == 'unit' and index(row.get('id')) and isinstance(row.get('template'), str):
+            templates[row['id']].add(row['template'])
         history = index(row.get('history'))
         if not history:
             continue
+        if row['event'] == 'phase' and row.get('phase') == 'finish':
+            terminal.add(history)
         if row['event'] == 'terrain_gap':
             broken.add(history)
         elif row['event'] == 'terrain_event' and index(row.get('terrain_event')):
@@ -1435,26 +1527,38 @@ def terrain_links(records):
                    and event.get('damages_units') is True and event.get('target') in (0, target)
                    and ref in (event['terrain_event'], event.get('source_ref'))]
         proof = matches[0] if len(matches) == 1 and history not in broken else {}
-        yield dict(history=history, target=target, context=row.get('damage_context'), hp_loss=hp[0] - hp[1],
+        names = templates[target]
+        template = row.get('template') or (next(iter(names)) if len(names) == 1 else None)
+        yield dict(history=history, target=target, context=row.get('damage_context'),
+                   template=template, cosmetic=row.get('cosmetic'), context_class=row.get('context_class'),
+                   finish_frame=history in terminal, removed=row.get('removed'),
+                   off_map=all(row.get(axis) == -1 for axis in 'xyz'),
+                   hp_before=hp[0], hp_after=hp[1], hp_loss=max(0, hp[0]-hp[1]), hp_gain=max(0, hp[1]-hp[0]),
                    source_ref=ref or None, event_id=proof.get('terrain_event'),
                    cause_ref=index(proof.get('cause_ref')) or None, fall_parent=parent,
                    parent_events=[e['terrain_event'] for e in terrain.get(parent, ())],
                    destroyed_candidates=destroyed.get(parent, []))
 
 
-def attach_enemy_health(records, damage, through):
+def attach_enemy_health(records, damage, through, finish=None):
     """Keep intervals and native events separate. Their values may overlap and must never be added together."""
     if through <= 0 or not records or records[0]['event'] != 'start':
         return
     prefix = [row for row in records if row['seq'] <= through]
+    # Only HP observations can extend across a validated EndTacticalGame boundary.
+    health = records if finish else prefix
     attach_control(prefix, damage)
     intervals = list(enemy_increases(prefix))
     ticks = list(regeneration_ticks(prefix, records[0]))
     connect_regeneration(prefix, intervals, ticks)
+    chains = []
+    drops = list(unmatched_enemy_drops(prefix, ticks, chains))
+    medical = damage.get('medical_actions', {}).get('results', ())
     for key, values in (('enemy_hp_increases', intervals), ('enemy_regeneration_ticks', ticks),
-                        ('unmatched_enemy_drops', list(unmatched_enemy_drops(prefix))),
+                        ('unmatched_enemy_drops', drops), ('reconciled_enemy_changes', chains),
+                        ('unmatched_friendly_gains', list(friendly_increases(health, medical))),
                         ('unmatched_friendly_moves', list(unmatched_moves(prefix))),
-                        ('impact_links', list(terrain_links(prefix)))):
+                        ('impact_links', list(terrain_links(health)))):
         if values:
             damage[key] = values
     if ticks:
@@ -1463,6 +1567,13 @@ def attach_enemy_health(records, damage, through):
 
 def enemy_health_lines(damage):
     """Render source-free interval differences and independently measured effect frames."""
+    for row in damage.get('unmatched_friendly_gains', ()):
+        yield (f"    Friendly HP gain (unit={row['unit']}, template={row['template']}, "
+               f"seq={row['earlier_seq']}..{row['final_seq']}, phase={row['phase']}, "
+               f"HP {row['hp_before']}->{row['hp_after']}, source unknown).")
+    for row in damage.get('reconciled_enemy_changes', ()):
+        yield (f"    Enemy HP interval reconciled (unit={row['unit']}, HP {row['hp_before']}->{row['hp_after']}, "
+               f"histories={row['histories']}, already counted).")
     for row in damage.get('unmatched_friendly_moves', ()):
         yield (f"    Friendly movement without a matching order (history={row['history']}, unit={row['unit']}, "
                f"template={row['template'] or 'unknown'}, cosmetic={row['cosmetic']}, "
@@ -1472,6 +1583,8 @@ def enemy_health_lines(damage):
                f"{row['final_seq']}, HP {row['hp_before']}->{row['hp_after']}, source unknown).")
     for row in damage.get('impact_links', ()):
         yield (f"    Impact (history={row['history']}, unit={row['target']}, context={row['context']}, "
+               f"template={row['template']}, class={row['context_class']}, finish frame={row['finish_frame']}, "
+               f"off map={row['off_map']}, HP gain={row['hp_gain']}, "
                f"HP loss={row['hp_loss']}, source ref={row['source_ref']}, terrain event={row['event_id']}, "
                f"cause ref={row['cause_ref']}, fall parent={row['fall_parent']}, "
                f"parent events={row['parent_events']}, destroyed candidates={row['destroyed_candidates']}).")

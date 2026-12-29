@@ -3481,9 +3481,11 @@ private function RecordImpactDelta(XComGameState_Unit BeforeUnit, XComGameState_
         else
             SourceRef = Target.DamageResults[LastResult].SourceEffect.SourceStateObjectRef.ObjectID;
     }
-    if (FreshCount == 0 && Target.GetCurrentStat(eStat_HP) >= BeforeUnit.GetCurrentStat(eStat_HP))
+    // Include gains even during mission cleanup. A positive delta alone cannot identify a healer.
+    if (FreshCount == 0 && Target.GetCurrentStat(eStat_HP) == BeforeUnit.GetCurrentStat(eStat_HP))
         return;
     Detail = "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID
+        $ "|context_class=" $ FrameContext.Class.Name $ "|removed=" $ string(Target.bRemovedFromPlay)
         $ "|local_owner=" $ string(Target.GetAssociatedPlayerID() == OwnerPlayerID)
         $ "|damage_context=" $ ContextKind $ "|hits_lower_bound=" $ FreshCount
         $ "|source_ref=" $ SourceRef $ "|hp_before=" $ BeforeUnit.GetCurrentStat(eStat_HP)
@@ -3491,6 +3493,9 @@ private function RecordImpactDelta(XComGameState_Unit BeforeUnit, XComGameState_
         $ "|from_x=" $ BeforeUnit.TileLocation.X $ "|from_y=" $ BeforeUnit.TileLocation.Y
         $ "|from_z=" $ BeforeUnit.TileLocation.Z $ "|x=" $ Target.TileLocation.X
         $ "|y=" $ Target.TileLocation.Y $ "|z=" $ Target.TileLocation.Z;
+    if (Target.GetMyTemplate() != none)
+        Detail = Detail $ "|template=" $ Target.GetMyTemplateName()
+            $ "|cosmetic=" $ string(Target.GetMyTemplate().bIsCosmetic);
     Emit("impact_delta", Detail);
 }
 
