@@ -6440,7 +6440,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
     optional out string BudgetPreparationObservation, optional out array<TTile> FailedSweepGoal,
     optional out string FailedSweepReason, optional APX_RepeatGrenadeRisk PairRisk,
-    optional APX_AidExposure PullView, optional APX_PairOpening PairOpening)
+    optional APX_AidExposure PullView, optional APX_PairOpening PairOpening,
+    optional APX_ContactEnvelope TileMap)
 {
     local XGUnit UnitVisualizer;
     local XComGameState_EvacZone RouteEvacZone;
@@ -6469,6 +6470,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local string ConcealmentRiskReason, ContactReason;
     local int ContactStatus;
     local bool bInspectContact, bPrioritizeRoutineContact, bLimitLocalExposure;
+    local int FieldBand;
+    local bool bSeekGreen;
     local int RevealedContactSlot;
     local string CurrentContactEvidence, RiskyContactEvidence, BestContactEvidence;
     local string LocalContactEvidence, MemoryContactEvidence;
@@ -6541,6 +6544,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         HasBleedingSquadmate(UnitState), Goal.bBerserkerSabotageGoal);
     bCoverUrgent = ShouldEvacuate(UnitState) || HasBleedingSquadmate(UnitState)
         || HasActiveMissionDeadline() || Goal.bBerserkerSabotageGoal;
+    if (bCoverUrgent || iEmergencyRoute != 0)
+        TileMap = none;
     // #87 only influences routine travel. It must never displace a native
     // rescue, timer, X4 plant/relay, combat reposition or hazard escape.
     bInspectContact = !bCoverUrgent && !Goal.bImmediateThreats
@@ -6677,6 +6682,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             {
                 Score = ApplyConstructiveSoftPenalty(Score,
                     FMax(0.0, CandidateRisk - CurrentRisk) * 0.6);
+                FieldBand = 0;
+                if (bInspectContact && TileMap != none)
+                    FieldBand = TileMap.RouteBand(Path);
                 CoverRisk = 0.0;
                 if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
                     CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
@@ -6709,7 +6717,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk)
                         && BlueRouteExplosiveSafe(UnitState, Path,
                             VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot);
-                if (bSecondBlue && (ContactStatus != 0 || CoverRisk > 0.0
+                if (bSecondBlue && (ContactStatus != 0 || FieldBand != 0 || CoverRisk > 0.0
                     || !bTempoCurrentPathSafe))
                 {
                     // Do not rescue a last-AP fast continuation from Unknown
@@ -6722,13 +6730,18 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         MoveDiagnostic = MoveDiagnostic @ "prefix_full_blue_safe=not_checked";
                     Path.Length = 0;
                 }
-                else if (bInspectContact && ContactStatus == 1)
+                else if (bInspectContact && (ContactStatus == 1 || FieldBand > 0))
                 {
                     // Confirmed contact is less attractive than a verified
                     // safe local alternative; it remains a legal fallback.
                     RiskyRoute = Path;
+                    // A yellow prefix already passed the current route checks.
+                    // Keep it unless a fully checked safer path can replace it.
+                    bSeekGreen = ContactStatus == 0 && FieldBand == 1;
                     RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
+                    if (ContactStatus == 0)
+                        RiskyRouteScore = TileMap.RankField(FieldBand, Score, 3.0, ContactStatus);
                     // Contact caution does not erase independently observed
                     // explosive cover risk when this route is unavoidable.
                     RiskyRouteCoverRisk = CoverRisk;
@@ -7037,6 +7050,19 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 CandidateScore -= class'APX_ContactEnvelope'.static.PathStatusPenalty(
                     ContactStatus);
                 if (bSecondBlue && ContactStatus != 0)
+                    continue;
+            }
+            if (TileMap != none)
+            {
+                FieldBand = TileMap.RouteBand(CandidatePath);
+                if ((bSecondBlue && FieldBand != 0)
+                    || (bSeekGreen && (FieldBand != 0 || ContactStatus != 0)))
+                    continue;
+                CandidateScore = TileMap.RankField(FieldBand, CandidateScore,
+                    CurrentScore + FMax(1.0, default.MinimumPositionGain), ContactStatus);
+                // Revealed units without cover skip the later stealth and cover
+                // comparisons. A weaker adjusted route cannot replace a winner.
+                if (Path.Length > 1 && CandidateScore <= BestScore)
                     continue;
             }
             bTempoCurrentPathSafe = false;

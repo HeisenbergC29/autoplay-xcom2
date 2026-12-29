@@ -1,7 +1,8 @@
 // Current-state contact envelope for native, already-known tactical actors.
 // -1 UNKNOWN; 0 CLEAR at the explicitly declared CURRENT movement horizon;
 //  1 CAUTION (real known source of possible detection/fire).
-// No future movement prediction, RNG sampling, forced native LOS, or hidden AP.
+// The separate per-actor contact fields project patrol directions. They never
+// certify a future route, alter visibility, advance AI navigation or draw RNG.
 class APX_ContactEnvelope extends Object config(AutoplayXCom2)
     dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase, X2GameRuleset, XComAISpawnManager);
 
@@ -14,6 +15,370 @@ var config int MaxTiles;
 var config int MaxLOS;
 var config float CautionRoutePenalty;
 var config float UnknownRoutePenalty;
+
+/** Per-mover view used only inside one call to ChooseMove. Distances are world units. */
+struct ContactObserver
+{
+    var int UnitID;
+    var int GroupID;
+    var TTile Origin;
+    var float Sight;
+    var float Detection;
+    var float Advance;
+    var bool bLimited;
+    var array<TTile> Directions;
+};
+
+/** One XYZ tile. The same tile may be crossed now or occupied during the enemy turn. */
+struct ContactField
+{
+    var TTile Location;
+    var int EntryBand;
+    var int EntryGroup;
+    var bool bForecast;
+    var int EndBand;
+    var int EndGroup;
+};
+
+var private XComGameState_Unit FieldMover;
+var private XComWorldData FieldWorld;
+var private XComGameStateHistory FieldHistory;
+var private int FieldFrame;
+var private int FieldRebuilds;
+var private bool bFieldIncomplete;
+var private array<ContactObserver> Observers;
+var private array<ContactField> Fields;
+var private int ForecastRays;
+var private int RoadBand, RoadGroup, LandingBand, LandingGroup;
+
+/** Guard every lookup against a new frame, map rebuild, unit replacement or lost control. */
+private function bool FieldIsCurrent()
+{
+    return FieldMover != none && FieldWorld != none && FieldHistory != none
+        && class'APX_FullIntel'.default.EnableFullIntel
+        && FieldWorld == `XWORLD && FieldWorld.NumRebuilds == FieldRebuilds
+        && FieldHistory == `XCOMHISTORY && FieldHistory.GetCurrentHistoryIndex() == FieldFrame
+        && FieldHistory.GetGameStateForObjectID(FieldMover.ObjectID) == FieldMover
+        && `TACTICALRULES != none && `TACTICALRULES.VisibilityMgr != none
+        && FieldMover.GetTeam() == eTeam_XCom
+        && FieldMover.GetAssociatedPlayerID() == `TACTICALRULES.GetLocalClientPlayerObjectID();
+}
+
+/** Cache each eligible unengaged observer once. A squad seeing a patrol
+ * from concealment does not imply the patrol has engaged the squad.
+ */
+private function AddFieldObserver(int UnitID)
+{
+    local XComGameState_Unit Enemy;
+    local XComGameState_AIGroup Group;
+    local ContactObserver Observer;
+    local int Index;
+
+    Enemy = XComGameState_Unit(FieldHistory.GetGameStateForObjectID(UnitID, eReturnType_Reference, FieldFrame));
+    if (Enemy == none || Enemy.ObjectID != UnitID || Enemy.bRemoved || Enemy.bRemovedFromPlay
+        || !Enemy.IsAlive() || Enemy.IsIncapacitated() || !FieldMover.IsEnemyUnit(Enemy)
+        || FieldWorld.IsTileOutOfRange(Enemy.TileLocation))
+    {
+        bFieldIncomplete = true;
+        return;
+    }
+    Group = VerifiedMeleeContactGroup(Enemy, FieldFrame);
+    if (Group == none)
+    {
+        bFieldIncomplete = true;
+        return;
+    }
+    if (Group.IsEngaged() || (FieldMover.IsConcealed() && !FieldMover.UnitBreaksConcealment(Enemy)))
+        return;
+    Observer.Sight = `METERSTOUNITS(Enemy.GetVisibilityRadius());
+    Observer.Advance = `METERSTOUNITS(Enemy.GetCurrentStat(eStat_Mobility));
+    Observer.bLimited = FieldMover.IsConcealed() && !Enemy.DoesUnitBreaksConcealmentIgnoringDistance();
+    if (Observer.bLimited)
+        Observer.Detection = FieldMover.GetConcealmentDetectionDistance(Enemy);
+    if (!SupportsAnchorVisibility(FieldMover.UnitSize, Enemy.UnitSize) || Observer.Sight <= 0.0
+        || Observer.Advance < 0.0 || Observer.Detection < 0.0)
+    {
+        bFieldIncomplete = true;
+        return;
+    }
+    Observer.UnitID = UnitID;
+    Observer.GroupID = Group.ObjectID;
+    Observer.Origin = Enemy.TileLocation;
+    Index = Observers.Find('GroupID', Observer.GroupID);
+    if (Index != INDEX_NONE && Observers[Index].Directions.Length > 0)
+        Observer.Directions = Observers[Index].Directions;
+    else if (Observer.Advance > 0.0)
+        PatrolCandidates(Group, FieldFrame, Enemy.GetAssociatedPlayerID(), Observer.Directions);
+    Observers.AddItem(Observer);
+}
+
+/** Initialize a single-use comparison. A truncated snapshot is never a green field. */
+function BeginFields(XComGameState_Unit Soldier, const out array<StateObjectReference> KnownUnits,
+    bool bComplete, int HistoryIndex)
+{
+    local StateObjectReference Ref;
+
+    FieldMover = Soldier;
+    FieldWorld = `XWORLD;
+    FieldHistory = `XCOMHISTORY;
+    FieldFrame = HistoryIndex;
+    Fields.Length = 0;
+    Observers.Length = 0;
+    ForecastRays = 0;
+    bFieldIncomplete = true;
+    if (FieldWorld == none)
+        return;
+    FieldRebuilds = FieldWorld.NumRebuilds;
+    if (!FieldIsCurrent() || !bComplete || KnownUnits.Length > 64 || Soldier.UnitSize != 1)
+        return;
+    bFieldIncomplete = false;
+    foreach KnownUnits(Ref)
+    {
+        AddFieldObserver(Ref.ObjectID);
+    }
+}
+
+/** Query viewers of the entered location from the enemy side. Native basic
+ * visibility includes peeks. Stationary cover cannot protect a moving scout.
+ * A positive group ID denotes the immediate detection condition, not a
+ * promise about later scripted reactions. Zero means no match, -1 unknown.
+ */
+private function int EntryWitness(TTile Tile)
+{
+    local array<GameRulesCache_VisibilityInfo> Viewers;
+    local GameRulesCache_VisibilityInfo Info;
+    local int Index, Result;
+
+    if (bFieldIncomplete)
+        Result = -1;
+    if (Observers.Length == 0)
+        return Result;
+    `TACTICALRULES.VisibilityMgr.GetAllViewersOfLocation(Tile, Viewers, class'XComGameState_Unit', FieldFrame);
+    foreach Viewers(Info)
+    {
+        Index = Observers.Find('UnitID', Info.SourceID);
+        if (Index == INDEX_NONE || !Info.bVisibleBasic)
+            continue;
+        if (Observers[Index].bLimited && Info.DefaultTargetDist < 0.0)
+            Result = -1;
+        else if (!Observers[Index].bLimited || Info.DefaultTargetDist <= Square(Observers[Index].Detection))
+            return Observers[Index].GroupID;
+    }
+    return Result;
+}
+
+/** Sample the observer's ordinary travel toward one possible SDK goal.
+ * Only the stationary concealed target gets directional cover. Return 1
+ * for a possible encounter, 0 for no sampled exposure, -1 if unresolved.
+ */
+private function int ApproachWitness(const out ContactObserver Observer, TTile Goal, TTile Tile)
+{
+    local TTile Sample, Previous;
+    local vector Origin, Position, Landing;
+    local float Distance, Angle;
+    local int Segment, Result;
+    local GameRulesCache_VisibilityInfo Info;
+
+    Origin = FieldWorld.GetPositionFromTileCoordinates(Observer.Origin);
+    Landing = FieldWorld.GetPositionFromTileCoordinates(Tile);
+    Previous = Observer.Origin;
+    for (Segment = 1; Segment <= 2; ++Segment)
+    {
+        Sample = ProjectApproach(Origin, Goal, Observer.Advance * 0.5 * Segment);
+        if (Sample == Previous)
+            continue;
+        Previous = Sample;
+        if (FieldWorld.IsTileOutOfRange(Sample))
+        {
+            Result = -1;
+            continue;
+        }
+        Position = FieldWorld.GetPositionFromTileCoordinates(Sample);
+        Distance = VSizeSq(Position - Landing);
+        if (Distance > Square(Observer.Sight + 200.0)
+            || (Observer.bLimited && Distance > Square(Observer.Detection + 200.0)))
+            continue;
+        if (ForecastRays >= 96)
+            return -1;
+        ForecastRays += 1;
+        if (!FieldWorld.CanSeeTileToTile(Sample, Tile, Info))
+            continue;
+        if (Info.DefaultTargetDist < 0.0)
+        {
+            Result = -1;
+            continue;
+        }
+        if (Info.DefaultTargetDist > Square(Observer.Sight)
+            || (Observer.bLimited && Info.DefaultTargetDist > Square(Observer.Detection)))
+            continue;
+        if (!FieldMover.IsConcealed() || !FieldMover.CanTakeCover()
+            || FieldWorld.GetCoverTypeForTarget(Position, Landing, Angle) == CT_None)
+            return 1;
+    }
+    return Result;
+}
+
+/** Forecast only at the destination. A possible group outweighs unknown
+ * directions. Missing goals are irrelevant outside an ordinary move plus sight.
+ */
+private function int ForecastWitness(TTile Tile)
+{
+    local ContactObserver Observer;
+    local TTile Goal;
+    local vector Position;
+    local float Reach;
+    local int Result, Exposure;
+
+    Position = FieldWorld.GetPositionFromTileCoordinates(Tile);
+    foreach Observers(Observer)
+    {
+        if (Observer.Advance <= 0.0)
+            continue;
+        Reach = Observer.Sight;
+        if (Observer.bLimited)
+            Reach = FMin(Reach, Observer.Detection);
+        if (VSizeSq(Position - FieldWorld.GetPositionFromTileCoordinates(Observer.Origin))
+            > Square(Reach + Observer.Advance + 200.0))
+            continue;
+        if (Observer.Directions.Length == 0)
+            Result = -1;
+        foreach Observer.Directions(Goal)
+        {
+            Exposure = ApproachWitness(Observer, Goal, Tile);
+            if (Exposure > 0)
+                return Observer.GroupID;
+            if (Exposure < 0)
+                Result = -1;
+        }
+    }
+    return Result;
+}
+
+/** Store at most 48 distinct XYZ queries per mover. A cached crossing
+ * still gets its own forecast when later considered as a stopping place.
+ */
+private function int ReadField(TTile Tile, bool bLanding)
+{
+    local ContactField Cell;
+    local int Index, Witness;
+
+    Index = Fields.Find('Location', Tile);
+    if (Index == INDEX_NONE)
+    {
+        if (Fields.Length >= 48 || FieldWorld.IsTileOutOfRange(Tile))
+            return -1;
+        Cell.Location = Tile;
+        Witness = EntryWitness(Tile);
+        if (Witness > 0)
+        {
+            Cell.EntryBand = 2;
+            Cell.EntryGroup = Witness;
+        }
+        else
+            Cell.EntryBand = Witness;
+        Cell.EndBand = Cell.EntryBand;
+        Cell.EndGroup = Cell.EntryGroup;
+        Index = Fields.Length;
+        Fields.AddItem(Cell);
+    }
+    if (bLanding && !Fields[Index].bForecast && Fields[Index].EntryBand != 2)
+    {
+        Witness = ForecastWitness(Tile);
+        Fields[Index].bForecast = true;
+        if (Witness > 0)
+        {
+            Fields[Index].EndBand = 1;
+            Fields[Index].EndGroup = Witness;
+        }
+        else if (Witness < 0)
+            Fields[Index].EndBand = -1;
+    }
+    return Index;
+}
+
+/** Return 2 red, 1 yellow, -1 unknown or 0 green. Keep the two
+ * witnesses separate even if a dangerous crossing ends on a green tile.
+ */
+function int RouteBand(const out array<TTile> Path)
+{
+    local int Step, Index;
+
+    RoadBand = -1;
+    LandingBand = -1;
+    RoadGroup = 0;
+    LandingGroup = 0;
+    if (!FieldIsCurrent() || Path.Length < 2 || Path.Length > 128 || Path[0] != FieldMover.TileLocation)
+        return -1;
+    Index = ReadField(Path[Path.Length - 1], true);
+    if (Index >= 0)
+    {
+        LandingBand = Fields[Index].EndBand;
+        LandingGroup = Fields[Index].EndGroup;
+    }
+    RoadBand = 0;
+    for (Step = 1; Step < Path.Length - 1; ++Step)
+    {
+        Index = ReadField(Path[Step], false);
+        if (Index < 0 || Fields[Index].EntryBand < 0)
+            RoadBand = -1;
+        else if (Fields[Index].EntryBand == 2)
+        {
+            RoadBand = 2;
+            RoadGroup = Fields[Index].EntryGroup;
+            break;
+        }
+    }
+    if (!FieldIsCurrent())
+    {
+        RoadBand = -1;
+        LandingBand = -1;
+        RoadGroup = 0;
+        LandingGroup = 0;
+        return -1;
+    }
+    if (RoadBand > 0 || LandingBand > 0)
+        return Max(RoadBand, LandingBand);
+    return Min(RoadBand, LandingBand);
+}
+
+/** Price only the gain above the normal threshold. Do not remove the last
+ * useful move or charge the same caution twice. No bonus for missing data.
+ */
+function float RankField(int Band, float Value, float Threshold, int ChargedStatus)
+{
+    local float Weight;
+
+    if (Value <= Threshold || Band == 0 || ChargedStatus == 1)
+        return Value;
+    if (Band == 2)
+        Weight = 0.25;
+    else if (Band == 1)
+        Weight = 0.60;
+    else
+        Weight = 0.80;
+    if (ChargedStatus < 0 && Band < 0)
+        return Value;
+    return Threshold + (Value - Threshold) * Weight;
+}
+
+/** Identify the actual candidate, including a replacement path. This
+ * diagnostic is produced before squad arbitration and is not a move receipt.
+ */
+function string DescribeFields(const out array<TTile> Path)
+{
+    local int Band;
+    local TTile Tile;
+
+    if (Path.Length < 2 || FieldMover == none)
+        return "band=-1 reason=no_route";
+    Tile = Path[Path.Length - 1];
+    Band = RouteBand(Path);
+    return "unit=" $ FieldMover.ObjectID @ "history=" $ FieldFrame
+        @ "tile=" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z @ "band=" $ Band
+        @ "crossing=" $ RoadBand @ "crossing_group=" $ RoadGroup
+        @ "landing=" $ LandingBand @ "landing_group=" $ LandingGroup
+        @ "fields=" $ Fields.Length @ "forecast_rays=" $ ForecastRays;
+}
 
 // A single anchor ray is not the native multi-tile visibility footprint.
 // Unsupported sizes must remain unknown until all occupied tiles are assessed.

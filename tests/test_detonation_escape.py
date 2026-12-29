@@ -602,7 +602,7 @@ class DetonationDecisionTests(unittest.TestCase):
         score_start = make.index("bPenalizedMissionMove = false;")
         score = make[score_start:make.index("if (iConditionalPaidReload > 0)", score_start)]
         # This delayed-hazard fixture has no active firefight.
-        score = "bVisibleThreats = false;" + score.replace("class'APX_MissionPlanner'.static.", "Mission.")
+        score = "bVisibleThreats = false; TileMap = none;" + score.replace("class'APX_MissionPlanner'.static.", "Mission.")
         select = make[make.index("if (bCandidateMove\n            && TraceCandidateMove"):
                       make.index('if (MissionMoveOutcome != "selected"')]
         setup = ("CandidatePath = UCArray(Primary); DeferredBudgetPrefix = UCArray(Prefix);"

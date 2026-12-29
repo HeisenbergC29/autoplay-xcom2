@@ -319,7 +319,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
                      current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False,
-                     sweep_failure=None, explosion=None, snapshot=None):
+                     sweep_failure=None, explosion=None, snapshot=None, tile_map=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require,slot=None):
             """Model UC out parameters and capture the work of each candidate."""
@@ -345,7 +345,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         should_observe = compile_fragment("ShouldObserveBudgetPreparation",
             "Previous,bSingleBlue,ContactStatus,ContactReason",
             function_body(source,"ShouldObserveBudgetPreparation"),{})
-        env = dict(Poison=observer,
+        env = dict(Poison=observer, InitialMap=tile_map,
                    Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
                               DescribeRouteContact=self.describe),
                    DescribeRouteSource=self.describe_route_source,
@@ -425,6 +425,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
         rank_call=self.choose[sample_end+len("\n    }\n"):loop_start]
         end=self.choose.index("\n    }\n    if (!bSecondBlue && Path.Length < 2 && DeferredBudgetPrefix.Length > 1)",loop_start)
         local=self.choose[loop_start:end+len("\n    }")]
+        local = local.replace("default.MinimumPositionGain", "Defaults.MinimumPositionGain")
         fallback=self.choose[end+len("\n    }\n"):]
         # UC out parameters become an explicit tuple only at this actual call.
         # The independent sweep fixture supplies its own optional geometry.
@@ -443,7 +444,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "FailedSweepGoal = UCArray(); FailedSweepReason = '';"
             "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0; bMemoryFallbackFirstClear = false;"
             "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bSingleBlue = FirstBlue;"
-            "CoverRisk = 0.0;"
+            "CoverRisk = 0.0; TileMap = InitialMap; bSeekGreen = false; ContactStatus = 0;"
             "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"
