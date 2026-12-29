@@ -400,3 +400,119 @@ static function float ScoreMedicalApproach(bool bTreatAfterBlue,
         Value -= 80.0;
     return Value;
 }
+
+/** Identify a living local carrier with at least one funded medical use.
+ * Ownership and charges alone never authorize treatment of a patient.
+ */
+static function bool CarriesTreatment(XComGameState_Unit Soldier)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Ability Heal;
+    local XComGameState_Item Kit;
+
+    foreach Soldier.Abilities(Ref)
+    {
+        Heal = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Heal == none || Heal.bRemoved || Heal.OwnerStateObject.ObjectID != Soldier.ObjectID)
+            continue;
+        if (Heal.GetMyTemplateName() == 'GremlinHeal' && Heal.GetCharges() > 0)
+            return true;
+        if (Heal.GetMyTemplateName() != 'MedikitHeal' && Heal.GetMyTemplateName() != 'NanoMedikitHeal')
+            continue;
+        Kit = Heal.GetSourceWeapon();
+        if (Kit != none && !Kit.bRemoved && Kit.Ammo > 0 && Kit.ObjectID == Heal.SourceWeapon.ObjectID)
+            return true;
+    }
+    return false;
+}
+
+/** Give sole medical coverage a modest priority in otherwise close Aid choices. */
+static function bool HasLastKit(XComGameState_Unit Soldier)
+{
+    local XComGameState_Unit Ally;
+
+    if (Soldier == none || `XCOMHISTORY == none || !CarriesTreatment(Soldier))
+        return false;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
+    {
+        if (Ally != Soldier && class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, Soldier.GetAssociatedPlayerID())
+            && CarriesTreatment(Ally))
+            return false;
+    }
+    return true;
+}
+
+/** Distinguish an existing extraction point from one in current reach.
+ * Carrying changes mobility. Only the next native cache can confirm the
+ * actual trip, so a pre-pickup estimate never launches a movement.
+ */
+static function string EvacReach(XComGameState_Unit Soldier)
+{
+    local XComGameState_EvacZone Zone;
+    local XGUnit Visualizer;
+    local TTile Low, High, Tile;
+    local int FloorFlag, X, Y, Z;
+
+    Zone = class'XComGameState_EvacZone'.static.GetEvacZone(eTeam_XCom);
+    if (Zone == none)
+        return "no_zone";
+    if (Zone.IsUnitInEvacZone(Soldier))
+        return "inside";
+    Visualizer = XGUnit(Soldier.GetVisualizer());
+    if (Visualizer == none || Visualizer.m_kReachableTilesCache == none)
+        return "unknown";
+    Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
+    class'XComGameState_EvacZone'.static.GetEvacMinMax(Zone.CenterLocation, Low, High);
+    if (High.X - Low.X > 8 || High.Y - Low.Y > 8 || High.Z - Low.Z > 2)
+        return "unknown";
+    for (Z = Low.Z; Z <= High.Z; ++Z)
+    {
+        for (Y = Low.Y; Y <= High.Y; ++Y)
+        {
+            for (X = Low.X; X <= High.X; ++X)
+            {
+                Tile.X = X;
+                Tile.Y = Y;
+                Tile.Z = Z;
+                if (Visualizer.m_kReachableTilesCache.IsTileReachable(Tile)
+                    && class'X2TargetingMethod_EvacZone'.static.ValidateEvacTile(Tile, FloorFlag, Zone.bMissionPlaced))
+                    return "in_cache";
+            }
+        }
+    }
+    return "outside_cache";
+}
+
+/** Describe the earliest supported care for each bleeding teammate.
+ * A missing safe sampled approach is not proof every path is blocked.
+ */
+static function RecordRescueWindow(APX_MissionRecorder Recorder, XComGameState_Unit Soldier, int ApproachID)
+{
+    local XComGameState_Unit Patient;
+    local XComGameState_Ability Tool, Carry;
+    local string Care, Extraction;
+    local int Turns;
+
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Patient)
+    {
+        if (!class'APX_CombatPlanner'.static.IsRescuePatient(Soldier, Patient))
+            continue;
+        Turns = Patient.GetBleedingOutTurnsRemaining();
+        Tool = class'APX_CombatPlanner'.static.GetReadyStabilizeAbility(Soldier, Patient);
+        if (Tool == none)
+            Care = "no_ready_tool";
+        else if (HasNativeTargetNow(Soldier, Patient, Tool))
+            Care = "now";
+        else if (Patient.ObjectID == ApproachID)
+            Care = "approach_recheck";
+        else if (Turns <= 1)
+            Care = "no_confirmed_route_in_time";
+        else
+            Care = "no_selected_route";
+        Carry = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Soldier.FindAbility('CarryUnit').ObjectID));
+        Extraction = EvacReach(Soldier);
+        Recorder.Marker("rescue_window", "unit=" $ Soldier.ObjectID @ "patient=" $ Patient.ObjectID
+            @ "turns=" $ Turns @ "stabilize=" $ Care @ "evac=" $ Extraction
+            @ "carry_now=" $ string(HasNativeTargetNow(Soldier, Patient, Carry)));
+    }
+}

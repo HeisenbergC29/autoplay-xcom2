@@ -87,7 +87,12 @@ def adapt(name, body):
         body = "Found = MakePoints();" + body.replace("Counts =", "Detail =").replace("return Counts", "return Detail")
     if name == "ReadSoldier":
         body = body.replace("Store.ScanFailure = Store.ScanFailure @ ", 'Store.ScanFailure = Store.ScanFailure + " " + ')
+    if name == "CurrentShooterModifier":
+        body = body.replace("local int PoisonID, Tick;", "Tick=0;")
+        body = body.replace("return Effect.Class == 'X2Effect_PersistentStatChange'",
+            "PoisonID=PoisonRef(Active); return Effect.Class == 'X2Effect_PersistentStatChange'")
     if name == "StableEffects":
+        body = body.replace('Store.EffectFailure = "trigger|', 'Detail = "trigger|')
         body = body.replace("Effect.Class.Name", "Effect.Class").replace('Store.EffectFailure = "class|', 'Detail = "class|').replace(
             '$ "/" $ Effect.EffectName;', '$ "/" $ EffectLabel(Effect); Store.EffectFailure = Detail;')
     if name == "RecoveryBudget":
@@ -174,6 +179,10 @@ def bind_offers(world, reader):
                X2ItemTemplateManager=NS(GetItemTemplateManager=lambda: world.manager),
                X2StatusEffects=NS(BleedingName="Bleeding"), X2TacticalVisibilityHelpers=world.visibility,
                X2AbilityTemplateManager=NS(BoundName="BoundStatus"),
+               PoisonRef=lambda effect: getattr(effect, "confirmed", 0), eGameRule_PlayerTurnBegin="begin",
+               eStat_Defense="defense",
+               APX_UnitStats=NS(ReadActivePoisonEffect=lambda h, i, s, p: p > 0,
+                                  ReadActivePoisonTickDamage=lambda h, i, s, p, tick: p > 0),
                eTeam_Alien="Alien", eHostility_Offensive="offensive",
                X2AbilityCost_ActionPoints=lambda obj: obj if getattr(obj, "kind", "") == "AP" else None,
                MakePoints=reload.previous.RouteCandidateArray,
@@ -310,7 +319,7 @@ class ShotOffersTests(unittest.TestCase):
         """Reuse the 9F suite's actual estimators and bind mutable engine interfaces once."""
         regen.FollowUpTests.setUpClass()
         cls.reader = regen.FollowUpTests.reader
-        cls.world = NS(history=NS(), rules=NS(), store=NS(Offers=UCArray(), Plans=UCArray()),
+        cls.world = NS(history=NS(), rules=NS(), store=NS(StandardShooter=None, Offers=UCArray(), Plans=UCArray()),
                        visibility=NS(), manager=NS(), geometry=NS(), knowledge=NS(), mission=NS())
         cls.tile_risk = staticmethod(bind_risk(cls.world))
         cls.offers = bind_offers(cls.world, cls.reader)

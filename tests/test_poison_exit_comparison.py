@@ -181,7 +181,7 @@ class PoisonExitTests(unittest.TestCase):
                      "X2AbilityToHitCalc_StandardAim"):
             env[kind] = cast(kind)
         for name in ("MeleeReachRisk", "MeleeMovementActions", "MeleeReachFromBudget", "PoisonApproachPenalty",
-                     "ScorePoisonEscape", "PoisonExitRank", "ApplyConstructiveSoftPenalty"):
+                     "ScorePoisonEscape", "PoisonLaneTempo", "PoisonExitRank", "ApplyConstructiveSoftPenalty"):
             env[name] = load_uc_function(MISSION, name)
         return env
 
@@ -211,6 +211,7 @@ class PoisonExitTests(unittest.TestCase):
                 ("for (Sample = 0; Sample < Count; ++Sample)", "for Sample in range(Count)"),
                 ("for (Step = 1; Step < CandidatePath.Length; ++Step)", "for Step in range(1, CandidatePath.Length)")):
             body = body.replace(old, new)
+        body = body.replace("ClockEvidence = ClockEvidence @ ", 'ClockEvidence = ClockEvidence + " " + ')
         if method == "PoisonExitTick":
             body = body.replace("ClockEvidence", "Detail")
             body = re.sub(r"return ([^;]+);", r"return (\1, Detail);", body)

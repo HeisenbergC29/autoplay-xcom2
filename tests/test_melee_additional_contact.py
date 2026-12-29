@@ -383,7 +383,8 @@ class MeleeContactSelectionTests(unittest.TestCase):
         enemies = {k:NS(ObjectID=k, bRemoved=False, IsMeleeOnly=lambda:True,
                         TileLocation=Tile(27,13,5)) for k in (91,92)}
         env = dict(XCOMHISTORY=NS(GetGameStateForObjectID=enemies.get), XComGameState_Unit=lambda e:e,
-                   Terrain=NS(LandingWitness=lambda e,t:2), IsVisibleHostile=lambda *a:True,
+                   eStat_HP="eStat_HP", eStat_ShieldHP="eStat_ShieldHP", Terrain=NS(LandingWitness=lambda e,t:2, DropCost=lambda s,t:12,
+                       AdjacentBlast=lambda t:0, BlastCost=lambda n,h:18), IsVisibleHostile=lambda *a:True,
                    UCArray=UCArray, INDEX_NONE=-1, XWORLD=NS(TileHasFloorThatIsDestructible=lambda t:False),
                    Cover=NS(PossibleBlastSource=lambda *a:0))
         score = compile_fragment("ScoreLanding","Soldier,Target,Tile,VisibleEnemies,Snapshot,Detail",

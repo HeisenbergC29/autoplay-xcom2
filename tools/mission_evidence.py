@@ -2149,6 +2149,10 @@ def sweep_reserve(markers, history, turn, start, owner, receipt):
             return None
         row = dict(marker_seq=markers[0]['seq'], gate=fields['gate'], unit=marker_int(fields['unit'], 1),
                    arm=marker_int(fields['arm'], 1))
+        if row['gate'] == 'limit' and fields.get('limit_reason') in (
+                'no_board', 'mission', 'owner', 'turn', 'frame', 'replaced', 'rewound',
+                'same_frame', 'requires_movement', 'spent_actor', 'missing'):
+            row['limit_reason'] = fields['limit_reason']
         if row['gate'] == 'unsafe_route':
             row['matches_order'] = matches_arm_or_move(receipt, row['unit'], row['arm'], None)
             if receipt and receipt.get('target') != row['unit']:
@@ -2162,6 +2166,8 @@ def reserve_summary(row):
     """Show the stop reason or the proposed arm with its independent native reply."""
     view = row['sweep_reserve']
     line = (f"    D{row['decision']} sweep_reserve unit={view['unit']} arm={view['arm']} gate={view['gate']}")
+    if 'limit_reason' in view:
+        line += f" limit_reason={view['limit_reason']}"
     if 'matches_order' in view:
         match = view['matches_order']
         line += " response=" + (row['status'] if match else 'unmatched' if match is False else 'missing')
@@ -2343,7 +2349,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2527,7 +2533,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
         if (standard and item['history'] == history and (comparison := shot_comparison(
-                choice, history, protected, with_bind, stationary=revisions == ['mission-report-v203']))):
+                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'])))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']
@@ -2594,7 +2600,8 @@ def movement_review(choice, actors, fields):
                    and f.get('history') == str(choice.get('history_before'))
                    and f.get('tile') == ','.join(map(str, goal)) and f.get('route') == raw]
         if len(matches) == 1:
-            review['forecast'] = {k: v for k, v in matches[0].items() if k != 'route'}
+            key = 'forecast_skipped' if matches[0].get('skipped') == 'true' else 'forecast'
+            review[key] = {k: v for k, v in matches[0].items() if k not in ('route', 'skipped')}
     if len(actors) != 1:
         review['context_reason'] = 'ambiguous' if actors else 'missing'
         return review
@@ -2654,8 +2661,11 @@ def attach_routes(records, decisions, patrol):
         event, history = row['event'], patrol.native_index(row.get('history'))
         if event == 'phase' and 0 <= (through := patrol.native_index(row.get('history_drained'))) <= history:
             drains.append((through, row['seq']))
-        if event == 'marker' and row.get('kind') == 'tile_contact':
-            fields[row.get('decision')].append((row['seq'], detail_fields(row)))
+        if event == 'marker' and row.get('kind') in ('tile_contact', 'tile_contact_skip'):
+            sample = detail_fields(row)
+            if row['kind'] == 'tile_contact_skip':
+                sample['skipped'] = 'true'
+            fields[row.get('decision')].append((row['seq'], sample))
         elif event == 'result':
             results[row['seq']] = row
         elif history >= 0 and (source := positive(row.get('source'))):

@@ -4,6 +4,7 @@
 class APX_SweepReserve extends Object;
 
 var private XComGameStateHistory Board;
+var privatewrite string LastGate;
 var private XComGameState StartFrame, LastFrame, MoveFrame;
 var private int BattleID, OwnerID, CoverTurn, LastIndex, MoverID, MoveIndex;
 var private int ObservedTurn, ObservedIndex;
@@ -87,18 +88,45 @@ function NoteMove(int PlayerID, int UnitID, int HistoryIndex, XComGameState Fram
  */
 function bool Available(int PlayerID, int Turn, int UnitID, int HistoryIndex, XComGameState_BattleData Battle)
 {
-    if (Board == none || Board != `XCOMHISTORY || Battle == none || BattleID != Battle.ObjectID
-        || StartFrame == none || StartFrame != Board.GetStartState() || OwnerID != PlayerID
-        || Turn < 1 || UnitID <= 0 || HistoryIndex < 0 || HistoryIndex != Board.GetCurrentHistoryIndex()
+    LastGate = "no_board";
+    if (Board == none || Board != `XCOMHISTORY)
+        return false;
+    LastGate = "mission";
+    if (Battle == none || BattleID != Battle.ObjectID || StartFrame == none || StartFrame != Board.GetStartState())
+        return false;
+    LastGate = "owner";
+    if (OwnerID != PlayerID || UnitID <= 0)
+        return false;
+    LastGate = "turn";
+    if (Turn < 1)
+        return false;
+    LastGate = "frame";
+    if (HistoryIndex < 0 || HistoryIndex != Board.GetCurrentHistoryIndex()
         || Board.GetGameStateFromHistory(HistoryIndex) == none)
         return false;
+    LastGate = "unused";
     if (Used.Length == 0)
         return true;
+    LastGate = "replaced";
     if (LastFrame == none || Board.GetGameStateFromHistory(LastIndex) != LastFrame)
         return false;
+    LastGate = "renewed";
     if (bProgress && Turn > CoverTurn)
         return true;
-    return !bRewound && HistoryIndex > LastIndex && Turn == CoverTurn && Used.Find(UnitID) == INDEX_NONE;
+    LastGate = "rewound";
+    if (bRewound)
+        return false;
+    LastGate = "same_frame";
+    if (HistoryIndex <= LastIndex)
+        return false;
+    LastGate = "requires_movement";
+    if (Turn != CoverTurn)
+        return false;
+    LastGate = "spent_actor";
+    if (Used.Find(UnitID) != INDEX_NONE)
+        return false;
+    LastGate = "next_actor";
+    return true;
 }
 
 /** Debit only at the native submission boundary, including refusal. */

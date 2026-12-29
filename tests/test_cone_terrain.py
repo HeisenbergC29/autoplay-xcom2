@@ -31,7 +31,12 @@ def compile_terrain():
         body = body.replace("class'XComWorldData'.const.WORLD_StepSize", "96")
         body = body.replace("local WorldOffer Offer;", "Offer=NS(OnHit=0,OnMiss=0,Flags=0);")
         body = body.replace("local float Angle;", "Angle=0;")
-        body = body.replace("Probe = Destination;", "Probe=copy(Destination);")
+        body = body.replace("Probe = Origin;", "Probe=copy(Origin);")
+        body = body.replace("Probe = Tile;", "Checked=0; Probe=copy(Tile);")
+        for axis in ("X", "Y"):
+            body = body.replace(f"for ({axis} = -1; {axis} <= 1; ++{axis})", f"for {axis} in range(-1,2)")
+        body = body.replace("for (Index = 0; Index < Min(12, Enemies.Length); ++Index)",
+                            "Cost=0; for Index in range(Min(12, Enemies.Length))")
         body = body.replace("IsFloorTile(Probe)", "IsFloorTile(copy(Probe))")
         body = body.replace("Destination = Tile;", "Destination=copy(Tile);")
         body = body.replace("for (Depth = 0; Depth < 8; ++Depth)", "for Depth in range(8)")
@@ -125,7 +130,7 @@ class TerrainTests(unittest.TestCase):
         env = vars(item)
         env.update({k:0 for k in FIELDS})
         env.update({k:int(v) for k,v in re.findall(r"const (\w+) = (\d+);", SOURCE)})
-        env.update(Scan=None, XCOMHISTORY=self.c.history, XWORLD=self.world, Intel=self.c.f.intel,
+        env.update(Scan=None, Min=min, FMin=min, XComGameState_Unit=lambda u:u, XCOMHISTORY=self.c.history, XWORLD=self.world, Intel=self.c.f.intel,
                    Cover=self.cover, UCArray=UCArray, Offers=UCArray(), NS=NS, Max=max, INDEX_NONE=-1, copy=copy,
                    CT_None=0, CT_MidLevel=1, CT_Standing=2,
                    XComDestructibleActor=lambda x:native.cast(x, native.ACTOR),

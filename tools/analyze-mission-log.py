@@ -850,7 +850,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
             if summary['unattributed_damage']['coverage']['status'] == 'recorded_portion':
                 finish = DAMAGE.terminal_finish(records, summary.get('recording_context'))
         if not invalid_damage_sequences.get(name):
-            DAMAGE.attach_enemy_health(records, summary['unattributed_damage'], enemy_through[name], finish)
+            DAMAGE.attach_enemy_health(records, summary['unattributed_damage'], enemy_through[name], finish,
+                                       summary.get('overwatch_orders', {}).get('orders', ()))
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:

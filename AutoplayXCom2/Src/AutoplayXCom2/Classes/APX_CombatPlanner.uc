@@ -88,11 +88,16 @@ private static function float ScoreLanding(XComGameState_Unit Soldier, XComGameS
         if (`XWORLD.TileHasFloorThatIsDestructible(Tile))
         {
             FloorRisk = 1;
-            Penalty += 12.0;
+            Penalty += class'APX_ConeTerrain'.static.DropCost(Soldier, Tile);
         }
         BlastID = class'APX_ExplosiveCoverKnowledge'.static.PossibleBlastSource(Soldier, Tile, Snapshot);
+        // An area strike can destroy adjacent scenery even on a direct
+        // miss. No hostile direct-fire offer is required for this hazard.
+        if (BlastID == 0)
+            BlastID = class'APX_ConeTerrain'.static.AdjacentBlast(Tile);
         if (BlastID > 0)
-            Penalty += 18.0;
+            Penalty += class'APX_ConeTerrain'.static.BlastCost(WorldCount,
+                Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP));
     }
     Detail = Detail @ "landing_xy=" $ Seen.Length @ "other_level=" $ OtherLevel
         @ "world_sources=" $ WorldCount @ "floor_risk=" $ FloorRisk @ "blast_candidate=" $ BlastID
@@ -712,6 +717,10 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             CandidateScore = ScoreSelfAction(UnitState, Ability, AbilityName, VisibleEnemies,
                 bSquadOverwatchSafe, bRecentContact, bRoutineReloadPolicy, iConditionalCandidate,
                 ContactHistoryIndex, HunkerRecorder);
+            if (AbilityName == 'Reload' && CandidateScore > 0.0 && CandidateScore <= 3.0
+                && VisibleEnemies.Length > 0 && CivilianMargin < 0
+                && CanStageReload(UnitState, Ability, UnitCache, VisibleEnemies))
+                CandidateScore = 44.0;
             if (HunkerRecorder != none && (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE
                 || default.HunkerAbilities.Find(AbilityName) != INDEX_NONE || default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE))
                 HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, SelfIndex, "self_value", CandidateScore);
@@ -3766,7 +3775,13 @@ static function float ScoreSupport(XComGameState_Unit SourceUnit,
         Risk = DefensiveRisk(TargetUnit, VisibleEnemies, RangedThreats, NearbyMelee);
     Value = ScoreAidDefense(Health / FMax(1.0, Maximum), Risk, RangedThreats);
     if (Exposure != none)
+    {
         Value += Exposure.Bonus;
+        // A small tie-breaker only after a real defense need is established.
+        if (Value > 0.0 && TargetUnit == SourceUnit
+            && class'APX_MedicalApproach'.static.HasLastKit(SourceUnit))
+            Value += 4.0;
+    }
     if (AidReview != none)
         AidReview.Price(RecipientID, Health, Maximum, RangedThreats, Risk, Value, Exposure);
     return Value;
@@ -3845,4 +3860,59 @@ static function string GetActionReason(XComGameState_Unit UnitState, name Abilit
             return "restore_impaired_ally";
     }
     return "outside_combat_allowlist";
+}
+
+/** Detect a second nearly empty primary on a living player-controlled ally. */
+private static function bool AnotherLowMagazine(XComGameState_Unit Soldier)
+{
+    local XComGameState_Unit Other;
+    local XComGameState_Item Weapon;
+
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Other)
+    {
+        if (Other == Soldier || !class'APX_SquadPlanner'.static.IsLocalSoldier(Other, Soldier.GetAssociatedPlayerID()))
+            continue;
+        Weapon = Other.GetItemInSlot(eInvSlot_PrimaryWeapon);
+        if (Weapon != none && !Weapon.bRemoved && Weapon.OwnerStateObject.ObjectID == Other.ObjectID
+            && Weapon.GetClipSize() > 1 && Weapon.Ammo >= 0 && Weapon.Ammo <= 1)
+            return true;
+    }
+    return false;
+}
+
+/** Prefer a paid partial reload to a weak shot only if the existing
+ * primary shot still fits the retained typed AP. Re-read all offers after
+ * reloading. A second order is never submitted by this comparison.
+ */
+private static function bool CanStageReload(XComGameState_Unit Soldier, XComGameState_Ability Reload,
+    const out GameRulesCache_Unit Cache, const out array<StateObjectReference> Enemies)
+{
+    local XComGameState_Item Weapon;
+    local XComGameState_Ability Shot;
+    local APX_BindReload Reader;
+    local AvailableAction Row;
+    local array<name> Points;
+    local int Total, Standard;
+
+    Weapon = Soldier.GetItemInSlot(eInvSlot_PrimaryWeapon);
+    if (Weapon == none || Weapon.Ammo != 1 || Weapon.GetClipSize() <= 1 || Soldier.IsConcealed()
+        || Soldier.NumActionPoints('standard') < 2 || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID
+        || Cache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
+        || ReadReloadPointCost(Soldier, Reload, Weapon, Total, Standard) != 1 || Standard < 1
+        || !AnotherLowMagazine(Soldier) || class'APX_ActionEconomy'.static.HasVisibleRulerReaction(Soldier, Enemies)
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier)
+        || !class'APX_ActionEconomy'.static.ProjectAfterAction(Reload, Soldier, Points))
+        return false;
+    Reader = new class'APX_BindReload';
+    Shot = Reader.ReadShot(Soldier, Weapon);
+    if (Shot == none || !class'APX_MissionPlanner'.static.CanAttackWithActionPoints(Shot, Soldier, Points))
+        return false;
+    foreach Cache.AvailableActions(Row)
+    {
+        if (Row.AbilityObjectRef.ObjectID == Shot.ObjectID && Row.AvailableCode == 'AA_Success'
+            && Row.bInputTriggered && !Row.bFreeAim && Row.AvailableTargets.Length > 0)
+            return true;
+    }
+    return false;
 }

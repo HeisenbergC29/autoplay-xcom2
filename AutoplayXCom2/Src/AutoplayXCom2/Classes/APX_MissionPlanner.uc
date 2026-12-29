@@ -618,7 +618,11 @@ static function bool ChooseInteraction(XComGameState_Unit UnitState,
             else if (AbilityName == 'CarryUnit' && TargetUnit != none
                 && UnitState.IsFriendlyUnit(TargetUnit) && TargetUnit.IsBleedingOut()
                 && class'XComGameState_EvacZone'.static.GetEvacZone(eTeam_XCom) != none)
+            {
                 CandidateScore = 220;
+                if (class'APX_MedicalApproach'.static.EvacReach(UnitState) == "inside")
+                    CandidateScore = 245;
+            }
 
             if (CandidateScore > Score)
             {
@@ -4375,6 +4379,14 @@ private static function float PoisonExitRank(float Value, float Penalty, float A
     return Value - Penalty - LostLane;
 }
 
+/** Prefer a safer exit with a retained shot before exposure can refresh. */
+static function float PoisonLaneTempo(int Tick, int Lane, float AttackValue, float OriginRisk, float EndRisk)
+{
+    if (Tick <= 0 || Lane <= 0 || AttackValue <= 0.0 || EndRisk >= OriginRisk)
+        return 0.0;
+    return FMin(3.0, AttackValue * 0.05);
+}
+
 /** Describe the proposed blue exit, before competition with other orders.
  * The marker exposes no enemy identity, current readiness or private intent.
  */
@@ -4478,6 +4490,13 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
     Health = UnitState.GetCurrentStat(eStat_HP) / FMax(1.0, UnitState.GetMaxStat(eStat_HP));
     EffectiveHP = UnitState.GetCurrentStat(eStat_HP) + UnitState.GetCurrentStat(eStat_ShieldHP);
     TickDamage = PoisonExitTick(UnitState, HistoryIndex, ClockEvidence);
+    // The origin is a proven harmful cloud even when the previous effect
+    // ended. Do not promise zero damage on the way out or subtract aim twice.
+    if (TickDamage == 0)
+    {
+        ClockEvidence = ClockEvidence @ "reapplication=possible";
+        TickDamage = -1;
+    }
     GetMoveAttackOptions(UnitState, Enemies, BestNow, BestAfter, none, RetainedAbility, RetainedTarget,
         BackupAfter, BackupAbility, BackupTarget);
     BestRank = -10000.0;
@@ -4494,13 +4513,16 @@ static function bool ChoosePoisonEscape(XComGameState_Unit UnitState,
             continue;
         Risk = ExposureRisk(UnitState, Tile, Enemies, Reaches, Weights);
         Value = ScorePoisonEscape(CurrentRisk, Risk, Health, FMax(0.0, BestNow - BestAfter), Cost);
-        if (Value <= BestRank)
+        if (Value + 3.0 <= BestRank)
             continue;
         EvaluatePoisonApproaches(UnitState, Tile, Profiles, EffectiveHP, TickDamage, ExitRisk);
         Lane = class'APX_RepositionPlanner'.static.PoisonExitShotLane(UnitState, Tile, RetainedAbility, RetainedTarget);
         BackupLane = -1;
         if (Lane <= 0 && BackupAfter > 0.0)
             BackupLane = class'APX_RepositionPlanner'.static.PoisonExitShotLane(UnitState, Tile, BackupAbility, BackupTarget);
+        // Preserve the option to fire after leaving while a tick is still
+        // active. No bonus when AP, the remote lane or the tick is unknown.
+        Value += PoisonLaneTempo(TickDamage, Lane, BestAfter, CurrentRisk, Risk);
         Rank = PoisonExitRank(Value, ExitRisk.Penalty, BestAfter, Lane, BackupAfter, BackupLane);
         if (Rank <= BestRank)
             continue;
@@ -5487,7 +5509,29 @@ private static function bool WorthSweepStep(float Progress, float Distance, floa
         && Gain >= 1.0 && Penalty <= 0.0;
 }
 
-/** Sample this soldier's share of up to 48 native blue endpoints, rank strictly progressing legal
+/** Compare a last survivor's detour only after ordinary progress failed.
+ * A cache neighbour with an open edge is a hint, never a second movement.
+ * Reassess both its safety and its availability on the next decision.
+ */
+private static function bool OpensSweepEdge(TTile Tile, const out array<TTile> Samples,
+    TTile FirstGoal, TTile SecondGoal, float StartFirst, float StartSecond)
+{
+    local TTile NextTile;
+
+    if (`XWORLD == none)
+        return false;
+    foreach Samples(NextTile)
+    {
+        if (NextTile.Z == Tile.Z && TileDistance(Tile, NextTile) <= 1.5
+            && SweepLocalProgress(StartFirst, StartSecond, TileDistance(NextTile, FirstGoal),
+                TileDistance(NextTile, SecondGoal)) > 0.5
+            && !`XWORLD.IsAdjacentTileBlocked(Tile, NextTile))
+            return true;
+    }
+    return false;
+}
+
+/** Sample this soldier's share of up to 48 native blue endpoints, rank legal
  * possibilities by the ordinary gain and retain the original marker memory.
  * Cache enumeration is native; only the subsequent endpoint work is capped.
  * No A* query or path build occurs here. All candidates still need validation.
@@ -5507,7 +5551,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     local TTile Tile;
     local int Count, Sample, Index;
     local float StartFirst, StartSecond, Progress, Cost, StartSupport, StartRisk, StartSquad, Penalty;
-    local bool bShort;
+    local bool bShort, bDetours;
     local SweepEndpointCounts Counts;
     local string Blocker;
 
@@ -5531,6 +5575,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     ShortCheck.Origin = UnitState.TileLocation;
     ShortCheck.CostLimit = FMin(MaxCost, 4.5);
     IncludeShortSweepTiles(Tiles, UnitState.TileLocation, FirstGoal, SecondGoal, ShortCheck.CostLimit, Samples, ShortCheck);
+    bDetours = RouteTempo != none && class'APX_LastSoldier'.static.IsAlone(UnitState);
     foreach Samples(Tile)
     {
         ++Sampled;
@@ -5542,13 +5587,13 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
         Checked.AddItem(Tile);
         Progress = SweepLocalProgress(StartFirst, StartSecond,
             TileDistance(Tile, FirstGoal), TileDistance(Tile, SecondGoal));
-        // Insertions are distinct, non-origin and advance over half a tile.
+        // A short lateral detour needs stronger proof below.
         if (Tile == UnitState.TileLocation)
         {
             ++Counts.Origin;
             continue;
         }
-        if (Progress <= 0.5)
+        if (Progress <= 0.5 && (!bDetours || Progress < -0.75))
         {
             ++Counts.LowProgress;
             continue;
@@ -5592,6 +5637,13 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
         {
             ShortCheck.Steps.AddItem(Candidate);
             ShortCheck.StepOutcome = "held";
+        }
+        else if (Progress <= 0.5 && bDetours && Penalty <= 0.0 && Cost <= ShortCheck.CostLimit
+            && Candidate.Risk < StartRisk && OpensSweepEdge(Tile, Samples, FirstGoal, SecondGoal, StartFirst, StartSecond))
+        {
+            Candidate.PositionValue = 0.5;
+            ShortCheck.Steps.AddItem(Candidate);
+            ShortCheck.StepOutcome = "detour";
         }
         else
         {

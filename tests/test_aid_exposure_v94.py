@@ -148,7 +148,8 @@ class AidExposureTests(unittest.TestCase):
             plan.Initialize = lambda enemy,geo:setattr(plan,"EnemyID",enemy.ObjectID)
             return plan
 
-        return bind_view(NS(Approaches=UCArray(),NewApproach=getattr(self,"new_approach",unavailable),
+        return bind_view(NS(X2Ability_Viper=NS(BindSustainedEffectName="BindSustainedEffect"),
+            X2Effect_ViperBindSustained=lambda effect: effect, Approaches=UCArray(),NewApproach=getattr(self,"new_approach",unavailable),
             NewImpact=getattr(self,"new_impact",fallback), Positions=UCArray(), ComparedMovers=UCArray(), RetreatMoverID=0, MoverID=0, int=int,
             APX_PullGeometry=getattr(self, "geometry", None) or self.clear_geometry(), NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
             PullID=0, BindID=0, Bonus=0, DecisionIndex=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,

@@ -226,6 +226,34 @@ private function bool ShotPassive(XComGameState_Unit UnitState, XComGameState_Ef
         || (Effect.Class == class'X2Effect_ToHitModifier' && Effect.EffectName == 'BlademasterAim');
 }
 
+/** A current stationary shot uses live aim. A defense-only GREMLIN
+ * and a verified turn-begin poison tick do not modify this shot's damage.
+ * Never grant this exception to a target, a future turn or a reaction.
+ */
+private function bool CurrentShooterModifier(XComGameState_Unit Soldier,
+    XComGameState_Effect Active, X2Effect_Persistent Effect)
+{
+    local int PoisonID, Tick;
+
+    if (Effect.Class != class'X2Effect_AidProtocol'
+        && (Effect.Class != class'X2Effect_PersistentStatChange' || Effect.EffectName != 'Poisoned'))
+        return false;
+    if (Effect.WatchRule != eGameRule_PlayerTurnBegin
+        || (Effect.bCanTickEveryAction && (Soldier.GetMyTemplate() == none || Soldier.GetMyTemplate().bCanTickEffectsEveryAction))
+        || Effect.TickTriggers.Length != 0 || Effect.bRemoveWhenSourceDamaged
+        || Effect.bEffectForcesBleedout || Effect.EffectTickedFn != none)
+        return false;
+    if (Effect.Class == class'X2Effect_AidProtocol' && Effect.EffectName == 'AidProtocol')
+        return Effect.ApplyOnTick.Length == 0 && Active.StatChanges.Length == 1
+            && Active.StatChanges[0].StatType == eStat_Defense
+            && Active.StatChanges[0].ModOp == MODOP_Addition;
+    return Effect.Class == class'X2Effect_PersistentStatChange' && Effect.EffectName == 'Poisoned'
+        && !Effect.bRemoveWhenSourceDies
+        && class'APX_UnitStats'.static.ReadActivePoisonEffect(History, HistoryIndex, Soldier.ObjectID, PoisonID)
+        && PoisonID == Active.ObjectID
+        && class'APX_UnitStats'.static.ReadActivePoisonTickDamage(History, HistoryIndex, Soldier.ObjectID, PoisonID, Tick);
+}
+
 /** Only a direct native target can supply a verified source-side Bound.
  * The pair and retreat scans retain their own effect restrictions.
  */
@@ -263,6 +291,9 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
                 bCheckRecovery = true;
             continue;
         }
+        if (!bTarget && !bDirectTarget && UnitState == StandardShooter && !bRetreatPreview
+            && CurrentShooterModifier(UnitState, Active, Effect))
+            continue;
         bPassive = ShotPassive(UnitState, Active, Effect, bTarget || bDirectTarget);
         if (!bPassive && Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
             && Effect.Class != class'X2Effect_EnergyShield')
@@ -270,7 +301,7 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
             EffectFailure = "class|shot_blocker=" $ Effect.Class.Name $ "/" $ Effect.EffectName;
             return false;
         }
-        EffectFailure = "trigger";
+        EffectFailure = "trigger|shot_blocker=" $ Effect.Class.Name $ "/" $ Effect.EffectName;
         if (Effect.EffectTickedFn != none || Effect.ApplyOnTick.Length != 0 || Effect.TickTriggers.Length != 0
             || Effect.bRemoveWhenSourceDamaged
             || Effect.bEffectForcesBleedout || Effect.EffectName == 'AdventStilettoRoundsEffect')

@@ -204,7 +204,7 @@ class RevealedContactPreparationTests(unittest.TestCase):
                    MissionPlanner=NS(HasActiveMissionDeadline=lambda: deadline,
                                      HasBleedingSquadmate=lambda _: False, ShouldEvacuate=lambda _: False))
         section = CONTROLLER.split("// A single stationary support order", 1)[1]
-        section = bindings(section[section.index("    if (bHavePlan"):section.index("    // One extra native long query")])
+        section = bindings(section[section.index("    if (bHavePlan"):section.index("    // First compare a different scout")])
         section = section.replace("new(self) class'APX_SquadPlanner'", "NewPlanner()")
         section = section.replace("bContactReactionSelected = ChooseRevealedContactReaction(",
                                   "bContactReactionSelected, RemainingContactLOS = ChooseRevealedContactReaction(")

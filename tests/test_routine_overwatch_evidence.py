@@ -359,6 +359,8 @@ class EvidenceTests(unittest.TestCase):
 
 def adapt_markers(body):
     """Translate the existing diagnostic concatenations, not their meaning."""
+    body = body.replace('SweepReserveGate @ "limit_reason=" $', 'SweepReserveGate + " limit_reason=" +')
+
     def marker(match):
         """Keep every real marker field and UC concatenation operand."""
         parts=re.split(r"\s*([@$])\s*",match[3])

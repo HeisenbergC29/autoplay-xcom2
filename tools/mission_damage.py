@@ -1239,7 +1239,7 @@ def regeneration_ticks(records, start):
     """Admit one consistent observation per committed tick in a full-intelligence recording."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203')):
+            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204')):
         return
     gaps = periodic_gaps(records, ())
     ticks = defaultdict(list)
@@ -1286,7 +1286,7 @@ def ownership_changes(records, start):
     """Keep distinct owner exchanges in the recorded history, vetoing conflicting copies and adjacent gaps."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') not in ('mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203')):
+            or start.get('revision') not in ('mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204')):
         return
     gaps = periodic_gaps(records, ())
     groups = defaultdict(list)
@@ -1521,8 +1521,38 @@ def accounting_evidence(row, terminal, hp, fallen):
     return {}
 
 
-def friendly_origins(records):
+def reaction_receipts(records, windows):
+    """Reuse the accepted reserve window even when a teammate acted between arm and shot.
+
+    Only match both receipts in the covered prefix. A manual phase or ownership
+    change after arming invalidates the association, as does a replacement arm.
+    """
+    lookup, active = {}, {}
+    candidates = {shot['seq']: order.get('arm_seq') for order in windows
+                  if order.get('status') == 'fired' and not order.get('manual_phase')
+                  for shot in order.get('shots', ())}
+    for row in records:
+        if row['event'] == 'phase' and row.get('phase') in ('manual', 'finish'):
+            active.clear()
+        if row['event'] == 'unit_control':
+            active.pop(row.get('unit'), None)
+        if row['event'] != 'result' or row.get('source_scope') != 'friendly':
+            continue
+        actor, seq = row.get('source'), row.get('seq')
+        name = str(row.get('ability')).lower()
+        if name in ('overwatch', 'pistoloverwatch', 'sniperrifleoverwatch', 'longwatch'):
+            active[actor] = row
+        arm = active.get(actor)
+        if (seq in candidates and arm and index(candidates[seq]) and candidates[seq] == arm.get('seq')
+                and arm.get('turn') == row.get('turn') and index(arm.get('history'))
+                and arm['history'] < (index(row.get('history')) or 0)):
+            lookup[seq] = arm['history']
+    return lookup
+
+
+def friendly_origins(records, windows=None):
     """Separate offered orders and resulting reactions. Never assume a human issued an unmatched order."""
+    receipts = reaction_receipts(records, windows or ())
     orders, panics, armed, seen = set(), set(), {}, set()
     for row in records:
         if row['event'] == 'chosen' and row.get('accepted') is True and row.get('kind') == 'action':
@@ -1530,6 +1560,10 @@ def friendly_origins(records):
         if row['event'] == 'effect_observation' and row.get('effect_name') == 'Panicked':
             panics.add((row.get('history'), row.get('unit')))
     for row in records:
+        if row['event'] == 'phase' and row.get('phase') in ('manual', 'finish'):
+            armed.clear()
+        if row['event'] == 'unit_control':
+            armed.pop(row.get('unit'), None)
         history, source = index(row.get('history')), index(row.get('source'))
         ability, ref = row.get('ability'), index(row.get('ability_id'))
         if (row['event'] != 'result' or row.get('source_scope') != 'friendly' or not history or not source
@@ -1549,7 +1583,10 @@ def friendly_origins(records):
         if ability in ('OverwatchShot', 'PistolOverwatchShot'):
             origin = 'reaction'
             prior = armed.pop(source, None)
-            if (prior and prior[0] < history and prior[2] == row.get('decision')
+            if row.get('seq') in receipts:
+                arm = receipts[row['seq']]
+                origin = 'reaction_after_accepted_arm'
+            elif (prior and (windows is None or not prior[1]) and prior[0] < history and prior[2] == row.get('decision')
                     and prior[3] + 'shot' == ability.lower()):
                 arm = prior[0]
                 origin = 'reaction_after_accepted_arm' if prior[1] else 'reaction_after_unmatched_arm'
@@ -1558,6 +1595,25 @@ def friendly_origins(records):
         elif ability == 'KnockoutSelf':
             origin = 'automatic_knockout'
         yield dict(unit=source, history=history, ability=ability, origin=origin, arm_history=arm)
+
+
+def radial_candidates(events, history, broken, destroyed):
+    """Group possible radial causes by destroyed object. Never manufacture an event ID."""
+    if history in broken:
+        return {}
+    groups = defaultdict(set)
+    for event in events:
+        parent = index(event.get('parent_history'))
+        source, cause = index(event.get('source_ref')), index(event.get('cause_ref'))
+        if (not parent or not source or not cause or not parent < history <= parent + 8
+                or event.get('radial') is not True or any(h in broken for h in range(parent, history))):
+            continue
+        if any(source in destroyed.get(h, ()) for h in range(parent, history + 1)):
+            groups[parent, source, cause].add(event['terrain_event'])
+    if not groups:
+        return {}
+    return {'radial_candidates': [dict(parent=h, object_id=obj, cause=actor, events=sorted(ids))
+                                  for (h, obj, actor), ids in sorted(groups.items())]}
 
 
 def terrain_links(records):
@@ -1601,6 +1657,8 @@ def terrain_links(records):
                    and event.get('damages_units') is True and event.get('target') in (0, target)
                    and ref in (event['terrain_event'], event.get('source_ref'))]
         proof = matches[0] if len(matches) == 1 and history not in broken else {}
+        if row.get('damage_context') == 'area_damage' and not proof:
+            accounting.update(radial_candidates(terrain.get(history, ()), history, broken, destroyed))
         names = templates[target]
         template = row.get('template') or (next(iter(names)) if len(names) == 1 else None)
         yield dict(history=history, target=target, context=row.get('damage_context'),
@@ -1614,7 +1672,7 @@ def terrain_links(records):
                    destroyed_candidates=destroyed.get(parent, []), **accounting)
 
 
-def attach_enemy_health(records, damage, through, finish=None):
+def attach_enemy_health(records, damage, through, finish=None, windows=None):
     """Keep intervals and native events separate. Their values may overlap and must never be added together."""
     if through <= 0 or not records or records[0]['event'] != 'start':
         return
@@ -1632,7 +1690,7 @@ def attach_enemy_health(records, damage, through, finish=None):
                         ('unmatched_enemy_drops', drops), ('reconciled_enemy_changes', chains),
                         ('unmatched_friendly_gains', list(friendly_increases(health, medical))),
                         ('unmatched_friendly_moves', list(unmatched_moves(prefix))),
-                        ('friendly_origins', list(friendly_origins(prefix))),
+                        ('friendly_origins', list(friendly_origins(prefix, windows))),
                         ('impact_links', list(terrain_links(health)))):
         if values:
             damage[key] = values
@@ -1660,6 +1718,8 @@ def enemy_health_lines(damage):
         yield (f"    Friendly result (history={row['history']}, unit={row['unit']}, ability={row['ability']}, "
                f"origin={row['origin']}, arm history={row['arm_history']}).")
     for row in damage.get('impact_links', ()):
+        if 'radial_candidates' in row:
+            yield f"    Possible radial chains at {row['history']} for {row['target']} (unconfirmed) {row['radial_candidates']}"
         if 'accounting' in row:
             yield (f"    HP accounting (history={row['history']}, type={row['accounting']}, "
                    f"cosmetic owner={row.get('owner')}, expected HP={row.get('expected_hp')}, "
