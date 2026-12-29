@@ -219,6 +219,8 @@ class NativeDamageRecorderTests(unittest.TestCase):
             RecordedStartStateIndex=2, RecordedHistory=self.history, XCOMHISTORY=self.history,
             RecordedStartFrame=None, bRecordingEpochInvalid=False,
             OwnerPlayerID=7, MaxHistoryFramesPerObserve=64, eReturnType_Reference="reference",
+            # This harness has no AI data. Alert frames run in test_second_contact.
+            RecordAlertFrame=lambda *_: None,
             PinionsKnowledge=None, PsiBombWitness=None, eStat_HP="HP", eStat_ShieldHP="ShieldHP",
             eInterruptionStatus_Interrupt="eInterruptionStatus_Interrupt",
             Max=max, Min=min, While=while_condition, UCArray=UCArray, Clamp=lambda val, lo, hi: max(lo,min(hi,val)),

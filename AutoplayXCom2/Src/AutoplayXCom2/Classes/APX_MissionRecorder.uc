@@ -3,7 +3,7 @@
 class APX_MissionRecorder extends Object config(AutoplayXCom2)
     dependson(X2GameRuleset, XComGameState_Ability, X2TacticalGameRulesetDataStructures,
         X2GameRulesetVisibilityDataStructures, XComGameState,
-        X2StrategyGameRulesetDataStructures, X2ChallengeModeDataStructures);
+        X2StrategyGameRulesetDataStructures, X2ChallengeModeDataStructures, XComGameState_AIUnitData);
 
 var config int MaxRecords;
 var config int MaxHistoryFramesPerObserve;
@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v188|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v189|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3455,6 +3455,40 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
         EmitDamage("damage_history_gap", HistoryIndex, "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID $ "|reason=entry_budget");
 }
 
+/** Preserve every matching alert record, including simultaneous observers.
+ * A script, allied notification or missing source is not proof of a player trigger.
+ */
+private function RecordAlertFrame(XComGameState Frame, int BeforeIndex)
+{
+    local XComGameState_AIUnitData Observer, Previous;
+    local AlertData Entry;
+    local int Index;
+    local string Detail;
+
+    if (bLimitReported || !class'APX_FullIntel'.default.EnableFullIntel || BeforeIndex < 0)
+        return;
+    foreach Frame.IterateByClassType(class'XComGameState_AIUnitData', Observer)
+    {
+        if (Observer.m_iUnitObjectID <= 0 || Observer.RedAlertCause == eAC_None)
+            continue;
+        Previous = XComGameState_AIUnitData(RecordedHistory.GetGameStateForObjectID(
+            Observer.ObjectID, eReturnType_Reference, BeforeIndex));
+        if (Previous != none && Previous.RedAlertCause == Observer.RedAlertCause)
+            continue;
+        Detail = "|history=" $ Frame.HistoryIndex $ "|observer=" $ Observer.m_iUnitObjectID
+            $ "|cause=" $ string(Observer.RedAlertCause) $ "|known_before=" $ string(Previous != none)
+            $ "|entries=" $ Observer.GetAlertCount();
+        Emit("red_alert_change", Detail);
+        for (Index = 0; Index < Min(Observer.GetAlertCount(), 32); ++Index)
+        {
+            Entry = Observer.GetAlertData(Index);
+            if (Entry.AlertCause == Observer.RedAlertCause)
+                Emit("red_alert_evidence", Detail $ "|source=" $ Entry.AlertSourceUnitID
+                    $ "|analyzed_history=" $ Entry.HistoryIndex $ "|slot=" $ Index);
+        }
+    }
+}
+
 /** Read the delta frame once, including non-ability contexts. Matching the
  * exact native context excludes carried entries even after F8 or a reset. */
 private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeHistoryIndex)
@@ -3728,6 +3762,7 @@ private function RecordResults(optional XComGameState NotificationHead)
         if (!bLimitReported && PinionsKnowledge != none)
             PinionsKnowledge.ObserveFrame(HistoryState);
         BeforeHistoryIndex = ResultPreviousHistoryIndex(HistoryCursor, RecordedStartStateIndex);
+        RecordAlertFrame(HistoryState, BeforeHistoryIndex);
         RecordNativeDamageFrame(HistoryState, BeforeHistoryIndex);
         if (bLimitReported)
             break;
