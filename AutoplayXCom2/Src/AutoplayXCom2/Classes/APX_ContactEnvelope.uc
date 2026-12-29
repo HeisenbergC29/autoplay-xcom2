@@ -26,6 +26,7 @@ struct ContactObserver
     var float Detection;
     var float Advance;
     var bool bLimited;
+    var bool bCannotDetectHidden;
     var array<TTile> Directions;
 };
 
@@ -38,6 +39,7 @@ struct ContactField
     var bool bForecast;
     var int EndBand;
     var int EndGroup;
+    var array<int> RevealGroups;
 };
 
 var private XComGameState_Unit FieldMover;
@@ -50,6 +52,12 @@ var private array<ContactObserver> Observers;
 var private array<ContactField> Fields;
 var private int ForecastRays;
 var private int RoadBand, RoadGroup, LandingBand, LandingGroup;
+var private int AfterRevealCount;
+var private bool bOpeningView;
+var private int IntendedGroup;
+var private array<int> LosingConcealment, ExposedMembers, AdditionalGroups;
+var private string RevealWitnesses;
+var private bool bUncertainReveal;
 
 /** Guard every lookup against a new frame, map rebuild, unit replacement or lost control. */
 private function bool FieldIsCurrent()
@@ -88,8 +96,9 @@ private function AddFieldObserver(int UnitID)
         bFieldIncomplete = true;
         return;
     }
-    if (Group.IsEngaged() || (FieldMover.IsConcealed() && !FieldMover.UnitBreaksConcealment(Enemy)))
+    if (Group.IsEngaged())
         return;
+    Observer.bCannotDetectHidden = FieldMover.IsConcealed() && !FieldMover.UnitBreaksConcealment(Enemy);
     Observer.Sight = `METERSTOUNITS(Enemy.GetVisibilityRadius());
     Observer.Advance = `METERSTOUNITS(Enemy.GetCurrentStat(eStat_Mobility));
     Observer.bLimited = FieldMover.IsConcealed() && !Enemy.DoesUnitBreaksConcealmentIgnoringDistance();
@@ -107,14 +116,14 @@ private function AddFieldObserver(int UnitID)
     Index = Observers.Find('GroupID', Observer.GroupID);
     if (Index != INDEX_NONE && Observers[Index].Directions.Length > 0)
         Observer.Directions = Observers[Index].Directions;
-    else if (Observer.Advance > 0.0)
+    else if (!bOpeningView && Observer.Advance > 0.0)
         PatrolCandidates(Group, FieldFrame, Enemy.GetAssociatedPlayerID(), Observer.Directions);
     Observers.AddItem(Observer);
 }
 
 /** Initialize a single-use comparison. A truncated snapshot is never a green field. */
 function BeginFields(XComGameState_Unit Soldier, const out array<StateObjectReference> KnownUnits,
-    bool bComplete, int HistoryIndex)
+    bool bComplete, int HistoryIndex, optional bool bForOpening)
 {
     local StateObjectReference Ref;
 
@@ -122,6 +131,13 @@ function BeginFields(XComGameState_Unit Soldier, const out array<StateObjectRefe
     FieldWorld = `XWORLD;
     FieldHistory = `XCOMHISTORY;
     FieldFrame = HistoryIndex;
+    bOpeningView = bForOpening;
+    IntendedGroup = 0;
+    LosingConcealment.Length = 0;
+    ExposedMembers.Length = 0;
+    AdditionalGroups.Length = 0;
+    RevealWitnesses = "";
+    bUncertainReveal = false;
     Fields.Length = 0;
     Observers.Length = 0;
     ForecastRays = 0;
@@ -142,13 +158,16 @@ function BeginFields(XComGameState_Unit Soldier, const out array<StateObjectRefe
  * visibility includes peeks. Stationary cover cannot protect a moving scout.
  * A positive group ID denotes the immediate detection condition, not a
  * promise about later scripted reactions. Zero means no match, -1 unknown.
+ * Keep all distinct ordinary sight groups for the conditional reveal case,
+ * even after finding a current witness. Never widen the actual detection zone.
  */
-private function int EntryWitness(TTile Tile)
+private function int EntryWitness(TTile Tile, out array<int> RevealGroups)
 {
     local array<GameRulesCache_VisibilityInfo> Viewers;
     local GameRulesCache_VisibilityInfo Info;
     local int Index, Result;
 
+    RevealGroups.Length = 0;
     if (bFieldIncomplete)
         Result = -1;
     if (Observers.Length == 0)
@@ -159,10 +178,14 @@ private function int EntryWitness(TTile Tile)
         Index = Observers.Find('UnitID', Info.SourceID);
         if (Index == INDEX_NONE || !Info.bVisibleBasic)
             continue;
+        if (RevealGroups.Find(Observers[Index].GroupID) == INDEX_NONE)
+            RevealGroups.AddItem(Observers[Index].GroupID);
+        if (Result > 0 || Observers[Index].bCannotDetectHidden)
+            continue;
         if (Observers[Index].bLimited && Info.DefaultTargetDist < 0.0)
             Result = -1;
         else if (!Observers[Index].bLimited || Info.DefaultTargetDist <= Square(Observers[Index].Detection))
-            return Observers[Index].GroupID;
+            Result = Observers[Index].GroupID;
     }
     return Result;
 }
@@ -232,7 +255,7 @@ private function int ForecastWitness(TTile Tile)
     Position = FieldWorld.GetPositionFromTileCoordinates(Tile);
     foreach Observers(Observer)
     {
-        if (Observer.Advance <= 0.0)
+        if (Observer.bCannotDetectHidden || Observer.Advance <= 0.0)
             continue;
         Reach = Observer.Sight;
         if (Observer.bLimited)
@@ -268,7 +291,7 @@ private function int ReadField(TTile Tile, bool bLanding)
         if (Fields.Length >= 48 || FieldWorld.IsTileOutOfRange(Tile))
             return -1;
         Cell.Location = Tile;
-        Witness = EntryWitness(Tile);
+        Witness = EntryWitness(Tile, Cell.RevealGroups);
         if (Witness > 0)
         {
             Cell.EntryBand = 2;
@@ -305,6 +328,7 @@ function int RouteBand(const out array<TTile> Path)
 
     RoadBand = -1;
     LandingBand = -1;
+    AfterRevealCount = -1;
     RoadGroup = 0;
     LandingGroup = 0;
     if (!FieldIsCurrent() || Path.Length < 2 || Path.Length > 128 || Path[0] != FieldMover.TileLocation)
@@ -314,6 +338,8 @@ function int RouteBand(const out array<TTile> Path)
     {
         LandingBand = Fields[Index].EndBand;
         LandingGroup = Fields[Index].EndGroup;
+        if (!bFieldIncomplete || Fields[Index].RevealGroups.Length > 0)
+            AfterRevealCount = Fields[Index].RevealGroups.Length;
     }
     RoadBand = 0;
     for (Step = 1; Step < Path.Length - 1; ++Step)
@@ -332,6 +358,7 @@ function int RouteBand(const out array<TTile> Path)
     {
         RoadBand = -1;
         LandingBand = -1;
+        AfterRevealCount = -1;
         RoadGroup = 0;
         LandingGroup = 0;
         return -1;
@@ -339,6 +366,19 @@ function int RouteBand(const out array<TTile> Path)
     if (RoadBand > 0 || LandingBand > 0)
         return Max(RoadBand, LandingBand);
     return Min(RoadBand, LandingBand);
+}
+
+/** Before the intended target is known, two independent groups able to
+ * see a concealed mover after a break warrant caution, never immediate red.
+ */
+function int PlanningBand(const out array<TTile> Path)
+{
+    local int Band;
+
+    Band = RouteBand(Path);
+    if (Band <= 0 && AfterRevealCount > 1 && FieldMover.IsConcealed())
+        return 1;
+    return Band;
 }
 
 /** Price only the gain above the normal threshold. Do not remove the last
@@ -372,12 +412,104 @@ function string DescribeFields(const out array<TTile> Path)
     if (Path.Length < 2 || FieldMover == none)
         return "band=-1 reason=no_route";
     Tile = Path[Path.Length - 1];
-    Band = RouteBand(Path);
+    Band = PlanningBand(Path);
     return "unit=" $ FieldMover.ObjectID @ "history=" $ FieldFrame
         @ "tile=" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z @ "band=" $ Band
         @ "crossing=" $ RoadBand @ "crossing_group=" $ RoadGroup
         @ "landing=" $ LandingBand @ "landing_group=" $ LandingGroup
+        @ "ordinary_sight_groups=" $ AfterRevealCount
+        @ "partial=" $ string(bFieldIncomplete)
         @ "fields=" $ Fields.Length @ "forecast_rays=" $ ForecastRays;
+}
+
+/** Establish the one deliberate primary group for an ordinary attack.
+ * An area without a primary target has no such exclusion.
+ */
+function SetOpeningTarget(XComGameState_Unit Enemy)
+{
+    local XComGameState_AIGroup Group;
+
+    IntendedGroup = 0;
+    if (Enemy != none && FieldIsCurrent() && FieldMover.IsEnemyUnit(Enemy))
+    {
+        Group = VerifiedMeleeContactGroup(Enemy, FieldFrame);
+        if (Group != none)
+            IntendedGroup = Group.ObjectID;
+        else
+            bUncertainReveal = true;
+    }
+}
+
+/** Collect a unique set of other unengaged groups seeing this member if
+ * the squad breaks concealment. Do not require remaining AP for exposure.
+ */
+function ObserveReveal(XComGameState_Unit Member, name Outcome)
+{
+    local int Index, GroupID;
+
+    if (Outcome == 'retained')
+        return;
+    if (Outcome != 'revealed' || Member.UnitSize != 1 || !FieldIsCurrent())
+    {
+        bUncertainReveal = true;
+        return;
+    }
+    LosingConcealment.AddItem(Member.ObjectID);
+    Index = ReadField(Member.TileLocation, false);
+    if (Index < 0)
+    {
+        bUncertainReveal = true;
+        return;
+    }
+    foreach Fields[Index].RevealGroups(GroupID)
+    {
+        if (GroupID == IntendedGroup)
+            continue;
+        if (AdditionalGroups.Find(GroupID) == INDEX_NONE)
+            AdditionalGroups.AddItem(GroupID);
+        if (ExposedMembers.Find(Member.ObjectID) == INDEX_NONE)
+            ExposedMembers.AddItem(Member.ObjectID);
+        if (Len(RevealWitnesses) < 280)
+            RevealWitnesses $= " exposed=" $ Member.ObjectID $ ":" $ GroupID;
+    }
+}
+
+/** A corrective move requires affirmative evidence of exposure in this frame. */
+function bool NeedsRevealMove(int UnitID)
+{
+    return !bFieldIncomplete && !bUncertainReveal && IntendedGroup > 0
+        && ExposedMembers.Find(UnitID) != INDEX_NONE && FieldIsCurrent();
+}
+
+/** A setup step must not put a newly revealed participant in another
+ * group's ordinary sight. Other route and legal-shot gates still apply.
+ */
+function bool SafeAfterOpening(int UnitID, TTile Tile)
+{
+    local int Index, GroupID;
+
+    if (!FieldIsCurrent() || bFieldIncomplete || bUncertainReveal || IntendedGroup <= 0)
+        return false;
+    if (LosingConcealment.Find(UnitID) == INDEX_NONE)
+        return true;
+    Index = ReadField(Tile, false);
+    if (Index < 0)
+        return false;
+    foreach Fields[Index].RevealGroups(GroupID)
+    {
+        if (GroupID != IntendedGroup)
+            return false;
+    }
+    return FieldIsCurrent();
+}
+
+/** Report the conditional exposure before any preparation is chosen. */
+function string DescribeReveal()
+{
+    return "opener=" $ FieldMover.ObjectID @ "history=" $ FieldFrame
+        @ "primary_group=" $ IntendedGroup @ "losing=" $ LosingConcealment.Length
+        @ "other_groups=" $ AdditionalGroups.Length @ "exposed_units=" $ ExposedMembers.Length
+        @ "partial=" $ string(bFieldIncomplete || bUncertainReveal || !FieldIsCurrent()) $ RevealWitnesses;
 }
 
 // A single anchor ray is not the native multi-tile visibility footprint.

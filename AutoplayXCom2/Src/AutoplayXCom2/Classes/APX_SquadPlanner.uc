@@ -878,7 +878,8 @@ private static function XComGameState_Ability ReadAmbushMoveLane(XComGameState_U
 /** Search the existing bounded map positions for one safe blue path with a usable opening lane. */
 private static function bool ChoosePreparationMove(XComGameState_Unit Soldier, XComGameState_Unit Opener,
     XComGameState_Unit Enemy, const out array<XComGameState_Ability> Shots, out array<TTile> Path,
-    out int RemainingConcealmentChecks, out int RemainingLOS, out string Reason)
+    out int RemainingConcealmentChecks, out int RemainingLOS, out string Reason,
+    optional APX_ContactEnvelope Reveal)
 {
     local XGUnit Visualizer;
     local array<TTile> Tiles, CandidatePath, RoutePath;
@@ -901,7 +902,8 @@ private static function bool ChoosePreparationMove(XComGameState_Unit Soldier, X
     Mobility = Visualizer.GetMobility();
     Visualizer.m_kReachableTilesCache.UpdateTileCacheIfNeeded();
     Visualizer.m_kReachableTilesCache.GetAllPathableTiles(Tiles, Mobility);
-    if (class'APX_MissionPlanner'.static.ChooseRoutePrefix(Soldier, Visualizer, Opener.TileLocation, RoutePath))
+    if (Soldier != Opener
+        && class'APX_MissionPlanner'.static.ChooseRoutePrefix(Soldier, Visualizer, Opener.TileLocation, RoutePath))
         Tiles.InsertItem(0, RoutePath[RoutePath.Length - 1]);
     SampleCount = Min(Tiles.Length, Clamp(default.MaxCandidateTiles, 1, 128));
     BestValue = -10000.0;
@@ -925,6 +927,11 @@ private static function bool ChoosePreparationMove(XComGameState_Unit Soldier, X
             Soldier, Tile, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
         if (!PreparationRiskAllowed(CurrentRisk, CandidateRisk))
             continue;
+        if (Reveal != none && !Reveal.SafeAfterOpening(Soldier.ObjectID, Tile))
+        {
+            Reason = "other_group_or_unknown";
+            continue;
+        }
         Shot = ReadAmbushMoveLane(Soldier, Enemy, Tile, Shots, RemainingLOS, ProbeStatus);
         if (ProbeStatus < 0)
         {
@@ -946,7 +953,8 @@ private static function bool ChoosePreparationMove(XComGameState_Unit Soldier, X
         }
         CandidatePath.Length = 0;
         if (!Visualizer.m_kReachableTilesCache.BuildPathToTile(Tile, CandidatePath)
-            || CandidatePath.Length < 2
+            || CandidatePath.Length < 2 || CandidatePath[0] != Soldier.TileLocation
+            || CandidatePath[CandidatePath.Length - 1] != Tile
             || class'APX_MissionPlanner'.static.ReadDetonationPathAP(
                 Visualizer.m_kReachableTilesCache, CandidatePath, Mobility, 1) != 1
             || !PreparationPathIsSafe(Soldier, CandidatePath, RemainingConcealmentChecks))
@@ -994,6 +1002,101 @@ private static function name ReadAmbushReactionConcealment(XComGameState_Unit So
     return 'revealed';
 }
 
+/** Model the branch in which a legal offensive action breaks concealment.
+ * The native preview considers the weapon and loaded ammo. Conditional
+ * retention (kill, miss) is not resolved by sampling an attack. The acting
+ * unit loses concealment first. Individual retention applies to others only.
+ */
+static function APX_ContactEnvelope ReviewReveal(XComGameState_Unit Opener,
+    AvailableAction Action, int TargetIndex, const out array<StateObjectReference> KnownUnits,
+    bool bComplete, int HistoryIndex)
+{
+    local XComGameState_Unit Soldier, Enemy;
+    local XComGameState_Ability Ability;
+    local APX_ContactEnvelope Reveal;
+    local int TargetID, OwnerID;
+
+    if (Opener == none || !Opener.IsConcealed() || !class'APX_FullIntel'.default.EnableFullIntel
+        || `XCOMHISTORY == none || `TACTICALRULES == none || `XWORLD == none
+        || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || `XCOMHISTORY.GetGameStateForObjectID(Opener.ObjectID) != Opener)
+        return none;
+    OwnerID = Opener.GetAssociatedPlayerID();
+    if (OwnerID != `TACTICALRULES.GetLocalClientPlayerObjectID() || !IsLocalSoldier(Opener, OwnerID))
+        return none;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Ability == none || Ability.bRemoved || Ability.GetMyTemplate() == none
+        || Ability.OwnerStateObject.ObjectID != Opener.ObjectID
+        || Ability.GetMyTemplate().Hostility != eHostility_Offensive)
+        return none;
+    if (TargetIndex >= 0 && TargetIndex < Action.AvailableTargets.Length)
+        TargetID = Action.AvailableTargets[TargetIndex].PrimaryTarget.ObjectID;
+    if (!Ability.MayBreakConcealmentOnActivation(TargetID))
+        return none;
+    if (TargetID > 0)
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
+    Reveal = new class'APX_ContactEnvelope';
+    Reveal.BeginFields(Opener, KnownUnits, bComplete, HistoryIndex, true);
+    Reveal.SetOpeningTarget(Enemy);
+    Reveal.ObserveReveal(Opener, 'revealed');
+    if (Opener.IsSquadConcealed())
+    {
+        foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)
+        {
+            if (Soldier.ObjectID != Opener.ObjectID && Soldier.GetAssociatedPlayerID() == OwnerID
+                && Soldier.GetTeam() == eTeam_XCom && Soldier.IsAlive() && !Soldier.bRemovedFromPlay
+                && !Soldier.IsCivilian() && Soldier.GetMyTemplate() != none && !Soldier.GetMyTemplate().bIsCosmetic
+                && Soldier.IsConcealed())
+                Reveal.ObserveReveal(Soldier, ReadAmbushReactionConcealment(Soldier));
+        }
+    }
+    return Reveal;
+}
+
+/** Find a single safe blue correction before committing a reserve or firing.
+ * A participant must retain an affordable direct shot on the same enemy.
+ * For the opener require the very same ability. Replan on the next frame.
+ */
+private static function XComGameState_Unit RepairOpening(APX_ContactEnvelope Reveal,
+    XComGameState_Unit Opener, int OpeningAbilityID, XComGameState_Unit Enemy, int HistoryIndex,
+    out array<TTile> Path, out int RemainingConcealmentChecks, out int RemainingLOS, out string Reason)
+{
+    local XComGameState_Unit Soldier;
+    local GameRulesCache_Unit Cache;
+    local array<XComGameState_Ability> Shots;
+    local int Index;
+
+    Path.Length = 0;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Soldier)
+    {
+        if (!Reveal.NeedsRevealMove(Soldier.ObjectID) || !IsLocalSoldier(Soldier, Opener.GetAssociatedPlayerID())
+            || !Soldier.IsAbleToAct() || Soldier.NumActionPoints() < 2 || Soldier.NumAllReserveActionPoints() > 0
+            || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
+            || class'APX_HazardKnowledge'.static.HasBlockingHazard(Soldier, Soldier.TileLocation)
+            || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
+            || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex
+            || Cache.AvailableActions.Length > 128)
+            continue;
+        CollectAmbushMoveShots(Soldier, Enemy, Cache, false, Shots, Reason);
+        if (Soldier == Opener)
+        {
+            for (Index = Shots.Length - 1; Index >= 0; --Index)
+            {
+                if (Shots[Index].ObjectID != OpeningAbilityID)
+                    Shots.Remove(Index, 1);
+            }
+        }
+        if (Shots.Length == 0 || !ChoosePreparationMove(Soldier, Opener, Enemy, Shots, Path,
+            RemainingConcealmentChecks, RemainingLOS, Reason, Reveal))
+            continue;
+        if (`XCOMHISTORY.GetCurrentHistoryIndex() == HistoryIndex && Reveal.NeedsRevealMove(Soldier.ObjectID))
+            return Soldier;
+        Path.Length = 0;
+        return none;
+    }
+    return none;
+}
+
 /** Describe exclusions separately from missing native previews. */
 private static function string AmbushExclusion(XComGameState_Unit Soldier)
 {
@@ -1016,7 +1119,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
     out int PreparedTargetIndex, out array<TTile> PreparedPath, out float PreparedScore,
     bool bSquadOverwatchSafe, out int RemainingConcealmentChecks,
     AvailableAction OpeningAction, int OpeningTargetIndex, string OpenReason,
-    int ReactionLimit, out int RemainingLOS, out string Evidence)
+    int ReactionLimit, out int RemainingLOS, out string Evidence, optional APX_ContactEnvelope Reveal)
 {
     local XComGameState_Unit Soldier, Enemy, ArmUnit, MoveUnit;
     local GameRulesCache_Unit Cache;
@@ -1120,6 +1223,22 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
         Evidence $= OpenReason;
         return false;
     }
+    if (Reveal != none)
+    {
+        PreparedUnit = RepairOpening(Reveal, Opener, OpeningAction.AbilityObjectRef.ObjectID, Enemy,
+            HistoryIndex, PreparedPath, RemainingConcealmentChecks, RemainingLOS, MoveReason);
+        if (PreparedUnit != none)
+        {
+            PreparedScore = 30.0;
+            Evidence $= "avoid_reveal:" $ PreparedUnit.ObjectID @ "move_role=" $ MoveReason;
+            return true;
+        }
+        if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        {
+            Evidence $= "history_changed";
+            return false;
+        }
+    }
     if (ReactionLimit >= 0 && Armed >= ReactionLimit)
     {
         ArmUnit = none;
@@ -1149,7 +1268,7 @@ static function bool ChoosePreparation(int PlayerID, XComGameState_Unit Opener,
         return false;
     }
     if (!ChoosePreparationMove(MoveUnit, Opener, Enemy, MoveShots, PreparedPath,
-        RemainingConcealmentChecks, RemainingLOS, MoveReason)
+        RemainingConcealmentChecks, RemainingLOS, MoveReason, Reveal)
         || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
     {
         PreparedPath.Length = 0;

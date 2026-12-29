@@ -29,7 +29,7 @@ def convert_out_calls(body):
     {
         AmbushUnit = none; AmbushAction = none; AmbushTargetIndex = -1; AmbushScore = 0;
         AmbushReadiness = "";''')
-    body = re.sub(r'if \(class\x27APX_SquadPlanner\x27\.static\.(ChoosePreparation\(PlayerRef.*?AmbushReadiness\))\s*&&',
+    body = re.sub(r'if \(class\x27APX_SquadPlanner\x27\.static\.(ChoosePreparation\(PlayerRef.*?AmbushReadiness, RevealMap\))\s*&&',
                   r'Found, AmbushUnit, AmbushAction, AmbushTargetIndex, AmbushPath, AmbushScore, RemainingConcealmentChecks, RemainingContactLOS, AmbushReadiness = APX_SquadPlanner_static.\1; if (Found &&',
                   body, flags=re.S)
     body = re.sub(r'FindOverwatch\(Soldier, CandidateAction, SelfIndex, PointCost, Enemy\)',
@@ -38,9 +38,17 @@ def convert_out_calls(body):
     body = re.sub(r'CollectAmbushMoveShots\([^;]+\);', r'MoveShots, Role = \g<0>', body)
     body = body.replace('ProbeStatus = ReadAmbushVisibility(', 'ProbeStatus, RemainingLOS = ReadAmbushVisibility(')
     body = body.replace('Shot = ReadAmbushMoveLane(', 'Shot, RemainingLOS, ProbeStatus = ReadAmbushMoveLane(')
-    body = re.sub(r'if \(!((?:ChoosePreparationMove)\(.*?MoveReason\))\s*\|\|',
+    body = re.sub(r'if \(!((?:ChoosePreparationMove)\(.*?MoveReason, Reveal\))\s*\|\|',
                   r'Moved, PreparedPath, RemainingConcealmentChecks, RemainingLOS, MoveReason = \1; if (!Moved ||',
                   body, flags=re.S)
+    body = body.replace("PreparedUnit = RepairOpening(",
+                        "PreparedUnit, PreparedPath, RemainingConcealmentChecks, RemainingLOS, MoveReason = RepairOpening(")
+    body = re.sub(r"if \(Shots.Length == 0 \|\| !(ChoosePreparationMove\(.*?Reason, Reveal\))\)",
+                  r"if (Shots.Length == 0) continue; Moved, Path, RemainingConcealmentChecks, RemainingLOS, Reason = \1; if (!Moved)",
+                  body, flags=re.S)
+    body = body.replace("new class'APX_ContactEnvelope'", "NewFields()")
+    body = body.replace("for (Index = Shots.Length - 1; Index >= 0; --Index)", "for Index in range(Shots.Length - 1, -1, -1)")
+    body = body.replace("Shots.Remove(Index, 1)", "Shots.pop(Index)")
     return body
 
 
@@ -146,6 +154,7 @@ class AmbushFixture:
                                                         if t.PrimaryTarget.ObjectID == unit_id), -1),
             ResolveStockReactionShot=lambda _, ability: getattr(ability, 'reaction', None))
         self.environment = dict(
+            APX_FullIntel_default=Record(EnableFullIntel=False), ContactSnapshotUnits=UCArray(), FocusHistoryIndex=18,
             XCOMHISTORY=self.world, TACTICALRULES=self.rules, APX_MissionPlanner_static=self.mission,
             APX_CombatPlanner_static=self.combat, APX_HazardKnowledge_static=self.hazard, default=self.defaults,
             APX_SquadPlanner_default=self.defaults,
@@ -190,10 +199,13 @@ class AmbushFixture:
             ('PreparationRiskAllowed', 'CurrentRisk,CandidateRisk', ()),
             ('ReadAmbushReactionConcealment', 'Soldier', ()),
             ('AmbushExclusion', 'Soldier', ()),
-            ('ChoosePreparationMove', 'Soldier,Opener,Enemy,Shots,Path,RemainingConcealmentChecks,RemainingLOS,Reason',
+            ('ReviewReveal', 'Opener,Action,TargetIndex,KnownUnits,bComplete,HistoryIndex', ()),
+            ('ChoosePreparationMove', 'Soldier,Opener,Enemy,Shots,Path,RemainingConcealmentChecks,RemainingLOS,Reason,Reveal=None',
+             ('Path', 'RemainingConcealmentChecks', 'RemainingLOS', 'Reason')),
+            ('RepairOpening', 'Reveal,Opener,OpeningAbilityID,Enemy,HistoryIndex,Path,RemainingConcealmentChecks,RemainingLOS,Reason',
              ('Path', 'RemainingConcealmentChecks', 'RemainingLOS', 'Reason')),
             ('ChoosePreparation', 'PlayerID,Opener,PreparedUnit,PreparedAction,PreparedTargetIndex,PreparedPath,'
-             'PreparedScore,bSquadOverwatchSafe,RemainingConcealmentChecks,OpeningAction,OpeningTargetIndex,OpenReason,ReactionLimit,RemainingLOS,Evidence',
+             'PreparedScore,bSquadOverwatchSafe,RemainingConcealmentChecks,OpeningAction,OpeningTargetIndex,OpenReason,ReactionLimit,RemainingLOS,Evidence,Reveal=None',
              ('PreparedUnit', 'PreparedAction', 'PreparedTargetIndex', 'PreparedPath', 'PreparedScore',
               'RemainingConcealmentChecks', 'RemainingLOS', 'Evidence')),
         ):
@@ -219,6 +231,7 @@ class AmbushFixture:
         unit.IsIncapacitated = lambda: False
         unit.IsAbleToAct = lambda: not unit.disabled
         unit.IsSquadConcealed = lambda: True
+        unit.IsConcealed = lambda: True
         unit.IsIndividuallyConcealed = lambda: unit.individually_concealed
         unit.GetVisibilityRadius = lambda: 25
         unit.NumActionPoints = lambda: unit.ap
@@ -302,7 +315,7 @@ class AmbushFixture:
     def select(self, preparations=0, complete=True, reserve=8):
         """Run the controller's actual dispatch selection and return the selected order and evidence."""
         decision = function_body(CONTROLLER, 'MakeDecision')
-        start = decision.index('if (CoordinateConcealedAmbush && bHavePlan')
+        start = decision.index('if (bHavePlan && !bMove && BestUnit != none && BestUnit.IsConcealed())')
         end = decision.index('    if (FocusBattle != none', start)
         self.environment.update(
             bHavePlan=True, bArea=False, bMove=False, bCoordinateOpening=False,
@@ -312,7 +325,7 @@ class AmbushFixture:
                                       ChooseReactionSupport=Mock(side_effect=AssertionError('second coordinator'))),
             DetonationHazards=Record(ReadDelayedRisk=lambda tile, *_: 5 if tile.UnitID == self.delayed_hazard else 0),
             DetonationDecisionHistory=18, AmbushPreparationActions=preparations,
-            MissionRecorder=Record(Marker=lambda *_: None,
+            MissionRecorder=Record(Marker=lambda *data: self.markers.append(data),
                 QueueRoutineOverwatchMarker=lambda *data: self.markers.append(data)),
             PlayerRef=reference(1), CanUseMove=lambda *_: not self.block_dispatch,
             CanUseAction=lambda *_: not self.block_dispatch, AllowsDetonationPreparation=lambda *_: not self.unsafe,
@@ -328,7 +341,7 @@ class AmbushFixture:
         args = ('BestUnit,BestAction,BestTargetIndex,BestPath,BestLocations,AmbushPath,RemainingContactLOS,'
                 'RemainingConcealmentChecks,AmbushPreparationActions,bContactSnapshotComplete,'
                 'bSquadUrgentHealAvailable,bAnyReadyObjective,CivilianMargin,bMove,bArea')
-        run = bind('Select', args, decision[start:end] +
+        run = bind('Select', args, 'RevealMap = none;' + decision[start:end] +
                    'return BestUnit, BestAction, BestTargetIndex, BestPath, AmbushPreparationActions;',
                    self.environment)
         result = run(self.opener, self.opening, 0, UCArray(), UCArray(), UCArray(), reserve, 8,

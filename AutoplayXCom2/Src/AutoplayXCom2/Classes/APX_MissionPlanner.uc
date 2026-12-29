@@ -6684,7 +6684,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     FMax(0.0, CandidateRisk - CurrentRisk) * 0.6);
                 FieldBand = 0;
                 if (bInspectContact && TileMap != none)
-                    FieldBand = TileMap.RouteBand(Path);
+                    FieldBand = TileMap.PlanningBand(Path);
                 CoverRisk = 0.0;
                 if (!bCoverUrgent && UnitState.GetMyTemplate().bCanTakeCover)
                     CoverRisk = class'APX_ExplosiveCoverKnowledge'.static.InspectRiskAtTile(
@@ -7054,7 +7054,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             }
             if (TileMap != none)
             {
-                FieldBand = TileMap.RouteBand(CandidatePath);
+                FieldBand = TileMap.PlanningBand(CandidatePath);
                 if ((bSecondBlue && FieldBand != 0)
                     || (bSeekGreen && (FieldBand != 0 || ContactStatus != 0)))
                     continue;
