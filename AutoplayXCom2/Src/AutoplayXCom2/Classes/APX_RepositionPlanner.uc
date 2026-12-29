@@ -993,7 +993,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     local float Health, BeforeDamage, AfterDamage, ThreatWeight, AfterGeometry, PairedNative, Score;
     local int HistoryIndex, NativeChance, ProjectedChance;
     local string ShotBasis, ThreatCoverage;
-    local float Credit;
+    local float Credit, EscapeValue;
 
     Evidence = "";
     History = `XCOMHISTORY;
@@ -1042,8 +1042,9 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     }
     Score = ScoreWoundedMove(BaseScore, CurrentRisk - DestinationRisk, Health,
         ThreatWeight, BestNow, AfterAP, AfterGeometry, Credit);
-    Score += EscapePremium(CurrentRisk - DestinationRisk, Health, BeforeDamage,
+    EscapeValue = EscapePremium(CurrentRisk - DestinationRisk, Health, BeforeDamage,
         AfterDamage, ThreatCoverage, ShotBasis, BestNow);
+    Score += EscapeValue;
     Lines.Basis = ShotBasis;
     Lines.CurrentValue = BestNow;
     Lines.LineValue = AfterGeometry;
@@ -1056,7 +1057,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
         @ "nominal_incoming_damage=" $ AfterDamage @ "standing_threat_weight=" $ ThreatWeight
         @ "standing_threat_coverage=" $ ThreatCoverage
         @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score
-        @ Lines.Describe(Destination, Credit);
+        @ "escape_premium=" $ EscapeValue @ Lines.Describe(Destination, Credit);
     return Score;
 }
 
