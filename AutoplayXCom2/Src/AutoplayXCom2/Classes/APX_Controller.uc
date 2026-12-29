@@ -5701,7 +5701,8 @@ function MakeDecision(XComTacticalController PC)
         if (bCandidateMove)
         {
             if (TileMap != none && MissionRecorder != none)
-                MissionRecorder.Marker("tile_contact", TileMap.DescribeFields(CandidatePath));
+                MissionRecorder.Marker("tile_contact", TileMap.DescribeFields(CandidatePath)
+                    @ "route=" $ class'APX_MissionRecorder'.static.RouteTiles(CandidatePath));
             if (bVisibleThreats && bContactSnapshotComplete && MissionMovePlanner == "mission"
                 && iCandidateEmergencyRoute == 0 && !bPatrolActive && !HasAmbushStationaryHazard(UnitState))
             {

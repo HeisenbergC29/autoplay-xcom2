@@ -15,6 +15,13 @@ from test_routine_contact_budget_v55 import compile_fragment, CONTROLLER
 from test_revealed_shooter_tactics_e2e_v45 import run_synthetic_bundle
 
 
+def route_tiles():
+    """Execute the bounded path encoder shared by the forecast and history readers."""
+    body = function_body(lifecycle.SOURCE, "RouteTiles").replace("Route = Route $", "Detail = Route $")
+    body = body.replace("Step.Z;", "Step.Z; Route = Detail;")
+    return compile_fragment("RouteTiles", "Tiles", body, {})
+
+
 def move_fields(uc):
     """Compile the real move preview with deterministic out parameters from the native APIs."""
     body = function_body(lifecycle.SOURCE, "MoveFields")
@@ -25,7 +32,7 @@ def move_fields(uc):
                   "bHasForecast, ForecastTarget, NativeChance, ProjectedChance, NativeAttackValue, "
                   "ProjectedAttackValue = ReadForecast();", body, flags=re.S)
     body = re.sub(r"return ([^;]+);", lambda m: "return " + lifecycle.uc_concat(m[1]) + ";", body)
-    env = dict(uc, UCArray=UCArray, ReadOptions=lambda: (3, 0), ReadForecast=lambda: (False, 0, 0, 0, 0, 0),
+    env = dict(uc, RouteTiles=route_tiles(), UCArray=UCArray, ReadOptions=lambda: (3, 0), ReadForecast=lambda: (False, 0, 0, 0, 0, 0),
                MissionPlanner=NS(GetVisibleThreats=lambda *_: None, ExposureRisk=lambda *_: 1,
                                  SquadPositionScore=lambda *_: 2),
                HazardKnowledge=NS(IsKnownPoisonCloudAtTile=lambda *_: False, NeedsPoisonEscape=lambda _: False))

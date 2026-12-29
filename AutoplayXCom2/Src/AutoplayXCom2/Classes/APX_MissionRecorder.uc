@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v201|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v202|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3537,6 +3537,7 @@ private function RecordTerrainFrame(XComGameState Frame)
                 $ "|owner=" $ Mover.GetAssociatedPlayerID() $ "|cosmetic=" $ Mover.GetMyTemplate().bIsCosmetic
                 $ "|ability_id=" $ AbilityContext.InputContext.AbilityRef.ObjectID
                 $ "|x=" $ Mover.TileLocation.X $ "|y=" $ Mover.TileLocation.Y $ "|z=" $ Mover.TileLocation.Z;
+            Detail = Detail $ "|context_route=" $ MoveContextRoute(AbilityContext, Mover.ObjectID);
             Emit("move_actor", Detail);
         }
     }
@@ -4124,6 +4125,47 @@ function CandidateAction(XComGameState_Unit UnitState, string Kind,
 }
 
 /** Describe a candidate or selected route while its AP and tactical context are still current. */
+/** Encode XYZ without dropping height. Never present a truncated path as complete. */
+static function string RouteTiles(array<TTile> Tiles)
+{
+    local TTile Step;
+    local string Route;
+
+    if (Tiles.Length < 2)
+        return "missing";
+    if (Tiles.Length > 48)
+        return "over_limit";
+    Route = "p";
+    foreach Tiles(Step)
+    {
+        Route = Route $ "/" $ Step.X $ "," $ Step.Y $ "," $ Step.Z;
+    }
+    return Route;
+}
+
+/** Read the unit's own SDK path, excluding autonomous Gremlin movement.
+ * Context path and committed location are separate facts on interruption. */
+private static function string MoveContextRoute(XComGameStateContext_Ability Context, int ActorID)
+{
+    local int Index, Found;
+
+    Found = -1;
+    if (Context.InputContext.MovementPaths.Length > 16)
+        return "over_limit";
+    for (Index = 0; Index < Context.InputContext.MovementPaths.Length; ++Index)
+    {
+        if (Context.InputContext.MovementPaths[Index].MovingUnitRef.ObjectID != ActorID)
+            continue;
+        if (Found >= 0)
+            return "ambiguous";
+        Found = Index;
+    }
+    if (Found < 0)
+        return "missing";
+    return RouteTiles(Context.InputContext.MovementPaths[Found].MovementTiles);
+}
+
+/** Record the candidate path at evaluation time alongside its projected destination. */
 function string MoveFields(XComGameState_Unit UnitState, const out array<TTile> Path, float Score)
 {
     local array<StateObjectReference> VisibleEnemies;
@@ -4145,6 +4187,7 @@ function string MoveFields(XComGameState_Unit UnitState, const out array<TTile> 
     bHasForecast = class'APX_RepositionPlanner'.static.EvaluateDestination(UnitState, Destination,
         ForecastTarget, NativeChance, ProjectedChance, NativeAttackValue, ProjectedAttackValue);
     return "|kind=move|unit=" $ UnitState.ObjectID $ "|score=" $ Score
+        $ "|planned_route=" $ RouteTiles(Path)
         $ "|path_tiles=" $ Path.Length $ "|x=" $ Path[Path.Length - 1].X
         $ "|y=" $ Path[Path.Length - 1].Y $ "|z=" $ Path[Path.Length - 1].Z
         $ "|ap_before=" $ UnitState.NumActionPoints() $ "|visible_threats=" $ VisibleEnemies.Length

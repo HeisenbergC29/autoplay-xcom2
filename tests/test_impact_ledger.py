@@ -10,10 +10,15 @@ from test_regeneration_history import enemy, sample
 
 def bind_frames(fixture):
     """Extend the normal damage harness with production methods and native delta iterators."""
-    for name, args, setup in (("RecordTerrainFrame", "Frame", "Visited=0;"),
+    from test_move_receipt_v101 import route_tiles
+    fixture.uc["RouteTiles"] = route_tiles()
+    for name, args, setup in (("MoveContextRoute", "Context,ActorID", ""),
+                              ("RecordTerrainFrame", "Frame", "Visited=0;"),
                               ("RecordImpactDelta", "BeforeUnit,Target,FrameContext,HistoryIndex,ContextKind,LastResult",
                                "SourceRef=0; FreshCount=0;")):
         body = native.function_body(native.recorder.SOURCE, name)
+        body = body.replace("for (Index = 0; Index < Context.InputContext.MovementPaths.Length; ++Index)",
+                            "for Index in range(Context.InputContext.MovementPaths.Length)")
         body = body.replace("foreach Frame.IterateByClassType(class'XComGameState_EnvironmentDamage', Subject)",
                             "for Subject in Frame.EnvironmentEvents").replace(
             "foreach Frame.IterateByClassType(class'XComGameState_Destructible', Piece)", "for Piece in Frame.OtherObjects")
@@ -85,6 +90,17 @@ class ImpactLedger(unittest.TestCase):
         """Pair only the first matching accepted actor. Preserve a second mover without attributing an order."""
         move = native.NativeContext("ability", 63525)
         move.InputContext.AbilityTemplateName = "StandardMove"
+        tiles = native.UCArray([NS(X=1,Y=2,Z=3), NS(X=3,Y=2,Z=1)])
+        move.InputContext.MovementPaths = native.UCArray([
+            NS(MovingUnitRef=native.ref(55), MovementTiles=native.UCArray()),
+            NS(MovingUnitRef=native.ref(63525), MovementTiles=tiles)])
+        read = self.fx.uc["MoveContextRoute"]
+        self.assertEqual(read(move,63525), "p/1,2,3/3,2,1")
+        self.assertEqual(read(move,33), "missing")
+        self.assertEqual(self.fx.uc["RouteTiles"](native.UCArray(tiles * 25)), "over_limit")
+        move.InputContext.MovementPaths.append(move.InputContext.MovementPaths[-1])
+        self.assertEqual(read(move,63525), "ambiguous")
+        move.InputContext.MovementPaths.pop()
         actor = native.unit(63525)
         actor.TileLocation = self.tile
         actor.GetMyTemplate = lambda: NS(bIsCosmetic=True)
