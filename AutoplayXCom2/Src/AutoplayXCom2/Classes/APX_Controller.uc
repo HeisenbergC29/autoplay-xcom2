@@ -2366,7 +2366,7 @@ function RefreshRoutineOverwatch(int PlayerID, int Turn)
             "turn=" $ RoutineOverwatch.EvidenceTurn()
             @ "orders=" $ RoutineOverwatch.EvidenceOrders()
             @ "evidence=" $ RoutineOverwatch.Evidence()
-            @ "streak=" $ RoutineOverwatch.Streak());
+            @ "streak=" $ RoutineOverwatch.Streak() $ RoutineOverwatch.WindowDetail());
 }
 
 /** Describe only the existing comparison; no extra action or path probe.
@@ -3783,6 +3783,7 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
     local APX_HazardKnowledge Hazards;
     local array<TTile> Blocked;
     local string Reason, LaneEvidence;
+    local TTile SharedStop;
     local bool bBetter;
 
     ComparedArmID = 0;
@@ -3811,6 +3812,22 @@ private function bool CompareRepeatOverwatch(XComGameState_Unit Soldier, Availab
             Hazards, RemainingDetectors, RemainingTiles, RemainingLOS, RemainingCover,
             RemainingConcealment, Path, Evidence, Reason, Sweep.Soldier == Soldier,
             Sweep.FailedGoal, Sweep.MarkerGoal, RouteTempo, Turn, ArmScore, ProgressGain, LaneEvidence);
+        // Re-evaluate the idle pair even if no replacement path survived the
+        // normal hazard gates. Never turn a hypothesis into an attack target.
+        if (!bCombat)
+        {
+            SharedStop = Soldier.TileLocation;
+            if (bBetter && Path.Length > 1)
+                SharedStop = Path[Path.Length - 1];
+            if (class'APX_ContactEnvelope'.static.CompareSharedApproach(Soldier,
+                class'APX_CombatPlanner'.static.ResolveStockReactionShot(Soldier, Arm),
+                SharedStop, HistoryIndex, ContactUnits, RemainingDetectors, RemainingLOS, LaneEvidence) < 0)
+            {
+                bBetter = false;
+                ProgressGain = 0.0;
+                Reason = "isolated_approach";
+            }
+        }
         if (bBetter && (!CanUseMove(Soldier, Path) || !class'APX_MissionPlanner'.static.HasLegalMove(Soldier)
             || !RoutineOverwatch.HadSilentOrder(Soldier.GetAssociatedPlayerID(), Turn, Soldier.ObjectID, HistoryIndex)))
         {

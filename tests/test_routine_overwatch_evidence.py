@@ -49,6 +49,9 @@ def compile_reader(history):
             ("class'X2CharacterTemplateManager'.default.PistolOverwatchReserveActionPoint", "'pistol'"),
             ("class'X2CharacterTemplateManager'.default.ReturnFireActionPoint", "'return'"),
             ("class'XComGameState_BattleData'", "'battle'"),
+            ("for (Index = 0; Index < PriorActors.Length; ++Index)", "for Index in range(PriorActors.Length)"),
+            ('Detail = Detail @ "arm_" $ PriorActors[Index] $ "=" $ PriorArmID(PriorActors[Index]) $ "_" $ Outcome;',
+             'Detail = Detail + " arm_" + str(PriorActors[Index]) + "=" + str(PriorArmID(PriorActors[Index])) + "_" + Outcome;'),
             ("for (Index = 0; Index < Sources.Length; ++Index)", "for Index in range(Sources.Length)"),
             ("for (Earlier = 0; Earlier < Index; ++Earlier)", "for Earlier in range(Index)"),
             ("for (Cursor = FirstHistory + 1; Cursor <= EndHistory; ++Cursor)", "for Cursor in range(FirstHistory + 1, EndHistory + 1)"),
@@ -288,6 +291,7 @@ class EvidenceTests(unittest.TestCase):
                                                    f["EvidenceOrders"](),f["Streak"]()))
             self.assertFalse(f["AdvanceWindow"](h,1,turn+1))
             self.assertEqual(min(turn,3),f["Streak"]())
+            self.assertEqual(" arm_10=100_unused", f["WindowDetail"]())
         f["InvalidateTurn"]()
         self.assertEqual(0,f["Streak"]())
         self.assertFalse(f["IsTracking"]())
@@ -374,7 +378,7 @@ class ControllerWindowTests(unittest.TestCase):
         self.f=compile_reader(self.h)
         self.tracker=NS(**{name:self.f[name] for name in
             ("AdvanceWindow","NoteAccepted","InvalidateTurn","ExcludeFromStreak","ResetTracking","Streak",
-             "Evidence","EvidenceTurn","EvidenceOrders","IsTracking")})
+             "Evidence","EvidenceTurn","EvidenceOrders","IsTracking","WindowDetail")})
         self.selection=reload_fixture.ReloadReserveTests()
         self.selection.setUp()
         self.selection.weapon(1).Ammo=6

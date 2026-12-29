@@ -142,6 +142,7 @@ class WoundedMoveTests(unittest.TestCase):
                 ("return 0.5;", "return (0.5,BeforeDamage,AfterDamage,Coverage);"),
                 ("return LargestWeight;", "return (LargestWeight,BeforeDamage,AfterDamage,Coverage);")))
         self.bind(REPOSITION, "RemoteShotGate", "Soldier,Tile,Forecast,bWoundedComparison,Visibility")
+        self.bind(REPOSITION, "EscapePremium", "Relief,Health,BeforeDamage,AfterDamage,Coverage,Basis,ShotValue")
         self.bind(REPOSITION, "ScoreWoundedMove",
                   "BaseScore,RiskReduction,Health,ThreatWeight,Now,AfterAP,AfterGeometry,Credit=0", (
             ("return BaseScore;", "return (BaseScore, Credit);"),
@@ -287,6 +288,24 @@ class WoundedMoveTests(unittest.TestCase):
         self.world.CanSeeTileToTile.side_effect = lambda _,tile,__ : tile != self.end
         score, _ = self.compare(self.shooter, self.end, self.refs, 62, 126.7054, 10.4147, 28.32, 0, "")
         self.assertEqual(62, score)
+
+    def test_d42_losing_fire_and_escape_vs_standing_with_aid(self):
+        """Keep zero retained fire visible while the exit beats a close standing score."""
+        premium = self.own_stat["EscapePremium"]
+        args = [110.7254, 2, 5, 0, "complete", "excluded", 52.4767]
+        self.assertAlmostEqual(4.973472, premium(*args))
+        for index, value in enumerate((40, 4, 1, 1, "partial", "unknown", 180)):
+            changed = list(args)
+            changed[index] = value
+            self.assertEqual(premium(*changed), 0)
+        self.world.CanSeeTileToTile.side_effect = lambda _, tile, __: tile != self.end
+        self.remote_los = False
+        self.lines.AllExcluded = lambda: True
+        score, diagnostic = self.bind_route_score(52.4767)(
+            self.shooter, UCArray([self.start, self.end]), self.refs, 125.3495, 14.6241)
+        self.assertGreater(score, 64.6367)
+        self.assertIn("wounded_compare=excluded", diagnostic)
+        self.assertIn("shot_after_geometry=0", diagnostic)
 
     def test_e2e_cover_and_retained_shot_rank_against_legal_partner_protection(self):
         """Run route and controller scoring with a legal protection offer already ranked."""

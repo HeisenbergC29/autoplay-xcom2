@@ -331,7 +331,10 @@ class WoundedShotTests(unittest.TestCase):
             view = new_lines(r)
             rank = r.fx.bind_route_score(options=r.options, create=lambda: view)
             score, detail = rank(r.unit, r.path, r.fx.refs, 125.3495, 14.6241)
-            self.assertEqual(62, score)
+            # This fixture has a 45.82 shot. The escape still wins if the
+            # competing native action has the reported D42 value.
+            self.assertAlmostEqual(62 + (125.3495 - 14.6241 - 40) / 10 - 45.82 * .04, score)
+            self.assertGreater(score, 64.6367)
             previews = r.fx.visibility.GetVisibilityInfoFromRemoteLocation
             self.assertEqual(2, sum(c.args[0] == 11 for c in previews.call_args_list))
             receipt = moves.MovementReceiptTests()
@@ -369,7 +372,8 @@ class WoundedShotTests(unittest.TestCase):
                 row, = data['sessions'][0]['decision_evidence']['decisions']
                 entry, = row['wounded_shots']
                 self.assertTrue(entry['matches_choice'])
-                self.assertEqual(('excluded', None, 62), (entry['basis'], entry['credit'], entry['score_after']))
+                self.assertEqual(('excluded', None, score), (entry['basis'], entry['credit'], entry['score_after']))
+                self.assertAlmostEqual(score - 62, entry['escape_premium'])
                 self.assertIn('credit=waived', LOG.human_summary(data))
                 self.assertNotEqual('matched_result', row['status'])
         self.assertEqual(*results)

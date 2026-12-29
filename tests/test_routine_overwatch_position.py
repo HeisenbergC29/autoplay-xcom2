@@ -98,6 +98,7 @@ class RoutineOverwatchPositionTests(unittest.TestCase):
                    FullIntel=self.contacts.full_intel,
                    SupportsAnchorVisibility=self.contacts.uc.SupportsAnchorVisibility,
                    HasRoutinePairBudget=self.contacts.uc.HasRoutinePairBudget,
+                   CompareSharedApproach=lambda *_: 0,  # no second local actor in this fixture
                    VerifiedMeleeContactGroup=self.contacts.uc.VerifiedMeleeContactGroup,
                    WasMeleeGroupApproaching=self.contacts.uc.WasMeleeGroupApproaching)
         signatures = (

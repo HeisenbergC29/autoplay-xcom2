@@ -170,6 +170,30 @@ function NoteAccepted(int PlayerID, int Turn, int SourceID, int AbilityID,
     LastHistory = WindowHistory.GetCurrentHistoryIndex();
 }
 
+/** Report each accepted arm separately. One spent reserve does not prove a
+ * partner fired. Silence is not a native refusal code or a claim of no LOS.
+ */
+function string WindowDetail()
+{
+    local int Index;
+    local string Detail, Outcome;
+
+    Detail = "";
+    if (CompletedOrders <= 0 || CompletedOrders != PriorActors.Length)
+        return Detail;
+    for (Index = 0; Index < PriorActors.Length; ++Index)
+    {
+        Outcome = "unknown";
+        if (Index < PriorStates.Length && PriorStates[Index] == 2)
+            Outcome = "reaction";
+        else if (Index < PriorStates.Length && PriorStates[Index] == 1
+            && SilentSources.Find(PriorActors[Index]) != INDEX_NONE)
+            Outcome = "unused";
+        Detail = Detail @ "arm_" $ PriorActors[Index] $ "=" $ PriorArmID(PriorActors[Index]) $ "_" $ Outcome;
+    }
+    return Detail;
+}
+
 /** Current diagnostic count, never an action score or permission. */
 function int Streak()
 {
