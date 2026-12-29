@@ -1359,6 +1359,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local int RetainedNativeChance, RetainedProjectedChance;
     local int InspectedEndpoints, SharedBefore, SharedAfter, AreaProbes;
     local bool bSelected, bAreaThreat, bBestArea, bAreaAlternative;
+    local APX_BindReload Rescue;
+    local XComGameState_Unit Binder;
+    local array<StateObjectReference> RescueEnemies;
 
     Path.Length = 0;
     Score = -10000.0;
@@ -1386,7 +1389,21 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         if (bAreaThreat)
             class'APX_MissionPlanner'.static.GetImmediateThreats(UnitState, SquadEnemies);
     }
-    if (Forecasts.Length == 0 && (!bAreaThreat || OpeningShot == none || SquadEnemies.Length == 0))
+    // A current AA_NoTargets entry with verified post-blue AP can open
+    // a lane on a confirmed sustain. Never turn its reference into an order.
+    if (OpeningShot != none && Forecasts.Length == 0 && !UnitState.IsConcealed())
+    {
+        // VisibleEnemies is the movement threat list, including full intel.
+        // The victim link proves active combat even outside squad sight.
+        Rescue = new class'APX_BindReload';
+        Binder = Rescue.FindSource(UnitState, VisibleEnemies);
+        if (Binder != none)
+        {
+            RescueEnemies.AddItem(Binder.GetReference());
+            bAreaThreat = false;
+        }
+    }
+    if (Binder == none && Forecasts.Length == 0 && (!bAreaThreat || OpeningShot == none || SquadEnemies.Length == 0))
     {
         ScanReason = ForecastScanReason(0, 0, 0, 0, false);
         return false;
@@ -1411,8 +1428,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     {
         // With no current native shot, remote squad vision may reveal a legal
         // personal lane after moving, but only the next decision can fire.
-        FirstSquadEnemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
-            SquadEnemies[0].ObjectID));
+        FirstSquadEnemy = Binder;
+        if (FirstSquadEnemy == none)
+            FirstSquadEnemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
+                SquadEnemies[0].ObjectID));
         if (FirstSquadEnemy == none)
         {
             ScanReason = "squad_target_unavailable";
@@ -1461,6 +1480,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             Value = MoveAndShotScore(NativeScore, ProjectedScore,
                 NativeChance, ProjectedChance, CurrentRisk, CandidateRisk,
                 PathCost, UnitState.NumActionPoints());
+        if (Binder != none && OpensSquadContactLane(UnitState, Tile, OpeningShot, RescueEnemies))
+            Value = Rescue.LaneValue(CurrentRisk, CandidateRisk, PathCost);
         AreaValue = -10000.0;
         // Shared-area improvement is a separate, bounded alternative to a
         // better firing angle: 12 extra remote probes maximum per decision.
@@ -1509,7 +1530,9 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
         bBestArea = bAreaAlternative;
     }
     bSelected = Path.Length >= 2 && Score > 0.0;
-    if (bSelected && bBestArea)
+    if (Binder != none)
+        ScanReason = bSelected ? "bind_rescue_lane" : "no_safe_bind_lane";
+    else if (bSelected && bBestArea)
         ScanReason = SupportedShots > 0
             ? "area_spit_reposition_retains_shot"
             : "area_spit_reposition_opens_squad_lane";

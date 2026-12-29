@@ -135,7 +135,7 @@ class AreaSpitSourceContracts(unittest.TestCase):
         self.assertIn("bSelected = Path.Length >= 2 && Score > 0.0", choose)
         self.assertIn("if (CandidateRisk > CurrentRisk)", choose)
         self.assertIn("if (!CanForecastUnit(UnitState))", choose)
-        self.assertIn("if (Forecasts.Length == 0 && (!bAreaThreat", choose)
+        self.assertIn("if (Binder == none && Forecasts.Length == 0 && (!bAreaThreat", choose)
 
 
 class AreaSpitLogEndToEnd(unittest.TestCase):

@@ -415,7 +415,7 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
     {
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(Soldier, Enemy, Contacts)
-            || Enemy.bRemovedFromPlay
+            || Enemy.bRemovedFromPlay || SustainingCrush(Soldier, Enemy)
             || (!Threatens(Enemy, Soldier, Tile) && !bIncomplete && PullOnly.Find(Ref.ObjectID) != INDEX_NONE))
             continue;
         Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(Soldier, Enemy, Tile);
@@ -691,4 +691,20 @@ function string MovementEvidence(XComGameState_Unit Soldier, const out array<TTi
         return "";
     return "unit=" $ MoverID @ "history=" $ DecisionIndex @ "ready=unverified scope=" $ Scope
         @ DescribePosition("origin", Positions[0]) @ DescribePosition("end", Positions[Index]);
+}
+
+/** DeadEye ignores the target's Defense. Exclude only the linked attacker
+ * from Aid's ranged exposure. Other contacts still contribute in full.
+ */
+private static function bool SustainingCrush(XComGameState_Unit Soldier, XComGameState_Unit Enemy)
+{
+    local XComGameState_Effect Link;
+    local X2Effect_ViperBindSustained Sustain;
+
+    Link = Soldier.GetUnitAffectedByEffectState(class'X2Ability_Viper'.default.BindSustainedEffectName);
+    if (Link == none || Link.bRemoved || Link.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Soldier.ObjectID
+        || Link.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Enemy.ObjectID)
+        return false;
+    Sustain = X2Effect_ViperBindSustained(Link.GetX2Effect());
+    return Sustain != none && Sustain.SustainedAbilityName == 'BindSustained';
 }

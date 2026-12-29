@@ -1661,6 +1661,11 @@ function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ab
                 ++Scan.SingleRejected;
         }
     }
+    // Only restore part of the grenade conservation charge after native
+    // targeting and safety, falloff, armor and shield checks for this point.
+    if (Count == 1 && LethalCount == 1 && SingleHealth > 0.0 && SingleEnemy != none
+        && !SingleEnemy.IsImmuneToDamage('Explosion') && class'APX_LastSoldier'.static.IsAlone(UnitState))
+        Result += FinisherCredit(SingleMin, SingleHealth, BestDirectAim(UnitState, SingleEnemy));
     return ScoreGrenadeOutcome(Count, LethalCount, Max(1, MinimumTargets), Result, bSingleOpportunity);
 }
 
@@ -2330,4 +2335,53 @@ function bool PrepareForActivation(XComGameState_Unit UnitState,
     }
     PreparationReason = "ready";
     return true;
+}
+
+/** Recover at most the ordinary 18-point inventory cost when a lone
+ * soldier has a lethal minimum and a risky direct alternative.
+ */
+static function float FinisherCredit(float Minimum, float Health, int Aim)
+{
+    if (Health <= 0.0 || Minimum < Health || Aim < 0 || Aim >= 90)
+        return 0.0;
+    return FMin(18.0, 0.5 * float(90 - Aim));
+}
+
+/** Read native aim for the same unit and victim. An unknown roll or
+ * a reliable stock finish prevents the limited-item preference.
+ */
+private static function int BestDirectAim(XComGameState_Unit Soldier, XComGameState_Unit Victim)
+{
+    local GameRulesCache_Unit Cache;
+    local AvailableAction Candidate;
+    local AvailableTarget Target;
+    local XComGameState_Ability Shot;
+    local ShotBreakdown Breakdown;
+    local int Best, Aim;
+
+    Best = -1;
+    if (`TACTICALRULES == none || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache))
+        return -1;
+    foreach Cache.AvailableActions(Candidate)
+    {
+        if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
+            continue;
+        Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+        if (Shot == none || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID
+            || (Shot.GetMyTemplateName() != 'StandardShot' && Shot.GetMyTemplateName() != 'PistolStandardShot'
+                && Shot.GetMyTemplateName() != 'SniperStandardFire'))
+            continue;
+        foreach Candidate.AvailableTargets(Target)
+        {
+            if (Target.PrimaryTarget.ObjectID != Victim.ObjectID)
+                continue;
+            Aim = Shot.GetShotBreakdown(Target, Breakdown);
+            if (Aim < 0 || Shot.GetMyTemplate() == none || Shot.GetSourceWeapon() == none
+                || class'APX_RepositionPlanner'.static.ReadNominalMissDamage(Shot.GetMyTemplate(), Shot.GetSourceWeapon(), Victim) >=
+                Victim.GetCurrentStat(eStat_HP) + Victim.GetCurrentStat(eStat_ShieldHP))
+                return -1;
+            Best = Max(Best, Aim);
+        }
+    }
+    return Best;
 }

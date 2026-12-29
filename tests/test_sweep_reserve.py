@@ -38,7 +38,7 @@ def allowance(board, squad):
     text = source('SweepReserve')
     state = NS(Board=None, StartFrame=None, BattleID=0, Used=UCArray(), MoveFrame=None)
     fields = 'Board StartFrame BattleID LastFrame MoveFrame OwnerID CoverTurn LastIndex MoverID MoveIndex'
-    fields += ' Used Destination bProgress bRewound ObservedTurn ObservedIndex'
+    fields += ' Used Destination bProgress bRewound ObservedTurn ObservedIndex LastGate'
     env = dict(State=state, XCOMHISTORY=board, Squad=squad, XComGameState_Unit=lambda u: u, INDEX_NONE=-1)
     for name, args in re.findall(r'function (?:bool )?(\w+)\(([^)]+)\)', text):
         params = ','.join(arg.split()[-1] for arg in args.split(','))
@@ -361,6 +361,10 @@ class ReserveTests(unittest.TestCase):
                                                                if '|event=chosen|' not in line))[1])
         limited = self.report(text.replace('gate=unsafe_route', 'gate=limit'))[0]['sweep_reserve']
         self.assertNotIn('matches_order', limited)
+        detail = text.replace('gate=unsafe_route', 'gate=limit limit_reason=spent_actor')
+        item, summary = self.report(detail)
+        self.assertEqual('spent_actor', item['sweep_reserve']['limit_reason'])
+        self.assertIn('limit_reason=spent_actor', summary)
 
     def test_precedence_and_stale_dispatch(self):
         """Urgency, contact, setup and final live cache drift veto the exception without spending it."""

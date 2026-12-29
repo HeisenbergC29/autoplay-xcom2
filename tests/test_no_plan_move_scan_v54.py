@@ -230,6 +230,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         start = move.index("SupportedShots = Forecasts.Length;")
         end = move.index("Visualizer = XGUnit", start)
         fragment = move[start:end].replace("return false;", "return (false, ScanReason);")
+        fragment = "Binder=none;" + fragment.replace("new class'APX_BindReload'", "BindRescue()")
         env["HasNearbySpitCapability"] = Mock(side_effect=AssertionError("No current or opening shot"))
         env["ReadNearbyFriendlyTiles"] = env["HasNearbySpitCapability"]
         env["ForecastScanStage"] = load_uc_function(REPOSITION, "ForecastScanStage")

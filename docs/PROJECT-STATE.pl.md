@@ -1,10 +1,12 @@
 # Stan przekazania projektu — 29 grudnia 2026
 
-**Źródła do wspólnej próby to v203.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v203.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
+**Źródła do wspólnej próby to v204.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v204.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
 
-Po [naprawie kompilacji #649](experiment-649-v202-build.pl.md) próba v202 na Gas Station zakończyła się porażką z wynikiem −19 100. [Zmiany z #651](experiment-651-squad-support.pl.md) obejmują dziewięć obszarów. Sprawdź wsparcie przy otwarciu, rzeczywiste oferty po ruchu, pomoc przed strzałem, możliwość ponownego Bind, zachowanie ostatniego żołnierza oraz rozliczenie HP i źródeł alarmu. W grze sprawdź wpis `mission-report-v203`. Potrzebna jest jedna wspólna próba po kompilacji.
+Próba v203 na Gas Station zakończyła się porażką z wynikiem −19 200. [Dziewięć zmian #653](experiment-653-contact-rescue.pl.md) obejmuje przygotowanie pierwszej walki, dojście do uścisku, osłonę i leczenie, ryzyko po ciosie, pewność dobicia, truciznę, amunicję, ostatniego żołnierza i zapis skutków. Central może zostać legalnie ocucony przy dostępnej zdolności. Kara za utratę przytomności pozostaje. W grze sprawdź wpis `mission-report-v204`. Potrzebna jest jedna wspólna próba po kompilacji.
 
 ## Co już było w źródłach
+
+- Po [naprawie kompilacji #649](experiment-649-v202-build.pl.md) próba v202 na Gas Station zakończyła się porażką z wynikiem −19 100. [Zmiany z #651](experiment-651-squad-support.pl.md) weszły do v203.
 
 - [PR #477](https://github.com/HeisenbergC29/autoplay-xcom2/pull/477) uwzględnił rozkłady obrażeń. [#532](experiment-532-bind-shot-chance.pl.md) dotyczył szansy trafienia przy Bind. Zmiany trafiły na main.
 - Do [v182](experiment-606-build-v182.pl.md) doszły m.in. porównania odwrotu i osłony, egzekwowanie kontroli gracza, diagnostyka skutków oraz poprawki po kompilacji. Przy ocenie raportu odróżniaj rewizję rejestratora od SHA źródeł.

@@ -1116,6 +1116,15 @@ private function float ReviewOpening(XComGameState_Unit Soldier, const out array
         Gap = 2;
         Cost = FMax(Cost, 6.0);
     }
+    // A personal pistol lane cannot replace the primary or a second shooter.
+    if (Gap == 0 && !Review.bPartial && Review.Response > 0 && Review.SupportID == 0 && Matched == 1
+        && Review.Threats.Length > Matched && Review.ReserveCost >= 2
+        && Review.AfterMoveAP > 0 && Review.AfterMoveAP < Review.ReserveCost)
+    {
+        Gap = 3;
+        Cost = FMax(Cost, 16.0);
+    }
+    Cost += class'APX_ConeTerrain'.static.ApproachTerrainCost(Soldier, Path[Path.Length - 1], Review.Threats);
     Detail = "max_hp=" $ Maximum @ "after_move_ap=" $ Review.AfterMoveAP
         @ "contact_id=" $ Contacts[Slot - 1].ObjectID @ "opening_forecast=True"
         @ "response_lane=" $ Review.Response @ "support_id=" $ Review.SupportID @ "readiness_cost=" $ Cost
@@ -4851,7 +4860,7 @@ function MakeDecision(XComTacticalController PC)
     local AvailableAction Candidate, BestAction, AmbushAction, PatrolReaction;
     local int MobilityUnitID;
     local TTile MobilityDestination;
-    local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition;
+    local RoutineOverwatchPosition UnitOverwatchPosition, OverwatchPosition, FormationArm;
     local SearchRefill SearchReview;
     local XComWorldData SearchWorld;
     local int SearchRebuilds;
@@ -4948,7 +4957,7 @@ function MakeDecision(XComTacticalController PC)
     local TTile AmbushPatrolWaypoint;
     local float Score, BestScore, AmbushScore, PatrolReactionScore, PatrolApproachScore;
     local bool bMove, bArea, bHavePlan, bCanExplore, bCombatThreats;
-    local bool bVisibleThreats, bContactSearch, bCandidateMove, bGrenadeCandidate, bSearchPressure;
+    local bool bVisibleThreats, bContactSearch, bCandidateMove, bRescueMove, bGrenadeCandidate, bSearchPressure;
     local bool bOpeningContact, bFocusedGoal, bRangedFocusGoal;
     local bool bPatrolRefreshed, bPatrolActive, bSelectedPatrolMove, bSelectedPatrolReaction;
     local bool bCoordinateOpening;
@@ -5717,12 +5726,24 @@ function MakeDecision(XComTacticalController PC)
                 && Approach.Matches(UnitState.ObjectID, CandidatePath))
             {
                 Score = class'APX_ContactApproach'.static.OpeningFieldScore(Score, TileMap.PlanningBand(CandidatePath));
+                if (UnitOverwatchPosition.UnitID == UnitState.ObjectID
+                    && Approach.NeedsFormation(UnitState.ObjectID, TileMap.PlanningBand(CandidatePath), MeaningfulActionsThisTurn)
+                    && Score > FormationArm.MoveScore)
+                {
+                    FormationArm = UnitOverwatchPosition;
+                    FormationArm.Path = CandidatePath;
+                    FormationArm.MoveScore = Score;
+                }
                 if (MissionRecorder != none)
                     MissionRecorder.Marker("opening_rank", "unit=" $ UnitState.ObjectID @ "adjusted=" $ Score);
             }
             if (Score == -10000.0)
                 bCandidateMove = false;
         }
+        if (bCandidateMove && TileMap == none && MissionRecorder != none && CandidatePath.Length >= 2)
+            MissionRecorder.Marker("tile_contact_skip", SkippedField(UnitState, CandidatePath, MissionMovePlanner,
+                FocusHistoryIndex, bPatrolActive || PatrolAmbushPlanner.HasActiveStaging(),
+                bAnyReadyObjective || bSquadUrgentHealAvailable || CivilianMargin >= 0));
         bPenalizedMissionMove = false;
         if (bCandidateMove)
         {
@@ -6030,8 +6051,10 @@ function MakeDecision(XComTacticalController PC)
             }
         }
         CandidatePath.Length = 0;
-        if (class'APX_MissionPlanner'.static.ChooseRescueMove(UnitState, CandidatePath, Score, RescuePatientID)
-            && TraceCandidateMove(UnitState, CandidatePath, Score)
+        bRescueMove = class'APX_MissionPlanner'.static.ChooseRescueMove(UnitState, CandidatePath, Score, RescuePatientID);
+        if (MissionRecorder != none && class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState))
+            class'APX_MedicalApproach'.static.RecordRescueWindow(MissionRecorder, UnitState, RescuePatientID);
+        if (bRescueMove && TraceCandidateMove(UnitState, CandidatePath, Score)
             && Score > BestScore && CanUseMove(UnitState, CandidatePath, RescuePatientID > 0))
         {
             BestPath = CandidatePath;
@@ -6913,6 +6936,32 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
+    // First compare a different scout, shorter route and verified partner.
+    // The fallback is an existing self-stance only. No turn is ended here.
+    if (bHavePlan && bMove && bSelectedRoute && BestUnit != none && BestMovePlanner == "mission"
+        && FormationArm.UnitID == BestUnit.ObjectID && class'APX_ContactApproach'.static.SameRoute(FormationArm.Path, BestPath)
+        && !bPreContactChoice && !bPreContactPoisonPrepared && !bContactReactionSelected
+        && ContactOpening != none && bSquadOverwatchSafe && !bCombatThreats
+        && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
+        && !bPatrolActive && !PatrolAmbushPlanner.HasActiveStaging()
+        && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(BestUnit)
+        && !class'APX_MissionPlanner'.static.ShouldEvacuate(BestUnit)
+        && !HasAmbushStationaryHazard(BestUnit) && Approach.CurrentMap()
+        && CanUseAction(BestUnit, FormationArm.ArmAction, FormationArm.TargetIndex))
+    {
+        BestAction = FormationArm.ArmAction;
+        BestTargetIndex = FormationArm.TargetIndex;
+        BestScore = 3.0;
+        BestLocations.Length = 0;
+        bMove = false;
+        bArea = false;
+        bSelectedRoute = false;
+        RoutineOverwatch.ExcludeFromStreak();
+        if (MissionRecorder != none)
+            MissionRecorder.Marker("formation_hold", "unit=" $ BestUnit.ObjectID @ "reason=unsupported_red_entry");
+    }
+
     // One extra native long query, then at most six cached blue probes on two false results.
     if (SweepOptions.Length > 0 && !bCombatThreats && !bPatrolActive
         && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0
@@ -6953,6 +7002,13 @@ function MakeDecision(XComTacticalController PC)
         SweepReserveGate = SweepReserveReason(BestUnit, BestAction, BestTargetIndex, PlayerRef.ObjectID,
             PlayerState.PlayerTurnCount, FocusHistoryIndex, FocusBattle, ExplosionSnapshot, SweepRiskActors);
         bSweepReserve = SweepReserveGate == "unsafe_route";
+        if (SweepReserveGate == "limit")
+        {
+            if (SweepReserve == none)
+                SweepReserveGate = "limit limit_reason=missing";
+            else
+                SweepReserveGate = SweepReserveGate @ "limit_reason=" $ SweepReserve.LastGate;
+        }
         if (MissionRecorder != none)
             MissionRecorder.QueueRoutineOverwatchMarker("sweep_reserve",
                 "owner=" $ PlayerRef.ObjectID @ "turn=" $ PlayerState.PlayerTurnCount
@@ -8008,4 +8064,24 @@ defaultproperties
     bCollideActors=false
     bBlockActors=false
     RemoteRole=ROLE_None
+}
+
+/** Log the exact candidate route when a higher priority disabled its
+ * optional contact map. A different route cannot inherit the explanation.
+ */
+private function string SkippedField(XComGameState_Unit Soldier, const out array<TTile> Path,
+    string Planner, int HistoryIndex, bool bPatrol, bool bPriority)
+{
+    local TTile EndTile;
+
+    EndTile = Path[Path.Length - 1];
+    return "unit=" $ Soldier.ObjectID @ "history=" $ HistoryIndex
+        @ "tile=" $ EndTile.X $ "," $ EndTile.Y $ "," $ EndTile.Z @ "planner=" $ Planner
+        @ "intel=" $ string(class'APX_FullIntel'.default.EnableFullIntel)
+        @ "patrol=" $ string(bPatrol) @ "priority=" $ string(bPriority)
+        @ "hazard=" $ string(HasAmbushStationaryHazard(Soldier))
+        @ "deadline=" $ string(class'APX_MissionPlanner'.static.HasActiveMissionDeadline())
+        @ "evac=" $ string(class'APX_MissionPlanner'.static.ShouldEvacuate(Soldier))
+        @ "bleeding=" $ string(class'APX_MissionPlanner'.static.HasBleedingSquadmate(Soldier))
+        @ "route=" $ class'APX_MissionRecorder'.static.RouteTiles(Path);
 }

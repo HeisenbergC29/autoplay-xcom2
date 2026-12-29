@@ -809,6 +809,10 @@ class MapSweepRecoveryTests(unittest.TestCase):
         self.bind_endpoint_counts(env)
         self.worth_step=load_uc_function(previous.MISSION,"WorthSweepStep")
         env["WorthSweepStep"]=self.worth_step
+        self.edge_world = NS(IsAdjacentTileBlocked=lambda a, b: False)
+        env["OpensSweepEdge"] = previous.compile_fragment("OpensSweepEdge",
+            "Tile,Samples,FirstGoal,SecondGoal,StartFirst,StartSecond",
+            function_body(self.source, "OpensSweepEdge"), dict(env, XWORLD=self.edge_world))
         self.sole_sweeper = False
         env["IsAlone"] = lambda soldier: self.sole_sweeper
         collect_args=("UnitState,Cache,MaxCost,FirstGoal,SecondGoal,MarkerGoal,BlockedEndpoints,"

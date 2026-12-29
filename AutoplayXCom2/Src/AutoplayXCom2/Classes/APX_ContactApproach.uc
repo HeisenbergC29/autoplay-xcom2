@@ -5,6 +5,8 @@
 class APX_ContactApproach extends Object
     dependson(X2GameRuleset);
 
+// Only this decision may trade a red approach for the scout's own legal arm.
+var private array<int> UnsupportedScouts;
 var private array<int> GapUnits;
 var private array<TTile> GapEnds;
 var private XComWorldData World;
@@ -49,11 +51,38 @@ static function float OpeningFieldScore(float Score, int Band)
  */
 function Observe(int UnitID, const out array<TTile> Path, int Gap)
 {
-    if ((Gap != 1 && Gap != 2) || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
+    if ((Gap != 1 && Gap != 2 && Gap != 3) || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
         || GapUnits.Find(UnitID) != INDEX_NONE)
         return;
+    if (Gap == 3)
+        UnsupportedScouts.AddItem(UnitID);
     GapUnits.AddItem(UnitID);
     GapEnds.AddItem(Path[Path.Length - 1]);
+}
+
+/** Require an exact route match. A safe shorter route must never inherit
+ * the original red route's decision to hold.
+ */
+static function bool SameRoute(const out array<TTile> Before, const out array<TTile> After)
+{
+    local int Index;
+
+    if (Before.Length < 2 || Before.Length != After.Length)
+        return false;
+    for (Index = 0; Index < Before.Length; ++Index)
+    {
+        if (Before[Index] != After[Index])
+            return false;
+    }
+    return true;
+}
+
+/** Defer a red crossing only after teammates moved and a paid primary
+ * would be lost. A fresh turn with no progress must still consider entry.
+ */
+function bool NeedsFormation(int UnitID, int Band, int ProgressOrders)
+{
+    return ProgressOrders > 0 && Band == 2 && UnsupportedScouts.Find(UnitID) != INDEX_NONE;
 }
 
 /** A different soldier, a stationary action or an unrelated route cannot

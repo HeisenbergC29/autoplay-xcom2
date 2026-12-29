@@ -86,8 +86,10 @@ def bind_ordinary(s):
         ("Lanes = class'APX_PreContactPoison'","Lanes,RemainingLOS = class'APX_PreContactPoison'"),
         ("CheckOpeningExposure(Partner,","RemainingChecks,RemainingLOS = CheckOpeningExposure(Partner,"),
         ("Review.SupportID = -1;","Review.SupportID = -1; "+out)),prefix="Scanned=Lanes=0;")
+    s.env["TerrainCost"] = getattr(s, "terrain_cost", lambda *args: 0.0)
     s.bind("ReviewOpening","Soldier,Path,Contacts,Slot,ReadyBounds,RemainingChecks,RemainingTiles,RemainingLOS,Detail,Gap",(
         ("local OpeningReadiness Review;","Review = NewReview();"),
+        ("class'APX_ConeTerrain'.static.ApproachTerrainCost(", "TerrainCost("),
         ("RemainingLOS / 2","RemainingLOS // 2"),
         ("Review.bPartial = !class'APX_ContactEnvelope'.static.CollectOpeningThreats(",
          "Complete,Checks,RemainingTiles,Budget = Contact.CollectOpeningThreats("),

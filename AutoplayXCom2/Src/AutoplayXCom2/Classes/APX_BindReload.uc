@@ -96,7 +96,19 @@ function bool ReadSustain(XComGameState_Unit Enemy, XComGameState_Effect Link)
     return VictimHealth > 0.0 && TickDamage > 0.0;
 }
 
-/** Require a unique active two-sided link among visible enemies. Never
+/** Compare an unconfirmed post-move shot with waiting through a sustain.
+ * Do not price it like a guaranteed hit. Route safety is checked separately.
+ */
+function float LaneValue(float Before, float After, float Cost)
+{
+    if (TickDamage <= 0.0 || VictimHealth <= 0.0 || After > Before || Cost <= 0.0)
+        return -10000.0;
+    if (TickDamage >= VictimHealth)
+        return 68.0 + FMin(8.0, (Before - After) * 0.2) - FMin(6.0, Cost * 0.25);
+    return 32.0 + FMin(8.0, (Before - After) * 0.2) - FMin(6.0, Cost * 0.25);
+}
+
+/** Require a unique active two-sided link among the supplied threats. Never
  * promote a full-intel positional contact to a shot target.
  */
 function XComGameState_Unit FindSource(XComGameState_Unit Soldier,

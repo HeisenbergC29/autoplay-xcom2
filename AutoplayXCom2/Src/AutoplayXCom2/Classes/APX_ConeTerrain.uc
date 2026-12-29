@@ -56,16 +56,22 @@ private function int ReadSupport()
  */
 private function int ReadLowerZ()
 {
+    return FloorBelow(Observer, Destination);
+}
+
+/** Return the nearest known lower floor. Never cross an unseen layer. */
+private static function int FloorBelow(XComGameState_Unit Soldier, TTile Origin)
+{
     local TTile Probe;
     local int Depth;
 
-    Probe = Destination;
+    Probe = Origin;
     for (Depth = 0; Depth < 8; ++Depth)
     {
         if (Probe.Z <= 0)
             break;
         Probe.Z -= 1;
-        if (!class'APX_FullIntel'.static.CanPlanAtTile(Observer, Probe))
+        if (!class'APX_FullIntel'.static.CanPlanAtTile(Soldier, Probe))
             break;
         if (`XWORLD.IsFloorTile(Probe))
             return Probe.Z;
@@ -277,4 +283,99 @@ function int ExposureFor(int SourceID, bool bMiss, out int CoverLevel, out float
     if (bMiss)
         return Offers[Index].OnMiss;
     return Offers[Index].OnHit;
+}
+
+/** Soft risk for a possible chain at the end of a strike. A critical
+ * casualty with several possible replies has less margin for a mistake.
+ */
+static function float BlastCost(int Sources, float Health)
+{
+    if (Sources <= 0)
+        return 0.0;
+    if (Sources >= 2 && Health > 0.0 && Health <= 4.0)
+        return 42.0;
+    return 18.0;
+}
+
+/** Check a 3x3 footprint for a living radial object in a possible cone.
+ * Return -1 on incomplete inspection. This is proximity evidence only.
+ */
+static function int AdjacentBlast(TTile Tile)
+{
+    local array<Actor> Actors;
+    local Actor Entry;
+    local XComDestructibleActor ObjectActor;
+    local TTile Probe;
+    local int X, Y, Checked;
+
+    if (`XWORLD == none)
+        return -1;
+    Probe = Tile;
+    for (X = -1; X <= 1; ++X)
+    {
+        Probe.X = Tile.X + X;
+        for (Y = -1; Y <= 1; ++Y)
+        {
+            Probe.Y = Tile.Y + Y;
+            if (`XWORLD.IsTileOutOfRange(Probe))
+                continue;
+            Actors = `XWORLD.GetActorsOnTile(Probe, true);
+            foreach Actors(Entry)
+            {
+                ++Checked;
+                if (Checked > 96)
+                    return -1;
+                ObjectActor = XComDestructibleActor(Entry);
+                if (ObjectActor != none && ObjectActor.ObjectID > 0 && !ObjectActor.bDeleteMe
+                    && ObjectActor.Toughness != none && (!ObjectActor.Toughness.bInvincible
+                        || ObjectActor.Toughness.bSuccumbsToDamage)
+                    && ObjectActor.HasRadialDamage()
+                    && class'APX_ExplosiveCoverKnowledge'.static.FutureBlastStillPossible(ObjectActor.Health,
+                        ObjectActor.IsInState('_Destroyed'), ObjectActor.IsInState('Dead'),
+                        ObjectActor.IsInState('_DestructionStarted')))
+                    return ObjectActor.ObjectID;
+            }
+        }
+    }
+    return 0;
+}
+
+/** An elevated destructible tile is costly only with a real world-damaging
+ * threat in reach. No inferred fall damage or new visibility is issued.
+ */
+static function float ApproachTerrainCost(XComGameState_Unit Soldier, TTile Tile,
+    const out array<StateObjectReference> Enemies)
+{
+    local XComGameState_Unit Enemy;
+    local int Index;
+    local float Cost;
+
+    if (`XWORLD == none || `XCOMHISTORY == none)
+        return 0.0;
+    for (Index = 0; Index < Min(12, Enemies.Length); ++Index)
+    {
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Enemies[Index].ObjectID));
+        if (Enemy == none || !Soldier.IsEnemyUnit(Enemy) || !Enemy.IsAlive()
+            || Enemy.bRemoved || Enemy.bRemovedFromPlay || LandingWitness(Enemy, Tile) != 2)
+            continue;
+        if (`XWORLD.TileHasFloorThatIsDestructible(Tile))
+            Cost = DropCost(Soldier, Tile);
+        if (AdjacentBlast(Tile) > 0)
+            Cost += 18.0;
+        break;
+    }
+    return Cost;
+}
+
+/** Weigh the measured drop once, without predicting exact fall damage.
+ * Unknown depth keeps the original penalty for a destructible floor.
+ */
+static function float DropCost(XComGameState_Unit Soldier, TTile Tile)
+{
+    local int Lower;
+
+    Lower = FloorBelow(Soldier, Tile);
+    if (Lower < 0 || Tile.Z - Lower <= 1)
+        return 12.0;
+    return 12.0 + FMin(18.0, float(Tile.Z - Lower - 1) * 3.0);
 }

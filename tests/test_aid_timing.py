@@ -100,6 +100,7 @@ def soldier(number, tile, points=2):
            GetMaxStat=lambda _: 8, IsFriendlyUnit=lambda _: True, IsCivilian=lambda: False,
            IsAlive=lambda: True, IsIncapacitated=lambda: False, GetMyTemplate=lambda: NS(bIsCosmetic=False),
            IsUnitAffectedByEffectName=lambda _: False)
+    s.GetUnitAffectedByEffectState = lambda _: None
     s.GetCurrentStat = lambda _: s.hp
     s.GetReference = lambda: ref(number)
     s.FindAbility = lambda _: ref(105)
@@ -229,8 +230,9 @@ class AidChoice(unittest.TestCase):
             function_body(COMBAT.read_text(encoding="utf-8-sig"), "AidRecipientGate"), {})
         support = function_body(COMBAT.read_text(encoding="utf-8-sig"), "ScoreSupport")
         support = support.replace("Risk = DefensiveRisk(", "Risk,RangedThreats,NearbyMelee = DefensiveRisk(")
+        support = support.replace("class'APX_MedicalApproach'.static.", "Medicine.")
         combat.ScoreSupport = compile_fragment("ScoreSupport", "SourceUnit,TargetUnit,AbilityName,VisibleEnemies,Exposure=None,AidReview=None,RecipientID=0",
-            "RangedThreats=0; NearbyMelee=0;" + support, dict(ScoreAidDefense=combat.ScoreAidDefense, AidRecipientGate=combat.AidRecipientGate,
+            "RangedThreats=0; NearbyMelee=0;" + support, dict(Medicine=NS(HasLastKit=lambda s: getattr(s, "last_kit", False)), ScoreAidDefense=combat.ScoreAidDefense, AidRecipientGate=combat.AidRecipientGate,
             FMax=max, eStat_HP="hp", DefensiveRisk=lambda s, refs, *_: (self.t.RiskAt(s, s.TileLocation), len(refs), 0)))
 
     def visibility(self, player, targets, cursor):

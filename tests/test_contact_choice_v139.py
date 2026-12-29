@@ -21,6 +21,8 @@ MAIN = decision_flow(CONTROL)
 
 def with_outputs(name, body):
     """Adapt Unreal out parameters and integer iteration without implementing route decisions."""
+    if name == "SameRoute":
+        return body.replace("for (Index = 0; Index < Before.Length; ++Index)", "for Index in range(Before.Length)")
     if name == "Rank":
         body = body.replace("(Path.Length - 1) / 2", "(Path.Length - 1) // 2")
         body = body.replace("for (Index = Steps; Index > 0 && Tiles.Length < 3; --Index)",
@@ -45,7 +47,7 @@ def with_outputs(name, body):
 def comparison(world=None, **inputs):
     """Bind all methods to one decision object and share the production state between calls."""
     obj = NS(UCArray=UCArray, Min=min, New=NS, XWORLD=world, INDEX_NONE=-1, string=str,
-             XComGameState_Ability=lambda v:v, XGUnit=lambda v:v, GapUnits=UCArray(), GapEnds=UCArray(),
+             XComGameState_Ability=lambda v:v, XGUnit=lambda v:v, UnsupportedScouts=UCArray(), GapUnits=UCArray(), GapEnds=UCArray(),
              ShortPath=UCArray(), ShortGoal=0, ShortScore=0, ShortEvidence="", Gate="", OriginalScore=0,
              **inputs)
     for name,args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):

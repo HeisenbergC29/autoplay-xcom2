@@ -120,7 +120,7 @@ class StandardShotTests(unittest.TestCase):
         self.assertEqual(0.66, self.store.StandardKill)
         alert.GetX2Effect().EffectTickedFn = Mock()
         self.assertFalse(self.price())
-        self.assertEqual("|shot_gate=target_trigger", self.store.StandardFields)
+        self.assertEqual("|shot_gate=target_trigger|shot_blocker=X2Effect_RedAlert/RedAlert", self.store.StandardFields)
         active.ApplyEffectParameters.ItemStateObjectRef = attacks.ref(31)
         self.assertEqual("source_class|shot_blocker=X2Effect_BonusWeaponDamage/Blademaster", self.begin())
 
@@ -137,7 +137,7 @@ class StandardShotTests(unittest.TestCase):
         self.assertTrue(self.price())
         link.GetX2Effect().bRemoveWhenSourceDamaged = True
         self.assertFalse(self.price())
-        self.assertEqual("|shot_gate=target_trigger", self.store.StandardFields)
+        self.assertEqual("|shot_gate=target_trigger|shot_blocker=X2Effect_Persistent/SireZombieLink", self.store.StandardFields)
 
     def test_scope_and_sight(self):
         """Accept only the exact companion perk and its tier, never a mixed upgrade."""

@@ -202,7 +202,8 @@ class ExitComparison(unittest.TestCase):
         f.effect.bRemoved = True
         result, _ = controller(f, 60)
         evidence = details(f.recorder.Marker, "poison_exit_candidate")
-        self.assertEqual(("absent", "0"), (evidence["poison_clock"], evidence["possible_tick"]))
+        self.assertEqual(("absent", "-1", "possible"),
+                         (evidence["poison_clock"], evidence["possible_tick"], evidence["reapplication"]))
         self.assertTrue(result[1])
         self.assertNotIn("poison_remaining", evidence)
 
