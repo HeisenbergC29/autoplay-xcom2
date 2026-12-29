@@ -7,3 +7,9 @@ Zachować rozróżnienie między stratą HP, wartością wyniku i niezidentyfiko
 ## Próba zbiorcza
 
 Gas Station H550, H692, osobne −6 u 63506, dodatkowy ruch H1310 i pięć przyrostów po 2 HP. Przypadki niejednoznaczne, luki i powtórki.
+
+## Zakres zmian
+
+Pełny odczyt zapisuje oddzielne delty zdrowia, identyfikatory źródła, zdarzenia i przyczyny środowiskowej, zniszczone obiekty, rodzica upadku i metadane wykonawcy zwykłego ruchu. Powiązanie wymaga zgodnej referencji i pojedynczego zdarzenia. Wspólna ramka lub pozycja nie wystarcza. Każdy zaakceptowany ruch wyjaśnia najwyżej jeden odpowiedni wynik. Obserwacja paniki w tym samym cyklu ma osobne pole. Pięć zgodnych par próbek i efektów w v182 daje 10 HP potwierdzonej odnowy. Próbki nie zwiększają tej sumy.
+
+Dokładne wyniki kontroli tej rewizji i ograniczenia są w powiązanym PR. Testy fragmentów UnrealScript korzystają z kontrolowanych odpowiedzi silnika. Kompilację Windows WOTC i rozgrywkę oceniamy na jednej końcowej wersji.
