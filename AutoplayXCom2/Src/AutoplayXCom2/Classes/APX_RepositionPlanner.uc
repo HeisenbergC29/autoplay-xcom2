@@ -971,7 +971,7 @@ static function float ScoreWoundedMove(float BaseScore, float RiskReduction, flo
 private static function float EscapePremium(float Relief, float Health, float BeforeDamage,
     float AfterDamage, string Coverage, string Basis, float ShotValue)
 {
-    if (Coverage != "complete" || Basis != "excluded" || Health <= 0.0 || Health > 3.0
+    if (Coverage != "complete" || Basis != "excluded" || Health <= 0.0
         || BeforeDamage < Health || AfterDamage != 0.0 || Relief <= 40.0)
         return 0.0;
     return FClamp((Relief - 40.0) * 0.1 - ShotValue * 0.04, 0.0, 6.0);

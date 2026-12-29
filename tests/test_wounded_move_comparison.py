@@ -294,7 +294,9 @@ class WoundedMoveTests(unittest.TestCase):
         premium = self.own_stat["EscapePremium"]
         args = [110.7254, 2, 5, 0, "complete", "excluded", 52.4767]
         self.assertAlmostEqual(4.973472, premium(*args))
-        for index, value in enumerate((40, 4, 1, 1, "partial", "unknown", 180)):
+        # A later wounded soldier can have more effective HP and face stronger weapons.
+        self.assertEqual(premium(*args), premium(args[0], 7, 9, *args[3:]))
+        for index, value in enumerate((40, 6, 1, 1, "partial", "unknown", 180)):
             changed = list(args)
             changed[index] = value
             self.assertEqual(premium(*changed), 0)
