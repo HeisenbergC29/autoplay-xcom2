@@ -3,7 +3,7 @@
 //  1 CAUTION (real known source of possible detection/fire).
 // No future movement prediction, RNG sampling, forced native LOS, or hidden AP.
 class APX_ContactEnvelope extends Object config(AutoplayXCom2)
-    dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase, X2GameRuleset);
+    dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase, X2GameRuleset, XComAISpawnManager);
 
 var config int MaxGroups;
 var config int MaxMembers;
@@ -1039,26 +1039,6 @@ static function bool RepeatRouteDetectors(XComGameState_Unit Soldier, int LaneGr
     return bMemberVisible || (!bCombat && Immediate.Length == 0);
 }
 
-/** Identify a single other local, functional soldier. A split squad or a
- * concealed supporter is outside the two-person reposition comparison.
- */
-private static function XComGameState_Unit LanePartner(XComGameState_Unit Soldier)
-{
-    local XComGameState_Unit Member, Partner;
-    local int PlayerID;
-
-    PlayerID = Soldier.GetAssociatedPlayerID();
-    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)
-    {
-        if (Member == Soldier || !class'APX_SquadPlanner'.static.IsLocalSoldier(Member, PlayerID))
-            continue;
-        if (Partner != none || Member.IsConcealed() || Member.UnitSize != 1)
-            return none;
-        Partner = Member;
-    }
-    return Partner;
-}
-
 /** Resolve one installed shot backed by a reserve or a legal arm offer.
  * Neither case certifies a future trigger against a hypothetical tile.
  */
@@ -1109,44 +1089,241 @@ private static function bool SharedRay(TTile Position, TTile Sample, float Sight
         && Visibility.DefaultTargetDist >= 0.0 && Visibility.DefaultTargetDist <= Square(Sight);
 }
 
-/** Sample half a move, one move and both lateral variants. Compare both
- * friendly positions against identical samples. The enemy might stay put.
+/** Project only onto the current map. Use the same reached-distance
+ * exclusion and world-edge clamp as the SDK for a zone corner. A clamped
+ * duplicate contributes just one sample, regardless of iteration order.
  */
-private static function int SharedSegment(TTile Origin, TTile Destination, TTile Support,
-    TTile EnemyTile, float Advance, float Sight, float PartnerSight, out int RemainingLOS,
-    out string Detail)
+private static function bool AddCandidatePoint(vector Candidate, vector Center,
+    float ReachedSq, out array<TTile> Choices)
 {
-    local int Index, SharedNow, SharedAfter, AloneNow, AloneAfter;
-    local vector StartPoint, Direction, Point;
+    local TTile Tile, Existing;
+
+    if (!class'APX_PatrolKnowledge'.static.FiniteWaypointCoordinate(Candidate.X)
+        || !class'APX_PatrolKnowledge'.static.FiniteWaypointCoordinate(Candidate.Y)
+        || !class'APX_PatrolKnowledge'.static.FiniteWaypointCoordinate(Candidate.Z)
+        || VSizeSq(Candidate - Center) < ReachedSq)
+        return false;
+    Tile = `XWORLD.GetTileCoordinatesFromPosition(Candidate);
+    if (`XWORLD.IsTileOutOfRange(Tile))
+        `XWORLD.ClampTile(Tile);
+    if (`XWORLD.IsTileOutOfRange(Tile))
+        return false;
+    foreach Choices(Existing)
+    {
+        if (Existing == Tile)
+            return false;
+    }
+    Choices.AddItem(Tile);
+    return true;
+}
+
+/** Include the stored target only on the owning AI clock. It can differ
+ * from newly computed zone corners when XCOM has moved during the turn.
+ */
+private static function bool HasRecentDestination(XComGameState_AIGroup Group, int OwnerID)
+{
+    local XComGameState_AIPlayerData Data;
+    local int Visited;
+
+    if (OwnerID <= 0 || Group.TurnCountForLastDestination <= 0)
+        return false;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_AIPlayerData', Data)
+    {
+        ++Visited;
+        if (Visited > 8)
+            return false;
+        if (Data.m_iPlayerObjectID == OwnerID)
+            return Data.StatsData.TurnCount >= Group.TurnCountForLastDestination
+                && Data.StatsData.TurnCount - Group.TurnCountForLastDestination <= Group.MAX_TURNS_BETWEEN_DESTINATIONS;
+    }
+    return false;
+}
+
+/** Build hypotheses from public state and the native encounter geometry.
+ * Never call the AI navigation update, destination selection or path builder.
+ * The current player position is not the fixed spawn location.
+ */
+private static function string PatrolCandidates(XComGameState_AIGroup Group, int HistoryIndex, int OwnerID,
+    out array<TTile> Choices)
+{
+    local XComGameState_BattleData Battle;
+    local XComAISpawnManager Spawn;
+    local EncounterZone Zone;
+    local vector Center, Corner, SideA, SideB, SquadPosition, Objective, Intercept;
+    local TTile Midpoint, StoredTile;
+    local vector Stored;
+    local float RadiusSq;
+
+    Choices.Length = 0;
+    Spawn = `SPAWNMGR;
+    if (Spawn == none || Group == none || Group.bRemoved || Group.m_arrMembers.Length > 24
+        || !Group.GetUnitMidpoint(Midpoint, HistoryIndex) || `XWORLD.IsTileOutOfRange(Midpoint))
+        return "missing_group";
+    Battle = XComGameState_BattleData(`XCOMHISTORY.GetSingleGameStateObjectForClass(class'XComGameState_BattleData'));
+    if (Battle == none)
+        return "missing_battle";
+    Center = `XWORLD.GetPositionFromTileCoordinates(Midpoint);
+    Objective = Battle.MapData.ObjectiveLocation;
+    RadiusSq = FMax(0.0, Group.DESTINATION_REACHED_SIZE_SQ);
+    // An intercept can take precedence over a scripted objective redirect.
+    // The test for crossing the line of play updates AI navigation, so retain
+    // both possibilities without asking the navigator to decide.
+    if (!Battle.bKismetDisabledInterceptMovement)
+    {
+        if (!Group.GetNearestEnemyLocation(Center, Intercept))
+            Intercept = Objective;
+        AddCandidatePoint(Intercept, Center, 0.0, Choices);
+    }
+    if (Group.bInterceptObjectiveLocation)
+    {
+        AddCandidatePoint(Objective, Center, 0.0, Choices);
+        return "objective_possible";
+    }
+    Stored = Group.CurrentTargetLocation;
+    if (HasRecentDestination(Group, OwnerID)
+        && class'APX_PatrolKnowledge'.static.FiniteWaypointCoordinate(Stored.X)
+        && class'APX_PatrolKnowledge'.static.FiniteWaypointCoordinate(Stored.Y)
+        && class'APX_PatrolKnowledge'.static.FiniteWaypointCoordinate(Stored.Z))
+    {
+        StoredTile = `XWORLD.GetTileCoordinatesFromPosition(Stored);
+        if (!`XWORLD.IsTileOutOfRange(StoredTile))
+            AddCandidatePoint(Stored, Center, RadiusSq, Choices);
+    }
+    SquadPosition = Spawn.GetCurrentXComLocation();
+    Zone = Spawn.BuildEncounterZone(Objective, SquadPosition,
+        Group.MyEncounterZoneDepth, Group.MyEncounterZoneWidth, Group.MyEncounterZoneOffsetFromLOP,
+        Group.MyEncounterZoneOffsetAlongLOP, Group.MyEncounterZoneVolumeTag);
+    Corner = Spawn.CastVector(Zone.Origin);
+    Corner.Z = Center.Z;
+    SideA = Spawn.CastVector(Zone.SideA);
+    SideB = Spawn.CastVector(Zone.SideB);
+    if (VSizeSq(SideA) > 0.0 && VSizeSq(SideB) > 0.0)
+    {
+        AddCandidatePoint(Corner, Center, RadiusSq, Choices);
+        AddCandidatePoint(Corner + SideA, Center, RadiusSq, Choices);
+        AddCandidatePoint(Corner + SideA + SideB, Center, RadiusSq, Choices);
+        AddCandidatePoint(Corner + SideB, Center, RadiusSq, Choices);
+    }
+    return "possible_zone";
+}
+
+/** Stop at the sampled point if it is closer than one ordinary move. */
+private static function TTile ProjectApproach(vector Origin, TTile Toward, float Advance)
+{
+    local vector Offset;
+
+    Offset = `XWORLD.GetPositionFromTileCoordinates(Toward) - Origin;
+    if (VSizeSq(Offset) <= Square(Advance))
+        return Toward;
+    Offset = Origin + Normal(Offset) * Advance;
+    return `XWORLD.GetTileCoordinatesFromPosition(Offset);
+}
+
+/** Select distinct local, revealed supporters with funded contact options.
+ * Each ray is bounded by the range of its actual equipped reaction.
+ */
+private static function bool LanePartners(XComGameState_Unit Soldier, out array<TTile> Supports,
+    out array<float> Ranges)
+{
+    local XComGameState_Unit Member;
+    local int PlayerID;
+    local float Sight;
+    local array<int> Identities;
+
+    Supports.Length = 0;
+    Ranges.Length = 0;
+    PlayerID = Soldier.GetAssociatedPlayerID();
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)
+    {
+        if (Member == Soldier || !class'APX_SquadPlanner'.static.IsLocalSoldier(Member, PlayerID)
+            || Member.IsConcealed() || Member.UnitSize != 1)
+            continue;
+        if (Identities.Find(Member.ObjectID) != INDEX_NONE || Identities.Length >= 8)
+            return false;
+        Identities.AddItem(Member.ObjectID);
+        Sight = SharedSight(Member, PartnerReaction(Member));
+        if (Sight <= 0.0 || `XWORLD.IsTileOutOfRange(Member.TileLocation))
+            continue;
+        Supports.AddItem(Member.TileLocation);
+        Ranges.AddItem(Sight);
+    }
+    return Supports.Length > 0;
+}
+
+/** One supporter is sufficient, but only on the exact sample in question. */
+private static function bool SupportOnSample(const out array<TTile> Supports,
+    const out array<float> Ranges, TTile Sample, out int RemainingLOS)
+{
+    local int Index;
+
+    for (Index = 0; Index < Supports.Length; ++Index)
+    {
+        --RemainingLOS;
+        if (SharedRay(Supports[Index], Sample, Ranges[Index]))
+            return true;
+    }
+    return false;
+}
+
+/** The SDK goal is not necessarily the next tile. Sample the segment
+ * toward each admissible direction, plus forward and lateral approaches.
+ * Use the world step rather than coordinates taken from a particular map.
+ */
+private static function BuildApproachSamples(TTile EnemyTile, TTile Destination, float Advance,
+    const out array<TTile> Choices, out array<TTile> Samples)
+{
+    local TTile Goal, Projected, Existing;
+    local vector StartPoint, Direction, Side, EndPoint;
+    local bool bDuplicate;
+
+    Samples.Length = 0;
+    StartPoint = `XWORLD.GetPositionFromTileCoordinates(EnemyTile);
+    Direction = `XWORLD.GetPositionFromTileCoordinates(Destination) - StartPoint;
+    Advance = FMin(Advance, VSize(Direction));
+    if (Advance <= 0.0)
+        return;
+    Direction = Normal(Direction);
+    Side.X = Direction.Y * 2.0 * class'XComWorldData'.const.WORLD_StepSize;
+    Side.Y = -Direction.X * 2.0 * class'XComWorldData'.const.WORLD_StepSize;
+    EndPoint = StartPoint + Direction * Advance;
+    AddCandidatePoint(StartPoint + Direction * (Advance * 0.5), StartPoint, 1.0, Samples);
+    AddCandidatePoint(EndPoint, StartPoint, 1.0, Samples);
+    AddCandidatePoint(EndPoint + Side, StartPoint, 1.0, Samples);
+    AddCandidatePoint(EndPoint - Side, StartPoint, 1.0, Samples);
+    foreach Choices(Goal)
+    {
+        Projected = ProjectApproach(StartPoint, Goal, Advance);
+        bDuplicate = Projected == EnemyTile || `XWORLD.IsTileOutOfRange(Projected);
+        foreach Samples(Existing)
+        {
+            if (Existing == Projected)
+                bDuplicate = true;
+        }
+        if (!bDuplicate)
+            Samples.AddItem(Projected);
+    }
+}
+
+/** Compare all friendly positions against identical samples. The enemy
+ * might stay put. Reject partial coverage if the shared ray pool runs out.
+ */
+private static function int SharedSegment(TTile Origin, TTile Destination, const out array<TTile> Supports,
+    const out array<float> Ranges, const out array<TTile> Samples, float Sight,
+    out int RemainingLOS, out string Detail)
+{
+    local int SharedNow, SharedAfter, AloneNow, AloneAfter;
     local TTile Sample;
     local bool bNow, bAfter, bSupport;
 
-    StartPoint = `XWORLD.GetPositionFromTileCoordinates(EnemyTile);
-    Direction = Normal(`XWORLD.GetPositionFromTileCoordinates(Destination) - StartPoint);
-    if (RemainingLOS < 12 || Advance <= 0.0)
+    if (Supports.Length == 0 || Supports.Length != Ranges.Length
+        || RemainingLOS < Samples.Length * (2 + Supports.Length))
         return 0;
-    for (Index = 0; Index < 4; ++Index)
+    foreach Samples(Sample)
     {
-        Point = StartPoint + Direction * Advance;
-        if (Index == 0)
-            Point = StartPoint + Direction * (Advance * 0.5);
-        if (Index == 2)
-        {
-            Point.X += Direction.Y * 192.0;
-            Point.Y -= Direction.X * 192.0;
-        }
-        if (Index == 3)
-        {
-            Point.X -= Direction.Y * 192.0;
-            Point.Y += Direction.X * 192.0;
-        }
-        Sample = `XWORLD.GetTileCoordinatesFromPosition(Point);
-        if (`XWORLD.IsTileOutOfRange(Sample))
-            continue;
-        RemainingLOS -= 3;
+        RemainingLOS -= 2;
         bNow = SharedRay(Origin, Sample, Sight);
         bAfter = SharedRay(Destination, Sample, Sight);
-        bSupport = SharedRay(Support, Sample, PartnerSight);
+        bSupport = SupportOnSample(Supports, Ranges, Sample, RemainingLOS);
         if (bNow && bSupport)
             ++SharedNow;
         if (bAfter && bSupport)
@@ -1173,28 +1350,27 @@ static function int CompareSharedApproach(XComGameState_Unit Soldier,
     const out array<StateObjectReference> KnownUnits, out int RemainingDetectors,
     out int RemainingLOS, out string Evidence)
 {
-    local XComGameState_Unit Partner, Enemy;
+    local XComGameState_Unit Enemy;
+    local XComGameState_AIGroup Group;
     local StateObjectReference Ref;
     local int Choice, Preference;
-    local float Sight, PartnerSight, Mobility;
-    local string Detail;
+    local float Sight, Mobility;
+    local array<TTile> Choices, Samples, Supports;
+    local array<float> Ranges;
+    local string Detail, Model;
 
     if (Soldier == none || Shot == none || `XWORLD == none || `XCOMHISTORY == none
         || !class'APX_FullIntel'.default.EnableFullIntel || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
         || Soldier.IsConcealed() || Soldier.UnitSize != 1 || KnownUnits.Length > 8
         || RemainingDetectors < KnownUnits.Length || RemainingLOS < 12 * KnownUnits.Length)
         return 0;
-    Partner = LanePartner(Soldier);
-    if (Partner == none)
-        return 0;
     Sight = SharedSight(Soldier, Shot);
-    PartnerSight = SharedSight(Partner, PartnerReaction(Partner));
-    if (Sight <= 0.0 || PartnerSight <= 0.0)
+    if (Sight <= 0.0 || !LanePartners(Soldier, Supports, Ranges))
     {
         Evidence $= " shared_gate=unavailable_reaction";
         return 0;
     }
-    Evidence $= " supporter=" $ Partner.ObjectID;
+    Evidence $= " supporters=" $ Supports.Length;
     foreach KnownUnits(Ref)
     {
         --RemainingDetectors;
@@ -1202,13 +1378,22 @@ static function int CompareSharedApproach(XComGameState_Unit Soldier,
         if (Enemy == none || !Soldier.IsEnemyUnit(Enemy) || Enemy.IsCivilian()
             || !Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.UnitSize != 1
             || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Soldier, Enemy)
-            || VerifiedMeleeContactGroup(Enemy, HistoryIndex) == none)
+            || `XWORLD.IsTileOutOfRange(Enemy.TileLocation))
             continue;
+        Group = VerifiedMeleeContactGroup(Enemy, HistoryIndex);
         Mobility = Enemy.GetCurrentStat(eStat_Mobility);
-        Detail = "no_projection";
-        Choice = SharedSegment(Soldier.TileLocation, Destination, Partner.TileLocation, Enemy.TileLocation,
-            `METERSTOUNITS(Mobility), Sight, PartnerSight, RemainingLOS, Detail);
-        Evidence $= " enemy=" $ Enemy.ObjectID @ Detail;
+        if (Group == none || Mobility <= 0.0)
+            continue;
+        Model = PatrolCandidates(Group, HistoryIndex, Enemy.GetAssociatedPlayerID(), Choices);
+        BuildApproachSamples(Enemy.TileLocation, Destination, `METERSTOUNITS(Mobility), Choices, Samples);
+        if (RemainingLOS < Samples.Length * (2 + Supports.Length))
+        {
+            Evidence $= " shared_gate=ray_budget";
+            return 0;
+        }
+        Choice = SharedSegment(Soldier.TileLocation, Destination, Supports, Ranges, Samples,
+            Sight, RemainingLOS, Detail);
+        Evidence $= " enemy=" $ Enemy.ObjectID @ "model=" $ Model @ "directions=" $ Choices.Length @ Detail;
         if (Preference * Choice < 0)
             return 0;
         if (Choice != 0)

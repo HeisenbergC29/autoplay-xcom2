@@ -1,6 +1,6 @@
 # Autoplay XCOM 2 — War of the Chosen
 
-**Źródła do próby zbiorczej v182.** [Budowanie, scenariusze i wymagane logi](docs/trial-v182.pl.md) · [Przypięcie wydania w #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). Kompilacja w Windows i wyniki gry wymagają osobnego sprawdzenia. Poniższe wpisy o wcześniejszych rewizjach opisują historię projektu.
+**Źródła do próby zbiorczej v192.** [Budowanie, scenariusze i wymagane logi](docs/trial-v192.pl.md) · [Przypięcie wydania w #4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). Kompilacja w Windows i wyniki gry wymagają osobnego sprawdzenia. Poniższe wpisy o wcześniejszych rewizjach opisują historię projektu.
 
 
 [Start pomocnika i komunikacja zespołu — issue #1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) ·
