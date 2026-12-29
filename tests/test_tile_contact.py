@@ -141,6 +141,15 @@ class FieldCases(unittest.TestCase):
         self.begin()
         self.assertEqual(0, self.route(self.end))
 
+    def test_civilian_is_not_an_incomplete_combat_group(self):
+        """A neutral observer remains in the original concealment roster without disabling patrol ranking."""
+        self.fx.target.IsCivilian = lambda: True
+        self.fx.target.GroupMembershipID = 0
+        self.begin()
+        self.assertEqual(2, len(self.fx.known))
+        self.assertEqual(0, self.route(self.safe))
+        self.assertEqual(1, self.route(self.end))
+
     def test_concealed_mover_and_stationary_cover(self):
         """Entering detection ignores cover. A moving observer must flank a hidden stationary unit."""
         self.s.IsConcealed.return_value = True

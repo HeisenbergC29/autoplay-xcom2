@@ -83,6 +83,10 @@ private function AddFieldObserver(int UnitID)
     local int Index;
 
     Enemy = XComGameState_Unit(FieldHistory.GetGameStateForObjectID(UnitID, eReturnType_Reference, FieldFrame));
+    // BuildSnapshot also feeds civilians to the concealment check. They
+    // are not a missing combat patrol and remain in the full route check.
+    if (Enemy != none && Enemy.ObjectID == UnitID && Enemy.IsCivilian())
+        return;
     if (Enemy == none || Enemy.ObjectID != UnitID || Enemy.bRemoved || Enemy.bRemovedFromPlay
         || !Enemy.IsAlive() || Enemy.IsIncapacitated() || !FieldMover.IsEnemyUnit(Enemy)
         || FieldWorld.IsTileOutOfRange(Enemy.TileLocation))

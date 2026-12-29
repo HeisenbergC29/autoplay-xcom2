@@ -519,16 +519,17 @@ class MapSweepRecoveryTests(unittest.TestCase):
                 self.native_build.assert_not_called()
                 self.cache.GetAllPathableTiles.assert_not_called()
 
-    def actual_marker_prefix(self,marker):
+    def actual_marker_prefix(self,marker,doors=None):
         """Execute all of ChooseRoutePrefix using the existing native cache."""
         body=function_body(self.source,"ChooseRoutePrefix")
+        body="bFoundQuiet=false;" + body
         body=body.replace("local array<TTile> FullPath, CandidatePath;",
                           "local array<TTile> FullPath; local array<TTile> CandidatePath;")
         body=body.replace("for (Index = FullPath.Length - 1; Index > 0; --Index)",
                           "for Index in range(FullPath.Length - 1,0,-1)")
         body=body.replace("return Path.Length > 1;","return (Path.Length > 1,Path);")
         body=body.replace("return false;","return (false,Path);")
-        env=dict(self.env,ShouldEvacuate=lambda _:False,AdvanceCoverLevel=lambda *_:0,
+        env=dict(self.env,Doors=doors,bQuietApproach=doors is not None,ShouldEvacuate=lambda _:False,AdvanceCoverLevel=lambda *_:0,
                  AdvanceEndpointScore=load_uc_function(previous.MISSION,"AdvanceEndpointScore"))
         return previous.compile_fragment("ChooseRoutePrefix",
             "UnitState,UnitVisualizer,GoalTile,Path,bCombatRoute,RouteTempo,CurrentTurn",

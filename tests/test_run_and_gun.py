@@ -145,7 +145,7 @@ class RunTests(unittest.TestCase):
         """Exercise actual controller routing for a combat movement outside the routine travel branch."""
         source = (CLASSES / 'APX_Controller.uc').read_text(encoding='utf-8-sig')
         route = function_body(source, 'PrepareSelectedRoute').replace('Plan.', '')
-        body = route[route.index('if (bMove'):route.index('if (bMove && !bArea && !bVisibleThreats')]
+        body = route[route.index('if (bMove'):route.index('if (bMove && !bArea && (!bVisibleThreats')]
         body = re.sub(r'//[^\n]*','',body).replace("class'APX_MissionPlanner'.static.",'')
         env = dict(bVisibleThreats=True,bArea=False,BestMovePlanner='mission',bSelectedRoute=False,
                    MobilityUnitID=1,MobilityDestination=4,bCheckApproach=False,bSquadUrgentHealAvailable=False,

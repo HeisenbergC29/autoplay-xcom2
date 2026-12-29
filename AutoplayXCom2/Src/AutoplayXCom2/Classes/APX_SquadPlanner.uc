@@ -519,6 +519,7 @@ static function bool PreparationPathIsSafe(XComGameState_Unit Soldier,
     const out array<TTile> Path, optional out int RemainingConcealmentChecks)
 {
     local array<PathPoint> Points;
+    local PathPoint Point;
     local TTile Tile;
     local int Index;
     local float StartSupport;
@@ -530,6 +531,16 @@ static function bool PreparationPathIsSafe(XComGameState_Unit Soldier,
     class'X2PathSolver'.static.GetPathPointsFromPath(Soldier, Path, Points);
     if (Points.Length < 2)
         return false;
+    // A setup action is optional. Avoid creating a new sight line even
+    // when Challenge exempts destruction from breaking concealment directly.
+    if (Soldier.IsConcealed())
+    {
+        foreach Points(Point)
+        {
+            if (Point.Phasing || IsDestructiveTraversal(name(string(Point.Traversal))))
+                return false;
+        }
+    }
     for (Index = 1; Index < Path.Length; ++Index)
     {
         Tile = Path[Index];

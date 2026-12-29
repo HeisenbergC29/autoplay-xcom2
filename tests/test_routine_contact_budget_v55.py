@@ -42,6 +42,7 @@ def preparation_helpers():
 def compile_fragment(name, params, body, env):
     """Adapt only the syntax of the actual bounded UC fragments."""
     for cls, alias in (("APX_ContactEnvelope", "Contact"),
+                       ("APX_DoorCrossing", "Doors"),
                        ("APX_ConcealmentPlanner", "Concealment"),
                        ("APX_ExplosiveCoverKnowledge", "Cover"),
                        ("X2PathSolver", "PathSolver"),
@@ -319,7 +320,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
                      current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False,
-                     sweep_failure=None, explosion=None, snapshot=None, tile_map=None):
+                     sweep_failure=None, explosion=None, snapshot=None, tile_map=None, doors=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require,slot=None):
             """Model UC out parameters and capture the work of each candidate."""
@@ -346,6 +347,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "Previous,bSingleBlue,ContactStatus,ContactReason",
             function_body(source,"ShouldObserveBudgetPreparation"),{})
         env = dict(Poison=observer, InitialMap=tile_map,
+                   Doors=doors or NS(CrossingRisk=lambda *_: 0),
                    Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
                               DescribeRouteContact=self.describe),
                    DescribeRouteSource=self.describe_route_source,
@@ -444,7 +446,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             "FailedSweepGoal = UCArray(); FailedSweepReason = '';"
             "MemoryFallbackPath = UCArray(); MemoryFallbackScore = 0; MemoryFallbackRank = 0; bMemoryFallbackFirstClear = false;"
             "ContactReason = \"\"; ConcealmentRiskReason = \"\"; bSingleBlue = FirstBlue;"
-            "CoverRisk = 0.0; TileMap = InitialMap; bSeekGreen = false; ContactStatus = 0;"
+            "CoverRisk = 0.0; TileMap = InitialMap; bSeekGreen = false; bNoisyPrefix = false; ContactStatus = 0;"
             "VisibleEnemies = RecoveryEnemies; MeleeThreatReaches = UCArray(); ThreatWeights = UCArray();"
             "CurrentRisk = 0; RemainingTempoCoverChecks = 128; RemainingCoverChecks = 128; RemainingConcealmentChecks = 6;"
             "iFirstBlueClear = 0; iAcceptedRoutine = 0; bCombatGoal = false;"

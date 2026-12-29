@@ -55,6 +55,8 @@ struct DecisionDispatch
     var XComGameState_Unit BestUnit;
     var AvailableAction BestAction;
     var int BestTargetIndex;
+    var int ScreenTargetID;
+    var bool bOpeningDoor;
     var float BestScore;
     var bool bMove;
     var bool bArea;
@@ -7302,12 +7304,60 @@ private function bool ValidateSelectedApproach(out DecisionDispatch Plan)
     return true;
 }
 
+/** Replace a nonurgent, confirmed direct opening with one verified door
+ * interaction. Replan the shot after the visibility manager updates.
+ */
+private function PrepareCoverDoor(out DecisionDispatch Plan)
+{
+    local XComGameState_Ability Shot, DoorAbility;
+    local AvailableAction Toggle;
+    local int TargetID, Slot;
+
+    if (!Plan.bCoordinateOpening || Plan.AmbushOutcome != "opening" || Plan.bMove || Plan.bArea
+        || !Plan.BestUnit.IsConcealed() || Plan.BestTargetIndex < 0
+        || Plan.BestTargetIndex >= Plan.BestAction.AvailableTargets.Length
+        || Plan.BestAction.AvailableTargets[Plan.BestTargetIndex].AdditionalTargets.Length != 0
+        || !Plan.bContactSnapshotComplete || Plan.bPatrolActive || Plan.bCheckApproach
+        || Plan.bSquadUrgentHealAvailable || Plan.bAnyReadyObjective || Plan.CivilianMargin >= 0
+        || DetonationDecisionHistory != INDEX_NONE || HasAmbushStationaryHazard(Plan.BestUnit)
+        || class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+        || class'APX_MissionPlanner'.static.ShouldEvacuate(Plan.BestUnit)
+        || class'APX_MissionPlanner'.static.HasBleedingSquadmate(Plan.BestUnit)
+        || !Plan.Approach.CurrentMap() || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)
+        || !CanUseAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex))
+        return;
+    TargetID = Plan.BestAction.AvailableTargets[Plan.BestTargetIndex].PrimaryTarget.ObjectID;
+    Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Plan.BestAction.AbilityObjectRef.ObjectID));
+    if (Shot == none || Shot.GetMyTemplate() == none || (Shot.GetMyTemplateName() != 'StandardShot'
+        && Shot.GetMyTemplateName() != 'SniperStandardFire' && Shot.GetMyTemplateName() != 'PistolStandardShot')
+        || !Shot.MayBreakConcealmentOnActivation(TargetID))
+        return;
+    Slot = class'APX_DoorCrossing'.static.FindCoverSlot(Plan.BestUnit, TargetID, Plan.FocusHistoryIndex, Toggle);
+    if (Slot < 0 || !CanUseAction(Plan.BestUnit, Toggle, Slot))
+        return;
+    Plan.ScreenTargetID = TargetID;
+    Plan.BestAction = Toggle;
+    Plan.BestTargetIndex = Slot;
+    Plan.BestLocations.Length = 0;
+    Plan.FireOrder = none;
+    Plan.TargetReview = none;
+    if (MissionRecorder != none)
+    {
+        DoorAbility = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Toggle.AbilityObjectRef.ObjectID));
+        MissionRecorder.RecordCombatCheck(Plan.BestUnit, DoorAbility, Plan.FocusHistoryIndex, Slot,
+            "door_crossing", Plan.BestScore);
+    }
+}
+
 /** Replace a qualifying route with at most one legal preparation, leaving the next move to replanning. */
 private function PrepareSelectedRoute(out DecisionDispatch Plan)
 {
     local int DoorSlot;
     local AvailableAction RunAction;
     local array<vector> GrappleLocations;
+
+    if (!Plan.bMove && Plan.bCoordinateOpening && Plan.AmbushOutcome == "opening")
+        PrepareCoverDoor(Plan);
 
     // A non-urgent route may justify one native preparation. Never queue the projected move or shot.
     if (Plan.bMove && !Plan.bArea && Plan.bVisibleThreats && Plan.BestMovePlanner == "mission"
@@ -7344,7 +7394,8 @@ private function PrepareSelectedRoute(out DecisionDispatch Plan)
         }
     }
     // Open only the next crossing of a quiet mission route. The movement itself must be planned again.
-    if (Plan.bMove && !Plan.bArea && !Plan.bVisibleThreats && Plan.FireOrder == none && Plan.BestMovePlanner == "mission"
+    if (Plan.bMove && !Plan.bArea && (!Plan.bVisibleThreats || Plan.BestUnit.IsConcealed())
+        && Plan.FireOrder == none && Plan.BestMovePlanner == "mission"
         && !Plan.bCheckApproach && !Plan.bSquadUrgentHealAvailable && !Plan.bAnyReadyObjective && !Plan.bPatrolActive
         && Plan.CivilianMargin < 0 && DetonationDecisionHistory == INDEX_NONE && Plan.BestScore > 2.0
         && Plan.BestUnit.FindAbility('Interact_OpenDoor').ObjectID > 0
@@ -7357,6 +7408,7 @@ private function PrepareSelectedRoute(out DecisionDispatch Plan)
             RunAction, MissionRecorder, Plan.BestScore);
         if (DoorSlot >= 0 && CanUseAction(Plan.BestUnit, RunAction, DoorSlot))
         {
+            Plan.bOpeningDoor = true;
             Plan.bMove = false;
             Plan.BestLocations.Length = 0;
             Plan.BestAction = RunAction;
@@ -7400,7 +7452,11 @@ private function CaptureOrderPreview(out DecisionDispatch Plan)
                 Plan.BestAim, Plan.BestLocations);
         else
         {
-            if (Plan.bGrappling)
+            if (Plan.ScreenTargetID > 0)
+                TargetFields = "|door_plan=close|preserved_target=" $ Plan.ScreenTargetID;
+            else if (Plan.bOpeningDoor)
+                TargetFields = "|door_plan=open";
+            else if (Plan.bGrappling)
                 TargetFields = "|grapple_x=" $ Plan.MobilityDestination.X $ "|grapple_y=" $ Plan.MobilityDestination.Y
                     $ "|grapple_z=" $ Plan.MobilityDestination.Z;
             else if (Plan.TargetReview != none)
@@ -7530,8 +7586,10 @@ private function bool RefreshSelectedAbility(out DecisionDispatch Plan)
             || !CanUseAction(Plan.BestUnit, Plan.BestAction, INDEX_NONE) || !Plan.Approach.CurrentMap()
             || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
         || (Plan.Ability.GetMyTemplateName() == 'Interact_OpenDoor' && (Plan.bArea || !Plan.Approach.CurrentMap()
-            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID) || !CanUseMove(Plan.BestUnit, Plan.BestPath)
-            || !class'APX_DoorCrossing'.static.Refresh(Plan.BestUnit, Plan.BestPath, Plan.FocusHistoryIndex, Plan.BestAction, Plan.BestTargetIndex)
+            || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)
+            || (Plan.ScreenTargetID <= 0 && !CanUseMove(Plan.BestUnit, Plan.BestPath))
+            || !class'APX_DoorCrossing'.static.Refresh(Plan.BestUnit, Plan.BestPath, Plan.FocusHistoryIndex,
+                Plan.BestAction, Plan.BestTargetIndex, Plan.ScreenTargetID)
             || !CanUseAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex) || !Plan.Approach.CurrentMap()
             || !CurrentFireDecision(Plan.FocusHistoryIndex, Plan.PlayerRef.ObjectID)))
         || ((Plan.Ability.GetMyTemplateName() == 'ChainShot'
@@ -7882,6 +7940,9 @@ function bool CanUseAction(XComGameState_Unit UnitState, AvailableAction Action,
     }
     for (Index = 0; Index < ActionUses.Length; ++Index)
     {
+        // A free door action must not invite another soldier to undo it in the same turn.
+        if (TargetID > 0 && ActionUses[Index].TargetID == TargetID && Ability.GetMyTemplateName() == 'Interact_OpenDoor')
+            return false;
         if (ActionUses[Index].UnitID == UnitState.ObjectID
             && ActionUses[Index].AbilityID == Action.AbilityObjectRef.ObjectID
             && ActionUses[Index].TargetID == TargetID)

@@ -270,7 +270,7 @@ class ConcealedComparison(unittest.TestCase):
         native = Mock()
         env = dict(PullView=None,self=driver,Approach=api,BestUnit=selected,BestAction=deepcopy(action),BestTargetIndex=slot,
             BestPath=path,BestLocations=UCArray(),PlayerRef=ambush.reference(1),FocusHistoryIndex=18,
-            CurrentFireDecision=current,bMove=False,bArea=False,MissionRecorder=None,
+            CurrentFireDecision=current,bMove=False,bArea=False,MissionRecorder=None,bCoordinateOpening=True,
             FMax=max,DecisionInterval=0.1,DetonationCaptureFrame=object(),Native=native)
         for margin, delay, opening in [(-1, None, "correction"), (0, object(), "ordinary")]:
             with self.subTest(margin=margin):

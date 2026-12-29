@@ -995,6 +995,8 @@ class ReloadReserveTests(unittest.TestCase):
     def rescue_prefix(self,unit,blocked=False):
         """Run actual native-prefix qualification using a controlled A* and tile cache."""
         body=function_body(MISSION.read_text(encoding="utf-8-sig"),"ChooseRoutePrefix")
+        # Urgent rescue uses the default prefix policy without an optional quiet approach.
+        body="bQuietApproach=false; bFoundQuiet=false;" + body
         body=body.replace("local array<TTile> FullPath, CandidatePath;",
                           "local array<TTile> FullPath; local array<TTile> CandidatePath;")
         body=body.replace("for (Index = FullPath.Length - 1; Index > 0; --Index)",
