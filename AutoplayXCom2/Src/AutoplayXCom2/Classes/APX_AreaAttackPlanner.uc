@@ -39,6 +39,7 @@ struct GrenadeOfferEvidence
     var int BestPoint;
     var float BestScore;
     var int RejectedPoint;
+    var string BestGeometry;
     var string Stage;
     var string Reason;
 };
@@ -62,6 +63,7 @@ var private int DeepestRejection;
 var private float ScanMinRange;
 var private float ScanMaxRange;
 var private float NearestAimDistance;
+var private string LastBlastLinks;
 var private float LastSingleMin;
 var private float LastSingleMax;
 var private float LastSingleHealth;
@@ -1531,6 +1533,25 @@ function bool BlastIsSafe(XComGameState_Unit UnitState,
     return true;
 }
 
+/** Award the existing release value only to a lethal secondary preview.
+ * The safety scan, native target list and armor-adjusted floor precede this call. */
+private static function float BlastLinkValue(XComGameState_Unit Soldier, XComGameState_Unit Source,
+    const out array<StateObjectReference> DirectTargets, float Minimum, float Health, out string Links)
+{
+    local int Released, Linked;
+    local string Identities;
+
+    if (Health <= 0.0 || Minimum < Health || Source == none || Source.IsInStasis()
+        || Source.IsImmuneToDamage('Explosion'))
+        return 0.0;
+    class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Soldier, Source, Released, Linked,
+        Identities, DirectTargets);
+    if (Identities != "")
+        Links $= Source.ObjectID $ "-" $ Identities $ "/";
+    return class'APX_CombatPlanner'.static.ScoreSourceBenefits(1.0, Released, Linked);
+}
+
+/** Price each distinct native secondary target once, including effects ended by death. */
 function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ability,
     X2GrenadeTemplate Grenade, AvailableTarget Target,
     const out array<StateObjectReference> VisibleEnemies)
@@ -1546,6 +1567,9 @@ function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ab
     local XComGameState_Unit SingleEnemy;
     local bool bSingleFollowup, bSingleOpportunity;
 
+    local array<int> ScoredTargets;
+
+    LastBlastLinks = "";
     // Utility is a separate rank, even if a supported item has a legacy name.
     // Both native entries checked the delivery contract before this evaluation.
     if ((Grenade.DataName != 'FragGrenade' && Grenade.DataName != 'AlienGrenade')
@@ -1560,6 +1584,9 @@ function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ab
         Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetRef.ObjectID));
         if (!class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, Enemy, VisibleEnemies))
             continue;
+        if (ScoredTargets.Find(Enemy.ObjectID) != INDEX_NONE)
+            continue;
+        ScoredTargets.AddItem(Enemy.ObjectID);
         MinTotal = 0.0;
         MaxTotal = 0.0;
         Armor = Enemy.GetArmorMitigationForUnitFlag();
@@ -1603,7 +1630,10 @@ function float ScoreBlast(XComGameState_Unit UnitState, XComGameState_Ability Ab
         SingleHealth = Health;
         SingleEnemy = Enemy;
         if (MinTotal >= Health)
+        {
             ++LethalCount;
+            Result += BlastLinkValue(UnitState, Enemy, Target.AdditionalTargets, MinTotal, Health, LastBlastLinks);
+        }
         Result += class'APX_CombatPlanner'.static.ScoreDamage(MinTotal, MaxTotal,
             Health, 100.0, 1.0, 1.0 - Enemy.GetCurrentStat(eStat_HP)
                 / FMax(1.0, Enemy.GetMaxStat(eStat_HP)));
@@ -1973,12 +2003,30 @@ function BuildCandidateCenters(XComGameState_Unit UnitState,
     }
 }
 
+/** Store coordinates and target identities for this point before another query replaces them. */
+private function string BlastGeometry(vector Impact, const out AvailableTarget Target)
+{
+    local StateObjectReference Ref;
+    local string IDs;
+    local int Count;
+
+    foreach Target.AdditionalTargets(Ref)
+    {
+        if (Count >= 64)
+            break;
+        IDs $= Ref.ObjectID $ ",";
+        ++Count;
+    }
+    return "|best_impact=" $ Impact.X $ "," $ Impact.Y $ "," $ Impact.Z
+        $ "|best_targets=" $ IDs $ "|best_links=" $ LastBlastLinks;
+}
+
 /** Retain the first highest score and the latest rejection independently.
  * Both callers on the failure paths have already reported the reason via
  * RejectScan. No second trajectory, target gathering or damage preview.
  */
 private function NoteGrenadePoint(out GrenadeOfferEvidence Evidence, bool bAccepted,
-    optional float PointScore)
+    optional float PointScore, optional string Geometry)
 {
     ++Evidence.Tested;
     if (!bAccepted)
@@ -1992,6 +2040,7 @@ private function NoteGrenadePoint(out GrenadeOfferEvidence Evidence, bool bAccep
     if (Evidence.BestPoint == 0 || PointScore > Evidence.BestScore)
     {
         Evidence.BestScore = PointScore;
+        Evidence.BestGeometry = Geometry;
         Evidence.BestPoint = Evidence.Tested;
     }
 }
@@ -2005,7 +2054,7 @@ private static function string GrenadePointFields(const out GrenadeOfferEvidence
 
     Fields = "|tested=" $ Evidence.Tested $ "|accepted_points=" $ Evidence.Accepted;
     if (Evidence.BestPoint > 0)
-        Fields $= "|best_point=" $ Evidence.BestPoint $ "|best_score=" $ Evidence.BestScore;
+        Fields $= "|best_point=" $ Evidence.BestPoint $ "|best_score=" $ Evidence.BestScore $ Evidence.BestGeometry;
     if (Evidence.RejectedPoint > 0)
         Fields $= "|rejected_point=" $ Evidence.RejectedPoint $ "|stage=" $ Evidence.Stage
             $ "|reason=" $ Evidence.Reason;
@@ -2157,7 +2206,7 @@ function bool ChooseAction(XComGameState_Unit UnitState,
                     continue;
                 }
                 if (bTraceOffer)
-                    NoteGrenadePoint(Offer, true, CandidateScore);
+                    NoteGrenadePoint(Offer, true, CandidateScore, BlastGeometry(Impact, Target));
             }
             ++Scan.Accepted;
             if (CandidateScore <= Score)

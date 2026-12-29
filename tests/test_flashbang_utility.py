@@ -103,6 +103,7 @@ class FlashbangTests(unittest.TestCase):
         self.fx.preview={10:(2,2,0,50,0),11:(2,2,0,50,0)}
         for unit,tile in zip(self.roster,(0,-500,300,320)):
             unit.HasLoot=lambda:False
+            unit.IsImmuneToDamage=lambda _:False
             unit.TileLocation=tile
             unit.GetVisualizer=lambda:NS(GetGameStateLocation=lambda:0,GetPawn=lambda:object())
             for name in ("IsRobotic","IsDisoriented","IsImpaired","IsStunned","IsPanicked",
@@ -147,7 +148,9 @@ class FlashbangTests(unittest.TestCase):
             DisorientType="Disorient",DisorientTurns=2,DisorientMobility=-6,DisorientAim=-20,
             eStat_Mobility="mobility",eStat_Offense="eStat_Offense",MODOP_Addition="addition",eDupe_Refresh="refresh",
             eGameRule_PlayerTurnBegin="PlayerTurnBegin",eHostility_Offensive="offensive",
-            Mission=NS(ThreatRiskAtTile=self.risk),Combat=NS(
+            LinkState=NS(value=""), Mission=NS(ThreatRiskAtTile=self.risk),Combat=NS(
+                GetKnownSourceBenefits=lambda *_:(0,0,""),
+                ScoreSourceBenefits=load_uc_function(CLASSES / "APX_CombatPlanner.uc", "ScoreSourceBenefits"),
                 IsVisibleHostile=self.fx.env["IsVisibleHostile"],
                 IsReclaimableControlledSquadmate=self.fx.env["IsReclaimableControlledSquadmate"],
                 ScoreDamage=self.fx.env["ScoreDamage"],
@@ -197,6 +200,8 @@ class FlashbangTests(unittest.TestCase):
             ("ScoreFlashbang","UnitState,Ability,Grenade,Target,VisibleEnemies"),
             ("ScoreGrenadeOutcome","Count,LethalCount,RequiredTargets,DamageValue,bSingleOpportunity=False"),
             ("IsUsefulSingleGrenade","MinDamage,MaxDamage,Health,bQualifiedFollowup,GrenadeScore,OrdinaryScore"),
+            ("BlastLinkValue", "Soldier,Source,DirectTargets,Minimum,Health,Links"),
+            ("BlastGeometry", "Impact,Target"),
             ("ScoreBlast","UnitState,Ability,Grenade,Target,VisibleEnemies"),
             ("LandingMatches","DistanceSquared"),("TargetCountsMatch","ExpectedCount,FreshCount")):
             self.bind(name,args)
@@ -350,7 +355,16 @@ class FlashbangTests(unittest.TestCase):
                               "(Drop.TileLocation in BlastTiles)")
         if name=="ScoreFlashbang":
             body="Count = 0; Utility = 0;"+body
+        if name == "BlastLinkValue":
+            body = re.sub(r"class'APX_CombatPlanner'.static.GetKnownSourceBenefits\(.*?\);",
+                "Released, Linked, Identities = Combat.GetKnownSourceBenefits(Soldier,Source,DirectTargets);", body, flags=re.S)
+            body = body.replace('Links $= Source.ObjectID $ "-" $ Identities $ "/";',
+                                'LinkState.value += str(Source.ObjectID) + "-" + Identities + "/";')
+        if name == "BlastGeometry":
+            body = 'Count=0; IDs="";' + body.replace('IDs $= Ref.ObjectID $ ",";', 'IDs += str(Ref.ObjectID) + ",";')
+            body = body.replace("LastBlastLinks", "LinkState.value")
         if name=="ScoreBlast":
+            body = body.replace("LastBlastLinks", "LinkState.value")
             body="Count = 0; LethalCount = 0; Result = 0; bSingleOpportunity = false;"+body
         self.env[name]=self.compile(name,args,body)
         return self.env[name]
@@ -374,6 +388,8 @@ class FlashbangTests(unittest.TestCase):
         body=body.replace("|| !`TACTICALRULES.GetGameRulesCache_Unit(UnitState.GetReference(), UnitCache)","|| UnitCache == none")
         body="UnitCache = ReadCache(UnitState); bFound = false; ScanVisibleObjects = UCArray(); OfferCount=0;"+body
         body=body.replace("Offer = EmptyOffer;", "Offer = NewOffer();")
+        self.env["PointVector"] = lambda x: NS(X=x,Y=0,Z=0)
+        body=body.replace("BlastGeometry(Impact, Target)", "BlastGeometry(PointVector(Impact), Target)")
         body=body.replace("return EndScan(false);","return (false,Action,TargetIndex,Locations,AimLocation,Score);")
         body=body.replace("return EndScan(bFound);","return (bFound,Action,TargetIndex,Locations,AimLocation,Score);")
         return self.compile("ChooseAreaFixture","UnitState,Locations,AimLocation,Recorder",body)(

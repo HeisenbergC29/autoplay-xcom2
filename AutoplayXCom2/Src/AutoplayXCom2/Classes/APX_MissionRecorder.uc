@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v198|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v199|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -4016,10 +4016,37 @@ private static function string ObservedTargetHealthFields(XComGameState_Unit Bef
         $ "|target_shield_after=" $ AfterUnit.GetCurrentStat(eStat_ShieldHP);
 }
 
-/** Describe a candidate or selected action using its exact native ability and target. */
-/** Prefer this decision's verified StandardShot slot. Other sources keep
- * the native preview read and the same raw pre-armor field meanings.
- */
+/** Count visible links on the native area list. These are potential effects
+ * of killing each source, separate from the per-target lethal floor. */
+private static function CountAreaLinks(XComGameState_Unit Soldier, AvailableTarget Target,
+    out int Released, out int Linked)
+{
+    local array<int> Seen;
+    local StateObjectReference Ref;
+    local int Friends, Zombies;
+    local XComGameState_Unit Enemy;
+
+    Released = 0;
+    Linked = 0;
+    foreach Target.AdditionalTargets(Ref)
+    {
+        if (Seen.Length >= 64)
+            break;
+        if (Seen.Find(Ref.ObjectID) != INDEX_NONE)
+            continue;
+        Seen.AddItem(Ref.ObjectID);
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || !Soldier.IsEnemyUnit(Enemy))
+            continue;
+        class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Soldier, Enemy, Friends, Zombies);
+        Released += Friends;
+        Linked += Zombies;
+    }
+}
+
+/** Freeze the current actor, action and target evidence before activation.
+ * Prefer this decision's verified StandardShot slot. Other sources keep
+ * the native preview read and the same raw pre-armor field meanings. */
 function string ActionFields(XComGameState_Unit UnitState, string Kind,
     AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
 {
@@ -4060,6 +4087,8 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
     if (TargetIndex >= 0 && TargetIndex < Action.AvailableTargets.Length)
     {
         TargetID = Action.AvailableTargets[TargetIndex].PrimaryTarget.ObjectID;
+        if (TargetID == 0 && Reason == "explosive_area_attack")
+            CountAreaLinks(UnitState, Action.AvailableTargets[TargetIndex], ReleasedAllies, LinkedEnemies);
         TargetUnit = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(TargetID));
         if (Ability != none && Ability.GetMyTemplate() != none && TargetUnit != none
             && Ability.GetMyTemplate().AbilityToHitCalc != none)
