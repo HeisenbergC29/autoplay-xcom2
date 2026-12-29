@@ -304,7 +304,7 @@ class PullGeometryTests(unittest.TestCase):
             dict(SquadPositionScore=lambda *_:0, OffensivePositionScore=lambda u,t,_:0 if t==u.TileLocation else gain,
                  TileDistance=lambda *_:0,ExposureRisk=Mock(side_effect=AssertionError("repeated exposure"))))
         env = dict(UnitState=self.unit, PullView=self.view, FMax=max, bCoverUrgent=urgent,
-                   bCombatGoal=combat, iEmergencyRoute=0, PathCost=1, Hazard=NS(NeedsPoisonEscape=lambda _:False),
+                   bSingleBlue=False, bCombatGoal=combat, iEmergencyRoute=0, PathCost=1, Hazard=NS(NeedsPoisonEscape=lambda _:False),
                    GoalTile=end, VisibleEnemies=self.f.visible, MeleeThreatReaches=(), ThreatWeights=(),
                    PositionScore=position,StandingCoverRisk=0,IsUsefulReposition=load_uc_function(MISSION,"IsUsefulReposition"))
         body = origin + destination + "return true;"
