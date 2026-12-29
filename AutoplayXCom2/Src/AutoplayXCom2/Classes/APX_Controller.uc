@@ -4901,6 +4901,7 @@ function MakeDecision(XComTacticalController PC)
     local RecentContact ObservedContact;
     local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
     local string SecondContactDetail, CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
+    local APX_ContactEnvelope TileMap;
     local string PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
     local string PreContactRetryStage, BudgetPreparationObservation;
     local int PreContactRetrySteps, PreContactRetryTilesBefore;
@@ -5574,6 +5575,7 @@ function MakeDecision(XComTacticalController PC)
         DeferredBudgetScore = 0.0;
         CandidateContactEvidence = "";
         DeferredContactEvidence = "";
+        TileMap = none;
         MissionMoveDiagnostic = "reason=not_evaluated";
         MissionMoveOutcome = "not_proposed";
         if (bContactSearch && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState))
@@ -5589,6 +5591,18 @@ function MakeDecision(XComTacticalController PC)
         else
         {
             MissionMovePlanner = "mission";
+            // Read only. Preserve rescue, scripted objectives, active ambushes
+            // and escapes. One fresh cache per mover, never shared across turns.
+            if (class'APX_FullIntel'.default.EnableFullIntel && !bPatrolActive
+                && !PatrolAmbushPlanner.HasActiveStaging() && !bAnyReadyObjective
+                && !bSquadUrgentHealAvailable && CivilianMargin < 0 && !HasAmbushStationaryHazard(UnitState)
+                && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline()
+                && !class'APX_MissionPlanner'.static.ShouldEvacuate(UnitState)
+                && !class'APX_MissionPlanner'.static.HasBleedingSquadmate(UnitState))
+            {
+                TileMap = new class'APX_ContactEnvelope';
+                TileMap.BeginFields(UnitState, ContactSnapshotUnits, bContactSnapshotComplete, FocusHistoryIndex);
+            }
             // Active patrol preparation retains the original shared pair budget
             // and streaming assessor, including work already spent this decision.
             if (bPatrolActive)
@@ -5623,7 +5637,7 @@ function MakeDecision(XComTacticalController PC)
                     && !bPreContactPoisonPrepared && !bCombatThreats && !bPatrolActive
                     && !bSquadUrgentHealAvailable && !bAnyReadyObjective && !bSquadReloadPriorityVeto,
                 UnitBudgetPreparationPath, UnitBudgetPreparationScore, UnitBudgetPreparationGoal,
-                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk, PullView, PairOpening);
+                ExplosionSnapshot, BudgetPreparationObservation, FailedSweepGoal, FailedSweepReason, RepeatRisk, PullView, PairOpening, TileMap);
             if (PullView != none && MissionRecorder != none)
             {
                 PullEvidence = PullView.MovementEvidence(UnitState, CandidatePath, bCandidateMove);
@@ -5683,6 +5697,8 @@ function MakeDecision(XComTacticalController PC)
         bPenalizedMissionMove = false;
         if (bCandidateMove)
         {
+            if (TileMap != none && MissionRecorder != none)
+                MissionRecorder.Marker("tile_contact", TileMap.DescribeFields(CandidatePath));
             if (bVisibleThreats && bContactSnapshotComplete && MissionMovePlanner == "mission"
                 && iCandidateEmergencyRoute == 0 && !bPatrolActive && !HasAmbushStationaryHazard(UnitState))
             {
