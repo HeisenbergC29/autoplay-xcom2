@@ -36,6 +36,29 @@ def escaped_macro_prefixes(source: str) -> list[int]:
             for match in re.finditer(r'\\`', masked)]
 
 
+def late_class_fields(source: str) -> list[int]:
+    """Return one-based lines of class fields declared after a function or event.
+
+    The WOTC parser closes the field section at the first method declaration,
+    including native prototypes. Ignore nested scopes such as struct members.
+    """
+    masked = mask_non_code(source)
+    failures = []
+    depth = 0
+    methods_started = False
+    for token in re.finditer(r'[{}]|\bvar\b|\b(?:function|event)\b(?=\s+\w)', masked, re.I):
+        if token[0] == '{':
+            depth += 1
+        elif token[0] == '}':
+            depth -= 1
+        elif depth == 0:
+            if token[0].casefold() != 'var':
+                methods_started = True
+            elif methods_started:
+                failures.append(masked.count('\n', 0, token.start()) + 1)
+    return failures
+
+
 def forbidden_out_booleans(source: str) -> list[int]:
     """Return lines containing the compiler-prohibited direct out bool type.
 
@@ -331,6 +354,8 @@ def audit(sdk_root: Path, repo_root: Path) -> list[str]:
     source = {file: without_comments(text) for file, text in raw.items()}
     failures = value_restrictions(raw)
     for file, raw_source in raw.items():
+        for line in late_class_fields(raw_source):
+            failures.append(f"{file.name}:{line}: declare class fields before the first function or event.")
         for line in escaped_macro_prefixes(raw_source):
             failures.append(f"{file.name}:{line}: backslash before an UnrealScript macro is invalid code; use a bare backtick.")
         for line in forbidden_out_booleans(raw_source):
@@ -387,7 +412,7 @@ def audit(sdk_root: Path, repo_root: Path) -> list[str]:
         if name.casefold() not in classes:
             failures.append(f"WOTC source marker missing: {name}")
     if not failures:
-        print(f"PASS: {len(mod_files)} mod classes, SDK class references, {ability_count} configured ability names, WOTC markers and known macro/parameter/Stop/State/config/modulo/array restrictions.")
+        print(f"PASS: {len(mod_files)} mod classes, SDK class references, {ability_count} configured ability names, WOTC markers, field order and known macro/parameter/Stop/State/config/modulo/array restrictions.")
         print("Not checked by this tool: member signatures, compilation, native behavior or in-game mission completion.")
     return failures
 

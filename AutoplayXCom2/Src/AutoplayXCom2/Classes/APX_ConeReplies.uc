@@ -27,6 +27,8 @@ var private array<ConeHit> Hits;
 var private bool bReady;
 var private string FirstGate;
 var private int RejectedUnit, RejectedObject;
+var privatewrite int Missing, Outside, Standing, Approaching;
+var privatewrite int RawLow, RawHigh, LossLow, LossHigh, ShieldLow, ShieldHigh;
 
 /** Keep the earliest refusal, even if a later enemy also fails validation. */
 private function bool Decline(string Gate, int UnitID, int ObjectRef)
@@ -48,8 +50,6 @@ function string DescribeRefusal()
         @ "known_hits=" $ Hits.Length @ "unknown_hits=" $ Missing
         @ "armor=" $ Armor @ "shield=" $ Shield;
 }
-var privatewrite int Missing, Outside, Standing, Approaching;
-var privatewrite int RawLow, RawHigh, LossLow, LossHigh, ShieldLow, ShieldHigh;
 
 /** Test the observation epoch, including replacement at the same index.
  * A failed or expired scan cannot authorize a comparison.
