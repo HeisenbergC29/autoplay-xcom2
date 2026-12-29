@@ -534,7 +534,7 @@ class AidChoice(unittest.TestCase):
         start = DECISION.index("if (AidTiming != none && bCandidateMove")
         remember = DECISION[start:DECISION.index("if (UnitOverwatchPosition.UnitID > 0", start)]
         start = DECISION.index("if (AidTiming != none && bHavePlan")
-        finish = DECISION[start:DECISION.index("if (CoordinateConcealedAmbush", start)]
+        finish = DECISION[start:DECISION.index("if (bHavePlan && !bMove && BestUnit != none && BestUnit.IsConcealed())", start)]
         # Expose out arguments only if the real short-circuit guards reached the call.
         finish = finish.replace("&& ApplyAidTiming(", ") { Replace," + OUTPUTS + " = ApplyAidTiming(")
         finish = finish.replace("BestMissionContactEvidence))", "BestMissionContactEvidence); if (Replace)")
