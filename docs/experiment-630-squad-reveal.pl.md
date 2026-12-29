@@ -7,3 +7,11 @@ Po uwadze właściciela. Żołnierz bezpieczny podczas skrytego ruchu może sta�
 ## Próba zbiorcza
 
 W próbie zbiorczej porównać zasięg wykrywania i zwykłą widoczność drugiego patrolu. Sprawdzić gotowość, wybór i wynik po otwarciu, w tym przypadek obserwatora widzącego jedynie skrzydłowego. Zachować ślad sytuacji bez legalnej korekty.
+
+## Zakres zmian
+
+Mapa pól zapisuje `ordinary_sight_groups` osobno od bezpośredniego wykrycia i prognozy ruchu. Podczas skrytego podejścia zwykła widoczność pola przez co najmniej dwie niezajęte walką grupy oznacza ostrzeżenie. Przed rozważanym atakiem używamy `XComGameState_Ability.MayBreakConcealmentOnActivation` oraz reguły `XComGameState_Unit.BreakConcealmentNewGameState`. Przy możliwym ujawnieniu zapis `squad_reveal` pokazuje grupę główną, liczbę pozostałych grup i wystawione jednostki nawet bez AP. Jedna grupa liczona jest raz niezależnie od liczby obserwatorów i żołnierzy. Przy braku celu głównego nie wyłączamy żadnej grupy.
+
+Przy legalnym otwarciu na pojedynczy cel koordynator może wykonać jedną bezpieczniejszą zmianę pozycji przed strzałem lub rezerwą. Musi zostać opłacalny w AP i amunicji bezpośredni strzał do tego samego celu, u otwierającego ta sama zdolność. Uczestnik zachowujący indywidualne ukrycie nie wymaga korekty. Pozycja, reakcje i wejścia sprawdzane są ponownie w następnej decyzji. Termin, ewakuacja, wymuszony kontakt, brak danych lub brak poprawy nie wymuszają czekania. Przy ataku obszarowym jest obserwacja, bez zmiany pozycji na podstawie domniemanych celów. Nie przewidujemy wyniku warunkowego zachowania ukrycia ani zmian terenu wywołanych trafieniem.
+
+Dokładne wyniki kontroli tej rewizji i ograniczenia są w powiązanym PR. Testy fragmentów UnrealScript korzystają z kontrolowanych odpowiedzi silnika. Kompilację Windows WOTC i rozgrywkę oceniamy na jednej końcowej wersji.

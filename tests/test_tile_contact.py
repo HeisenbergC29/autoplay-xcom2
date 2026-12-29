@@ -13,18 +13,21 @@ from test_ui_gating import function_body
 def bind_fields(geometry, rules):
     """Reuse the actual v192 patrol projection and group checks. Adapt UC instance data and native out values."""
     source = CONTACT.read_text()
-    state = NS(Fields=UCArray(), Observers=UCArray())
+    state = NS(Fields=UCArray(), Observers=UCArray(), LosingConcealment=UCArray(),
+               ExposedMembers=UCArray(), AdditionalGroups=UCArray())
     env = dict(vars(geometry.uc), State=state, TACTICALRULES=rules, eTeam_XCom=1, CT_None=0,
-               Min=min, Max=max, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False),
+               Min=min, Max=max, Len=len, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False, RevealGroups=UCArray()),
                ObserverDefaults=lambda: NS(Directions=UCArray(), Detection=0))
     properties = "FieldMover FieldWorld FieldHistory FieldFrame FieldRebuilds bFieldIncomplete Observers Fields ForecastRays RoadBand RoadGroup LandingBand LandingGroup"
+    properties += " AfterRevealCount bOpeningView IntendedGroup LosingConcealment ExposedMembers AdditionalGroups RevealWitnesses bUncertainReveal"
     for name, args in (
         ("FieldIsCurrent", ""), ("AddFieldObserver", "UnitID"),
-        ("BeginFields", "Soldier,KnownUnits,bComplete,HistoryIndex"),
-        ("EntryWitness", "Tile"), ("ApproachWitness", "Observer,Goal,Tile"),
+        ("BeginFields", "Soldier,KnownUnits,bComplete,HistoryIndex,bForOpening=False"),
+        ("EntryWitness", "Tile,RevealGroups"), ("ApproachWitness", "Observer,Goal,Tile"),
         ("ForecastWitness", "Tile"), ("ReadField", "Tile,bLanding"),
-        ("RouteBand", "Path"), ("RankField", "Band,Value,Threshold,ChargedStatus"),
-        ("DescribeFields", "Path"),
+        ("RouteBand", "Path"), ("PlanningBand", "Path"), ("RankField", "Band,Value,Threshold,ChargedStatus"),
+        ("DescribeFields", "Path"), ("SetOpeningTarget", "Enemy"), ("ObserveReveal", "Member,Outcome"),
+        ("NeedsRevealMove", "UnitID"), ("SafeAfterOpening", "UnitID,Tile"), ("DescribeReveal", ""),
     ):
         body = function_body(source, name)
         for old, new in (
@@ -35,6 +38,9 @@ def bind_fields(geometry, rules):
                 ("local int Result, Exposure;", "Result = 0;"),
                 ("local ContactObserver Observer;", "Observer = ObserverDefaults();"),
                 ("local ContactField Cell;", "Cell = CellDefaults();"),
+                ("foreach Fields[Index].RevealGroups(GroupID)", "Groups = Fields[Index].RevealGroups; foreach Groups(GroupID)"),
+                ('RevealWitnesses $= " exposed=" $ Member.ObjectID $ ":" $ GroupID;',
+                 'Detail = " exposed=" $ Member.ObjectID $ ":" $ GroupID; RevealWitnesses += Detail;'),
                 ("for (Segment = 1; Segment <= 2; ++Segment)", "for Segment in (1, 2)"),
                 ("for (Step = 1; Step < Path.Length - 1; ++Step)", "for Step in range(1, Path.Length - 1)"),
                 ("if (!FieldWorld.CanSeeTileToTile(Sample, Tile, Info))",
@@ -124,12 +130,12 @@ class FieldCases(unittest.TestCase):
         """An engaged group is irrelevant. Basic visibility of a new observer beats forecasts."""
         self.observe(self.end, enemy=10)
         self.observe(self.end, basic=False)
-        self.assertEqual(0, self.map.EntryWitness(self.end))
+        self.assertEqual(0, self.map.EntryWitness(self.end, UCArray()))
         self.assertEqual(1, self.route(self.end))
         self.observe(self.end)
         self.fx.known.reverse()
         self.begin()
-        self.assertEqual(42, self.map.EntryWitness(self.end))
+        self.assertEqual(42, self.map.EntryWitness(self.end, UCArray()))
         self.assertEqual(2, self.route(self.end))
         self.fx.groups[42].IsEngaged = lambda: True
         self.begin()
@@ -252,3 +258,129 @@ class FieldCases(unittest.TestCase):
         prefix = [self.start, self.end]
         self.assertEqual([], self.competition(prefix, [[self.start, self.safe]], second=True))
         self.assertEqual(prefix, self.competition(prefix, []))
+
+
+    def test_two_visible_groups_only_after_reveal(self):
+        """Normal sight of two groups is conditional caution outside both detection radii."""
+        self.fx.groups[41].IsEngaged = lambda: False
+        self.fx.target.GetCurrentStat = lambda _: 0
+        self.fx.target.DoesUnitBreaksConcealmentIgnoringDistance = lambda: False
+        self.enemy.GetCurrentStat = lambda _: 0
+        self.s.IsConcealed.return_value = True
+        self.observe(self.end, distance=165)
+        self.observe(self.end, enemy=10, distance=175)
+        self.observe(self.end, enemy=10, distance=175)
+        self.begin()
+        path = UCArray([self.start, self.end])
+        self.assertEqual(0, self.map.RouteBand(path))
+        self.assertEqual(1, self.map.PlanningBand(path))
+        self.assertIn("ordinary_sight_groups=2", self.map.DescribeFields(path))
+        self.s.IsConcealed.return_value = False
+        self.begin()
+        self.assertEqual(2, self.map.PlanningBand(path))
+
+
+class ExposureOpening(unittest.TestCase):
+    """Run the actual controller, ambush preparation and field checks together."""
+
+    def setUp(self):
+        """Bind both native fixtures to the same history frame and real group identities."""
+        import test_ambush_readiness as ambush
+
+        f = self.f = ambush.AmbushFixture()
+        geo = self.geo = shared.SharedApproach()
+        geo.setUp()
+        geo.world.NumRebuilds = 0
+        fx = geo.fx
+        fx.index = 18
+        fx.groups[41].IsEngaged = fx.groups[42].IsEngaged = lambda: False
+        fx.groups[41].m_arrMembers[0].ObjectID = f.enemy.ObjectID
+        fx.objects.update(f.objects)
+        f.enemy.GroupMembershipID = 41
+        f.enemy.bRemoved = False
+        f.enemy.DoesUnitBreaksConcealmentIgnoringDistance = lambda: False
+        f.enemy.GetCurrentStat = lambda _: 9
+        f.opener.IsEnemyUnit = lambda other: other.ObjectID in (25, 90)
+        f.opener.UnitBreaksConcealment = lambda _: True
+        f.opener.GetConcealmentDetectionDistance = lambda _: 100
+        f.opener_ability.MayBreakConcealmentOnActivation = lambda target: target == 90
+        f.rules.GetLocalClientPlayerObjectID = lambda: 1
+        self.danger = {2}
+        f.rules.VisibilityMgr.GetAllViewersOfLocation = self.view
+        geo.uc.XComGameState_Unit = lambda value: value
+        geo.uc.XWORLD = geo.world
+        geo.uc.eTeam_XCom = 1
+        f.environment.update(APX_FullIntel_default=fx.full_intel, ContactSnapshotUnits=UCArray(
+            [ambush.reference(90), ambush.reference(25)]), XWORLD=geo.world, NewFields=self.new_map)
+        f.ability(f.rear, "StandardShot", [90])
+        f.ability(f.ally, "StandardShot", [90])
+
+    def new_map(self):
+        """Capture the same cache used by the production selector."""
+        self.grid = bind_fields(self.geo, self.f.rules)
+        return self.grid
+
+    def view(self, tile, output, kind, frame):
+        """The intended group sees everybody. Only specified tiles expose an extra patrol."""
+        self.assertEqual((kind, frame), ("unit", 18))
+        output.append(NS(SourceID=90, bVisibleBasic=True, DefaultTargetDist=200**2))
+        if getattr(tile, 'UnitID', tile.Key) in self.danger:
+            output.append(NS(SourceID=25, bVisibleBasic=True, DefaultTargetDist=200**2))
+
+    def test_wingman_first_then_opener(self):
+        """Keep the opener ready, spend one blue action on a safer shot lane, then read the updated positions."""
+        f = self.f
+        unit, _, _, path, count, detail = f.select()
+        self.assertIs(unit, f.rear)
+        self.assertEqual((path[-1].Key, count), ("destination", 1))
+        self.assertIn("avoid_reveal:2", detail)
+        self.assertIn("primary_group=41 losing=3 other_groups=1 exposed_units=1", f.markers[0][1])
+        self.assertTrue(self.grid.NeedsRevealMove(2))
+        self.assertFalse(self.grid.SafeAfterOpening(2, f.rear.TileLocation))
+        f.rear.TileLocation = path[-1]
+        f.rear.ap = 1
+        self.assertIs(f.select(preparations=1)[1], f.opening)
+        self.assertIn("other_groups=0", self.grid.DescribeReveal())
+
+    def test_retain_for_others_but_not_for_shooter(self):
+        """A protection effect saves an ally, but cannot exempt the acting shooter from its own break."""
+        f = self.f
+        f.concealment_effect(f.rear, retains=True)
+        self.assertIs(f.select()[1], f.opening)
+        self.assertIn("losing=2 other_groups=0", self.grid.DescribeReveal())
+        self.danger = {1, 2}
+        f.concealment_effect(f.opener, retains=True)
+        self.assertIn("avoid_reveal:1", f.select()[-1])
+        self.assertIn("exposed=1:42", self.grid.DescribeReveal())
+        self.assertFalse(self.grid.NeedsRevealMove(2))
+
+    def test_same_group_seen_twice_and_no_points(self):
+        """An exposed participant with no AP is still counted, but cannot be ordered to move."""
+        self.danger = {2, 3}
+        f = self.f
+        f.rear.ap = f.ally.ap = 0
+        self.assertIs(f.select()[1], f.opening)
+        self.assertIn("other_groups=1 exposed_units=2", self.grid.DescribeReveal())
+        self.assertEqual([], f.builds)
+
+    def test_no_guarantee_no_extra_order(self):
+        """Native retention, danger on arrival, urgency, safety veto and stale turn keep the original attack."""
+        f = self.f
+        self.danger.add("destination")
+        self.assertIs(f.select()[1], f.opening)
+        self.assertEqual([], f.builds)
+        self.danger = {2}
+        f.deadline = True
+        self.assertIs(f.select()[1], f.opening)
+        f.deadline = False
+        f.unsafe = True
+        self.assertIs(f.select()[1], f.opening)
+        f.unsafe = False
+        self.assertIs(f.select(preparations=6)[1], f.opening)
+        self.assertIs(f.select(complete=False)[1], f.opening)
+        self.assertIn("partial=True", self.grid.DescribeReveal())
+        f.opener_ability.MayBreakConcealmentOnActivation = lambda _: False
+        f.markers.clear()
+        self.assertIs(f.select()[1], f.opening)
+        self.assertNotIn("squad_reveal", [kind for kind, _ in f.markers])
+        self.assertIsNone(f.squad.ReviewReveal(f.opener, f.opening, 0, UCArray(), True, 17))

@@ -4941,6 +4941,7 @@ function MakeDecision(XComTacticalController PC)
     local bool bPatrolRefreshed, bPatrolActive, bSelectedPatrolMove, bSelectedPatrolReaction;
     local bool bCoordinateOpening;
     local string AmbushReadiness, AmbushOpenReason, AmbushOutcome;
+    local APX_ContactEnvelope RevealMap;
     local int AmbushReactionLimit;
     local bool bPostOpeningCheck, bPostOpeningCoverMove;
     local bool bSquadUrgentHealAvailable, bCompareTimedObjective, bTimedMoveFound;
@@ -6380,6 +6381,16 @@ function MakeDecision(XComTacticalController PC)
     if (AidTiming != none && !IsCurrentAidDecision(FocusHistoryIndex))
         return;
 
+    // Measure possible loss of squad concealment before an attack. The
+    // conditional observation does not grant targets or certify activation.
+    if (bHavePlan && !bMove && BestUnit != none && BestUnit.IsConcealed())
+    {
+        RevealMap = class'APX_SquadPlanner'.static.ReviewReveal(BestUnit, BestAction, BestTargetIndex,
+            ContactSnapshotUnits, bContactSnapshotComplete, FocusHistoryIndex);
+        if (RevealMap != none && MissionRecorder != none)
+            MissionRecorder.Marker("squad_reveal", RevealMap.DescribeReveal());
+    }
+
     // A concealed offensive order uses one preparation decision. The patrol
     // arm-only path still serves orders outside this concealed coordinator.
     if (CoordinateConcealedAmbush && bHavePlan && !bMove && !bArea && BestUnit != none)
@@ -6432,7 +6443,7 @@ function MakeDecision(XComTacticalController PC)
             AmbushUnit, AmbushAction, AmbushTargetIndex, AmbushPath, AmbushScore,
             bSquadOverwatchSafe && (!bPatrolActive || PatrolAmbushPlanner.OpeningReactionSlots() > 0),
             RemainingConcealmentChecks, BestAction, BestTargetIndex,
-            AmbushOpenReason, AmbushReactionLimit, RemainingContactLOS, AmbushReadiness)
+            AmbushOpenReason, AmbushReactionLimit, RemainingContactLOS, AmbushReadiness, RevealMap)
             && ((AmbushPath.Length > 1 && CanUseMove(AmbushUnit, AmbushPath)
                     && AllowsDetonationPreparation(AmbushUnit, AmbushPath, none, BestPath))
                 || (AmbushPath.Length == 0 && !HasAmbushStationaryHazard(AmbushUnit)
