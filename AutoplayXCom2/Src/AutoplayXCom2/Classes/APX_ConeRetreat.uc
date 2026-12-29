@@ -171,7 +171,10 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
     Here = new class'APX_ConeReplies';
     Reason = "unknown_origin";
     if (!Here.Evaluate(Soldier, DecisionIndex, Visible, Soldier.TileLocation) || Here.Missing > 0)
+    {
+        Detail = Here.DescribeRefusal();
         return false;
+    }
     Reason = "below_threshold";
     if (Here.Standing + Here.Approaching < 2 || Here.Threat() < 1)
         return false;
@@ -332,7 +335,10 @@ private function bool ReadExit(APX_ExplosiveCoverKnowledge Snapshot, out int Rem
     Away = new class'APX_ConeReplies';
     Reason = "unknown_exit";
     if (!Away.Evaluate(Soldier, DecisionIndex, Visible, EndTile, Here) || Away.Missing > 0)
+    {
+        Detail = Away.DescribeRefusal();
         return false;
+    }
     AwayTerrain = new class'APX_ConeTerrain';
     Reason = "exit_terrain";
     if (!AwayTerrain.Evaluate(Soldier, EndTile, Away, Snapshot, RemainingCover))

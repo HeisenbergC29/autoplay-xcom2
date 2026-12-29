@@ -213,7 +213,7 @@ class LastSoldierTests(unittest.TestCase):
             'Cache.GetCacheOriginAndMaxCost(Origin, MaxCost);', 'Origin,MaxCost = Cache.GetCacheOriginAndMaxCost();'),
             dict(XGUnit=identity, APX_MissionPlanner=self.planner, FMin=min))
         self.t = NS(NS=NS, NewReplyForecast=lambda: NS(Evaluate=lambda *_: False),
-                    Max=max, Min=min, FMax=max, Left=lambda value, n: value[:n],
+                    Max=max, Min=min, FMax=max, FMin=min, Left=lambda value, n: value[:n],
                     Mid=lambda text, start, n: text[start:start+n],
                     InStr=lambda text, needle: text.find(needle), Repl=lambda text, old, new: text.replace(old, new),
                     Clamp=lambda n, lo, hi: max(lo, min(n, hi)),
@@ -457,6 +457,20 @@ class LastSoldierTests(unittest.TestCase):
         self.assertFalse(controller_decision(self.t)[0])
         self.assertEqual('new_exposure', self.t.Reason)
         self.assertEqual(4, self.planner.ThreatRiskAtTile.call_count)
+
+    def test_restore_winning_shot_on_narrow_exposure_loss(self):
+        """Reconcile the ordinary controller winner with its newly detected flank cost."""
+        for score, expected in ((40.23, False), (60, True)):
+            self.setUp()
+            self.two_points()
+            self.known.append(ref(51))
+            self.objects[51] = soldier(51, 26)
+            self.planner.ThreatRiskAtTile = lambda _, enemy, tile, *args: (
+                self.risks[tile] if enemy is self.enemy else {10: 2, 13: 10, 16: 0}[tile])
+            result = controller_decision(self.t, Score=score, ShotScore=34.16)
+            self.assertEqual(self.t.Reason, "new_exposure")
+            self.assertEqual((result[0], self.t.bRestoreShot), (expected, not expected))
+            self.assertEqual(result[2], score if expected else 34.16)
 
     def test_no_capture_for_another_actor_or_non_enemy(self):
         """A different actor, unavailable target and a disabled user choice must be respected."""
