@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v190|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v191|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3455,6 +3455,120 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
         EmitDamage("damage_history_gap", HistoryIndex, "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID $ "|reason=entry_budget");
 }
 
+/** Preserve exact source references for a single fresh damage result, even if
+ * the victim is hostile. HP belongs to the whole frame. Never sum result
+ * amounts to reconstruct health, or guess the source for multiple hits.
+ */
+private function RecordImpactDelta(XComGameState_Unit BeforeUnit, XComGameState_Unit Target,
+    XComGameStateContext FrameContext, int HistoryIndex, string ContextKind, int LastResult)
+{
+    local int SourceRef, FreshCount;
+    local string Detail;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || bLimitReported || bTerminalScoreWritten
+        || BeforeUnit == none || Target.ObjectID <= 0 || Target.ObjectID != BeforeUnit.ObjectID
+        || FrameContext.InterruptionStatus == eInterruptionStatus_Interrupt
+        || Target.GetAssociatedPlayerID() != BeforeUnit.GetAssociatedPlayerID()
+        || Target.GetTeam() != BeforeUnit.GetTeam() || Target.IsMindControlled() || BeforeUnit.IsMindControlled()
+        || (Target.GetAssociatedPlayerID() != OwnerPlayerID && Target.GetTeam() != eTeam_Alien
+            && Target.GetTeam() != eTeam_TheLost))
+        return;
+    if (LastResult >= 0 && Target.DamageResults[LastResult].Context == FrameContext)
+    {
+        FreshCount = 1;
+        if (LastResult > 0 && Target.DamageResults[LastResult - 1].Context == FrameContext)
+            FreshCount = 2; // at least two
+        else
+            SourceRef = Target.DamageResults[LastResult].SourceEffect.SourceStateObjectRef.ObjectID;
+    }
+    if (FreshCount == 0 && Target.GetCurrentStat(eStat_HP) >= BeforeUnit.GetCurrentStat(eStat_HP))
+        return;
+    Detail = "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID
+        $ "|local_owner=" $ string(Target.GetAssociatedPlayerID() == OwnerPlayerID)
+        $ "|damage_context=" $ ContextKind $ "|hits_lower_bound=" $ FreshCount
+        $ "|source_ref=" $ SourceRef $ "|hp_before=" $ BeforeUnit.GetCurrentStat(eStat_HP)
+        $ "|hp_after=" $ Target.GetCurrentStat(eStat_HP)
+        $ "|from_x=" $ BeforeUnit.TileLocation.X $ "|from_y=" $ BeforeUnit.TileLocation.Y
+        $ "|from_z=" $ BeforeUnit.TileLocation.Z $ "|x=" $ Target.TileLocation.X
+        $ "|y=" $ Target.TileLocation.Y $ "|z=" $ Target.TileLocation.Z;
+    Emit("impact_delta", Detail);
+}
+
+/** Record committed environment IDs and their native parent independently
+ * of the visible damage ledger. A position or a shared parent is not proof.
+ */
+private function RecordTerrainFrame(XComGameState Frame)
+{
+    local XComGameState_EnvironmentDamage Subject;
+    local XComGameState_Destructible Piece;
+    local XComGameStateContext_Ability AbilityContext;
+    local XComGameStateContext_Falling Fall;
+    local XComGameState_Unit Mover;
+    local XComGameState Parent;
+    local int Visited, ParentIndex;
+    local string Detail, Prefix;
+
+    if (!class'APX_FullIntel'.default.EnableFullIntel || bLimitReported || bTerminalScoreWritten
+        || Frame.GetContext() == none || Frame.GetContext().InterruptionStatus == eInterruptionStatus_Interrupt)
+        return;
+    ParentIndex = INDEX_NONE;
+    if (Frame.ParentGameState != none)
+    {
+        Parent = EnvironmentParent(Frame);
+        if (Parent != none)
+            ParentIndex = Parent.HistoryIndex;
+    }
+    Prefix = "|history=" $ Frame.HistoryIndex $ "|parent_history=" $ ParentIndex;
+    Fall = XComGameStateContext_Falling(Frame.GetContext());
+    if (Fall != none)
+    {
+        Detail = Prefix $ "|target=" $ Fall.FallingUnit.ObjectID $ "|x=" $ Fall.StartLocation.X
+            $ "|y=" $ Fall.StartLocation.Y $ "|z=" $ Fall.StartLocation.Z;
+        Emit("fall_origin", Detail);
+    }
+    AbilityContext = XComGameStateContext_Ability(Frame.GetContext());
+    if (AbilityContext != none && AbilityContext.InputContext.AbilityTemplateName == 'StandardMove')
+    {
+        Mover = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
+            AbilityContext.InputContext.SourceObject.ObjectID, eReturnType_Reference, Frame.HistoryIndex));
+        if (Mover != none && Mover.GetMyTemplate() != none)
+        {
+            Detail = Prefix $ "|source=" $ Mover.ObjectID $ "|template=" $ Mover.GetMyTemplateName()
+                $ "|owner=" $ Mover.GetAssociatedPlayerID() $ "|cosmetic=" $ Mover.GetMyTemplate().bIsCosmetic
+                $ "|ability_id=" $ AbilityContext.InputContext.AbilityRef.ObjectID
+                $ "|x=" $ Mover.TileLocation.X $ "|y=" $ Mover.TileLocation.Y $ "|z=" $ Mover.TileLocation.Z;
+            Emit("move_actor", Detail);
+        }
+    }
+    foreach Frame.IterateByClassType(class'XComGameState_EnvironmentDamage', Subject)
+    {
+        if (++Visited > 64 || bLimitReported)
+        {
+            Emit("terrain_gap", Prefix);
+            return;
+        }
+        Detail = Prefix $ "|terrain_event=" $ Subject.ObjectID
+            $ "|source_ref=" $ Subject.DamageSource.ObjectID $ "|cause_ref=" $ Subject.DamageCause.ObjectID
+            $ "|target=" $ Subject.DamageTarget.ObjectID $ "|damages_units=" $ Subject.bDamagesUnits
+            $ "|radial=" $ Subject.bRadialDamage $ "|x=" $ Subject.HitLocationTile.X
+            $ "|y=" $ Subject.HitLocationTile.Y $ "|z=" $ Subject.HitLocationTile.Z;
+        Emit("terrain_event", Detail);
+    }
+    foreach Frame.IterateByClassType(class'XComGameState_Destructible', Piece)
+    {
+        if (++Visited > 64 || bLimitReported)
+        {
+            Emit("terrain_gap", Prefix);
+            return;
+        }
+        if (Piece.Health <= 0 && DestroyedInParent(Frame, Piece))
+        {
+            Detail = Prefix $ "|object_id=" $ Piece.ObjectID;
+            Emit("terrain_destroyed", Detail);
+        }
+    }
+}
+
 /** Preserve every matching alert record, including simultaneous observers.
  * A script, allied notification or missing source is not proof of a player trigger.
  */
@@ -3543,7 +3657,10 @@ private function RecordNativeDamageFrame(XComGameState HistoryState, int BeforeH
             BeforeUnit = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(
                 Target.ObjectID, eReturnType_Reference, BeforeHistoryIndex));
         if (BeforeHistoryIndex == HistoryIndex - 1 && FrameContext.InterruptionStatus != eInterruptionStatus_Interrupt)
+        {
             RecordOwnershipChange(BeforeUnit, Target, HistoryIndex);
+            RecordImpactDelta(BeforeUnit, Target, FrameContext, HistoryIndex, ContextKind, LastResult);
+        }
         if (!bHasFreshDamage && ContextKind != "effect_tick")
             continue;
         if (!bHasFreshDamage && BeforeHistoryIndex == HistoryIndex - 1)
@@ -3763,6 +3880,7 @@ private function RecordResults(optional XComGameState NotificationHead)
             PinionsKnowledge.ObserveFrame(HistoryState);
         BeforeHistoryIndex = ResultPreviousHistoryIndex(HistoryCursor, RecordedStartStateIndex);
         RecordAlertFrame(HistoryState, BeforeHistoryIndex);
+        RecordTerrainFrame(HistoryState);
         RecordNativeDamageFrame(HistoryState, BeforeHistoryIndex);
         if (bLimitReported)
             break;

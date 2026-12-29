@@ -105,7 +105,10 @@ class RegenerationTests(unittest.TestCase):
         self.assertNotIn('source', interval)
         self.assertFalse(damage['resolved_target_losses'])
         self.assertEqual(1, text.count('Enemy regeneration tick ('))
-        self.assertEqual(1, text.count('Enemy HP increase between samples ('))
+        self.assertEqual(0, text.count('Enemy HP increase between samples ('))
+        self.assertEqual(tick['seq'], interval['matched_tick_seq'])
+        self.assertEqual(interval['final_seq'], tick['sample_seq'])
+        self.assertEqual(1, damage['measured_regeneration_hp'])
         self.assertFalse(self.fixture.history.visibility_reads)
 
 

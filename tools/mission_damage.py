@@ -1198,7 +1198,7 @@ def enemy_sample(row):
     return row
 
 
-def enemy_increases(records):
+def enemy_increases(records, *, decreases=False):
     """Compare successive samples, including possible gaps in visibility, without assigning a source or time."""
     previous = {}
     for row in records:
@@ -1212,7 +1212,7 @@ def enemy_increases(records):
             continue
         previous[unit] = row
         if (before and row['template'] == before['template'] and row['max_hp'] == before['max_hp']
-                and row['hp'] > before['hp']):
+                and (row['hp'] < before['hp'] if decreases else row['hp'] > before['hp'])):
             yield dict(unit=unit, template=row['template'], earlier_seq=before['seq'], final_seq=row['seq'],
                        hp_before=before['hp'], hp_after=row['hp'], max_hp=row['max_hp'],
                        shield_before=before['shield'], shield_after=row['shield'], net_gain=row['hp']-before['hp'])
@@ -1239,7 +1239,7 @@ def regeneration_ticks(records, start):
     """Admit one consistent observation per committed tick in a full-intelligence recording."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190')):
+            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191')):
         return
     gaps = periodic_gaps(records, ())
     ticks = defaultdict(list)
@@ -1286,7 +1286,7 @@ def ownership_changes(records, start):
     """Keep distinct owner exchanges in the recorded history, vetoing conflicting copies and adjacent gaps."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') not in ('mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190')):
+            or start.get('revision') not in ('mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191')):
         return
     gaps = periodic_gaps(records, ())
     groups = defaultdict(list)
@@ -1327,28 +1327,165 @@ def control_lines(damage):
                f"mind controlled {row['mind_controlled_before']}->{row['mind_controlled_after']}).")
 
 
+def connect_regeneration(records, intervals, ticks):
+    """Match one exact transition in one observation cycle, including ticks drained after polling."""
+    cycles = {}
+    epoch = 0
+    for row in records:
+        if row['event'] in ('patrol_history_gap', 'damage_history_gap', 'limit'):
+            epoch += 1
+        cycles[row['seq']] = (epoch, index(row.get('decision')))
+    events, samples = defaultdict(list), defaultdict(list)
+    for group, rows, key in ((events, ticks, 'seq'), (samples, intervals, 'final_seq')):
+        for row in rows:
+            cycle = cycles[row[key]]
+            if cycle[1] is not None:
+                group[cycle, row['unit']].append(row)
+    for key, group in samples.items():
+        matches = events.get(key, [])
+        if len(group) != 1 or len(matches) != 1:
+            continue
+        sample, tick = group[0], matches[0]
+        if (sample['earlier_seq'] < tick['seq'] and all(sample[k] == tick[k] for k in
+                ('hp_before', 'hp_after', 'shield_before', 'shield_after', 'max_hp'))):
+            sample['matched_tick_seq'] = tick['seq']
+            tick['sample_seq'] = sample['final_seq']
+
+
+def unmatched_enemy_drops(records):
+    """Keep unexplained net drops separate from hits. Same-decision results may follow a snapshot."""
+    covered, cycles = set(), {}
+    epoch = 0
+    for row in records:
+        if row['event'] in ('patrol_history_gap', 'damage_history_gap', 'limit'):
+            epoch += 1
+        cycle = epoch, index(row.get('decision'))
+        cycles[row['seq']] = cycle
+        if row['event'] in RESULT_EVENTS:
+            pair = health_pair(row.get('target_hp_before'), row.get('target_hp_after'))
+        elif row['event'] == 'impact_delta' and row.get('local_owner') is False:
+            pair = health_pair(row.get('hp_before'), row.get('hp_after'))
+        else:
+            continue
+        if pair and index(row.get('history')) and index(row.get('target')) and cycle[1] is not None:
+            covered.add((cycle, row['target'], pair))
+    for interval in enemy_increases(records, decreases=True):
+        pair = interval['hp_before'], interval['hp_after']
+        if (cycles[interval['final_seq']], interval['unit'], pair) not in covered:
+            interval['net_loss'] = -interval.pop('net_gain')
+            yield interval
+
+
+def unmatched_moves(records):
+    """Claim each accepted movement at most once. Local ownership alone does not identify a mod order."""
+    pending, actors, seen, panic = {}, {}, set(), set()
+    for row in records:
+        if row['event'] == 'move_actor':
+            actors[row.get('history'), row.get('source'), row.get('ability_id')] = row
+        if row['event'] == 'effect_observation' and row.get('effect_name') == 'Panicked':
+            panic.add((row.get('decision'), row.get('unit')))
+    for row in records:
+        if row['event'] == 'chosen' and row.get('accepted') is True and row.get('kind') == 'move':
+            pending[row.get('decision'), row.get('unit')] = index(row.get('history_before'))
+        if (row['event'] != 'result' or row.get('ability') != 'StandardMove'
+                or row.get('source_scope') != 'friendly' or not index(row.get('history'))
+                or not index(row.get('source')) or row.get('interruption') == 'eInterruptionStatus_Interrupt'):
+            continue
+        key = row['history'], row['source'], row.get('ability_id')
+        if key in seen:
+            continue
+        seen.add(key)
+        before = pending.pop((row.get('decision'), row['source']), None)
+        if before is not None and before < row['history']:
+            continue
+        actor = actors.get(key, {})
+        yield dict(history=row['history'], unit=row['source'], decision=row.get('decision'),
+                   ability_id=row.get('ability_id'), template=actor.get('template'), cosmetic=actor.get('cosmetic'),
+                   panic_observed=(row.get('decision'), row['source']) in panic)
+
+
+def terrain_links(records):
+    """Bind exact event or source references. Preserve parent candidates and never promote proximity."""
+    terrain, broken, falls, destroyed = defaultdict(list), set(), {}, defaultdict(list)
+    for row in records:
+        history = index(row.get('history'))
+        if not history:
+            continue
+        if row['event'] == 'terrain_gap':
+            broken.add(history)
+        elif row['event'] == 'terrain_event' and index(row.get('terrain_event')):
+            terrain[history].append(row)
+        elif row['event'] == 'fall_origin':
+            falls[history, row.get('target')] = row
+        elif row['event'] == 'terrain_destroyed' and index(row.get('object_id')):
+            destroyed[history].append(row['object_id'])
+    for row in records:
+        if row['event'] != 'impact_delta' or not index(row.get('history')) or not index(row.get('target')):
+            continue
+        history, target = row['history'], row['target']
+        hp = health_pair(row.get('hp_before'), row.get('hp_after'))
+        if not hp or min(hp) < 0:
+            continue
+        fall = falls.get((history, target), {})
+        parent = index(fall.get('parent_history'))
+        if not parent or parent >= history or history - parent > 8 or parent in broken:
+            parent = None
+        ref = index(row.get('source_ref')) if row.get('hits_lower_bound') == 1 else None
+        matches = [event for event in terrain.get(history, ()) if ref
+                   and event.get('damages_units') is True and event.get('target') in (0, target)
+                   and ref in (event['terrain_event'], event.get('source_ref'))]
+        proof = matches[0] if len(matches) == 1 and history not in broken else {}
+        yield dict(history=history, target=target, context=row.get('damage_context'), hp_loss=hp[0] - hp[1],
+                   source_ref=ref or None, event_id=proof.get('terrain_event'),
+                   cause_ref=index(proof.get('cause_ref')) or None, fall_parent=parent,
+                   parent_events=[e['terrain_event'] for e in terrain.get(parent, ())],
+                   destroyed_candidates=destroyed.get(parent, []))
+
+
 def attach_enemy_health(records, damage, through):
     """Keep intervals and native events separate. Their values may overlap and must never be added together."""
     if through <= 0 or not records or records[0]['event'] != 'start':
         return
     prefix = [row for row in records if row['seq'] <= through]
     attach_control(prefix, damage)
-    if intervals := list(enemy_increases(prefix)):
-        damage['enemy_hp_increases'] = intervals
-    if ticks := list(regeneration_ticks(prefix, records[0])):
-        damage['enemy_regeneration_ticks'] = ticks
+    intervals = list(enemy_increases(prefix))
+    ticks = list(regeneration_ticks(prefix, records[0]))
+    connect_regeneration(prefix, intervals, ticks)
+    for key, values in (('enemy_hp_increases', intervals), ('enemy_regeneration_ticks', ticks),
+                        ('unmatched_enemy_drops', list(unmatched_enemy_drops(prefix))),
+                        ('unmatched_friendly_moves', list(unmatched_moves(prefix))),
+                        ('impact_links', list(terrain_links(prefix)))):
+        if values:
+            damage[key] = values
+    if ticks:
+        damage['measured_regeneration_hp'] = sum(tick['net_gain'] for tick in ticks)
 
 
 def enemy_health_lines(damage):
     """Render source-free interval differences and independently measured effect frames."""
+    for row in damage.get('unmatched_friendly_moves', ()):
+        yield (f"    Friendly movement without a matching order (history={row['history']}, unit={row['unit']}, "
+               f"template={row['template'] or 'unknown'}, cosmetic={row['cosmetic']}, "
+               f"panic in same decision={row['panic_observed']}).")
+    for row in damage.get('unmatched_enemy_drops', ()):
+        yield (f"    Enemy HP drop without a matching result (unit={row['unit']}, seq={row['earlier_seq']}.."
+               f"{row['final_seq']}, HP {row['hp_before']}->{row['hp_after']}, source unknown).")
+    for row in damage.get('impact_links', ()):
+        yield (f"    Impact (history={row['history']}, unit={row['target']}, context={row['context']}, "
+               f"HP loss={row['hp_loss']}, source ref={row['source_ref']}, terrain event={row['event_id']}, "
+               f"cause ref={row['cause_ref']}, fall parent={row['fall_parent']}, "
+               f"parent events={row['parent_events']}, destroyed candidates={row['destroyed_candidates']}).")
     for row in damage.get('enemy_hp_increases', ()):
+        if 'matched_tick_seq' in row:
+            continue
         yield (f"    Enemy HP increase between samples (unit={row['unit']}, seq={row['earlier_seq']}..{row['final_seq']}, "
                f"HP {row['hp_before']}->{row['hp_after']}, shield {row['shield_before']}->{row['shield_after']}, "
                "source unknown, may overlap recorded ticks).")
     for row in damage.get('enemy_regeneration_ticks', ()):
         yield (f"    Enemy regeneration tick (unit={row['unit']}, history={row['history']}, seq={row['seq']}, "
                f"effect={row['tick_effect_id']}, source={row['source']}, nominal HP={row['nominal_hp']}, "
-               f"HP {row['hp_before']}->{row['hp_after']}, shield {row['shield_before']}->{row['shield_after']}).")
+               f"HP {row['hp_before']}->{row['hp_after']}, shield {row['shield_before']}->{row['shield_after']}, "
+               f"matching sample={row.get('sample_seq', 'unknown')}).")
 
 
 def terminal_finish(records, context):
