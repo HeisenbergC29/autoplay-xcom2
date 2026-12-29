@@ -122,7 +122,22 @@ class StandardShotTests(unittest.TestCase):
         self.assertFalse(self.price())
         self.assertEqual("|shot_gate=target_trigger", self.store.StandardFields)
         active.ApplyEffectParameters.ItemStateObjectRef = attacks.ref(31)
-        self.assertEqual("source_class", self.begin())
+        self.assertEqual("source_class|shot_blocker=X2Effect_BonusWeaponDamage/Blademaster", self.begin())
+
+    def test_zombie_alert_and_foreign_callback(self):
+        """Allow the native alert with a passive sire link but reject a callback on either."""
+        self.add_passive(self.enemy, "DamageImmunity", "ZombieInitialization")
+        for color in ("YellowAlert", "RedAlert"):
+            self.add_passive(self.enemy, color, color)
+            self.add_passive(self.enemy, "PersistentStatChangeRestoreDefault", color)
+        link = self.add_passive(self.enemy, "Persistent", "SireZombieLink")
+        link.ApplyEffectParameters.SourceStateObjectRef = attacks.ref(77)
+        link.GetX2Effect().bRemoveWhenSourceDies = False
+        self.assertEqual("", self.begin())
+        self.assertTrue(self.price())
+        link.GetX2Effect().bRemoveWhenSourceDamaged = True
+        self.assertFalse(self.price())
+        self.assertEqual("|shot_gate=target_trigger", self.store.StandardFields)
 
     def test_scope_and_sight(self):
         """Accept only the exact companion perk and its tier, never a mixed upgrade."""
@@ -153,6 +168,68 @@ class StandardShotTests(unittest.TestCase):
         self.assertTrue(self.price())
         self.assertEqual(0, self.store.StandardRecovery)
         tick.assert_not_called()
+
+    def test_retained_price_matches_native_score(self):
+        """Use the current attack evaluator on both sides of preparation. Keep the focus exactly once."""
+        body = function_body(self.fx.source, 'RetainedStandardPrice')
+        body = body.replace("new class'APX_ShotOffers'", "NewDirectShots()").replace("Kill, MissRelease, none,", "none,")
+        self.fx.env['Focus'] = NS(LegalShotFocusBonus=lambda *args: 6)
+        price = self.fx.bind('RetainedStandardPrice', 'Soldier,WeaponAction,Target,Enemy,Cache,FocusID,Prices=None', body)
+        self.assertEqual("", self.begin())
+        shot = self.fx.env['ScoreAttack'](self.ability, self.link, self.enemy, True, DirectShots=self.store)
+        args = self.unit, self.ability, self.link, self.enemy, self.cache
+        self.assertGreater(shot, 5)
+        self.assertEqual(shot, price(*args, 0))
+        self.assertEqual(shot + 6, price(*args, 21, self.store))
+        self.cache.LastUpdateHistoryIndex -= 1
+        self.assertEqual(0, price(*args, 21))
+
+    def test_preparation_receipt_scope(self):
+        """Forward this decision's focus and rescue context to the follow-up read on a support receipt."""
+        self.ability.GetMyTemplateName = lambda: 'AidProtocol'
+        reader = Mock(return_value=False)
+        review = NS(ComboFocusID=21, ComboCivilianMargin=-1)
+        env = self.recorder.ActionFields.__globals__
+        with patch.dict(env, IsSupportedPreparation=lambda name: name == 'AidProtocol',
+                        GetVisibleThreats=lambda *args: None, VisibleEnemies=UCArray(), GetRetainedAttack=reader):
+            self.recorder.ActionFields(self.unit, 'action', self.action, -1, 25, review)
+        self.assertEqual((None, 21, -1), reader.call_args.args[-3:])
+
+    def test_stationary_offers(self):
+        """A stationary rifle or pistol enters the same outcome model. Unsupported actions stay blocked."""
+        for name in ('SniperStandardFire', 'PistolStandardShot', 'OtherShot'):
+            with self.subTest(name=name):
+                self.ability.GetMyTemplateName = lambda: name
+                if name == 'PistolStandardShot':
+                    # The stock pistol has one normal hit and knockback, no stock miss rider.
+                    template = self.ability.GetMyTemplate()
+                    hit, knockback = template.AbilityTargetEffects[2], template.AbilityTargetEffects[4]
+                    hit.Class = 'X2Effect_ApplyWeaponDamage'
+                    template.AbilityTargetEffects = UCArray([hit, knockback])
+                if name == 'OtherShot':
+                    self.assertEqual("stale", self.begin())
+                else:
+                    self.assertEqual("", self.begin())
+                    self.assertTrue(self.price())
+
+    def test_v203_stationary_receipt_and_rejection(self):
+        """Freeze both stationary previews without another native read and expose the exact blocking effect."""
+        self.ability.GetMyTemplateName = lambda: 'SniperStandardFire'
+        self.fx.defaults.AttackAbilities.append('SniperStandardFire')
+        self.add_passive(self.unit, 'UnknownRider', 'Changed')
+        self.view.choose(ContactHistoryIndex=7)
+        self.ability.GetShotBreakdown.reset_mock()
+        row = self.view.event()
+        self.ability.GetShotBreakdown.assert_not_called()
+        self.assertIsNone(LOG.EVIDENCE.shot_comparison(row, 7, True, True))
+        fields = self.recorder.Emit.call_args.args[1].lstrip('|')
+        log = "\n".join((record(1, "start", "revision=mission-report-v203"),
+                         record(2, "decision", "turn=2|history=7"), record(3, "chosen", fields)))
+        for family in ('SniperStandardFire', 'PistolStandardShot'):
+            data = LOG.analyze_logs([('Launch.log', log.replace('SniperStandardFire', family))])
+            text = LOG.human_summary(data)
+            self.assertIn(f"{family} item=31", text)
+            self.assertIn("effect=X2Effect_UnknownRider/Changed", text)
 
     def test_select_and_freeze(self):
         """D12 loses to an 80 percent lethal shot only when grazes are counted correctly."""

@@ -178,15 +178,22 @@ class OpeningComparison(unittest.TestCase):
         self.assertEqual(0,self.after()[0])
 
     def test_support_urgency_and_partial_information(self):
-        """No extra penalty for confirmed help, an urgent order or a partial read."""
+        """Differentiate confirmed help, urgent orders and an incomplete support scan."""
         self.case.s.lanes[1,True,25] = 1
         supported = self.case.propose(2,gain=19)
         self.assertIn("support_id=1",supported.evidence)
         self.assertIn("full_ap_gap=0",supported.evidence)
         self.assertGreater(supported.score,31)
         self.case.s.lanes[1,True,25] = -1
-        partial = self.case.propose(2,gain=19)
+        self.case.case.fields = NS(PlanningBand=lambda p: 0)
+        clear = self.case.propose(2,gain=19,approach=comparison())
+        self.case.case.fields = NS(PlanningBand=lambda p: 1)
+        api = comparison()
+        partial = self.case.propose(2,gain=19,approach=api)
         self.assertIn("readiness_partial=True",partial.evidence)
+        self.assertIn("full_ap_gap=2",partial.evidence)
+        self.assertEqual(clear.score - 2, partial.score)
+        self.assertEqual([2], api.GapUnits)
         self.assertNotIn("full_ap_gap=1",partial.evidence)
         self.assertNotIn("support_id=1",partial.evidence)
         for kwargs in (dict(deadline=True),dict(urgent=True)):

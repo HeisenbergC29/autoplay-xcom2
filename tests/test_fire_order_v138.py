@@ -784,6 +784,17 @@ class FireOrderTests(unittest.TestCase):
         self.assertEqual(4 if enabled else 3, len(logs))
         return '\n'.join(logs), tuple(fn.call_count for fn in calls)
 
+    def test_missing_ability_evidence(self):
+        """Read a rejected real comparison through deferred recording and both report formats."""
+        self.o.a.Abilities.append(shots.ref(90))
+        text, _ = self.price_attempt(True)
+        row, human = self.report(text)
+        diff = row['fire_order']['cache_lists']
+        self.assertEqual(dict(owned=2, cached=1, missing=90, extra=0), diff)
+        self.assertIn('first_missing=90', human)
+        self.assertIsNone(LOG.EVIDENCE.cache_difference('2/2/0/0'))
+        self.assertIsNone(LOG.EVIDENCE.cache_difference('2/1/unknown/0'))
+
     def test_ten_unpriced_inputs(self):
         """Distinguish all #550 inputs without a second preview, cache read or order."""
         ability, actor = self.s.first, self.o.a

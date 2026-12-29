@@ -26,7 +26,7 @@ def source(name):
 def compile_method(text, name, args, env):
     """Expose native classes to the existing UC interpreter without changing gates."""
     body = function_body(text, name).replace("'none'", "'idle'")
-    for cls in ('MissionPlanner', 'SquadPlanner', 'CombatPlanner'):
+    for cls in ('MissionPlanner', 'SquadPlanner', 'CombatPlanner', 'LastSoldier'):
         body = body.replace("class'APX_" + cls + "'.static.", cls + ".")
     body = body.replace("class'APX_CombatPlanner'.default.", "CombatPlanner.")
     body = body.replace("foreach Shot.GetMyTemplate().AbilityCosts(Cost)", "for Cost in Shot.GetMyTemplate().AbilityCosts")
@@ -147,6 +147,7 @@ class ReserveTests(unittest.TestCase):
         self.patrol = NS(CurrentPhase=lambda: 'idle', CanWaitForContact=lambda: False, HasActiveStaging=lambda: False)
         self.env = env = dict(XCOMHISTORY=h, TACTICALRULES=self.rules, WorldInfo=NS(Pauser=None),
             MissionPlanner=self.terrain, SquadPlanner=self.squad, CombatPlanner=self.combat,
+            LastSoldier=NS(IsAlone=lambda soldier: False),
             Hazard=self.hazard, Cover=self.blast, DetonationHazards=self.delayed, PatrolAmbushPlanner=self.patrol,
             bSquadOverwatchSafe=True, ActionUses=UCArray(), Max=max, MaxSameActionPerTurn=1, INDEX_NONE=-1,
             SweepClaimCurrent=f.claim_current, SweepReserve=self.window, XComGameState_Ability=lambda v: v,
@@ -224,6 +225,17 @@ class ReserveTests(unittest.TestCase):
             (self.shot.AbilityTriggers[0].ListenerData, 'EventID', 'other')):
             with self.subTest(key=key), patch.object(obj, key, wrong):
                 self.assertFalse(self.funded(self.unit, self.row, 0))
+
+    def test_aborted_staging_when_alone(self):
+        """An inactive ambush may release a single funded wait only when the mission permits it."""
+        self.plan()
+        self.patrol.CurrentPhase = lambda: 'abort'
+        self.patrol.HasActiveStaging = lambda: False
+        self.assertEqual('priority', self.gate())
+        self.env['LastSoldier'].IsAlone = lambda soldier: True
+        self.assertEqual('unsafe_route', self.gate())
+        self.terrain.HasActiveMissionDeadline = lambda: True
+        self.assertEqual('priority', self.gate())
 
     def test_origin_priorities(self):
         """Missing hazard coverage, time pressure or actor drift must preserve the stop."""

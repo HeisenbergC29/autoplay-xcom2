@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v202|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v203|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -3455,6 +3455,29 @@ private function RecordNativeUnitDamage(XComGameState_Unit Target, XComGameState
         EmitDamage("damage_history_gap", HistoryIndex, "|history=" $ HistoryIndex $ "|target=" $ Target.ObjectID $ "|reason=entry_budget");
 }
 
+/** Read the item in the previous committed state, before cleanup clears
+ * CosmeticUnitRef. Never infer ownership from a position or attached unit.
+ */
+private function int CosmeticOwnerAt(int CosmeticID, int HistoryIndex)
+{
+    local XComGameState_Item Item;
+    local int Visited, LinkedID;
+
+    if (HistoryIndex < 0 || CosmeticID <= 0)
+        return 0;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Item', Item, eReturnType_Reference, false, HistoryIndex)
+    {
+        if (++Visited > 256)
+            return 0;
+        if (Item.CosmeticUnitRef.ObjectID != CosmeticID)
+            continue;
+        if (LinkedID > 0 || Item.OwnerStateObject.ObjectID <= 0)
+            return 0;
+        LinkedID = Item.OwnerStateObject.ObjectID;
+    }
+    return LinkedID;
+}
+
 /** Preserve exact source references for a single fresh damage result, even if
  * the victim is hostile. HP belongs to the whole frame. Never sum result
  * amounts to reconstruct health, or guess the source for multiple hits.
@@ -3496,6 +3519,12 @@ private function RecordImpactDelta(XComGameState_Unit BeforeUnit, XComGameState_
     if (Target.GetMyTemplate() != none)
         Detail = Detail $ "|template=" $ Target.GetMyTemplateName()
             $ "|cosmetic=" $ string(Target.GetMyTemplate().bIsCosmetic);
+    // EndTacticalHealthMod uses the tactical extrema, base HP and
+    // missing HP on entry. Keep these separate from a real healing result.
+    Detail = Detail $ "|lowest_hp=" $ Target.LowestHP $ "|highest_hp=" $ Target.HighestHP
+        $ "|base_hp=" $ Target.GetBaseStat(eStat_HP) $ "|entry_missing_hp=" $ BeforeUnit.MissingHP;
+    if (Target.GetMyTemplate() != none && Target.GetMyTemplate().bIsCosmetic)
+        Detail = Detail $ "|cosmetic_owner=" $ CosmeticOwnerAt(Target.ObjectID, HistoryIndex - 1);
     Emit("impact_delta", Detail);
 }
 
@@ -3575,6 +3604,22 @@ private function RecordTerrainFrame(XComGameState Frame)
     }
 }
 
+/** Report the source's availability at the history analyzed by the AI.
+ * The observer can name a downed ally even when no soldier has just moved.
+ */
+private function string AlertSourceFields(int SourceID, int AnalyzedIndex, int FrameIndex)
+{
+    local XComGameState_Unit Subject;
+
+    if (SourceID <= 0 || AnalyzedIndex < 0 || AnalyzedIndex > FrameIndex)
+        return "";
+    Subject = XComGameState_Unit(RecordedHistory.GetGameStateForObjectID(SourceID, eReturnType_Reference, AnalyzedIndex));
+    if (Subject == none || Subject.ObjectID != SourceID || Subject.bRemoved)
+        return "";
+    return "|source_incapacitated=" $ string(Subject.IsIncapacitated())
+        $ "|source_unconscious=" $ string(Subject.IsUnconscious());
+}
+
 /** Preserve every matching alert record, including simultaneous observers.
  * A script, allied notification or missing source is not proof of a player trigger.
  */
@@ -3604,7 +3649,8 @@ private function RecordAlertFrame(XComGameState Frame, int BeforeIndex)
             Entry = Observer.GetAlertData(Index);
             if (Entry.AlertCause == Observer.RedAlertCause)
                 Emit("red_alert_evidence", Detail $ "|source=" $ Entry.AlertSourceUnitID
-                    $ "|analyzed_history=" $ Entry.HistoryIndex $ "|slot=" $ Index);
+                    $ "|analyzed_history=" $ Entry.HistoryIndex $ "|slot=" $ Index
+                    $ AlertSourceFields(Entry.AlertSourceUnitID, Entry.HistoryIndex, Frame.HistoryIndex));
         }
     }
 }
@@ -4051,7 +4097,7 @@ private static function CountAreaLinks(XComGameState_Unit Soldier, AvailableTarg
 }
 
 /** Freeze the current actor, action and target evidence before activation.
- * Prefer this decision's verified StandardShot slot. Other sources keep
+ * Prefer this decision's verified stationary shot slot. Other sources keep
  * the native preview read and the same raw pre-armor field meanings. */
 function string ActionFields(XComGameState_Unit UnitState, string Kind,
     AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
@@ -4061,7 +4107,7 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
     local int TargetID, Chance, AllowsShield, ReleasedAllies, LinkedEnemies;
-    local int ComboAbilityID, ComboTargetID;
+    local int ComboAbilityID, ComboTargetID, ComboFocus, ComboMargin;
     local float RetainedAttackValue;
     local bool bHasAPCombo;
     local array<StateObjectReference> VisibleEnemies;
@@ -4086,8 +4132,15 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         if (class'APX_ActionEconomy'.static.IsSupportedPreparation(Ability.GetMyTemplateName()))
         {
             class'APX_MissionPlanner'.static.GetVisibleThreats(UnitState, VisibleEnemies);
+            ComboFocus = 0;
+            ComboMargin = -1;
+            if (Review != none)
+            {
+                ComboFocus = Review.ComboFocusID;
+                ComboMargin = Review.ComboCivilianMargin;
+            }
             bHasAPCombo = class'APX_ActionEconomy'.static.GetRetainedAttack(UnitState, Ability,
-                VisibleEnemies, ComboAbilityID, ComboTargetID, RetainedAttackValue);
+                VisibleEnemies, ComboAbilityID, ComboTargetID, RetainedAttackValue, none, ComboFocus, ComboMargin);
         }
     }
     if (TargetIndex >= 0 && TargetIndex < Action.AvailableTargets.Length)
@@ -4099,7 +4152,8 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         if (Ability != none && Ability.GetMyTemplate() != none && TargetUnit != none
             && Ability.GetMyTemplate().AbilityToHitCalc != none)
         {
-            if (Review != none && Ability.GetMyTemplateName() == 'StandardShot')
+            if (Review != none && (Ability.GetMyTemplateName() == 'StandardShot'
+                || Ability.GetMyTemplateName() == 'SniperStandardFire' || Ability.GetMyTemplateName() == 'PistolStandardShot'))
                 Chance = Review.ReadPreview(UnitState, Action, TargetIndex, MinDamage, MaxDamage);
             if (Chance < 0)
             {

@@ -191,7 +191,12 @@ class ContactChoice(unittest.TestCase):
         start = make.index("if (bCandidateMove && iCandidateRoutine > 0 && iCandidateEmergencyRoute == 0")
         body = make[start:make.index("bPenalizedMissionMove = false;",start)]
         body = body.replace("Score = ScoreRoutineContact(", "Score,RemainingContactLOS,CandidateContactEvidence,RemainingRoutineContactChecks,RoutineTileAllowance = ScoreRoutineContact(")
-        env = dict(s.env, Approach=approach, RoutineUnitsRemaining=later, iCandidateRoutine=1, iCandidateEmergencyRoute=0, bCombatThreats=False,
+        body = body.replace("class'APX_ContactApproach'.static.", "ContactApproach.")
+        body = body.replace('"unit=" $ UnitState.ObjectID @ "adjusted=" $ Score',
+                            '"unit=" + str(UnitState.ObjectID) + " adjusted=" + str(Score)')
+        env = dict(s.env, TileMap=getattr(self, 'fields', None),
+                   ContactApproach=NS(OpeningFieldScore=load_uc_function(MISSION.parent / "APX_ContactApproach.uc", "OpeningFieldScore")),
+                   Approach=approach, RoutineUnitsRemaining=later, iCandidateRoutine=1, iCandidateEmergencyRoute=0, bCombatThreats=False,
                    bPatrolActive=False, bContactSnapshotComplete=True, CivilianMargin=-1,
                    bSquadUrgentHealAvailable=urgent, bAnyReadyObjective=False, bPreContactPoisonPrepared=False,
                    ContactSnapshotUnits=s.contact.known, FocusHistoryIndex=epoch, ExplosionSnapshot=None)

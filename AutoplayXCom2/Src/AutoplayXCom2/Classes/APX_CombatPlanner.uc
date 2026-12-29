@@ -372,7 +372,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (HunkerRecorder != none && Candidate.AvailableTargets.Length == 0)
                 HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, INDEX_NONE, "no_targets");
             DirectShots = none;
-            if (AbilityName == 'StandardShot' && Candidate.AvailableTargets.Length > 0)
+            if ((AbilityName == 'StandardShot' || AbilityName == 'SniperStandardFire'
+                || AbilityName == 'PistolStandardShot') && Candidate.AvailableTargets.Length > 0)
             {
                 DirectShots = new class'APX_ShotOffers';
                 DirectShots.BeginStandard(UnitState, Ability, UnitCache, ContactHistoryIndex, CivilianMargin);
@@ -581,7 +582,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                 }
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
-                    FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
+                    FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue, RangedFocusTargetID, CivilianMargin);
                 if (HunkerRecorder != none)
                     HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex,
                         Index, "medical_value", CandidateScore);
@@ -616,7 +617,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             {
                 CandidateScore = class'APX_ActionEconomy'.static.ScoreWithRetainedAttack(
                     UnitState, Ability, CandidateScore, VisibleEnemies,
-                    FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue);
+                    FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue, RangedFocusTargetID, CivilianMargin);
                 if (AidReview != none && AbilityName == 'AidProtocol')
                     AidReview.SelectRecipient(Index, FollowUpAbilityID, FollowUpTargetID, RetainedAttackValue, CandidateScore);
                 if (HunkerRecorder != none)
@@ -753,6 +754,35 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
     if (AidReview != none)
         AidReview.EndScan(bFound, Action.AbilityObjectRef.ObjectID, TargetIndex, Score);
     return bFound;
+}
+
+/** Price an already legal current rifle shot after spending preparation AP.
+ * Reuse the same aim, effects, regeneration, Bind and focus paths as the direct
+ * candidate. This private reader must not overwrite the offer recorded for a
+ * different target. No civilian deadlines, movement or additional targets.
+ */
+static function float RetainedStandardPrice(XComGameState_Unit Soldier, XComGameState_Ability WeaponAction,
+    const out AvailableTarget Target, XComGameState_Unit Enemy, const out GameRulesCache_Unit Cache, int FocusID,
+    out APX_ShotOffers Prices)
+{
+    local float Value, Kill;
+    local int MissRelease;
+
+    if (Cache.UnitObjectRef.ObjectID != Soldier.ObjectID
+        || Cache.LastUpdateHistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex()
+        || Target.PrimaryTarget.ObjectID != Enemy.ObjectID || WeaponAction.bRemoved)
+        return 0.0;
+    // Reuse the current weapon's bound source while scanning its targets.
+    if (Prices == none)
+    {
+        Prices = new class'APX_ShotOffers';
+        Prices.BeginStandard(Soldier, WeaponAction, Cache, Cache.LastUpdateHistoryIndex, -1);
+    }
+    Value = ScoreAttack(WeaponAction, Target, Enemy, true, -1, false, false, Kill, MissRelease, none, Prices);
+    if (FocusID > 0 && Enemy.ObjectID == FocusID && Value > 5.0)
+        Value += class'APX_RevealedFocus'.static.LegalShotFocusBonus(true, true, true, true,
+            Enemy.GetCurrentStat(eStat_HP) / FMax(1.0, Enemy.GetMaxStat(eStat_HP)));
+    return Value;
 }
 
 /** Format one failed check. Only bounded field names, numbers, class names and
@@ -2694,7 +2724,11 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     if (!bDirectTarget)
         Threat = class'APX_EnemyKnowledge'.static.TargetThreat(TargetUnit);
     else if (KillChance > 0.0)
+    {
         Threat = class'APX_EnemyKnowledge'.static.AttackTargetThreat(TargetUnit);
+        if (DirectShots != none)
+            Threat += class'APX_EnemyKnowledge'.static.SoloPressure(SourceUnit, TargetUnit);
+    }
 
     if (VerifiedShot != none)
         Result = ScoreDamage(MinHPDamage, MaxHPDamage, Health, DirectShots.StandardHit, Threat,

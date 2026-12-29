@@ -37,6 +37,7 @@ def unit(identity, owner=7, hp=6, shield=0, results=(), bleeding=False):
     """Expose the committed target stats and its carried native damage list."""
     stats = {"HP": hp, "ShieldHP": shield}
     return NS(ObjectID=identity, DamageResults=UCArray(results),
+              LowestHP=hp, HighestHP=10, MissingHP=0, GetBaseStat=lambda stat: 10,
               GetAssociatedPlayerID=lambda: owner, GetCurrentStat=stats.__getitem__,
               IsMindControlled=lambda: False, bRemovedFromPlay=False,
               IsAlive=lambda: hp > 0, IsIncapacitated=lambda: False, IsBleedingOut=lambda: bleeding)

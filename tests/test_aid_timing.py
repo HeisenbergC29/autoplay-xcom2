@@ -20,7 +20,7 @@ FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID Co
          "PointCost OtherValue OriginRisk EndRisk TransitRisk OtherBasis Reaction Reason " \
          "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \
          "OriginPullID OriginBindID OtherPullID OtherBindID EndPullID EndBindID bRouteCompared OriginLanding EndLanding OtherLanding " \
-         "Driver Caster CastID CastSlot TravelerID AttackID AttackTargetID AttackValue AfterCast AfterShot " \
+         "Driver Caster CastID CastSlot TravelerID StationaryFocusID AttackID AttackTargetID AttackValue AfterCast AfterShot " \
          "bCastBlocksMove bShotBlocksMove ReactionLanes"
 OUTPUTS = "BestUnit,BestTargetIndex,BestScore,BestPath,BestMissionContactEvidence"
 
@@ -529,7 +529,7 @@ class AidChoice(unittest.TestCase):
     def test_decision_fragments_end_to_end(self):
         """Run MakeDecision's real initialization, losing route and squad gate through revalidation."""
         start = DECISION.index("if (bVisibleThreats && DelayedThreatEnemies.Length")
-        init = DECISION[start:DECISION.index(";", start)+1]
+        init = DECISION[start:DECISION.index("if (bVisibleThreats && UseExplosiveGrenades", start)]
         init = init.replace("new(self) class'APX_AidTiming'", "Timing")
         start = DECISION.index("if (AidTiming != none && bCandidateMove")
         remember = DECISION[start:DECISION.index("if (UnitOverwatchPosition.UnitID > 0", start)]
@@ -547,7 +547,7 @@ class AidChoice(unittest.TestCase):
             with self.subTest(blocked=blocked):
                 self.setUp()
                 args = dict(vars(self.t), Timing=self.t, AreaExits=None, Source=self.source, UnitState=self.mover,
-                            FocusHistoryIndex=2, DelayedThreatEnemies=self.visible, bVisibleThreats=True,
+                            FocusHistoryIndex=2, DelayedThreatEnemies=self.visible, bVisibleThreats=True, bRangedFocusGoal=True, RangedTargetID=50,
                             bSquadUrgentHealAvailable=False, CivilianMargin=-1,
                             bCandidateMove=True, MissionMovePlanner="mission", iCandidateRoutine=0,
                             iCandidateEmergencyRoute=0, bPenalizedMissionMove=False, bPatrolActive=False,

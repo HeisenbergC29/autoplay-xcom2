@@ -12,11 +12,15 @@ def bind_frames(fixture):
     """Extend the normal damage harness with production methods and native delta iterators."""
     from test_move_receipt_v101 import route_tiles
     fixture.uc["RouteTiles"] = route_tiles()
-    for name, args, setup in (("MoveContextRoute", "Context,ActorID", ""),
+    fixture.uc["ItemHistory"] = {}
+    for name, args, setup in (("CosmeticOwnerAt", "CosmeticID,HistoryIndex", "LinkedID=0; Visited=0;"),
+                              ("MoveContextRoute", "Context,ActorID", ""),
                               ("RecordTerrainFrame", "Frame", "Visited=0;"),
                               ("RecordImpactDelta", "BeforeUnit,Target,FrameContext,HistoryIndex,ContextKind,LastResult",
                                "SourceRef=0; FreshCount=0;")):
         body = native.function_body(native.recorder.SOURCE, name)
+        body = body.replace("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Item', Item, "
+                            "eReturnType_Reference, false, HistoryIndex)", "for Item in ItemHistory[HistoryIndex]")
         body = body.replace("for (Index = 0; Index < Context.InputContext.MovementPaths.Length; ++Index)",
                             "for Index in range(Context.InputContext.MovementPaths.Length)")
         body = body.replace("foreach Frame.IterateByClassType(class'XComGameState_EnvironmentDamage', Subject)",
@@ -37,6 +41,43 @@ class ImpactLedger(unittest.TestCase):
         bind_frames(self.fx)
         self.fx.uc['Emit']('start', '|history=10|mission=Test|revision=mission-report-v191|full_intel_enabled=True')
         self.tile = NS(X=3, Y=7, Z=1)
+
+    def test_owner_and_settlement(self):
+        """Check exact item ownership, ambiguous links and a non-healing off-map gain through APXREC."""
+        context = native.NativeContext('other')
+        context.Class = NS(Name="XComGameStateContext_ChangeContainer")
+        item = NS(CosmeticUnitRef=native.ref(81), OwnerStateObject=native.ref(32))
+        self.fx.uc['ItemHistory'][10] = [item]
+        before, after = enemy(1), enemy(0)
+        after.GetMyTemplate = lambda: NS(bIsCosmetic=True)
+        before.TileLocation = after.TileLocation = self.tile
+        emit = self.fx.uc['RecordImpactDelta']
+        emit(before, after, context, 11, 'other', -1)
+        self.fx.uc['ItemHistory'][10].append(item)
+        self.assertEqual(0, self.fx.uc['CosmeticOwnerAt'](81, 10))
+        after = enemy(2)
+        after.TileLocation = NS(X=-1, Y=-1, Z=-1)
+        emit(before, after, context, 12, 'other', -1)
+        rows = [LOG.parse_record(line) for line in self.fx.logs]
+        rows.append(dict(event='phase', history=12, phase='finish'))
+        cosmetic, end = DAMAGE.terrain_links(rows)
+        self.assertEqual((32, 'cosmetic_removal'), (cosmetic['owner'], cosmetic['accounting']))
+        self.assertEqual((2, True), (end['expected_hp'], end['matches_settlement']))
+        self.assertNotIn('accounting', list(DAMAGE.terrain_links(rows[:-1]))[-1])
+        self.assertIsNone(DAMAGE.settlement_health(dict(lowest_hp=2, highest_hp=0, base_hp=7, entry_missing_hp=0)))
+
+    def test_reaction_origin(self):
+        """Two arms by the same actor have distinct receipts. Panic needs the very same frame."""
+        def result(history, name):
+            """Model one committed local result."""
+            return dict(event='result', source_scope='friendly', decision=history//10,
+                        history=history, source=8, ability_id=3, ability=name)
+        rows = [dict(event='chosen', decision=1, unit=8, kind='action', accepted=True, ability_id=3,
+                     ability='overwatch'), result(10, 'overwatch'), result(11, 'OverwatchShot'),
+                result(20, 'overwatch'), result(21, 'OverwatchShot'), result(22, 'HunkerDown'),
+                dict(event='effect_observation', effect_name='Panicked', history=22, unit=8)]
+        self.assertEqual(['reaction_after_accepted_arm', 'no_matching_order', 'reaction_after_unmatched_arm',
+                          'panic_observed'], [r['origin'] for r in DAMAGE.friendly_origins(rows)])
 
     def test_exact_ref_and_conflicting_terrain(self):
         """An enemy can lose six HP in the same frame without inheriting a nearby actor."""

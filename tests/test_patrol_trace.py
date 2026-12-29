@@ -26,6 +26,17 @@ class PatrolTrace(unittest.TestCase):
         decision['path_tiles'] = 1
         self.assertEqual('invalid', evidence.movement_review(decision, [], [])['plan_reason'])
 
+    def test_alert_source_has_a_separate_clock(self):
+        """A last snapshot can be stale. Historical status on the actual source frame takes priority."""
+        actor = dict(event='unit', id=7, seq=2, incapacitated=True, unconscious=True)
+        alert = dict(event='red_alert_evidence', observer=33, history=22, source=7, analyzed_history=21, seq=3)
+        later = dict(alert, observer=34, seq=4, source_incapacitated=False, source_unconscious=False)
+        rows = [actor, alert, later, dict(alert, analyzed_history=23)]
+        old, direct = evidence.alert_sources(rows, set())
+        self.assertEqual(('previous_record', True), (old['basis'], old['unconscious']))
+        self.assertEqual(('analyzed_frame', False), (direct['basis'], direct['incapacitated']))
+        self.assertEqual([direct], list(evidence.alert_sources(rows, {2})))
+
     def test_zip_interruption_and_change_of_position(self):
         """A different path, an early endpoint and two alerts must remain independent observations."""
         alternate = PLAN.replace('3,5,0', '3,5,1')

@@ -80,13 +80,20 @@ class SecondContact(unittest.TestCase):
             "foreach Frame.IterateByClassType(class'XComGameState_AIUnitData', Observer)", "foreach Frame.actors(Observer)").replace(
             "for (Index = 0; Index < Min(Observer.GetAlertCount(), 32); ++Index)", "for Index in range(min(Observer.GetAlertCount(), 32))")
         body = re.sub(r'Emit\("red_alert_evidence", (.*?);', r'{ Detail = \1; Emit("red_alert_evidence", Detail); }',
-                      body.replace('Index);\n        }', 'Index;\n        }'), flags=re.S)
+                      body.replace('Frame.HistoryIndex));', 'Frame.HistoryIndex);'), flags=re.S)
         rows = []
         previous = NS(RedAlertCause="none")
+        subject = NS(ObjectID=1, IsIncapacitated=lambda: True, IsUnconscious=lambda: True, bRemoved=False)
+        history = NS(GetGameStateForObjectID=lambda key, mode, frame: subject if frame == 250 else None)
+        fields = compile_fragment("AlertSourceFields", "SourceID,AnalyzedIndex,FrameIndex",
+            function_body(source, "AlertSourceFields"), dict(RecordedHistory=history,
+                XComGameState_Unit=lambda unit: unit, eReturnType_Reference=0, string=str))
+        self.assertEqual("", fields(1, 250, 249))
+        self.assertEqual("", fields(3, 250, 251))
         record = compile_fragment("RecordAlertFrame", "Frame,BeforeIndex", body,
             dict(FullIntel=self.fx.full_intel, bLimitReported=False, eAC_None="none", eReturnType_Reference=0,
                  XComGameState_AIUnitData=lambda obj: obj, RecordedHistory=NS(GetGameStateForObjectID=lambda *args: previous),
-                 Emit=lambda *row: rows.append(row)))
+                 AlertSourceFields=fields, Emit=lambda *row: rows.append(row)))
         entries = [NS(AlertCause=c, AlertSourceUnitID=u, HistoryIndex=h)
                    for c, u, h in [("script", 0, 245), ("seen", 1, 250)]]
         actors = [NS(ObjectID=i, m_iUnitObjectID=i+10, RedAlertCause=c, GetAlertCount=lambda: 2,
@@ -97,6 +104,8 @@ class SecondContact(unittest.TestCase):
         self.assertIn("|observer=10|cause=script", rows[0][1])
         self.assertIn("|source=0|analyzed_history=245", rows[1][1])
         self.assertIn("|source=1|analyzed_history=250", rows[3][1])
+        self.assertIn("|source_unconscious=True", rows[3][1])
+        self.assertNotIn("source_unconscious", rows[1][1])
         previous.RedAlertCause = "seen"
         record(NS(HistoryIndex=254, actors=actors[1:]), 253)
         self.assertEqual(len(rows), 4)

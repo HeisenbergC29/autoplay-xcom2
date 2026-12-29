@@ -330,6 +330,31 @@ private static function float ConeEffectMean(XComGameState_Unit Enemy, out strin
     return MeanWeaponDamage(Part.Damage, Part.PlusOne);
 }
 
+/** Small additional cost of losing the last available responder. Mindspin
+ * contests current Psi Offense against Will. A visible cone is already
+ * weighted by its damage and reach. Neither capability predicts intent.
+ */
+static function float SoloPressure(XComGameState_Unit Soldier, XComGameState_Unit Enemy)
+{
+    local bool bMind, bClaws;
+    local float Margin;
+
+    if (Soldier == none || Enemy == none || !Soldier.IsEnemyUnit(Enemy)
+        || !Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.bRemovedFromPlay)
+        return 0.0;
+    bMind = Enemy.FindAbility('Mindspin').ObjectID > 0 && !Soldier.IsRobotic()
+        && !Soldier.IsImmuneToDamage('Mental');
+    bClaws = Enemy.FindAbility('ScythingClaws').ObjectID > 0 && !Soldier.IsImmuneToDamage('Melee');
+    if ((!bMind && !bClaws) || !class'APX_LastSoldier'.static.IsAlone(Soldier))
+        return 0.0;
+    if (bMind)
+    {
+        Margin = Enemy.GetCurrentStat(eStat_PsiOffense) - Soldier.GetCurrentStat(eStat_Will);
+        return FClamp(0.12 + Margin * 0.002, 0.04, 0.20);
+    }
+    return 0.06;
+}
+
 /** Evaluate an already qualified single target from loaded declarations.
  * Current offense is combined with the equipped primary weapon's flat aim.
  * Ability potential only changes the value of an estimated elimination.

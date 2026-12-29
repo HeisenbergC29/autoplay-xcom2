@@ -405,6 +405,10 @@ def shot_prediction(choice, prefix, protected=False):
     if not isinstance(gate, str) or not re.fullmatch('[a-z_]{1,32}', gate):
         return None
     if gate != 'priced':
+        blocker = data.get('blocker')
+        if (gate in ('source_class', 'target_class') and isinstance(blocker, str)
+                and re.fullmatch(r'[A-Za-z0-9_]{1,128}/[A-Za-z0-9_]{1,128}', blocker)):
+            return dict(gate=gate, blocker=blocker)
         return {'gate': gate}
     for key, pattern in (('table', r'-?\d{1,10}(?:/\d{1,10}){3}'), ('part', r'\d{1,10}(?:/\d{1,10}){4}')):
         if not isinstance(data.get(key), str) or not re.fullmatch(pattern, data[key]):
@@ -486,9 +490,10 @@ def bind_shot_prediction(choice, prefix, slot):
     return True
 
 
-def shot_comparison(choice, history, protected=False, with_bind=False):
+def shot_comparison(choice, history, protected=False, with_bind=False, stationary=False):
     """Attach the two pre-action predictions only to the same unambiguous receipt."""
-    if (str(choice.get('ability')).casefold() != 'standardshot' or choice.get('kind') != 'action'
+    supported = ('standardshot', 'sniperstandardfire', 'pistolstandardshot') if stationary else ('standardshot',)
+    if (str(choice.get('ability')).casefold() not in supported or choice.get('kind') != 'action'
             or history < 0 or type(choice.get('shot_history')) is not int or choice['shot_history'] != history
             or not all(positive(choice.get(key)) for key in ('unit', 'ability_id', 'shot_item', 'target'))
             or type(choice.get('target_index')) is not int or choice['target_index'] < 0
@@ -1874,6 +1879,22 @@ def fire_stop_matches(order, stop):
     return bool(ability) and (not target or reason in ('duplicate_target', 'target', 'target_check'))
 
 
+def cache_difference(token):
+    """Preserve two counts and first missing/extra references without inferring which action was legal."""
+    if not isinstance(token, str) or len(token) > 60:
+        return None
+    try:
+        owned, cached, missing, extra = token.split('/')
+        owned, cached = marker_int(owned, 1, 128), marker_int(cached)
+        if owned == cached:
+            return None
+        if cached > 128 and (missing, extra) == ('unknown', 'unknown'):
+            return dict(owned=owned, cached=cached, missing=None, extra=None)
+        return dict(owned=owned, cached=cached, missing=marker_int(missing), extra=marker_int(extra))
+    except (ValueError, TypeError):
+        return None
+
+
 def fire_price_stop(token, order):
     """Accept one bounded v160 rejection. Malformed detail cannot invalidate an independent order."""
     if order['gate'] != 'unpriced' or not token or len(token) > 112:
@@ -1915,6 +1936,8 @@ def fire_order(markers, history, start, owner, with_price=False):
             return None
         if with_price and (stop := fire_price_stop(fields.get('price_stop'), row)):
             row['price_stop'] = stop
+            if stop['reason'] == 'cache_count' and (diff := cache_difference(fields.get('cache_lists'))):
+                row['cache_lists'] = diff
         return row
     except (ValueError, KeyError, IndexError):
         return None
@@ -1928,6 +1951,9 @@ def fire_summary(row):
     if stop := order.get('price_stop'):
         offers += (f" price_stop={stop['stage']}/{stop['reason']} unit={stop['unit']} "
                    f"ability={stop['ability_id']} weapon={stop['weapon_id']} target={stop['target']}")
+    if diff := order.get('cache_lists'):
+        offers += (f" owned={diff['owned']} cached={diff['cached']} "
+                   f"first_missing={diff['missing']} first_extra={diff['extra']}")
     return (f"    D{row['decision']} fire_order {order['source']} gate={order['gate']} entry={order['entry']} "
             f"actors={order['actors']} targets={order['targets']} winners={order['winners']} "
             f"qualified={order['qualified']} {offers} response={row['status']}")
@@ -2317,7 +2343,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2500,7 +2526,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if choice['seq'] in invalid:
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
-        if standard and item['history'] == history and (comparison := shot_comparison(choice, history, protected, with_bind)):
+        if (standard and item['history'] == history and (comparison := shot_comparison(
+                choice, history, protected, with_bind, stationary=revisions == ['mission-report-v203']))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']
@@ -2662,6 +2689,32 @@ def attach_routes(records, decisions, patrol):
         item['movement_review'] = review
 
 
+def alert_sources(records, invalid):
+    """Keep simultaneous observers independent of movement receipts and distinguish earlier samples."""
+    units = {}
+    for row in records:
+        if row.get('seq') in invalid:
+            continue
+        if row['event'] == 'unit' and positive(row.get('id')):
+            units[row['id']] = row
+        if row['event'] != 'red_alert_evidence':
+            continue
+        source, observer, history = (positive(row.get(k)) for k in ('source', 'observer', 'history'))
+        analyzed = positive(row.get('analyzed_history'))
+        if not source or not observer or not analyzed or not history or analyzed > history:
+            continue
+        sample = units.get(source, {})
+        flags = row.get('source_incapacitated'), row.get('source_unconscious')
+        exact = all(type(flag) is bool for flag in flags)
+        if not exact:
+            flags = sample.get('incapacitated'), sample.get('unconscious')
+        if not all(type(flag) is bool for flag in flags):
+            continue
+        yield dict(observer=observer, source=source, history=history, analyzed_history=analyzed,
+                   cause=row.get('cause'), basis='analyzed_frame' if exact else 'previous_record',
+                   sample_seq=None if exact else sample.get('seq'), incapacitated=flags[0], unconscious=flags[1])
+
+
 def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp):
     """Keep anonymous death notices disjoint from identified casualties and health changes."""
     traces, deaths = [], []
@@ -2676,13 +2729,13 @@ def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp)
                 and r['seq'] not in paired]
     return dict(decisions=decisions, counts=dict(Counter(row['status'] for row in decisions)),
                 controller_traces=len(traces), unpaired_friendly_result_seqs=unpaired,
-                death_notices=deaths, unexplained_net_hp=net_hp)
+                death_notices=deaths, unexplained_net_hp=net_hp, alert_sources=list(alert_sources(records, invalid)))
 
 
 def forecast_text(slot):
     """Describe a decision-time estimate using only fields present in that recording."""
     if slot['gate'] != 'priced':
-        return slot['gate']
+        return slot['gate'] + (f" effect={slot['blocker']}" if 'blocker' in slot else '')
     detail = f"kill={slot['kill']:.2%} expected HP loss={slot['loss']:.3f}"
     if 'shield_loss' in slot:
         detail += (f" shield loss={slot['shield_loss']:.3f}/{slot['shield']:g} stock={slot['stock']}"
@@ -2705,6 +2758,11 @@ def summary_lines(report):
     lines = [f"  Decision evidence   controller traces={report['controller_traces']}, {counts}".rstrip(', ')]
     if unpaired:
         lines.append(f"  Friendly results without a matched order={unpaired} (may include reactions or manual actions)")
+    for observation in report.get('alert_sources', ()):
+        if observation['incapacitated'] or observation['unconscious']:
+            lines.append(f"    Alert H{observation['history']} observer={observation['observer']} "
+                         f"source={observation['source']} incapacitated={observation['incapacitated']} "
+                         f"unconscious={observation['unconscious']} basis={observation['basis']}")
     for row in report['decisions']:
         if review := row.get('cone_retreat'):
             fields = review['forecast']
@@ -2763,7 +2821,7 @@ def summary_lines(report):
                 if role not in comparison:
                     continue
                 slot = comparison[role]
-                lines.append(f"    D{row['decision']} StandardShot item={comparison['item']} "
+                lines.append(f"    D{row['decision']} {row['ability']} item={comparison['item']} "
                              f"{role} target={slot['target']} forecast {forecast_text(slot)}")
         if row['status'] not in ('matched_result', 'end_turn_requested'):
             unit = row.get('unit') or '?'

@@ -11,6 +11,7 @@ struct ShotPair
     var XComGameState_Item Weapon;
     var XComGameState_Unit Target;
     var int Slot;
+    var AvailableTarget NativeTarget;
     var float APValue;
     var bool bRead;
 };
@@ -68,6 +69,7 @@ function Note(XComGameState_Ability Ability, XComGameState_Unit Target, int Slot
     Pair.Weapon = Ability.GetSourceWeapon();
     Pair.Slot = Slot;
     Pair.APValue = Value;
+    Pair.NativeTarget = Candidate.AvailableTargets[Slot];
     if (Ability.bRemoved || Ability.ObjectID != Candidate.AbilityObjectRef.ObjectID
         || Target.ObjectID != Candidate.AvailableTargets[Slot].PrimaryTarget.ObjectID
         || Pair.Weapon == none || Pair.Weapon.ObjectID <= 0
@@ -164,4 +166,98 @@ function string Describe(TTile Destination, float Credit)
     Pair = Pairs[Selected];
     return Detail @ "paired_ability=" $ Pair.Ability.ObjectID @ "paired_weapon=" $ Pair.Weapon.ObjectID
         @ "paired_target=" $ Pair.Target.ObjectID @ "paired_slot=" $ Pair.Slot @ "paired_ap=" $ Pair.APValue;
+}
+
+/** Compare the best affordable shot with supported destination lanes. An unknown
+ * lane can still be worth its current price. Never assume a future attack.
+ */
+static function float SupportLoss(float AfterAP, float Possible, float Relief, bool bStockControl)
+{
+    local float Lost;
+
+    Lost = FMax(0.0, AfterAP - FMax(0.0, Possible));
+    if (Lost <= 0.0)
+        return 0.0;
+    // Keep an escape competitive even when a current shot is expensive.
+    if (bStockControl && Possible <= 0.0)
+        Lost += 4.0;
+    return FMin(Lost, 16.0 + FMax(0.0, 8.0 - Relief * 0.1));
+}
+
+/** Read the same weapon and visible target as the AP scan. For an ordinary
+ * rifle without Squadsight, check native sight distance in world units too.
+ * Remote LOS alone does not grant a target to the player.
+ */
+private function int RemoteLane(ShotPair Pair, TTile Destination)
+{
+    local float Radius;
+    local vector Delta;
+
+    if (Pair.Ability.GetSourceWeapon() != Pair.Weapon || Pair.Ability.bRemoved
+        || Pair.Target.bRemoved || !Pair.Target.IsAlive() || `XWORLD == none
+        || `XCOMHISTORY.GetGameStateForObjectID(Pair.Target.ObjectID) != Pair.Target)
+        return -1;
+    if (Pair.Ability.GetMyTemplateName() == 'StandardShot'
+        && Shooter.FindAbility('Squadsight').ObjectID <= 0
+        && class'APX_RepositionPlanner'.static.SupportsForecast(Pair.Ability))
+    {
+        Radius = Shooter.GetCurrentStat(eStat_SightRadius)
+            * class'XComWorldData'.const.WORLD_METERS_TO_UNITS_MULTIPLIER;
+        Delta = `XWORLD.GetPositionFromTileCoordinates(Destination)
+            - `XWORLD.GetPositionFromTileCoordinates(Pair.Target.TileLocation);
+        if (Radius > 0.0 && VSize(Delta) > Radius + class'XComWorldData'.const.WORLD_StepSize)
+            return 0;
+    }
+    return class'APX_RepositionPlanner'.static.PoisonExitShotLane(Shooter, Destination, Pair.Ability, Pair.Target);
+}
+
+/** Price at most sixteen actual slots once, after the full path passed the
+ * movement gates. Missing evidence preserves the AP estimate. Costs and the
+ * small escape preference affect ranking only, never order eligibility.
+ */
+function float PriceSupport(XComGameState_Unit Soldier, TTile Destination, float BaseScore,
+    float AfterAP, float BeforeRisk, float AfterRisk, out string Detail)
+{
+    local ShotPair Pair;
+    local int Lane, Excluded, Unknown;
+    local bool bControl;
+    local float Possible, Loss, Escape;
+
+    Detail = "";
+    if (bPartial || bLimited || Pairs.Length == 0 || !Current(Soldier, HistoryIndex))
+        return BaseScore;
+    foreach Pairs(Pair)
+    {
+        Lane = RemoteLane(Pair, Destination);
+        if (Lane != 0)
+        {
+            Possible = FMax(Possible, Pair.APValue);
+            if (Lane < 0)
+                ++Unknown;
+        }
+        else
+        {
+            ++Excluded;
+            if (Pair.Target.FindAbility(class'X2Ability_Viper'.default.BindAbilityName).ObjectID > 0
+                && class'APX_RepositionPlanner'.static.ReadNominalMissDamage(
+                    Pair.Ability.GetMyTemplate(), Pair.Weapon, Pair.Target) >= 1.0)
+                bControl = true;
+        }
+    }
+    Loss = SupportLoss(AfterAP, Possible, BeforeRisk - AfterRisk, bControl);
+    if (Pairs.Length == 1 && BeforeRisk - AfterRisk > 40.0)
+        Escape = class'APX_LastSoldier'.static.BindEscapeValue(Soldier, Pairs[0].Ability,
+            Pairs[0].Target, Pairs[0].NativeTarget, Destination, BeforeRisk, AfterRisk);
+    if (!Current(Soldier, HistoryIndex))
+        return BaseScore;
+    // A turn-ending pistol that cannot kill the binder is a poor reason
+    // to stay within reach. Other targets or spare AP disable this relief.
+    if (Escape > 0.0)
+        Loss = FMin(Loss, Escape * 0.5);
+    Detail = "support_line=" $ Soldier.ObjectID @ "history=" $ HistoryIndex
+        @ "slots=" $ Pairs.Length @ "excluded=" $ Excluded @ "unknown=" $ Unknown
+        @ "after_ap=" $ AfterAP @ "possible=" $ Possible @ "loss=" $ Loss
+        @ "stock_control=" $ bControl @ "bind_escape=" $ Escape
+        @ "dest=" $ Destination.X $ "," $ Destination.Y $ "," $ Destination.Z;
+    return class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(BaseScore, Loss) + Escape;
 }
