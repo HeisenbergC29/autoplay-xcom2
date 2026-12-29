@@ -147,7 +147,7 @@ def compile_fragment(name, params, body, env):
         for op,part in zip(parts[1::2],parts[2::2]):
             value+=(' + " " + ' if op=="@" else " + ")+"str("+part+")"
         return match[1]+value+";"
-    body=re.sub(r"((?:MoveDiagnostic|Detail|Priorities|CurrentContactEvidence|StandardFields)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
+    body=re.sub(r"((?:MoveDiagnostic|Detail|Priorities|CurrentContactEvidence|BestContactEvidence|StandardFields)\s*=\s*|return\s+)([^;]*[@$][^;]*);",concat,body)
     body=re.sub(r"\+\+(\w+);",r"\1 += 1;",body)
     translated = re.sub(r"\bif __UC_ELIF__\s+and\s+", "elif ", translate_body(body))
     translated = translated.replace("if __UC_ELSE__:", "else:")
@@ -320,7 +320,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
                      ready_bounds=(), concealment_urgent=None, budget_observation=None,
                      observe_budget=True, bleeding=False, deadline=False,
                      current_cohesion=0, local_risk=0, origin_risk=0, evacuating=False, immediate_threats=False,
-                     sweep_failure=None, explosion=None, snapshot=None, tile_map=None, doors=None):
+                     sweep_failure=None, explosion=None, snapshot=None, tile_map=None, doors=None, rally=None):
         """One invocation of the real prefix/local/fallback flow with shared native doubles."""
         def assess(unit,path,units,interactives,complete,reason,horizon,pairs,tiles,los,detail,require,slot=None):
             """Model UC out parameters and capture the work of each candidate."""
@@ -346,7 +346,8 @@ class RoutineContactBudgetTests(unittest.TestCase):
         should_observe = compile_fragment("ShouldObserveBudgetPreparation",
             "Previous,bSingleBlue,ContactStatus,ContactReason",
             function_body(source,"ShouldObserveBudgetPreparation"),{})
-        env = dict(Poison=observer, InitialMap=tile_map,
+        env = dict(Poison=observer, InitialMap=tile_map, InitialStretch=2 if rally else 0,
+                   RallyPositions=UCArray(), InitialSpacing=0, RallyGain=rally,
                    Doors=doors or NS(CrossingRisk=lambda *_: 0),
                    Contact=NS(AssessRoute=assess,PathStatusPenalty=self.penalty,
                               DescribeRouteContact=self.describe),
