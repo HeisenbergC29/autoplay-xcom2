@@ -1,8 +1,8 @@
 # Stan przekazania projektu — 29 grudnia 2026
 
-**Źródła do wspólnej próby to v202.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v202.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
+**Źródła do wspólnej próby to v203.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v203.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
 
-Pierwsza kompilacja v202 z `9a8c643` przerwała się podczas analizy. [Poprawka #649](experiment-649-v202-build.pl.md) przywraca kolejność deklaracji wymaganą przez WOTC. Rewizja raportu pozostaje taka sama, dlatego przy ponownej próbie sprawdź SHA paczki w #4.
+Po [naprawie kompilacji #649](experiment-649-v202-build.pl.md) próba v202 na Gas Station zakończyła się porażką z wynikiem −19 100. [Zmiany z #651](experiment-651-squad-support.pl.md) obejmują dziewięć obszarów. Sprawdź wsparcie przy otwarciu, rzeczywiste oferty po ruchu, pomoc przed strzałem, możliwość ponownego Bind, zachowanie ostatniego żołnierza oraz rozliczenie HP i źródeł alarmu. W grze sprawdź wpis `mission-report-v203`. Potrzebna jest jedna wspólna próba po kompilacji.
 
 ## Co już było w źródłach
 
@@ -11,7 +11,7 @@ Pierwsza kompilacja v202 z `9a8c643` przerwała się podczas analizy. [Poprawka 
 - W v195 prace [#608](experiment-608-focus-retreat.pl.md)–[#626](experiment-626-legacy-validation.pl.md) objęły zagrożenia, wycenę strzału, odzyskanie kontroli, kolejność zespołową, drugi kontakt, [wspólne podejście patrolu](experiment-622-shared-approach.pl.md) i historię HP. Doszły [ocena pól](experiment-628-tile-contact.pl.md), [ujawnienie całej drużyny](experiment-630-squad-reveal.pl.md) oraz [okna i drzwi](experiment-632-quiet-doors.pl.md).
 - [Raport v195](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4#issuecomment-8185510164) z bazy `f3ab1c8db3452dc8aa99a6ecc62e22e87917a989` zawiera zwycięstwo Gas Station +200 i porażkę Cemetery −12 000. Suma −11 800. Starsza kopia v182 jest osobną sesją. Interwencje nie przekreślają obserwacji z potwierdzonych odcinków automatycznych. Brakuje potwierdzenia samodzielnego ukończenia siedmiu etapów.
 
-## Co sprawdzić po v202
+## Wcześniejszy cykl v202
 
 [Plan dziewięciu zadań](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1#issuecomment-8185511745) obejmuje #634, #636, #638, #640, #642, #644, #646, #647 i #648. W [karcie próby](trial-v202.pl.md) do każdego obszaru dołączono dokument zmian. Przy ograniczonym budżecie Actions końcowe tematy połączono w [PR #645](https://github.com/HeisenbergC29/autoplay-xcom2/pull/645). Używaj dokładnego SHA wskazanego w #4.
 
