@@ -137,7 +137,7 @@ class SkillFixture:
         body = body.replace("RejectedSkillFrame", "Case.rejected")
         env = dict(BestUnit=self.unit, BestAction=self.order, Ability=self.first, BestTargetIndex=slot,
                    Case=self, DetonationCaptureFrame=self.f.frame, MissionRecorder=None, StatusNoPlan='no_plan',
-                   bPreparingRun=False,bGrappling=False,INDEX_NONE=-1,
+                   bPreparingRun=False,bGrappling=False,INDEX_NONE=-1,ScreenTargetID=0,
                    StopWithStatus=self.stop, OwnedAbilityID=self.first.ObjectID,
                    FocusHistoryIndex=self.f.index, PlayerRef=ref(1), bArea=False, FMax=max, DecisionInterval=0.2,
                    Refresh=lambda *args: self.skill.RefreshOrder(*args)[0], CanUseAction=self.budget,

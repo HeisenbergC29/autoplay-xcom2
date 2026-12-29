@@ -72,7 +72,7 @@ class DecisionDispatchTests(unittest.TestCase):
         names = re.findall(r'Plan\.(\w+)\s*=', body)
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(vars(schema)) - set(names), {
-            'ChosenTargetID','ConeReview','DispatchedContactEvidence','OrderGuard','PatrolOrderHistory',
+            'ChosenTargetID','ScreenTargetID','bOpeningDoor','ConeReview','DispatchedContactEvidence','OrderGuard','PatrolOrderHistory',
             'SubmittedContext','bCheckApproach','bGrappling','bLeftWhileConcealed','bPairedFire',
             'bPatrolArm','bPatrolOpener','bPreparingRun','bSuccess'})
         env = {name: object() for name in names}

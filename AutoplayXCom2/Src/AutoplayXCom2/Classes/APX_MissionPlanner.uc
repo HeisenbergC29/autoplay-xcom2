@@ -3977,11 +3977,12 @@ static function bool ChooseTimedBerserkerObjective(XComGameState_Unit Soldier,
 static function bool ChooseRoutePrefix(XComGameState_Unit UnitState,
     XGUnit UnitVisualizer, TTile GoalTile, out array<TTile> Path,
     optional bool bCombatRoute, optional APX_RouteTempo RouteTempo,
-    optional int CurrentTurn)
+    optional int CurrentTurn, optional bool bQuietApproach)
 {
     local array<TTile> FullPath, CandidatePath;
     local int Index, PathIndex;
     local bool bSafe, bRequireSupport;
+    local bool bQuiet, bFoundQuiet;
     local float StartSupport, PathCost, CandidateValue, BestValue;
 
     Path.Length = 0;
@@ -4025,8 +4026,13 @@ static function bool ChooseRoutePrefix(XComGameState_Unit UnitState,
             if (RouteTempo != none && !bCombatRoute)
                 CandidateValue -= RouteTempo.PenaltyFor(
                     UnitState.ObjectID, GoalTile, FullPath[Index], CurrentTurn);
-            if (CandidateValue > BestValue)
+            // Compare actual rebuilt paths. Prefer stopping before a closed
+            // door or window rather than guessing an edge from a smoothed point.
+            bQuiet = bQuietApproach && UnitState.IsConcealed()
+                && class'APX_DoorCrossing'.static.CrossingRisk(UnitState, CandidatePath) == 0;
+            if ((bQuiet && !bFoundQuiet) || (bQuiet == bFoundQuiet && CandidateValue > BestValue))
             {
+                bFoundQuiet = bQuiet;
                 BestValue = CandidateValue;
                 Path = CandidatePath;
             }
@@ -6471,7 +6477,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local int ContactStatus;
     local bool bInspectContact, bPrioritizeRoutineContact, bLimitLocalExposure;
     local int FieldBand;
-    local bool bSeekGreen;
+    local bool bSeekGreen, bNoisyPrefix;
     local int RevealedContactSlot;
     local string CurrentContactEvidence, RiskyContactEvidence, BestContactEvidence;
     local string LocalContactEvidence, MemoryContactEvidence;
@@ -6624,7 +6630,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     // action whenever the necessary detour initially increases direct distance.
     bPrefixAttempted = bRoutineRoute && (!bCombatGoal || class'APX_FullIntel'.default.EnableFullIntel);
     if (bPrefixAttempted && ChooseRoutePrefix(UnitState, UnitVisualizer, GoalTile, Path, bCombatGoal,
-            (bInspectContact ? RouteTempo : none), CurrentTurn))
+            (bInspectContact ? RouteTempo : none), CurrentTurn, bInspectContact))
     {
         bPrefixFound = true;
         Score = ScoreRouteAdvance(SquadPositionScore(UnitState, UnitState.TileLocation),
@@ -6683,6 +6689,8 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 Score = ApplyConstructiveSoftPenalty(Score,
                     FMax(0.0, CandidateRisk - CurrentRisk) * 0.6);
                 FieldBand = 0;
+                bNoisyPrefix = bInspectContact && UnitState.IsConcealed()
+                    && class'APX_DoorCrossing'.static.CrossingRisk(UnitState, Path) > 0;
                 if (bInspectContact && TileMap != none)
                     FieldBand = TileMap.PlanningBand(Path);
                 CoverRisk = 0.0;
@@ -6717,7 +6725,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         VisibleEnemies, MeleeThreatReaches, ThreatWeights, CurrentRisk)
                         && BlueRouteExplosiveSafe(UnitState, Path,
                             VisibleEnemies, RemainingTempoCoverChecks, ExplosionSnapshot);
-                if (bSecondBlue && (ContactStatus != 0 || FieldBand != 0 || CoverRisk > 0.0
+                if (bSecondBlue && (ContactStatus != 0 || FieldBand != 0 || bNoisyPrefix || CoverRisk > 0.0
                     || !bTempoCurrentPathSafe))
                 {
                     // Do not rescue a last-AP fast continuation from Unknown
@@ -6730,7 +6738,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                         MoveDiagnostic = MoveDiagnostic @ "prefix_full_blue_safe=not_checked";
                     Path.Length = 0;
                 }
-                else if (bInspectContact && (ContactStatus == 1 || FieldBand > 0))
+                else if (bInspectContact && (ContactStatus == 1 || FieldBand > 0 || bNoisyPrefix))
                 {
                     // Confirmed contact is less attractive than a verified
                     // safe local alternative; it remains a legal fallback.
@@ -6740,8 +6748,11 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                     bSeekGreen = ContactStatus == 0 && FieldBand == 1;
                     RiskyContactEvidence = CurrentContactEvidence;
                     RiskyRouteScore = Score;
-                    if (ContactStatus == 0)
+                    if (ContactStatus == 0 && TileMap != none)
                         RiskyRouteScore = TileMap.RankField(FieldBand, Score, 3.0, ContactStatus);
+                    if (bNoisyPrefix && ContactStatus == 0 && FieldBand == 0)
+                        RiskyRouteScore = ApplyConstructiveSoftPenalty(Score,
+                            class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty);
                     // Contact caution does not erase independently observed
                     // explosive cover risk when this route is unavoidable.
                     RiskyRouteCoverRisk = CoverRisk;
@@ -7052,6 +7063,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
                 if (bSecondBlue && ContactStatus != 0)
                     continue;
             }
+            if (!bCoverUrgent && UnitState.IsConcealed()
+                && (bSecondBlue || bNoisyPrefix)
+                && class'APX_DoorCrossing'.static.CrossingRisk(UnitState, CandidatePath) != 0)
+                continue;
             if (TileMap != none)
             {
                 FieldBand = TileMap.PlanningBand(CandidatePath);

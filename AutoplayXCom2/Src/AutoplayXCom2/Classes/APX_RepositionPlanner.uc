@@ -162,7 +162,9 @@ static function int PoisonExitShotLane(XComGameState_Unit Soldier, TTile Tile,
     return 1;
 }
 
-/** Match one current ability instance in this player's input cache, rejecting duplicates. */
+/** Match one current ability in the player's input cache. Only the neutral
+ * door interaction may proceed concealed, subject to its own target checks.
+ */
 static function bool MobilityOffer(XComGameState_Unit Soldier, XComGameState_Ability Ability, int HistoryIndex,
     out GameRulesCache_Unit Cache, out AvailableAction Order)
 {
@@ -170,7 +172,8 @@ static function bool MobilityOffer(XComGameState_Unit Soldier, XComGameState_Abi
     local int Count;
 
     if (!class'APX_NativeSkill'.static.CurrentActor(Soldier, Ability, HistoryIndex)
-        || Soldier.IsConcealed() || Ability.GetMyTemplate() == none
+        || Ability.GetMyTemplate() == none
+        || (Soldier.IsConcealed() && Ability.GetMyTemplateName() != 'Interact_OpenDoor')
         || !class'APX_EnemyKnowledge'.static.HasPlayerInputTrigger(Ability.GetMyTemplate())
         || !`TACTICALRULES.GetGameRulesCache_Unit(Soldier.GetReference(), Cache)
         || Cache.UnitObjectRef.ObjectID != Soldier.ObjectID || Cache.LastUpdateHistoryIndex != HistoryIndex)
