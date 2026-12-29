@@ -14,17 +14,19 @@ def bind_fields(geometry, rules):
     """Reuse the actual v192 patrol projection and group checks. Adapt UC instance data and native out values."""
     source = CONTACT.read_text()
     state = NS(Fields=UCArray(), Observers=UCArray(), LosingConcealment=UCArray(),
-               ExposedMembers=UCArray(), AdditionalGroups=UCArray())
+               ExposedMembers=UCArray(), AdditionalGroups=UCArray(), FixedGroups=UCArray(), SampleGroups=UCArray())
     env = dict(vars(geometry.uc), State=state, TACTICALRULES=rules, eTeam_XCom=1, CT_None=0,
-               Min=min, Max=max, Len=len, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False, RevealGroups=UCArray()),
+               Min=min, Max=max, Len=len, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False, RevealGroups=UCArray(), PossibleGroups=UCArray()),
                ObserverDefaults=lambda: NS(Directions=UCArray(), Detection=0))
     properties = "FieldMover FieldWorld FieldHistory FieldFrame FieldRebuilds bFieldIncomplete Observers Fields ForecastRays RoadBand RoadGroup LandingBand LandingGroup"
     properties += " AfterRevealCount bOpeningView IntendedGroup LosingConcealment ExposedMembers AdditionalGroups RevealWitnesses bUncertainReveal"
+    properties += " FixedGroups SampleGroups bCompareTeam bMoreFronts TeamCount"
     for name, args in (
         ("FieldIsCurrent", ""), ("AddFieldObserver", "UnitID"),
         ("BeginFields", "Soldier,KnownUnits,bComplete,HistoryIndex,bForOpening=False"),
         ("EntryWitness", "Tile,RevealGroups"), ("ApproachWitness", "Observer,Goal,Tile"),
-        ("ForecastWitness", "Tile"), ("ReadField", "Tile,bLanding"),
+        ("ForecastWitness", "Tile"), ("AddFronts", "Sources,UnionGroups"),
+        ("BeginTeamComparison", ""), ("ExtendsFronts", "Cell"), ("ReadField", "Tile,bLanding"),
         ("RouteBand", "Path"), ("PlanningBand", "Path"), ("RankField", "Band,Value,Threshold,ChargedStatus"),
         ("DescribeFields", "Path"), ("SetOpeningTarget", "Enemy"), ("ObserveReveal", "Member,Outcome"),
         ("NeedsRevealMove", "UnitID"), ("SafeAfterOpening", "UnitID,Tile"), ("DescribeReveal", ""),
@@ -32,6 +34,11 @@ def bind_fields(geometry, rules):
         body = function_body(source, name)
         for old, new in (
                 ("class'APX_FullIntel'.default.", "FullIntel."),
+                ("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)", "foreach XCOMHISTORY.roster(Member)"),
+                ("class'APX_SquadPlanner'.static.", "Squad."),
+                ("local int Count, SavedRays;", "Count = 0; SightGroups = UCArray();"),
+                ("Combined = FixedGroups;", "Combined = UCArray(FixedGroups);"),
+                ("Fields[Index].PossibleGroups = SampleGroups;", "Fields[Index].PossibleGroups = UCArray(SampleGroups);"),
                 ("class'XComGameState_Unit'", "'unit'"),
                 ("local int Index, Result;", "Result = 0;"),
                 ("local int Segment, Result;", "Result = 0; Angle = 0;"),
@@ -111,6 +118,26 @@ class FieldCases(unittest.TestCase):
     def route(self, *steps):
         """Evaluate only steps after the occupied start."""
         return self.map.RouteBand(UCArray([self.start, *steps]))
+
+    def test_squad_union_and_approach(self):
+        """A second independent patrol matters even with no AP on the far flank."""
+        for ids in ((41, 42, 42), (42, 41), (42, 42)):
+            combined = UCArray()
+            self.map.AddFronts(UCArray(ids), combined)
+            self.assertEqual(len(set(ids)), len(combined))
+        self.fx.groups[41].IsEngaged = lambda: False
+        self.observe(self.geometry.friend.TileLocation, self.fx.target.ObjectID)
+        self.begin()
+        self.map.BeginTeamComparison()
+        self.assertIn(41, self.map.State.FixedGroups)
+        self.assertFalse(self.map.ExtendsFronts(NS(EndGroup=41, PossibleGroups=[], RevealGroups=[41])))
+        path = UCArray([self.start, self.end])
+        self.assertEqual(1, self.map.PlanningBand(path))
+        self.assertTrue(self.map.State.bMoreFronts)
+        self.assertAlmostEqual(4.8, self.map.RankField(1,12,4,0))
+        self.assertIn("team_fronts=2", self.map.DescribeFields(path))
+        self.begin()
+        self.assertFalse(self.map.State.FixedGroups)
 
     def test_projected_turn_and_height(self):
         """Only one of two possible stops intersects a sampled patrol direction."""

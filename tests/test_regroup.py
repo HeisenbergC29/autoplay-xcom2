@@ -51,6 +51,16 @@ class FormationTests(unittest.TestCase):
             for tile, spacing in [(others[0], 0), (origin, 0), (target, 1)]:
                 self.assertEqual(view.RallyGain(None, tile, points, stretch, spacing), 0)
 
+    def test_wide_prefix_and_only_exit(self):
+        """Prefer a compact step but retain the only usable prefix."""
+        suite = routes.RoutineContactBudgetTests()
+        for candidates, expected in (([], -300), ([[0,-100]], -100), ([[0,-400]], -300)):
+            suite.setUp()
+            result = suite.choose_route(suite.fixture.soldier(), [0,-200,-300],
+                candidates, [64,128,512], [], spread=lambda tile, _: abs(tile) / 100)
+            self.assertTrue(result[0])
+            self.assertEqual(result[1][-1], expected)
+
     def test_rally_through_route_selection(self):
         """A detour cannot spend reserve AP, bypass memory, use a fallback or cross danger."""
         suite = routes.RoutineContactBudgetTests()
