@@ -197,6 +197,11 @@ private function bool ShotPassive(XComGameState_Unit UnitState, XComGameState_Ef
         return false;
     if (bDefending)
     {
+        // Alert levels already contribute to the current native preview.
+        // Tick callbacks and changes on damage still fail StableEffects.
+        if ((Effect.Class == class'X2Effect_YellowAlert' || Effect.Class == class'X2Effect_PersistentStatChangeRestoreDefault')
+            && Effect.EffectName == 'YellowAlert')
+            return true;
         if (Effect.Class == class'X2Effect_RedAlert' || Effect.Class == class'X2Effect_PersistentStatChangeRestoreDefault')
             return Effect.EffectName == 'RedAlert';
         // The stock Muton modifier is restricted to StandardMelee.
@@ -261,7 +266,10 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
         bPassive = ShotPassive(UnitState, Active, Effect, bTarget || bDirectTarget);
         if (!bPassive && Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
             && Effect.Class != class'X2Effect_EnergyShield')
+        {
+            EffectFailure = "class|shot_blocker=" $ Effect.Class.Name $ "/" $ Effect.EffectName;
             return false;
+        }
         EffectFailure = "trigger";
         if (Effect.EffectTickedFn != none || Effect.ApplyOnTick.Length != 0 || Effect.TickTriggers.Length != 0
             || Effect.bRemoveWhenSourceDamaged
@@ -511,7 +519,7 @@ private function X2WeaponTemplate StandardLoadout()
     if (StandardMiss == none)
         return CarriedWeapon(StandardShooter, StandardAbility);
     Item = class'APX_BindMiss'.static.StockSource(History, StandardShooter, StandardAbility,
-        StandardMiss, StandardStock, bRetreatPreview);
+        StandardMiss, StandardStock, true);
     if (Item == none)
         return none;
     Weapon = X2WeaponTemplate(Item.GetMyTemplate());
@@ -549,7 +557,7 @@ private function string StandardSource()
 {
     local X2Effect_ApplyWeaponDamage Hit;
 
-    if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility, bRetreatPreview))
+    if (!class'APX_RepositionPlanner'.static.SupportsForecast(StandardAbility, true))
         return "calculator";
     StandardShred = 0;
     Hit = OrdinaryEffects(StandardShooter, StandardAbility.GetMyTemplate(), !bRetreatPreview);
@@ -574,10 +582,10 @@ private function string StandardSource()
     return "";
 }
 
-/** Bind one native StandardShot action to the controller's current frame.
+/** Bind one current, stationary weapon action to the controller's current frame.
  * A fresh reader is allocated per action, independent of recording. Only
  * this call enumerates living soldiers, never the loop over target slots.
- * A separate final retreat preview admits two more stationary weapon actions.
+ * The separate retreat preview uses a narrower effect contract.
  * It reads immediate elimination only, never healing or a post-move shot.
  * A sibling slot can reuse the same decision's positive roster count.
  */
@@ -606,8 +614,8 @@ function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability
         || !class'APX_SquadPlanner'.static.IsLocalSoldier(Soldier, PlayerID)
         || Soldier.bRemoved || Soldier.IsMindControlled() || Ability.bRemoved
         || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID
-        || (Ability.GetMyTemplateName() != 'StandardShot' && (!bRetreatPreview
-            || (Ability.GetMyTemplateName() != 'SniperStandardFire' && Ability.GetMyTemplateName() != 'PistolStandardShot')))
+        || (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'SniperStandardFire'
+            && Ability.GetMyTemplateName() != 'PistolStandardShot')
         || Soldier.Abilities.Find('ObjectID', Ability.ObjectID) == INDEX_NONE
         || History.GetGameStateForObjectID(Ability.ObjectID) != Ability
         || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
@@ -1080,6 +1088,86 @@ private function bool CoveredPistol(XComGameState_Unit Soldier, const out Availa
     return false;
 }
 
+/** UpdateAndAddUnitAbilities can append actions from child units. Ignore
+ * an extra row only after proving both directions of the subsystem link
+ * and confirming that neither the cache nor the ability accepts input.
+ */
+private function bool PassiveChild(XComGameState_Unit Soldier, const out AvailableAction Action)
+{
+    local XComGameState_Unit Child;
+    local XComGameState_Ability Ability;
+
+    Ability = XComGameState_Ability(History.GetGameStateForObjectID(Action.AbilityObjectRef.ObjectID));
+    if (Ability == none || Ability.bRemoved || Ability.ObjectID != Action.AbilityObjectRef.ObjectID
+        || Action.bInputTriggered || Ability.GetMyTemplate() == none || Ability.IsAbilityInputTriggered()
+        || Soldier.ComponentObjectIds.Find(Ability.OwnerStateObject.ObjectID) == INDEX_NONE)
+        return false;
+    Child = XComGameState_Unit(History.GetGameStateForObjectID(Ability.OwnerStateObject.ObjectID));
+    return Child != none && Child.ObjectID == Ability.OwnerStateObject.ObjectID && !Child.bRemoved
+        && Child.m_bSubsystem && Child.OwningObjectId == Soldier.ObjectID
+        && Child.Abilities.Find('ObjectID', Ability.ObjectID) != INDEX_NONE;
+}
+
+/** Require every own ID exactly once before discounting passive children.
+ * Never reinterpret a missing, duplicated or unbound row as a lack of targets.
+ */
+private function bool OnlyPassiveExtras(XComGameState_Unit Soldier, const out GameRulesCache_Unit Cache)
+{
+    local AvailableAction Action;
+    local array<int> Found;
+    local int Key, Owned;
+
+    if (Cache.AvailableActions.Length <= Soldier.Abilities.Length || Cache.AvailableActions.Length > 128)
+        return false;
+    Owned = 0;
+    foreach Cache.AvailableActions(Action)
+    {
+        Key = Action.AbilityObjectRef.ObjectID;
+        if (Key <= 0 || Found.Find(Key) != INDEX_NONE)
+            return false;
+        Found.AddItem(Key);
+        if (Soldier.Abilities.Find('ObjectID', Key) != INDEX_NONE)
+            Owned += 1;
+        else if (!PassiveChild(Soldier, Action))
+            return false;
+    }
+    return Owned == Soldier.Abilities.Length;
+}
+
+/** Identify the first difference in each direction without querying an
+ * ability or refreshing the cache. An unequal list never proves absence.
+ * Larger caches remain blocked with explicit counts and no guessed IDs.
+ */
+private static function string CacheDifference(XComGameState_Unit Soldier, const out GameRulesCache_Unit Cache)
+{
+    local StateObjectReference Ref;
+    local AvailableAction Action;
+    local array<int> Found;
+    local int Missing, Extra;
+    local string Counts;
+
+    Counts = "cache_lists=" $ Soldier.Abilities.Length $ "/" $ Cache.AvailableActions.Length;
+    if (Cache.AvailableActions.Length > 128)
+        return Counts $ "/unknown/unknown";
+    Missing = 0;
+    Extra = 0;
+    foreach Cache.AvailableActions(Action)
+    {
+        Found.AddItem(Action.AbilityObjectRef.ObjectID);
+        if (Extra == 0 && Soldier.Abilities.Find('ObjectID', Action.AbilityObjectRef.ObjectID) == INDEX_NONE)
+            Extra = Action.AbilityObjectRef.ObjectID;
+    }
+    foreach Soldier.Abilities(Ref)
+    {
+        if (Found.Find(Ref.ObjectID) == INDEX_NONE)
+        {
+            Missing = Ref.ObjectID;
+            break;
+        }
+    }
+    return Counts $ "/" $ Missing $ "/" $ Extra;
+}
+
 /** Read the unit's own complete native cache once. Missing or duplicate
  * ability references invalidate the scan instead of proving a target absent.
  */
@@ -1101,12 +1189,19 @@ private function bool ReadSoldier(XComGameState_Unit Soldier, const out array<St
         return BlockScan("scan", "cache", Soldier.ObjectID, 0, 0, 0);
     if (Cache.LastUpdateHistoryIndex != HistoryIndex)
         return BlockScan("scan", "cache_history", Soldier.ObjectID, 0, 0, 0);
-    if (Cache.AvailableActions.Length != Soldier.Abilities.Length)
-        return BlockScan("scan", "cache_count", Soldier.ObjectID, 0, 0, 0);
+    if (Cache.AvailableActions.Length != Soldier.Abilities.Length && !OnlyPassiveExtras(Soldier, Cache))
+    {
+        BlockScan("scan", "cache_count", Soldier.ObjectID, 0, 0, 0);
+        ScanFailure = ScanFailure @ CacheDifference(Soldier, Cache);
+        return false;
+    }
     bStable = StableEffects(Soldier, false);
     foreach Cache.AvailableActions(Action)
     {
         AbilityID = Action.AbilityObjectRef.ObjectID;
+        if (Cache.AvailableActions.Length > Soldier.Abilities.Length
+            && Soldier.Abilities.Find('ObjectID', AbilityID) == INDEX_NONE)
+            continue;
         if (AbilityID <= 0 || Seen.Find(AbilityID) != INDEX_NONE
             || Soldier.Abilities.Find('ObjectID', AbilityID) == INDEX_NONE)
             return BlockScan("scan", "ability_list", Soldier.ObjectID, AbilityID, 0, 0);

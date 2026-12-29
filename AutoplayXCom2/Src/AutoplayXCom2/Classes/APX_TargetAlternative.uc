@@ -310,7 +310,8 @@ private function bool SameWeapon(XComGameState_Unit Soldier, const out AttackSlo
         || History.GetGameStateFromHistory(Row.ShotFrame.HistoryIndex) != Row.ShotFrame)
         return false;
     Ability = XComGameState_Ability(History.GetGameStateForObjectID(Row.AbilityID));
-    if (Ability == none || Ability.bRemoved || Ability.GetMyTemplateName() != 'StandardShot'
+    if (Ability == none || Ability.bRemoved || (Ability.GetMyTemplateName() != 'StandardShot'
+        && Ability.GetMyTemplateName() != 'SniperStandardFire' && Ability.GetMyTemplateName() != 'PistolStandardShot')
         || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID || Ability.SourceWeapon.ObjectID != Row.ShotItem
         || Row.ShotItem <= 0 || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
         return false;

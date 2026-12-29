@@ -4,6 +4,7 @@
 class APX_ActionEconomy extends Object
     dependson(X2GameRuleset, XComGameState_Ability);
 
+/** Combine a single validated follow-up with bounded marginal preparation utility. */
 static function float PreparationSequenceScore(float PreparationValue, float RetainedAttackValue)
 {
     if (PreparationValue <= 0.0 || RetainedAttackValue <= 0.0)
@@ -13,11 +14,13 @@ static function float PreparationSequenceScore(float PreparationValue, float Ret
     return FMax(PreparationValue, RetainedAttackValue + FMin(20.0, PreparationValue * 0.5));
 }
 
+/** Compare the available count of allowed points with a native cost. */
 static function bool MeetsPointRequirement(int AllowedPoints, int RequiredPoints)
 {
     return AllowedPoints >= Max(0, RequiredPoints);
 }
 
+/** Only these nonmoving abilities leave the ammunition and position of the shooter intact. */
 static function bool IsSupportedPreparation(name AbilityName)
 {
     // These stock actions do not consume the firearm's ammunition or move its
@@ -126,12 +129,14 @@ static function bool HasVisibleRulerReaction(XComGameState_Unit UnitState,
 /** Read the best legal stationary follow-up in the acting unit's current
  * cache. A final comparison may supply its controller to exclude repeated
  * orders. Current resource checks precede the projected typed AP check.
+ * FocusID belongs to this decision. Use the ordinary fallback for civilian
+ * objectives where the stationary scan has no complete rescue context.
  * The returned IDs and single attack value never authorize submission.
  */
 static function bool GetRetainedAttack(XComGameState_Unit UnitState,
     XComGameState_Ability Preparation, const out array<StateObjectReference> VisibleEnemies,
     out int FollowUpAbilityID, out int FollowUpTargetID, out float FollowUpValue,
-    optional APX_Controller Driver)
+    optional APX_Controller Driver, optional int FocusID, optional int CivilianMargin = -1)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Candidate;
@@ -142,6 +147,7 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
     local array<name> RemainingPoints;
     local float Value;
     local int ActionCount, TargetCount, Slot;
+    local APX_ShotOffers Prices;
 
     FollowUpAbilityID = 0;
     FollowUpTargetID = 0;
@@ -183,6 +189,7 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
             && !Template.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_Volt')
             && !Template.AbilityMultiTargetStyle.IsA('X2AbilityMultiTarget_BurstFire'))
             continue;
+        Prices = none;
         Slot = INDEX_NONE;
         foreach Candidate.AvailableTargets(Target)
         {
@@ -196,7 +203,13 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
             if (!class'APX_CombatPlanner'.static.IsVisibleHostile(UnitState, TargetUnit, VisibleEnemies)
                 || !class'APX_CombatPlanner'.static.AdditionalTargetsAreSafe(UnitState, Target, VisibleEnemies))
                 continue;
-            Value = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
+            if (CivilianMargin < 0 && Target.AdditionalTargets.Length == 0
+                && (Ability.GetMyTemplateName() == 'StandardShot' || Ability.GetMyTemplateName() == 'PistolStandardShot'
+                    || Ability.GetMyTemplateName() == 'SniperStandardFire'))
+                Value = class'APX_CombatPlanner'.static.RetainedStandardPrice(UnitState, Ability, Target,
+                    TargetUnit, Cache, FocusID, Prices);
+            else
+                Value = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
             if (Value > FollowUpValue || (Value > 0.0 && Value == FollowUpValue
                 && (Ability.ObjectID < FollowUpAbilityID || (Ability.ObjectID == FollowUpAbilityID
                     && TargetUnit.ObjectID < FollowUpTargetID))))
@@ -216,13 +229,14 @@ static function bool GetRetainedAttack(XComGameState_Unit UnitState,
 static function float ScoreWithRetainedAttack(XComGameState_Unit UnitState,
     XComGameState_Ability Preparation, float PreparationValue,
     const out array<StateObjectReference> VisibleEnemies,
-    out int FollowUpAbilityID, out int FollowUpTargetID, out float FollowUpValue)
+    out int FollowUpAbilityID, out int FollowUpTargetID, out float FollowUpValue,
+    optional int FocusID, optional int CivilianMargin = -1)
 {
     FollowUpAbilityID = 0;
     FollowUpTargetID = 0;
     FollowUpValue = 0.0;
     if (PreparationValue <= 0.0 || !GetRetainedAttack(UnitState, Preparation, VisibleEnemies,
-        FollowUpAbilityID, FollowUpTargetID, FollowUpValue))
+        FollowUpAbilityID, FollowUpTargetID, FollowUpValue, none, FocusID, CivilianMargin))
         return PreparationValue;
     return PreparationSequenceScore(PreparationValue, FollowUpValue);
 }

@@ -51,14 +51,14 @@ def bind_followup(t):
                IsSupportedPreparation=load_uc_function(reload.ECONOMY,"IsSupportedPreparation"),
                HasVisibleRulerReaction=economy.HasVisibleRulerReaction)
     params = "UnitState,Preparation,VisibleEnemies,FollowUpAbilityID,FollowUpTargetID,FollowUpValue"
-    economy.GetRetainedAttack = compile_fragment("GetRetainedAttack",params+",Driver=None",body,env)
+    economy.GetRetainedAttack = compile_fragment("GetRetainedAttack",params+",Driver=None,FocusID=0,CivilianMargin=-1",body,env)
     body = function_body(ECONOMY,"ScoreWithRetainedAttack")
     body = re.sub(r"if \(PreparationValue <= 0.0 \|\| !GetRetainedAttack\((.*?)\)\)",
                   r"if (PreparationValue <= 0.0) return PreparationValue; "
                   r"ok,FollowUpAbilityID,FollowUpTargetID,FollowUpValue=GetRetainedAttack(\1); if (!ok)",
                   body,flags=re.S)
     args = params.replace("Preparation,","Preparation,PreparationValue,")
-    economy.SequenceWithOutputs = compile_fragment("SequenceWithOutputs",args,
+    economy.SequenceWithOutputs = compile_fragment("SequenceWithOutputs",args+",FocusID=0,CivilianMargin=-1",
         aid.expose(body,"FollowUpAbilityID,FollowUpTargetID,FollowUpValue"), vars(economy))
     economy.ScoreWithRetainedAttack = lambda *values: economy.SequenceWithOutputs(*values)[0]
 
@@ -106,6 +106,7 @@ class Encounter:
         t.APX_CombatPlanner.AttackAbilities = UCArray(["StandardShot","PistolStandardShot"])
         t.APX_CombatPlanner.AdditionalTargetsAreSafe = lambda _u,row,_v:not row.AdditionalTargets
         t.APX_CombatPlanner.ScoreAttack = lambda shot,*_:shot.value
+        t.APX_CombatPlanner.RetainedStandardPrice = lambda soldier, shot, *_: shot.value
         cast_cost = cost(types=("standard","runandgun","skirmisherinterrupt"))
         f.template.AbilityCosts = UCArray([cast_cost])
         f.template.CanAfford = lambda *_:("AA_Success" if any(

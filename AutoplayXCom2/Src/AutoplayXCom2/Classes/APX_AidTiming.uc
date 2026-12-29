@@ -32,6 +32,8 @@ var APX_Controller Driver;
 var XComGameState_Unit Caster;
 var int CastID, CastSlot, TravelerID;
 var int AttackID, AttackTargetID, AfterCast, AfterShot;
+// Same confirmed ranged focus used for the initial action comparison.
+var int StationaryFocusID;
 var float AttackValue;
 var bool bCastBlocksMove, bShotBlocksMove;
 var private array<name> CastPoints;
@@ -329,7 +331,7 @@ function ReadSequence(XComGameState_Unit SourceUnit, XComGameState_Ability Abili
     AfterShot = INDEX_NONE;
     bShotBlocksMove = false;
     if (!class'APX_ActionEconomy'.static.GetRetainedAttack(SourceUnit, Ability, VisibleEnemies,
-        AttackID, AttackTargetID, AttackValue, Driver))
+        AttackID, AttackTargetID, AttackValue, Driver, StationaryFocusID))
         return;
     Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(AttackID));
     Points = CastPoints;

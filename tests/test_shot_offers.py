@@ -81,6 +81,15 @@ def adapt(name, body):
     body = re.sub(r"class'(\w+)'", r"'\1'", body)
     body = re.sub(r"(?<!\.)\b(" + FIELDS + r")\b", r"Store.\1", body)
     body = body.replace("`TacticalDifficultySetting", "DifficultyIndex()")
+    if name == "OnlyPassiveExtras":
+        body = "Found = MakePoints();" + body
+    if name == "CacheDifference":
+        body = "Found = MakePoints();" + body.replace("Counts =", "Detail =").replace("return Counts", "return Detail")
+    if name == "ReadSoldier":
+        body = body.replace("Store.ScanFailure = Store.ScanFailure @ ", 'Store.ScanFailure = Store.ScanFailure + " " + ')
+    if name == "StableEffects":
+        body = body.replace("Effect.Class.Name", "Effect.Class").replace('Store.EffectFailure = "class|', 'Detail = "class|').replace(
+            '$ "/" $ Effect.EffectName;', '$ "/" $ EffectLabel(Effect); Store.EffectFailure = Detail;')
     if name == "RecoveryBudget":
         body = body.replace("if (Health > Maximum || APX_RegenerationChoice.ReadTick(Store.History, Enemy, Heal, Detail) !=",
             'Gate,Heal,Detail=APX_RegenerationChoice.ReadTick(Store.History,Enemy,0,""); if (Health > Maximum || Gate !=')
@@ -152,7 +161,7 @@ def bind_offers(world, reader):
                X2Effect_Shredder=NS(ConventionalShred=1, MagneticShred=2, BeamShred=3),
                X2Ability=NS(CounterattackDodgeEffectName="CounterattackDodgeEffect"),
                Max=max, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
-               New=NS, Copy=copy, Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
+               New=NS, Copy=copy, EffectLabel=lambda e: getattr(e, "EffectName", "None"), Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
                X2Effect_EnergyShield=lambda obj: obj, XComGameState_Item=lambda obj: obj,
                MODOP_Addition="add", eGameRule_PlayerTurnEnd="end",
                InStr=str.find, Chr=chr,
@@ -690,6 +699,40 @@ class ShotOffersTests(unittest.TestCase):
             self.assertTrue(self.scan())
             self.assertFalse(api.ComparePair(21, 22))
             self.assertEqual("shot/defense/1/11/31/21", api.FailureDetail())
+
+    def test_cache_difference_and_recovery(self):
+        """Keep two independent counts and witnesses. An incomplete list must never fund a split."""
+        cache = self.s.caches[self.b.ObjectID]
+        self.b.Abilities.append(ref(71))
+        self.assertFalse(self.scan())
+        self.assertIn("cache_count/2/0/0/0 cache_lists=2/1/71/0", self.offers.FailureDetail())
+        self.b.Abilities.pop()
+        self.assertTrue(self.scan())
+        self.assertEqual("", self.offers.FailureDetail())
+        cache.AvailableActions.append(NS(AbilityObjectRef=ref(72)))
+        self.assertFalse(self.scan())
+        self.assertTrue(self.offers.FailureDetail().endswith("cache_lists=1/2/0/72"))
+
+    def test_verified_passive_child(self):
+        """One proven passive subsystem is harmless. Active, foreign or incomplete rows still block."""
+        soldier = self.b
+        cache = self.s.caches[soldier.ObjectID]
+        soldier.ComponentObjectIds = UCArray([83])
+        child = NS(ObjectID=83, bRemoved=False, m_bSubsystem=True, OwningObjectId=soldier.ObjectID,
+                   Abilities=UCArray([ref(84)]))
+        ability = NS(ObjectID=84, bRemoved=False, GetMyTemplate=NS, IsAbilityInputTriggered=lambda: False,
+                     OwnerStateObject=ref(83))
+        self.s.objects.update({83: child, 84: ability})
+        extra = NS(AbilityObjectRef=ref(84), bInputTriggered=False)
+        cache.AvailableActions.append(extra)
+        self.assertTrue(self.scan())
+        self.assertTrue(self.offers.ComparePair(21, 22))
+        for obj, attr, value in ((extra, 'bInputTriggered', True), (ability, 'IsAbilityInputTriggered', lambda: True),
+                                 (child, 'OwningObjectId', 99), (child, 'm_bSubsystem', False)):
+            with self.subTest(attr=attr), patch.object(obj, attr, value):
+                self.assertFalse(self.scan())
+        cache.AvailableActions.append(extra)
+        self.assertFalse(self.scan())
 
     def test_partial_scan(self):
         """Reject wrong owner, missing links, wrong epoch, duplicates and over-budget lists."""

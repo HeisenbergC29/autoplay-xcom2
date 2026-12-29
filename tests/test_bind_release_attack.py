@@ -161,7 +161,7 @@ class BindReleaseTests(unittest.TestCase):
                           "X2AbilityToHitCalc_StandardAim")},
                       BoundStatusName="BoundStatus",default=self.defaults,
                       Max=max,Min=min,FMax=max,FMin=min,Clamp=self.clamp,FClamp=self.clamp,
-                      EnemyKnowledge=NS(TargetThreat=lambda _:1,AttackTargetThreat=lambda _:1,HasMeleeCounter=lambda _:False),
+                      EnemyKnowledge=NS(TargetThreat=lambda _:1,AttackTargetThreat=lambda _:1,SoloPressure=lambda *_:0,HasMeleeCounter=lambda _:False),
                       GetKnownSourceBenefits=lambda *args:(0,0),
                       WasControlledByPlayerBeforeEffect=lambda *_:False,
                       ReadCache=lambda _:NS(AvailableActions=self.actions),

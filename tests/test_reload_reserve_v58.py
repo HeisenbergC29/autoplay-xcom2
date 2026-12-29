@@ -279,7 +279,7 @@ class ReloadReserveTests(unittest.TestCase):
         run=self.bind("ChooseSelf","UnitState,Action,TargetIndex,Score,bSquadOverwatchSafe,bRecentContact,bRoutineReloadPolicy,"
             "StandingShots=None,AidReview=None,ContactHistoryIndex=0,HunkerRecorder=None",
             "FollowUpAbilityID = 0; FollowUpTargetID = 0; RetainedAttackValue = 0;"+body,
-            dict(XComGameState_Unit=lambda x:x,Medical=NS(HasRemovableEffect=lambda *_:False,
+            dict(RangedFocusTargetID=0,CivilianMargin=-1,XComGameState_Unit=lambda x:x,Medical=NS(HasRemovableEffect=lambda *_:False,
                  HasConfirmedPoisonRemoval=lambda *_:False,
                  PreserveLastTreatment=lambda a,t,value,n:value, ScoreUsefulHealing=lambda score,*_:score)))
         return run(self.objects[uid],None,-1,0,safe,recent,routine)
