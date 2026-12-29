@@ -344,7 +344,7 @@ function BeginTeamComparison()
 
 /** An extra group matters even if another soldier covers the first one.
  * Do not charge a second time for a front already facing the static squad. */
-private function bool ExtendsFronts(const out ContactField Cell)
+private function bool ExtendsFronts(ContactField Cell)
 {
     local array<int> Combined;
 
