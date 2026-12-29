@@ -3,7 +3,7 @@
 //  1 CAUTION (real known source of possible detection/fire).
 // No future movement prediction, RNG sampling, forced native LOS, or hidden AP.
 class APX_ContactEnvelope extends Object config(AutoplayXCom2)
-    dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase);
+    dependson(X2GameRulesetVisibilityDataStructures, XGTacticalGameCoreNativeBase, X2GameRuleset);
 
 var config int MaxGroups;
 var config int MaxMembers;
@@ -127,7 +127,7 @@ static function bool BuildSnapshot(XComGameState_Unit Soldier,
     local int Index, Scanned, UnlistedPatrols, UnobservedMotion, AtTurnStart;
     local float PatrolDistanceSq, BestPatrolDistanceSq;
     local vector ScoutPosition;
-    local string PatrolReason, SelectedEvidence;
+    local string PatrolReason, SelectedEvidence, GroupNotes, Omission;
 
     KnownUnits.Length = 0;
     KnownInteractives.Length = 0;
@@ -204,8 +204,14 @@ static function bool BuildSnapshot(XComGameState_Unit Soldier,
             continue;
         ++Scanned;
         if (!class'APX_PatrolKnowledge'.static.StoredPatrolEvidence(
-            Group, Soldier.GetAssociatedPlayerID(), RemainingMembers, PatrolReason))
+            Group, Soldier.GetAssociatedPlayerID(), RemainingMembers, PatrolReason, Omission))
         {
+            // Keep the rejection of each examined roster separate from the summary.
+            GroupNotes $= " g" $ Group.ObjectID $ "=";
+            if (PatrolReason == "not_listed_patrol")
+                GroupNotes $= Omission;
+            else
+                GroupNotes $= PatrolReason;
             if (PatrolReason == "patrol_no_net_displacement")
             {
                 ++AtTurnStart;
@@ -220,7 +226,7 @@ static function bool BuildSnapshot(XComGameState_Unit Soldier,
             {
                 // Incomplete stored metadata fails closed; do not silently
                 // promote a group observed by the recorder to a real patrol.
-                PatrolSelectionEvidence = PatrolReason;
+                PatrolSelectionEvidence = PatrolReason $ GroupNotes;
                 Reason = PatrolReason;
                 PatrolGroup.ObjectID = 0;
                 return false;
@@ -229,6 +235,7 @@ static function bool BuildSnapshot(XComGameState_Unit Soldier,
         }
         else
         {
+            GroupNotes $= " g" $ Group.ObjectID $ "=" $ PatrolReason;
             // Prefer the nearest VALID current waypoint, not the iteration
             // order of arbitrary AIGroup state IDs. It remains only a
             // snapshot ranking, never a native future route forecast.
@@ -251,6 +258,7 @@ static function bool BuildSnapshot(XComGameState_Unit Soldier,
             @ "unregistered_or_ineligible=" $ UnlistedPatrols
             @ "motion_unobserved=" $ UnobservedMotion
             @ "at_turn_start_tile=" $ AtTurnStart;
+    PatrolSelectionEvidence $= GroupNotes;
     Reason = "current_known_contacts";
     return true;
 }
@@ -1031,6 +1039,186 @@ static function bool RepeatRouteDetectors(XComGameState_Unit Soldier, int LaneGr
     return bMemberVisible || (!bCombat && Immediate.Length == 0);
 }
 
+/** Identify a single other local, functional soldier. A split squad or a
+ * concealed supporter is outside the two-person reposition comparison.
+ */
+private static function XComGameState_Unit LanePartner(XComGameState_Unit Soldier)
+{
+    local XComGameState_Unit Member, Partner;
+    local int PlayerID;
+
+    PlayerID = Soldier.GetAssociatedPlayerID();
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)
+    {
+        if (Member == Soldier || !class'APX_SquadPlanner'.static.IsLocalSoldier(Member, PlayerID))
+            continue;
+        if (Partner != none || Member.IsConcealed() || Member.UnitSize != 1)
+            return none;
+        Partner = Member;
+    }
+    return Partner;
+}
+
+/** Resolve one installed shot backed by a reserve or a legal arm offer.
+ * Neither case certifies a future trigger against a hypothetical tile.
+ */
+private static function XComGameState_Ability PartnerReaction(XComGameState_Unit Partner)
+{
+    local AvailableAction Arm;
+    local int Slot, PointCost;
+    local StateObjectReference Ref;
+    local XComGameState_Ability Ability;
+
+    if (class'APX_SquadPlanner'.static.HasReadyOpeningOverwatch(Partner)
+        && class'APX_SquadPlanner'.static.HasAffordableOpeningReaction(Partner, 'OverwatchShot'))
+    {
+        Ref = Partner.FindAbility('OverwatchShot');
+        return XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+    }
+    if (!class'APX_SquadPlanner'.static.FindOverwatch(Partner, Arm, Slot, PointCost))
+        return none;
+    Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Arm.AbilityObjectRef.ObjectID));
+    return class'APX_CombatPlanner'.static.ResolveStockReactionShot(Partner, Ability);
+}
+
+/** Restrict forecasts to a loaded, simple direct reaction and native range. */
+private static function float SharedSight(XComGameState_Unit Soldier, XComGameState_Ability Shot)
+{
+    local float MinRange, MaxRange, Sight;
+
+    if (Shot == none || Shot.OwnerStateObject.ObjectID != Soldier.ObjectID
+        || !class'APX_SquadPlanner'.static.HasAmbushShotAmmo(Soldier, Shot)
+        || Shot.GetMyTemplate().AbilityTargetStyle == none
+        || Shot.GetMyTemplate().AbilityTargetStyle.Class != class'X2AbilityTarget_Single')
+        return 0.0;
+    Shot.GetValidWeaponRange(MinRange, MaxRange);
+    if (MinRange > 0.0)
+        return 0.0;
+    Sight = `METERSTOUNITS(Soldier.GetVisibilityRadius());
+    if (MaxRange > 0.0)
+        Sight = FMin(Sight, MaxRange);
+    return Sight;
+}
+
+/** One geometric estimate from a shooter to the same possible approach tile. */
+private static function bool SharedRay(TTile Position, TTile Sample, float Sight)
+{
+    local GameRulesCache_VisibilityInfo Visibility;
+
+    return `XWORLD.CanSeeTileToTile(Position, Sample, Visibility)
+        && Visibility.DefaultTargetDist >= 0.0 && Visibility.DefaultTargetDist <= Square(Sight);
+}
+
+/** Sample half a move, one move and both lateral variants. Compare both
+ * friendly positions against identical samples. The enemy might stay put.
+ */
+private static function int SharedSegment(TTile Origin, TTile Destination, TTile Support,
+    TTile EnemyTile, float Advance, float Sight, float PartnerSight, out int RemainingLOS,
+    out string Detail)
+{
+    local int Index, SharedNow, SharedAfter, AloneNow, AloneAfter;
+    local vector StartPoint, Direction, Point;
+    local TTile Sample;
+    local bool bNow, bAfter, bSupport;
+
+    StartPoint = `XWORLD.GetPositionFromTileCoordinates(EnemyTile);
+    Direction = Normal(`XWORLD.GetPositionFromTileCoordinates(Destination) - StartPoint);
+    if (RemainingLOS < 12 || Advance <= 0.0)
+        return 0;
+    for (Index = 0; Index < 4; ++Index)
+    {
+        Point = StartPoint + Direction * Advance;
+        if (Index == 0)
+            Point = StartPoint + Direction * (Advance * 0.5);
+        if (Index == 2)
+        {
+            Point.X += Direction.Y * 192.0;
+            Point.Y -= Direction.X * 192.0;
+        }
+        if (Index == 3)
+        {
+            Point.X -= Direction.Y * 192.0;
+            Point.Y += Direction.X * 192.0;
+        }
+        Sample = `XWORLD.GetTileCoordinatesFromPosition(Point);
+        if (`XWORLD.IsTileOutOfRange(Sample))
+            continue;
+        RemainingLOS -= 3;
+        bNow = SharedRay(Origin, Sample, Sight);
+        bAfter = SharedRay(Destination, Sample, Sight);
+        bSupport = SharedRay(Support, Sample, PartnerSight);
+        if (bNow && bSupport)
+            ++SharedNow;
+        if (bAfter && bSupport)
+            ++SharedAfter;
+        if (bNow && !bSupport)
+            ++AloneNow;
+        if (bAfter && !bSupport)
+            ++AloneAfter;
+    }
+    Detail = "shared_now=" $ SharedNow @ "shared_after=" $ SharedAfter
+        @ "alone_now=" $ AloneNow @ "alone_after=" $ AloneAfter;
+    if (SharedAfter < SharedNow || (SharedAfter == 0 && AloneAfter > AloneNow))
+        return -1;
+    if (SharedAfter > SharedNow && AloneAfter <= AloneNow)
+        return 1;
+    return 0;
+}
+
+/** Only break a tie between two positions with no current target. Stand
+ * against an isolated advance and avoid contradictory preferences across groups.
+ */
+static function int CompareSharedApproach(XComGameState_Unit Soldier,
+    XComGameState_Ability Shot, TTile Destination, int HistoryIndex,
+    const out array<StateObjectReference> KnownUnits, out int RemainingDetectors,
+    out int RemainingLOS, out string Evidence)
+{
+    local XComGameState_Unit Partner, Enemy;
+    local StateObjectReference Ref;
+    local int Choice, Preference;
+    local float Sight, PartnerSight, Mobility;
+    local string Detail;
+
+    if (Soldier == none || Shot == none || `XWORLD == none || `XCOMHISTORY == none
+        || !class'APX_FullIntel'.default.EnableFullIntel || `XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex
+        || Soldier.IsConcealed() || Soldier.UnitSize != 1 || KnownUnits.Length > 8
+        || RemainingDetectors < KnownUnits.Length || RemainingLOS < 12 * KnownUnits.Length)
+        return 0;
+    Partner = LanePartner(Soldier);
+    if (Partner == none)
+        return 0;
+    Sight = SharedSight(Soldier, Shot);
+    PartnerSight = SharedSight(Partner, PartnerReaction(Partner));
+    if (Sight <= 0.0 || PartnerSight <= 0.0)
+    {
+        Evidence $= " shared_gate=unavailable_reaction";
+        return 0;
+    }
+    Evidence $= " supporter=" $ Partner.ObjectID;
+    foreach KnownUnits(Ref)
+    {
+        --RemainingDetectors;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+        if (Enemy == none || !Soldier.IsEnemyUnit(Enemy) || Enemy.IsCivilian()
+            || !Enemy.IsAlive() || Enemy.IsIncapacitated() || Enemy.UnitSize != 1
+            || class'APX_CombatPlanner'.static.IsReclaimableControlledSquadmate(Soldier, Enemy)
+            || VerifiedMeleeContactGroup(Enemy, HistoryIndex) == none)
+            continue;
+        Mobility = Enemy.GetCurrentStat(eStat_Mobility);
+        Detail = "no_projection";
+        Choice = SharedSegment(Soldier.TileLocation, Destination, Partner.TileLocation, Enemy.TileLocation,
+            `METERSTOUNITS(Mobility), Sight, PartnerSight, RemainingLOS, Detail);
+        Evidence $= " enemy=" $ Enemy.ObjectID @ Detail;
+        if (Preference * Choice < 0)
+            return 0;
+        if (Choice != 0)
+            Preference = Choice;
+    }
+    if (`XCOMHISTORY.GetCurrentHistoryIndex() != HistoryIndex)
+        return 0;
+    return Preference;
+}
+
 /** A better position must retain an existing lane, expose fewer distinct
  * groups without replacing any with another group, and preserve protection.
  * A previously observed approaching group remains a useful lane to retain.
@@ -1099,6 +1287,9 @@ static function int CompareRoutineReactionPositions(XComGameState_Unit Soldier,
     Evidence = "groups_now=" $ NowGroups.Length @ "groups_after=" $ MoveGroups.Length
         @ "uncovered_now=" $ NowUncovered @ "uncovered_after=" $ MoveUncovered
         @ "prior_approach_group=" $ ApproachingGroupID;
+    if (NowGroups.Length == 0 && MoveGroups.Length == 0)
+        return CompareSharedApproach(Soldier, ReactionShot, Destination, HistoryIndex, KnownUnits,
+            RemainingDetectors, RemainingLOS, Evidence);
     if (NowGroups.Length > 0 && MoveGroups.Length == 0)
         return -1;
     if (NowGroups.Length == 0 && MoveGroups.Length == 1 && MoveUncovered == 0)

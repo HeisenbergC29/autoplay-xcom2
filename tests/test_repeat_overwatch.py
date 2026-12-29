@@ -276,6 +276,8 @@ class RepeatDecision(unittest.TestCase):
     def bind_controller(self):
         """Execute the actual legality checks and queued comparison before the normal dispatch path."""
         body = adapt_markers(function_body(CONTROLLER, "CompareRepeatOverwatch"))
+        body = body.replace("class'APX_ContactEnvelope'.static.", "Contact.")
+        body = body.replace("class'APX_CombatPlanner'.static.", "Combat.")
         body = body.replace("class'APX_MissionPlanner'.static.", "Mission.")
         body = body.replace("class'APX_CombatPlanner'.default.", "Defaults.")
         counters = "RemainingDetectors,RemainingTiles,RemainingLOS,RemainingCover,RemainingConcealment"
@@ -287,7 +289,9 @@ class RepeatDecision(unittest.TestCase):
                     "ContactInteractives,ExplosionSnapshot,RemainingDetectors,RemainingTiles,RemainingLOS,"
                     "RemainingCover,RemainingConcealment,Path,Evidence,Sweep,ArmScore,ProgressGain,ComparedArmID",
                     outputs(body, "Path,Evidence,ProgressGain,ComparedArmID"),
-                    dict(Mission=self.api, RoutineOverwatch=NS(HadSilentOrder=self.f["HadSilentOrder"]),
+                    dict(Mission=self.api, Contact=NS(CompareSharedApproach=lambda *_: 0),
+                         Combat=NS(ResolveStockReactionShot=lambda *_:self.fx.shot),
+                         RoutineOverwatch=NS(HadSilentOrder=self.f["HadSilentOrder"]),
                          XCOMHISTORY=self.c.history, XComGameState_Ability=lambda obj: obj,
                          MissionRecorder=self.fx.recorder, CanUseAction=self.fx.use_action, CanUseMove=self.fx.use_move,
                          RouteTempo=self.tempo,

@@ -189,7 +189,7 @@ static function string LeaderMotionEvidence(XGAIPatrolGroup Patrol, XComGameStat
  * navigator to select or recompute a segment. Reasons qualify absent evidence.
  */
 static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
-    int LocalPlayerID, out int RemainingMemberChecks, out string Reason)
+    int LocalPlayerID, out int RemainingMemberChecks, out string Reason, optional out string Omission)
 {
     local XComGameState_AIPlayerData AIData;
     local XComGameState_Player AIPlayer, LocalPlayer;
@@ -201,6 +201,7 @@ static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
     local bool bFound, bListed;
     local string Motion;
 
+    Omission = "context";
     Reason = "not_listed_patrol";
     if (!class'APX_FullIntel'.default.EnableFullIntel || Group == none || Group.bRemoved
         || `XCOMHISTORY == none || `XWORLD == none || `TACTICALRULES == none
@@ -209,6 +210,7 @@ static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
         Reason = "patrol_context_missing";
         return false;
     }
+    Omission = "empty_group";
     if (Group.m_arrMembers.Length == 0)
         return false;
     if (RemainingMemberChecks <= 0)
@@ -219,6 +221,7 @@ static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
     RemainingMemberChecks = ConsumeMemberReference(RemainingMemberChecks);
     Leader = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(
         Group.m_arrMembers[0].ObjectID));
+    Omission = "inactive_leader";
     if (Leader == none || Leader.bRemoved || Leader.bRemovedFromPlay
         || !Leader.IsAlive() || Leader.IsIncapacitated())
         return false;
@@ -231,6 +234,7 @@ static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
         Reason = "patrol_owner_unknown";
         return false;
     }
+    Omission = "other_owner";
     if (AIPlayer == none || AIPlayer.GetTeam() != Leader.GetTeam()
         || !class'XGPlayerNativeBase'.static.AreEnemyTeams(
             LocalPlayer.GetTeam(), AIPlayer.GetTeam()))
@@ -248,6 +252,7 @@ static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
             break;
         }
     }
+    Omission = "no_ai_data";
     if (!bFound)
         return false;
     if (AIData.PatrolGroupList.Length > 48)
@@ -257,6 +262,7 @@ static function bool StoredPatrolEvidence(XComGameState_AIGroup Group,
     }
     bListed = AIData.PatrolGroupList.Find('ObjectID', Group.ObjectID) != INDEX_NONE;
     Patrol = RegisteredLeaderPatrol(Group, Leader, AIPlayer);
+    Omission = "no_registry";
     if (!bListed && Patrol == none)
         return false;
     // An optional navigator entry without a witnessed segment cannot become

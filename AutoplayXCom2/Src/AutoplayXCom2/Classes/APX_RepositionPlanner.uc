@@ -963,6 +963,20 @@ static function float ScoreWoundedMove(float BaseScore, float RiskReduction, flo
     return class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(BaseScore, Loss + RetreatPenalty);
 }
 
+/** Break a near tie for a badly wounded unit that retains AP but loses all
+ * lines. Only complete nominal lethal-to-zero relief qualifies. Keep the
+ * lost shot priced and bound the advantage to six planner points, even if
+ * the raw exposure drop is very large. Aid cannot guarantee survival.
+ */
+private static function float EscapePremium(float Relief, float Health, float BeforeDamage,
+    float AfterDamage, string Coverage, string Basis, float ShotValue)
+{
+    if (Coverage != "complete" || Basis != "excluded" || Health <= 0.0 || Health > 3.0
+        || BeforeDamage < Health || AfterDamage != 0.0 || Relief <= 40.0)
+        return 0.0;
+    return FClamp((Relief - 40.0) * 0.1 - ShotValue * 0.04, 0.0, 6.0);
+}
+
 /** Compare one already-qualified combat endpoint without moving either unit.
  * AfterAP is the existing AP-only estimate of current legal targets. A remote
  * preview can downgrade it or increase it, but never becomes a native action.
@@ -1028,6 +1042,8 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     }
     Score = ScoreWoundedMove(BaseScore, CurrentRisk - DestinationRisk, Health,
         ThreatWeight, BestNow, AfterAP, AfterGeometry, Credit);
+    Score += EscapePremium(CurrentRisk - DestinationRisk, Health, BeforeDamage,
+        AfterDamage, ThreatCoverage, ShotBasis, BestNow);
     Lines.Basis = ShotBasis;
     Lines.CurrentValue = BestNow;
     Lines.LineValue = AfterGeometry;
