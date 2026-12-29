@@ -405,6 +405,10 @@ def shot_prediction(choice, prefix, protected=False):
     if not isinstance(gate, str) or not re.fullmatch('[a-z_]{1,32}', gate):
         return None
     if gate != 'priced':
+        blocker = data.get('blocker')
+        if (gate in ('source_class', 'target_class') and isinstance(blocker, str)
+                and re.fullmatch(r'[A-Za-z0-9_]{1,128}/[A-Za-z0-9_]{1,128}', blocker)):
+            return dict(gate=gate, blocker=blocker)
         return {'gate': gate}
     for key, pattern in (('table', r'-?\d{1,10}(?:/\d{1,10}){3}'), ('part', r'\d{1,10}(?:/\d{1,10}){4}')):
         if not isinstance(data.get(key), str) or not re.fullmatch(pattern, data[key]):
@@ -486,9 +490,10 @@ def bind_shot_prediction(choice, prefix, slot):
     return True
 
 
-def shot_comparison(choice, history, protected=False, with_bind=False):
+def shot_comparison(choice, history, protected=False, with_bind=False, stationary=False):
     """Attach the two pre-action predictions only to the same unambiguous receipt."""
-    if (str(choice.get('ability')).casefold() != 'standardshot' or choice.get('kind') != 'action'
+    supported = ('standardshot', 'sniperstandardfire', 'pistolstandardshot') if stationary else ('standardshot',)
+    if (str(choice.get('ability')).casefold() not in supported or choice.get('kind') != 'action'
             or history < 0 or type(choice.get('shot_history')) is not int or choice['shot_history'] != history
             or not all(positive(choice.get(key)) for key in ('unit', 'ability_id', 'shot_item', 'target'))
             or type(choice.get('target_index')) is not int or choice['target_index'] < 0
@@ -2521,7 +2526,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if choice['seq'] in invalid:
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
-        if standard and item['history'] == history and (comparison := shot_comparison(choice, history, protected, with_bind)):
+        if (standard and item['history'] == history and (comparison := shot_comparison(
+                choice, history, protected, with_bind, stationary=revisions == ['mission-report-v203']))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']
@@ -2729,7 +2735,7 @@ def summarize(records, clocks, observations, patrol, overwatch, invalid, net_hp)
 def forecast_text(slot):
     """Describe a decision-time estimate using only fields present in that recording."""
     if slot['gate'] != 'priced':
-        return slot['gate']
+        return slot['gate'] + (f" effect={slot['blocker']}" if 'blocker' in slot else '')
     detail = f"kill={slot['kill']:.2%} expected HP loss={slot['loss']:.3f}"
     if 'shield_loss' in slot:
         detail += (f" shield loss={slot['shield_loss']:.3f}/{slot['shield']:g} stock={slot['stock']}"
@@ -2815,7 +2821,7 @@ def summary_lines(report):
                 if role not in comparison:
                     continue
                 slot = comparison[role]
-                lines.append(f"    D{row['decision']} StandardShot item={comparison['item']} "
+                lines.append(f"    D{row['decision']} {row['ability']} item={comparison['item']} "
                              f"{role} target={slot['target']} forecast {forecast_text(slot)}")
         if row['status'] not in ('matched_result', 'end_turn_requested'):
             unit = row.get('unit') or '?'

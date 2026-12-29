@@ -184,6 +184,17 @@ class StandardShotTests(unittest.TestCase):
         self.cache.LastUpdateHistoryIndex -= 1
         self.assertEqual(0, price(*args, 21))
 
+    def test_preparation_receipt_scope(self):
+        """Forward this decision's focus and rescue context to the follow-up read on a support receipt."""
+        self.ability.GetMyTemplateName = lambda: 'AidProtocol'
+        reader = Mock(return_value=False)
+        review = NS(ComboFocusID=21, ComboCivilianMargin=-1)
+        env = self.recorder.ActionFields.__globals__
+        with patch.dict(env, IsSupportedPreparation=lambda name: name == 'AidProtocol',
+                        GetVisibleThreats=lambda *args: None, VisibleEnemies=UCArray(), GetRetainedAttack=reader):
+            self.recorder.ActionFields(self.unit, 'action', self.action, -1, 25, review)
+        self.assertEqual((None, 21, -1), reader.call_args.args[-3:])
+
     def test_stationary_offers(self):
         """A stationary rifle or pistol enters the same outcome model. Unsupported actions stay blocked."""
         for name in ('SniperStandardFire', 'PistolStandardShot', 'OtherShot'):
@@ -200,6 +211,25 @@ class StandardShotTests(unittest.TestCase):
                 else:
                     self.assertEqual("", self.begin())
                     self.assertTrue(self.price())
+
+    def test_v203_stationary_receipt_and_rejection(self):
+        """Freeze both stationary previews without another native read and expose the exact blocking effect."""
+        self.ability.GetMyTemplateName = lambda: 'SniperStandardFire'
+        self.fx.defaults.AttackAbilities.append('SniperStandardFire')
+        self.add_passive(self.unit, 'UnknownRider', 'Changed')
+        self.view.choose(ContactHistoryIndex=7)
+        self.ability.GetShotBreakdown.reset_mock()
+        row = self.view.event()
+        self.ability.GetShotBreakdown.assert_not_called()
+        self.assertIsNone(LOG.EVIDENCE.shot_comparison(row, 7, True, True))
+        fields = self.recorder.Emit.call_args.args[1].lstrip('|')
+        log = "\n".join((record(1, "start", "revision=mission-report-v203"),
+                         record(2, "decision", "turn=2|history=7"), record(3, "chosen", fields)))
+        for family in ('SniperStandardFire', 'PistolStandardShot'):
+            data = LOG.analyze_logs([('Launch.log', log.replace('SniperStandardFire', family))])
+            text = LOG.human_summary(data)
+            self.assertIn(f"{family} item=31", text)
+            self.assertIn("effect=X2Effect_UnknownRider/Changed", text)
 
     def test_select_and_freeze(self):
         """D12 loses to an 80 percent lethal shot only when grazes are counted correctly."""

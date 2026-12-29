@@ -4097,7 +4097,7 @@ private static function CountAreaLinks(XComGameState_Unit Soldier, AvailableTarg
 }
 
 /** Freeze the current actor, action and target evidence before activation.
- * Prefer this decision's verified StandardShot slot. Other sources keep
+ * Prefer this decision's verified stationary shot slot. Other sources keep
  * the native preview read and the same raw pre-armor field meanings. */
 function string ActionFields(XComGameState_Unit UnitState, string Kind,
     AvailableAction Action, int TargetIndex, float Score, optional APX_TargetAlternative Review)
@@ -4107,7 +4107,7 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
     local ShotBreakdown Breakdown;
     local WeaponDamageValue MinDamage, MaxDamage;
     local int TargetID, Chance, AllowsShield, ReleasedAllies, LinkedEnemies;
-    local int ComboAbilityID, ComboTargetID;
+    local int ComboAbilityID, ComboTargetID, ComboFocus, ComboMargin;
     local float RetainedAttackValue;
     local bool bHasAPCombo;
     local array<StateObjectReference> VisibleEnemies;
@@ -4132,8 +4132,15 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         if (class'APX_ActionEconomy'.static.IsSupportedPreparation(Ability.GetMyTemplateName()))
         {
             class'APX_MissionPlanner'.static.GetVisibleThreats(UnitState, VisibleEnemies);
+            ComboFocus = 0;
+            ComboMargin = -1;
+            if (Review != none)
+            {
+                ComboFocus = Review.ComboFocusID;
+                ComboMargin = Review.ComboCivilianMargin;
+            }
             bHasAPCombo = class'APX_ActionEconomy'.static.GetRetainedAttack(UnitState, Ability,
-                VisibleEnemies, ComboAbilityID, ComboTargetID, RetainedAttackValue);
+                VisibleEnemies, ComboAbilityID, ComboTargetID, RetainedAttackValue, none, ComboFocus, ComboMargin);
         }
     }
     if (TargetIndex >= 0 && TargetIndex < Action.AvailableTargets.Length)
@@ -4145,7 +4152,8 @@ function string ActionFields(XComGameState_Unit UnitState, string Kind,
         if (Ability != none && Ability.GetMyTemplate() != none && TargetUnit != none
             && Ability.GetMyTemplate().AbilityToHitCalc != none)
         {
-            if (Review != none && Ability.GetMyTemplateName() == 'StandardShot')
+            if (Review != none && (Ability.GetMyTemplateName() == 'StandardShot'
+                || Ability.GetMyTemplateName() == 'SniperStandardFire' || Ability.GetMyTemplateName() == 'PistolStandardShot'))
                 Chance = Review.ReadPreview(UnitState, Action, TargetIndex, MinDamage, MaxDamage);
             if (Chance < 0)
             {

@@ -5108,7 +5108,12 @@ function MakeDecision(XComTacticalController PC)
     if (FireOrder != none && class'APX_ConeSupport'.static.Relevant(DelayedThreatEnemies))
         ConeTeam = new(self) class'APX_ConeSupport';
     if (MissionRecorder != none || FireOrder != none)
+    {
         TargetReview = new(self) class'APX_TargetAlternative';
+        TargetReview.ComboCivilianMargin = CivilianMargin;
+        if (bRangedFocusGoal)
+            TargetReview.ComboFocusID = RangedTargetID;
+    }
     PruneObservedDefeats(PlayerRef.ObjectID);
     bContactSearch = !bVisibleThreats && RecentContacts.Length > 0;
     bCombatThreats = bVisibleThreats || bContactSearch;

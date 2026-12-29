@@ -18,6 +18,8 @@ struct AttackSlot
     var string Gate, ShotFields;
 };
 
+// Preserve the decision's scope for the recorder's stationary follow-up read.
+var int ComboFocusID, ComboCivilianMargin;
 var private array<AttackSlot> Rows;
 var private int SelectedUnit, SelectedAbility, SelectedSlot, SelectedTarget, SelectedCount;
 var private float SelectedScore;
