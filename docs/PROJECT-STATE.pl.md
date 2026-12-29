@@ -2,6 +2,8 @@
 
 **Źródła do wspólnej próby to v202.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v202.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
 
+Pierwsza kompilacja v202 z `9a8c643` przerwała się podczas analizy. [Poprawka #649](experiment-649-v202-build.pl.md) przywraca kolejność deklaracji wymaganą przez WOTC. Rewizja raportu pozostaje taka sama, dlatego przy ponownej próbie sprawdź SHA paczki w #4.
+
 ## Co już było w źródłach
 
 - [PR #477](https://github.com/HeisenbergC29/autoplay-xcom2/pull/477) uwzględnił rozkłady obrażeń. [#532](experiment-532-bind-shot-chance.pl.md) dotyczył szansy trafienia przy Bind. Zmiany trafiły na main.

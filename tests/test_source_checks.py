@@ -5,6 +5,9 @@ These test the preflight scanner, not UnrealScript compilation or gameplay.
 
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 
@@ -53,6 +56,67 @@ class EscapedMacroPrefixTests(unittest.TestCase):
         for file in (ROOT / 'AutoplayXCom2/Src').rglob('*.uc'):
             with self.subTest(file=file.name):
                 self.assertEqual(CHECKS.escaped_macro_prefixes(file.read_text()), [])
+
+
+class ClassFieldOrderTests(unittest.TestCase):
+    """Exercise the declaration order rejected by WOTC in APX_ConeReplies."""
+
+    def test_refusal_methods_before_two_public_counters(self):
+        """Report both declarations even though the native parser stopped at the first one."""
+        source = ('var private string FirstGate;\n'
+                  'private function bool Decline() { return false; }\n'
+                  'function string DescribeRefusal() { return "gate=" $ FirstGate; }\n'
+                  'var privatewrite int Missing, Outside, Standing, Approaching;\n'
+                  'VAR privatewrite int RawLow, RawHigh, LossLow, LossHigh;\n')
+        self.assertEqual([4, 5], CHECKS.late_class_fields(source))
+        lines = source.splitlines(keepends=True)
+        self.assertEqual([], CHECKS.late_class_fields(''.join(lines[:1] + lines[3:] + lines[1:3])))
+
+    def test_native_prototypes_and_masked_scopes(self):
+        """Ignore quoted keywords, braces in comments, nested fields and category syntax."""
+        source = ('/* function Fake() { \n } */ const Example = "event Fake()";\n'
+                  "const Kind = 'function'; struct Row { var int X; };\n"
+                  'var(UI) int Count; // function Example()\n'
+                  'simulated EVENT\nResume() { if (Count > 0) { Warn("} var"); } }\n'
+                  'var(Flags) bool Late;')
+        self.assertEqual([7], CHECKS.late_class_fields(source))
+        self.assertEqual([1], CHECKS.late_class_fields('native function Read(); var int Later;'))
+
+    def test_all_mod_field_declarations(self):
+        """Enforce the rule on all shipped classes even on runners without a local SDK."""
+        files = list((ROOT / 'AutoplayXCom2/Src').rglob('*.uc'))
+        self.assertTrue(files)
+        for file in files:
+            with self.subTest(file=file.name):
+                self.assertEqual([], CHECKS.late_class_fields(file.read_text(encoding='utf-8-sig')))
+
+    def test_preflight_returns_a_line_diagnostic_then_accepts_reordered_fields(self):
+        """Exercise the real CLI with a minimal SDK-shaped tree and change only field placement."""
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            script = repo / 'tools' / 'check-sdk-references.py'
+            script.parent.mkdir()
+            script.write_bytes(Path(CHECKS.__file__).read_bytes())
+            sdk = repo / 'SDK' / 'XComGame' / 'Classes'
+            sdk.mkdir(parents=True)
+            for name in ('Reaper', 'Templar', 'Skirmisher'):
+                (sdk / f'X2Ability_{name}AbilitySet.uc').write_text("const Test = 'FixtureShot';")
+            mod = repo / 'AutoplayXCom2'
+            (mod / 'Config').mkdir(parents=True)
+            (mod / 'Config' / 'XComAutoplayXCom2.ini').write_text(
+                '[AutoplayXCom2.APX_CombatPlanner]\n+AttackAbilities=FixtureShot\n')
+            probe = mod / 'Src' / 'Probe.uc'
+            probe.parent.mkdir()
+            field, method = 'var privatewrite int Missing;\n', 'function Observe() {}\n'
+            for declarations, expected in ((method + field, 1), (field + method, 0)):
+                probe.write_text('class Probe extends Object;\n' + declarations)
+                run = subprocess.run([sys.executable, str(script), '--sdk', str(repo / 'SDK')],
+                                     capture_output=True, text=True)
+                self.assertEqual(expected, run.returncode, run.stderr)
+                if expected:
+                    self.assertIn('Probe.uc:3: declare class fields', run.stderr)
+                else:
+                    self.assertIn('PASS: 1 mod classes', run.stdout)
 
 
 class OutBooleanRestrictionTests(unittest.TestCase):
