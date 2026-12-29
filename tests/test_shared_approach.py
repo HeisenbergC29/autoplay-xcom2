@@ -79,7 +79,7 @@ class SharedApproach(unittest.TestCase):
                    HasReadyOpeningOverwatch=lambda actor: self.ready, HasAffordableOpeningReaction=lambda *_: True,
                    FindOverwatch=lambda *_: (self.offered, NS(AbilityObjectRef=NS(ObjectID=54))),
                    HasAmbushShotAmmo=lambda *args: True)
-        env = dict(vars(self.fx.uc), Squad=squad, XWORLD=self.world, eStat_Mobility=1,
+        env = dict(vars(self.fx.uc), Squad=squad, XWORLD=self.world, eStat_Mobility=1, Max=max,
                    Combat=NS(ResolveStockReactionShot=lambda _, shot: shot,
                              IsReclaimableControlledSquadmate=lambda *_: False),
                    XComGameState_Ability=lambda a: a, FMin=min, FMax=max, Normal=lambda v: v * (1/v.norm2()**0.5),
@@ -121,7 +121,7 @@ class SharedApproach(unittest.TestCase):
                 ("local array<TTile> Choices, Samples, Supports;",
                  "Choices=UCArray(); Samples=UCArray(); Supports=UCArray();"),
                 ("local vector StartPoint, Direction, Side, EndPoint;", "Side=Vector(0,0,0);"),
-                ("bSupport = SupportOnSample", "bSupport, RemainingLOS = SupportOnSample"),
+                ("Participants = SupportOnSample", "Participants, RemainingLOS = SupportOnSample"),
                 ("Choice = SharedSegment(", "Choice, RemainingLOS, Detail = SharedSegment("),
                 ("Evidence $=", "Evidence = Evidence $")):
                 body = body.replace(original, replacement)
@@ -174,6 +174,18 @@ class SharedApproach(unittest.TestCase):
         self.assertEqual((0, 11, ""), self.uc.SharedSegment(
             self.start, self.end, UCArray([self.friend.TileLocation]), UCArray([1728]),
             UCArray([self.end] * 4), 1728, 11))
+
+    def test_shared_pair_yields_to_full_coverage(self):
+        """Two equally numerous sample sets differ in how many shooters can hit the same point."""
+        close, far = Tile(1,0,1), Tile(12,0,1)
+        for n in range(2, 6):
+            positions = UCArray([Tile(6,0,1)] + [Tile(12,i,1) for i in range(1,n)])
+            radii = UCArray([650] + [501] * (n - 1))
+            self.assertEqual((n, 0), self.uc.SupportOnSample(positions, radii, far, n))
+            for a,b,winner in ((close,far,1), (far,close,-1)):
+                value, left, detail = self.uc.SharedSegment(a,b,positions,radii,UCArray([a,b]),100,2*(2+n))
+                self.assertEqual((value,left), (winner,0))
+                self.assertIn(("shooters_after=" if winner == 1 else "shooters_now=") + str(n+1), detail)
 
     def test_current_stored_aim_depends_on_ai_owner_and_age(self):
         """Preserve a recent stored point and reject a stale or unrelated player clock."""

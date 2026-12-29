@@ -359,9 +359,31 @@ private function bool ReadNetScore(int Index, out float Score)
     return Offers.ReadPlan(Rows[Index].SoldierID, Rows[Index].TargetID, 'flexible', KillX, KillY, Loss, Risk, Score);
 }
 
-/** Preserve a tied or already best opening. Require one full planner point
- * over the actual baseline in addition to the unique-leader tolerance.
- */
+/** A different first shooter can keep a second target available only
+ * when both shots compete for the same target and all rows are qualified. */
+private function bool PreservesSecondTarget()
+{
+    local QualifiedShot Row;
+    local int FirstCount, NextCount;
+
+    if (ActorCount != 2 || BaseRow < 0 || ProposedRow < 0
+        || Rows[BaseRow].TargetID != Rows[ProposedRow].TargetID
+        || Rows[BaseRow].SoldierID == Rows[ProposedRow].SoldierID)
+        return false;
+    FirstCount = 0;
+    NextCount = 0;
+    foreach Rows(Row)
+    {
+        if (Row.SoldierID == Rows[BaseRow].SoldierID)
+            ++FirstCount;
+        if (Row.SoldierID == Rows[ProposedRow].SoldierID)
+            ++NextCount;
+    }
+    return FirstCount > 1 && NextCount == 1;
+}
+
+/** Preserve a unique target at a smaller positive margin only after exact
+ * flexible scoring. A true tie or a priority target still keeps the baseline. */
 private function int SelectRow(int FocusID)
 {
     local int SoldierID, AbilityID, TargetID;
@@ -381,7 +403,7 @@ private function int SelectRow(int FocusID)
         Gate = "already_best";
     else if (FocusID > 0 && Rows[BaseRow].TargetID == FocusID && TargetID != FocusID)
         Gate = "focus_priority";
-    else if (Gain < 1.0)
+    else if (Gain < 1.0 && (Gain < 0.1 || !PreservesSecondTarget()))
         Gate = "small_gain";
     else
     {

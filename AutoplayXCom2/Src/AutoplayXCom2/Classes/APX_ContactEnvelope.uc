@@ -1838,19 +1838,21 @@ private static function bool LanePartners(XComGameState_Unit Soldier, out array<
     return Supports.Length > 0;
 }
 
-/** One supporter is sufficient, but only on the exact sample in question. */
-private static function bool SupportOnSample(const out array<TTile> Supports,
+/** Count all available reactions on one and the same sampled tile.
+ * The caller reserves enough LOS checks for every member before comparing. */
+private static function int SupportOnSample(const out array<TTile> Supports,
     const out array<float> Ranges, TTile Sample, out int RemainingLOS)
 {
-    local int Index;
+    local int Index, Count;
 
+    Count = 0;
     for (Index = 0; Index < Supports.Length; ++Index)
     {
         --RemainingLOS;
         if (SharedRay(Supports[Index], Sample, Ranges[Index]))
-            return true;
+            ++Count;
     }
-    return false;
+    return Count;
 }
 
 /** The SDK goal is not necessarily the next tile. Sample the segment
@@ -1902,16 +1904,24 @@ private static function int SharedSegment(TTile Origin, TTile Destination, const
     local int SharedNow, SharedAfter, AloneNow, AloneAfter;
     local TTile Sample;
     local bool bNow, bAfter, bSupport;
+    local int Participants, BestNow, BestAfter;
 
     if (Supports.Length == 0 || Supports.Length != Ranges.Length
         || RemainingLOS < Samples.Length * (2 + Supports.Length))
         return 0;
+    BestNow = 0;
+    BestAfter = 0;
     foreach Samples(Sample)
     {
         RemainingLOS -= 2;
         bNow = SharedRay(Origin, Sample, Sight);
         bAfter = SharedRay(Destination, Sample, Sight);
-        bSupport = SupportOnSample(Supports, Ranges, Sample, RemainingLOS);
+        Participants = SupportOnSample(Supports, Ranges, Sample, RemainingLOS);
+        bSupport = Participants > 0;
+        if (bNow && bSupport)
+            BestNow = Max(BestNow, Participants + 1);
+        if (bAfter && bSupport)
+            BestAfter = Max(BestAfter, Participants + 1);
         if (bNow && bSupport)
             ++SharedNow;
         if (bAfter && bSupport)
@@ -1922,7 +1932,12 @@ private static function int SharedSegment(TTile Origin, TTile Destination, const
             ++AloneAfter;
     }
     Detail = "shared_now=" $ SharedNow @ "shared_after=" $ SharedAfter
-        @ "alone_now=" $ AloneNow @ "alone_after=" $ AloneAfter;
+        @ "alone_now=" $ AloneNow @ "alone_after=" $ AloneAfter
+        @ "shooters_now=" $ BestNow @ "shooters_after=" $ BestAfter;
+    if (BestAfter < BestNow)
+        return -1;
+    if (BestAfter > BestNow && AloneAfter <= AloneNow)
+        return 1;
     if (SharedAfter < SharedNow || (SharedAfter == 0 && AloneAfter > AloneNow))
         return -1;
     if (SharedAfter > SharedNow && AloneAfter <= AloneNow)
