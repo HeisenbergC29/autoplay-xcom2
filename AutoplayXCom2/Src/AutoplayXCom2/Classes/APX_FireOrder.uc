@@ -33,6 +33,7 @@ var int PartnerID, BeforeIndex;
 var XComGameState_Unit ChosenUnit;
 var AvailableAction ChosenAction;
 var int ChosenSlot;
+var private int FirstRifle, SecondRifle;
 var float ChosenValue;
 
 /** Count all able local actors with AP, including non-shooters. A third
@@ -105,7 +106,8 @@ private function string OfferBlock(APX_TargetAlternative Review, XComGameState_A
         return "no_ledger";
     if (Ability == none)
         return "no_ability";
-    if (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot')
+    if (Ability.GetMyTemplateName() != 'StandardShot' && Ability.GetMyTemplateName() != 'PistolStandardShot'
+        && Ability.GetMyTemplateName() != 'SniperStandardFire')
         return "unsupported_family";
     if (!Action.bInputTriggered || Action.bFreeAim)
         return "input";
@@ -171,6 +173,13 @@ function Capture(APX_Controller Driver, APX_TargetAlternative Review, XComGameSt
             return;
         }
     }
+    if (Ability.GetMyTemplateName() == 'SniperStandardFire')
+    {
+        if (Soldier == First)
+            FirstRifle = Ability.ObjectID;
+        else
+            SecondRifle = Ability.ObjectID;
+    }
     Observe(Soldier, Ability, Action, Slot, "qualified");
     ++Winners;
 }
@@ -228,6 +237,7 @@ private function bool Compare(XComGameState Frame)
     local string Detail;
 
     Offers = new(self) class'APX_ShotOffers';
+    Offers.SelectRifles(FirstRifle, SecondRifle);
     if (ActorCount == 2)
     {
         if (!Offers.Scan(Frame, First, Second) || !Offers.ComparePair(XID, YID))

@@ -231,8 +231,8 @@ private static function int ReadAimSnapshot(XComGameState Frame, XComGameState_A
     if (Difficulty < 0 || Difficulty >= Levels)
         return -1;
     Living = CountAimSoldiers(History, PlayerID, First.OwnerStateObject.ObjectID, Second.OwnerStateObject.ObjectID);
-    if (Living < 0 || !ReadAimModifiers(First, Living, Levels, Opening)
-        || !ReadAimModifiers(Second, Living, Levels, Reply))
+    if (Living < 0 || !ReadAimModifiers(First, Living, Levels, Opening, true)
+        || !ReadAimModifiers(Second, Living, Levels, Reply, true))
         return -1;
 
     if (History != `XCOMHISTORY || History.GetCurrentHistoryIndex() != HistoryIndex

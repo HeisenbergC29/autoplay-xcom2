@@ -15,7 +15,7 @@ from test_ui_gating import function_body
 from test_wounded_contact_search import tile
 
 
-def bind_weapons(f, include_loss=False):
+def bind_weapons(f, include_loss=False, reserve=False):
     """Use the production eligibility, shot, point-cost and range checks on a native-cache fixture."""
     f.env["Intel"].EnableFullIntel = True
     f.env["eInvSlot_SecondaryWeapon"] = "secondary"
@@ -29,7 +29,7 @@ def bind_weapons(f, include_loss=False):
     body = body.replace("for (Index = 0; Index < Threats.Length; ++Index)","for Index in range(Threats.Length)")
     body = re.sub(r"if \(HasPreparationWeaponLane\((.*?)\)\)",
                   r"Found,RemainingLOS = HasPreparationWeaponLane(\1); if (Found)",body)
-    outputs = ",LostCost" if include_loss else ""
+    outputs = ",LostCost,ReserveCost" if reserve else ",LostCost" if include_loss else ""
     body = re.sub(r"return ([^;]+);",r"return (\1,RemainingLOS" + outputs + ");",body)
     body = "Cache = MakeStruct(); Scan = MakeScan(); Lanes = 0;" + body
     return preparation.compile_actual("OpeningShotLanes","Soldier,Position,Threats,bStationary,RemainingLOS",

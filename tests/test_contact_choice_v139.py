@@ -133,6 +133,20 @@ class OpeningComparison(unittest.TestCase):
         self.w.item.Ammo = 0
         self.assertEqual((0,12,0),self.after())
 
+    def test_preserve_full_rifle_before_contact(self):
+        """D2. No confirmed line after moving, so spend the ordinary rifle's AP first."""
+        self.read = opening.bind_weapons(self.w.fx,reserve=True)
+        self.w.weapon.iRange = 1
+        self.w.shot.AbilityTargetStyle.GetHitRange = lambda _:10
+        self.assertEqual((0,11,0,2),self.after())
+        rifle = self.case.propose(2,gain=19)
+        other = self.case.propose(1,gain=14)
+        self.assertIn("full_ap_gap=0 reserve_ap=2",rifle.evidence)
+        self.assertEqual(30,rifle.score)
+        self.case.winner([rifle,other],1)
+        self.w.item.Ammo = 0
+        self.assertEqual(36.5,self.case.propose(2,gain=19).score)
+
     def test_stationary_native_alternative(self):
         """A teammate with an empty magazine can win by reloading in place."""
         self.case.s.fx.weapon(1).Ammo = 0

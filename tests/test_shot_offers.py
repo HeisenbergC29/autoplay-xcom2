@@ -18,7 +18,7 @@ from test_ui_gating import CLASSES, function_body
 from uc_math import load_uc_function
 
 SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
-FIELDS = "ScanFailure|ComparisonFailure|Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
+FIELDS = "RifleA|RifleB|ScanFailure|ComparisonFailure|Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
            "|EffectFailure|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
@@ -307,6 +307,7 @@ class ShotOffersTests(unittest.TestCase):
         self.addCleanup(stack.close)
         s = self.s = stack.enter_context(regen.aim_scene(self.reader))
         stack.enter_context(patch.dict(self.reader.ReadTick.__globals__, INDEX_NONE=-1, XComGameState_Effect=lambda obj: obj))
+        self.offers.SelectRifles(0,0)
         self.offers.ClearOffers()
         s.caches = {}
         self.a, self.b = actor(s, s.first, (21, 22)), actor(s, s.second, (21,))

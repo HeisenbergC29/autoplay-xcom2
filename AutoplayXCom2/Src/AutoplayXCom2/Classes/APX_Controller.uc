@@ -238,7 +238,7 @@ struct OpeningReadiness
 {
     var array<StateObjectReference> Threats;
     var array<int> Rows;
-    var int Response, SupportID, AfterMoveAP, LostCost;
+    var int Response, SupportID, AfterMoveAP, LostCost, ReserveCost;
     var bool bPartial, bFragileExposed;
 };
 
@@ -1002,7 +1002,7 @@ private function ReadOpeningResponses(XComGameState_Unit Soldier, const out arra
     Review.AfterMoveAP = OpeningMovePoints(Soldier, Path, ReadyBounds);
     if (Review.AfterMoveAP > 0)
         Lanes = class'APX_PreContactPoison'.static.OpeningShotLanes(
-            Soldier, Path[Path.Length - 1], Review.Threats, false, RemainingLOS, Review.LostCost);
+            Soldier, Path[Path.Length - 1], Review.Threats, false, RemainingLOS, Review.LostCost, Review.ReserveCost);
     if (Review.AfterMoveAP < 0 || Lanes < 0)
     {
         Review.Response = -1;
@@ -1101,13 +1101,18 @@ private function float ReviewOpening(XComGameState_Unit Soldier, const out array
     // charge and keep the ordinary constructive floor and all alternatives.
     if (Gap == 1)
         Cost = FMax(Cost, 12.0);
+    // Without a projected firing lane, keep a smaller incentive to let
+    // someone else scout first. No rifle hit or future target is assumed.
+    else if (!Review.bPartial && Review.Response == 0 && Review.SupportID == 0
+        && Review.ReserveCost >= 2 && Review.AfterMoveAP > 0 && Review.AfterMoveAP < Review.ReserveCost)
+        Cost = FMax(Cost, 9.0);
     Detail = "max_hp=" $ Maximum @ "after_move_ap=" $ Review.AfterMoveAP
         @ "contact_id=" $ Contacts[Slot - 1].ObjectID @ "opening_forecast=True"
         @ "response_lane=" $ Review.Response @ "support_id=" $ Review.SupportID @ "readiness_cost=" $ Cost
         @ "route_threats=" $ Review.Threats.Length @ "shooters=" $ Review.Rows.Length
         @ "matched_shots=" $ Matched @ "fragile_exposed=" $ string(Review.bFragileExposed)
         @ "readiness_partial=" $ string(Review.bPartial)
-        @ "lost_ap_cost=" $ Review.LostCost @ "full_ap_gap=" $ Gap;
+        @ "lost_ap_cost=" $ Review.LostCost @ "full_ap_gap=" $ Gap @ "reserve_ap=" $ Review.ReserveCost;
     return Cost;
 }
 

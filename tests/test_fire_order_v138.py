@@ -69,7 +69,7 @@ def new_order(case):
              APX_ShotOffers=case.offers, APX_CombatPlanner=case.combat, APX_MissionPlanner=case.mission,
              eInterruptionStatus_None=0, eInterruptionStatus_Resume=2, First=None, Second=None,
              Previous=None, PartnerID=0, BeforeIndex=0, ActorCount=0, Winners=0, XID=0, YID=0, Rows=UCArray(),
-             bIncomplete=False, bCompared=False, Lead=0, Gain=0, Gate="", ChosenUnit=None)
+             bIncomplete=False, bCompared=False, FirstRifle=0, SecondRifle=0, Lead=0, Gain=0, Gate="", ChosenUnit=None)
     fields = ",".join(re.findall(r"\b\w+\b", ",".join(re.findall(
         r"^var (?:private )?[\w<>]+ ([^;]+);", SOURCE, re.M))))
     for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
@@ -201,6 +201,29 @@ class FireOrderTests(unittest.TestCase):
         self.assertEqual((2, 12, 21, 0, 80), self.d.Decide(self.o.a, self.action(1), 1, 90))
         self.assertEqual(1, self.d.Submit.call_count)
         self.assertIs(self.d.FireContext, self.d.OwnedActionContext)
+
+    def test_rifle_order_with_pistol(self):
+        """D15 shape. Reserve the rifle with two targets and dispatch the constrained partner first."""
+        rifle = self.s.first
+        rifle.GetMyTemplateName = lambda:"SniperStandardFire"
+        cost = rifle.GetMyTemplate().AbilityCosts[0]
+        cost.GetPointCost = lambda *_:2
+        cost.bAddWeaponTypicalCost = True
+        pistol = NS(ObjectID=93, OwnerStateObject=shots.ref(1), bRemoved=False,
+                    GetMyTemplateName=lambda:"PistolStandardShot", GetMyTemplate=lambda:NS())
+        self.s.objects[93] = pistol
+        self.o.a.Abilities.append(shots.ref(93))
+        action = NS(AbilityObjectRef=shots.ref(93),bFreeAim=False,bInputTriggered=True,AvailableCode="AA_Success",
+                    AvailableTargets=UCArray(self.action(1).AvailableTargets[::-1]))
+        cache = self.s.caches[1]
+        cache.AvailableActions.append(action)
+        self.open()
+        self.assertTrue(self.d.FireOrder.bCompared)
+        self.assertTrue(self.offers.CoveredPistol(self.o.a,action,cache))
+        action.AvailableTargets[0] = NS(PrimaryTarget=shots.ref(777),AdditionalTargets=UCArray())
+        self.assertFalse(self.offers.CoveredPistol(self.o.a,action,cache))
+        self.o.a.ActionPoints.pop()
+        self.assertEqual("ap_projection",self.offers.FinalShotBlock(self.o.a,rifle))
 
     def test_controller_to_native_order(self):
         """Choose B first for the exclusive Y and price each native link once."""
@@ -680,14 +703,14 @@ class FireOrderTests(unittest.TestCase):
     def test_gas_station_deferred_evidence(self):
         """D15, D20 and D22 have different omissions despite the same incomplete gate."""
         for families, reasons, count in (
-                (('StandardShot', 'SniperStandardFire'), ('qualified', 'unsupported_family'), 1),
+                (('StandardShot', 'SniperStandardFire'), ('qualified', 'qualified'), 2),
                 (('Overwatch', 'Reload'), ('unsupported_family', 'unsupported_family'), 0),
                 (('Reload', 'StandardShot'), ('unsupported_family', 'skipped'), 0)):
             with self.subTest(families=families):
                 choice, text = self.gas_station(families)
                 row, human = self.report(text)
                 order = row['fire_order']
-                self.assertEqual(('interrupted', 'incomplete', count),
+                self.assertEqual(('rows' if count == 2 else 'interrupted', 'incomplete', count),
                                  (order['entry'], order['gate'], order['qualified']))
                 self.assertEqual(families, tuple(o['family'] for o in order['offers']))
                 self.assertEqual(reasons, tuple(o['reason'] for o in order['offers']))

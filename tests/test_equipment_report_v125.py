@@ -73,6 +73,29 @@ def grenade_log():
 class EquipmentReportTests(unittest.TestCase):
     """Verify strict instance attribution and conservative interpretation of missing data."""
 
+    def test_team_snapshot_before_receipt(self):
+        """Only observations available at decision time supply a role, including AA_NoTargets."""
+        unit = 'unit|id=1|scope=friendly|ap=2|alive=True|removed=False|incapacitated=False|mind_controlled=False|panicked=False'
+        rows = list(BASE)
+        rows[0] = (0,START.replace('v125','v188'))
+        rows.extend([(1,unit),(1,unit.replace('id=1','id=2').replace('friendly','visible_enemy')),
+                     (2,D2),(2,unit.replace('ap=2','ap=0')),(3,D2.replace('47','49'))])
+        for kind, code, targets, role in (('LaunchGrenade','AA_Success',0,'prepare'),
+                ('SniperStandardFire','AA_NoTargets',0,'no_confirmed_option'),
+                ('SniperStandardFire','AA_Success',1,'direct')):
+            line = OFFER.replace('LaunchGrenade',kind).replace('AA_Success',code)
+            if code != 'AA_Success':
+                line = line.replace('input=True','input=False')
+            if targets:
+                line = line.replace('targets=0','targets=1').replace('target_ids=t','target_ids=t/21')
+            rows[4] = (1,line)
+            data = session(rows)
+            before, after = data['equipment_evidence']['squad_roles']
+            self.assertEqual((role, 'spent'), (before['role'],after['role']))
+            self.assertEqual(1,before['unit'])
+            if code != 'AA_Success':
+                self.assertEqual(code,before['shot_gates'][kind])
+
     def test_sweep_revisions_preserve_equipment_evidence(self):
         """Check all revisions in one ZIP run with independent sessions sharing the same native IDs."""
         original = grenade_log()
