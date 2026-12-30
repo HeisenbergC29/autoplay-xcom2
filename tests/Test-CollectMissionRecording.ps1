@@ -119,12 +119,12 @@ try {
     Assert-Retained { Remove-ArchivedLaunchLog $logs $changed $manifestText $manifestFiles } 'tampered payload' 'ZIP contents changed'
     Assert-Retained { & $collector -LogDirectory $logs -OutputPath $reference -RemoveLaunchLog } 'already exists' 'Output already exists'
     $busy = Join-Path $fixture 'busy.zip'
-    $writer = [IO.File]::Open($launch, 'Open', 'ReadWrite', 'ReadWrite')
-    try {
-        Assert-Retained { & $collector -LogDirectory $logs -OutputPath $busy -RemoveLaunchLog } 'active writer'
-        Assert-True ([IO.File]::Exists($busy)) 'Live log snapshot not preserved.'
-    }
-    finally { $writer.Dispose() }
+    Assert-Retained {
+        $writer = [IO.File]::Open($launch, 'Open', 'ReadWrite', 'ReadWrite')
+        try { & $collector -LogDirectory $logs -OutputPath $busy -RemoveLaunchLog }
+        finally { $writer.Dispose() }
+    } 'active writer' 'Launch.log was not removed'
+    Assert-True ([IO.File]::Exists($busy)) 'Live log snapshot not preserved.'
 
     $clean = Join-Path $fixture 'clean.zip'
     if ($windowsHost) {
