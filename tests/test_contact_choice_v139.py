@@ -47,7 +47,7 @@ def with_outputs(name, body):
 def comparison(world=None, **inputs):
     """Bind all methods to one decision object and share the production state between calls."""
     obj = NS(UCArray=UCArray, Min=min, New=NS, XWORLD=world, INDEX_NONE=-1, string=str,
-             XComGameState_Ability=lambda v:v, XGUnit=lambda v:v, UnsupportedScouts=UCArray(), GapUnits=UCArray(), GapEnds=UCArray(),
+             XComGameState_Ability=lambda v:v, XGUnit=lambda v:v, UnsupportedScouts=UCArray(), MultipleScouts=UCArray(), GapUnits=UCArray(), GapEnds=UCArray(),
              ShortPath=UCArray(), ShortGoal=0, ShortScore=0, ShortEvidence="", Gate="", OriginalScore=0,
              **inputs)
     for name,args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
@@ -179,6 +179,18 @@ class OpeningComparison(unittest.TestCase):
         shot.AbilityCosts[1].CanAfford = lambda *_:"AA_NoAmmo"
         self.assertEqual(0,self.after()[0])
 
+    def test_supported_two_group_approach_still_compares_staging(self):
+        """One proven firing lane need not cover both groups. Retain the normal contact gate."""
+        self.case.s.lanes[1,True,25] = 1
+        self.case.case.fields = NS(TeamEntryValue=lambda score,path:score, MultipleEntry=lambda:True,
+                                   PlanningBand=lambda _:2)
+        api = comparison()
+        result = self.case.propose(2,gain=19,approach=api)
+        self.assertIn("full_ap_gap=0",result.evidence)
+        self.assertEqual([2],api.MultipleScouts)
+        self.assertIn("multi_entry=2",api.Describe(2,True,20))
+        self.assertNotIn("uncovered=",api.Describe(2,True,20))
+
     def test_support_urgency_and_partial_information(self):
         """Differentiate confirmed help, urgent orders and an incomplete support scan."""
         self.case.s.lanes[1,True,25] = 1
@@ -187,9 +199,9 @@ class OpeningComparison(unittest.TestCase):
         self.assertIn("full_ap_gap=0",supported.evidence)
         self.assertGreater(supported.score,31)
         self.case.s.lanes[1,True,25] = -1
-        self.case.case.fields = NS(PlanningBand=lambda p: 0)
+        self.case.case.fields = NS(TeamEntryValue=lambda score,path:score, MultipleEntry=lambda:False, PlanningBand=lambda p: 0)
         clear = self.case.propose(2,gain=19,approach=comparison())
-        self.case.case.fields = NS(PlanningBand=lambda p: 1)
+        self.case.case.fields = NS(TeamEntryValue=lambda score,path:score, MultipleEntry=lambda:False, PlanningBand=lambda p: 1)
         api = comparison()
         partial = self.case.propose(2,gain=19,approach=api)
         self.assertIn("readiness_partial=True",partial.evidence)

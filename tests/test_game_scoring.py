@@ -240,6 +240,19 @@ class GameScoringTests(unittest.TestCase):
             self.assertIsNone(result['comparison']['total'])
             self.assertEqual(result['comparison']['observed_subtotal'], 0)
 
+    def test_terminal_republication_and_actual_revisions(self):
+        """One late copy per object must not double the apparent number of wounds or kills."""
+        first = dict(event='score_delta', source='game_runtime', score_id=51, history=30, seq=1,
+                     added_points=-1000, scoring_type='CMPT_WoundedSoldier', ladder_bonus=0)
+        second = dict(first, seq=2, score_id=53, history=39)
+        revised = dict(first, seq=3, history=40, added_points=-500)
+        back = dict(first, seq=4, history=41)
+        records = [first, second, revised, back, dict(first, seq=5, history=51), dict(second, seq=6, history=51)]
+        self.assertEqual([first, second, revised, back], SCORING.score_changes(records))
+        for key, value in (("ladder_bonus", 100), ("scoring_type", "CMPT_DeadSoldier"), ("source", "unknown")):
+            with self.subTest(field=key):
+                self.assertEqual(2, len(SCORING.score_changes([first, dict(first, seq=2, history=42, **{key:value})])))
+
     def test_native_snapshots_and_delta_are_used_without_summing_opaque_ledger_fields(self):
         records = events({'event': 'game_score', 'source': 'legacy_runtime', 'phase': 'start',
                           'ladder_index': 1, 'ladder_rung': 2, 'cumulative_score': 8000, 'history': 200},

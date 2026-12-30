@@ -278,12 +278,15 @@ private static function XComGameState_Ability UnarmedCone(XComGameStateHistory W
     foreach Enemy.Abilities(AbilityRef)
     {
         Detail = "|cone_gate=identity|cone_ref=" $ AbilityRef.ObjectID;
+        // A tombstone is not an installed attack. Keep checking the
+        // live entries, including the conflict check for a second strike.
         if (AbilityRef.ObjectID <= 0)
-            return none;
+            continue;
         Ability = XComGameState_Ability(WorldHistory.GetGameStateForObjectID(AbilityRef.ObjectID));
         if (Ability == none || Ability.ObjectID != AbilityRef.ObjectID || Ability.bRemoved
             || Ability.OwnerStateObject.ObjectID != Enemy.ObjectID)
-            return none;
+            continue;
+        Detail = "|cone_gate=installed_strike";
         if (!class'APX_ConeReplies'.static.InstalledStrike(WorldHistory, Enemy, Ability))
             continue;
         Detail = "|cone_gate=source|cone_ref=" $ Ability.ObjectID;
@@ -292,7 +295,8 @@ private static function XComGameState_Ability UnarmedCone(XComGameStateHistory W
             return none;
         Selected = Ability;
     }
-    Detail = "|cone_gate=installed_strike";
+    if (Selected != none)
+        Detail = "|cone_gate=installed_strike";
     return Selected;
 }
 
@@ -330,7 +334,7 @@ private static function float ConeEffectMean(XComGameState_Unit Enemy, out strin
     return MeanWeaponDamage(Part.Damage, Part.PlusOne);
 }
 
-/** Small additional cost of losing the last available responder. Mindspin
+/** Loss of control also removes actions while allies can respond. Mindspin
  * contests current Psi Offense against Will. A visible cone is already
  * weighted by its damage and reach. Neither capability predicts intent.
  */
@@ -345,14 +349,16 @@ static function float SoloPressure(XComGameState_Unit Soldier, XComGameState_Uni
     bMind = Enemy.FindAbility('Mindspin').ObjectID > 0 && !Soldier.IsRobotic()
         && !Soldier.IsImmuneToDamage('Mental');
     bClaws = Enemy.FindAbility('ScythingClaws').ObjectID > 0 && !Soldier.IsImmuneToDamage('Melee');
-    if ((!bMind && !bClaws) || !class'APX_LastSoldier'.static.IsAlone(Soldier))
-        return 0.0;
     if (bMind)
     {
         Margin = Enemy.GetCurrentStat(eStat_PsiOffense) - Soldier.GetCurrentStat(eStat_Will);
+        if (!class'APX_LastSoldier'.static.IsAlone(Soldier))
+            return FClamp(0.06 + Margin * 0.001, 0.02, 0.10);
         return FClamp(0.12 + Margin * 0.002, 0.04, 0.20);
     }
-    return 0.06;
+    if (bClaws && class'APX_LastSoldier'.static.IsAlone(Soldier))
+        return 0.06;
+    return 0.0;
 }
 
 /** Evaluate an already qualified single target from loaded declarations.

@@ -130,7 +130,8 @@ class RevealedContactPreparationTests(unittest.TestCase):
         rules = env["TACTICALRULES"]
         rules.GetCachedUnitActionPlayerRef = lambda: NS(ObjectID=915)
         rules.GetLocalClientPlayerObjectID = lambda: 915
-        env.update(WorldInfo=self.world, DetonationCaptureHistory=self.history,
+        env.update(PreparedScout=1, PreparedObserver=42, PreparedOwner=915,
+                   WorldInfo=self.world, DetonationCaptureHistory=self.history,
                    DetonationCaptureFrame=self.frame, bEnabled=True, string=str, EmptyArm=self.empty_arm)
         for name, args in (("IsCurrentAidDecision", "HistoryIndex"), ("CurrentFireDecision", "HistoryIndex,PlayerID"),
                            ("RevealedOpeningSlot", "Evidence")):
@@ -227,6 +228,14 @@ AmbushUnit = none; AmbushAction = none; AmbushTargetIndex = -1; ContactArmValue 
         detail = f"status=1 reason=revealed_native_geometry_los pairs_left=22 opening_slot={slot} route_source=Local"
         return run(self.scout, detail, UCArray([NS(ObjectID=41), NS(ObjectID=42)]),
                    spent, los, NS(HasActiveStaging=lambda: False))
+
+    def test_spent_order_belongs_to_one_scout_observer_and_owner(self):
+        """Reopen evaluation only for a different comparison. Existing action gates still run."""
+        env = self.environment["ChooseRevealedContactReaction"].__globals__
+        for key in ("PreparedScout", "PreparedObserver", "PreparedOwner"):
+            with self.subTest(field=key), patch.dict(env, {key: 99}):
+                self.assertTrue(self.decide(spent=True)[4])
+        self.assertFalse(self.decide(spent=True)[4])
 
     def test_squad_covers_contact_then_same_turn_retains_scout_move(self):
         """Four soldiers yield three candidate partners, with one rifle order before movement."""

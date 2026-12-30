@@ -44,6 +44,7 @@ struct ContactField
     var bool bForecast;
     var int EndBand;
     var int EndGroup;
+    var array<int> EntryGroups;
     var array<int> PossibleGroups;
     var array<int> RevealGroups;
 };
@@ -62,6 +63,10 @@ var private int AfterRevealCount;
 var private array<int> FixedGroups, SampleGroups;
 var private bool bCompareTeam, bMoreFronts;
 var private int TeamCount;
+var private array<TTile> SupportTiles;
+// Scratch viewer list, immediate contacts and post-break contacts stay distinct.
+var private array<int> DetectedGroups, RoadContacts, ExposedRoute;
+var private bool bRouteIncomplete;
 var private int FieldViewer, RoadViewer, LandingViewer;
 var private string FieldReason, LandingReason;
 var private bool bOpeningView;
@@ -181,6 +186,9 @@ function BeginFields(XComGameState_Unit Soldier, const out array<StateObjectRefe
     bCompareTeam = false;
     bMoreFronts = false;
     FixedGroups.Length = 0;
+    SupportTiles.Length = 0;
+    RoadContacts.Length = 0;
+    ExposedRoute.Length = 0;
     TeamCount = 0;
     IntendedGroup = 0;
     LosingConcealment.Length = 0;
@@ -219,6 +227,7 @@ private function int EntryWitness(TTile Tile, out array<int> RevealGroups)
 
     FieldViewer = 0;
     RevealGroups.Length = 0;
+    DetectedGroups.Length = 0;
     if (bFieldIncomplete)
         Result = -1;
     if (Observers.Length == 0)
@@ -231,14 +240,22 @@ private function int EntryWitness(TTile Tile, out array<int> RevealGroups)
             continue;
         if (RevealGroups.Find(Observers[Index].GroupID) == INDEX_NONE)
             RevealGroups.AddItem(Observers[Index].GroupID);
-        if (Result > 0 || Observers[Index].bCannotDetectHidden)
+        if (Observers[Index].bCannotDetectHidden)
             continue;
         if (Observers[Index].bLimited && Info.DefaultTargetDist < 0.0)
-            Result = -1;
+        {
+            if (Result <= 0)
+                Result = -1;
+        }
         else if (!Observers[Index].bLimited || Info.DefaultTargetDist <= Square(Observers[Index].Detection))
         {
-            Result = Observers[Index].GroupID;
-            FieldViewer = Info.SourceID;
+            if (DetectedGroups.Find(Observers[Index].GroupID) == INDEX_NONE)
+                DetectedGroups.AddItem(Observers[Index].GroupID);
+            if (Result <= 0)
+            {
+                Result = Observers[Index].GroupID;
+                FieldViewer = Info.SourceID;
+            }
         }
     }
     return Result;
@@ -404,6 +421,7 @@ function BeginTeamComparison()
         if (Count >= 8)
             break;
         Count += 1;
+        SupportTiles.AddItem(Member.TileLocation);
         EntryWitness(Member.TileLocation, SightGroups);
         if (!Member.IsConcealed() || FieldMover.IsConcealed())
             AddFronts(SightGroups, FixedGroups);
@@ -424,6 +442,8 @@ private function bool ExtendsFronts(ContactField Cell)
     local array<int> Combined;
 
     Combined = FixedGroups;
+    AddFronts(RoadContacts, Combined);
+    AddFronts(ExposedRoute, Combined);
     AddFronts(Cell.PossibleGroups, Combined);
     AddFronts(Cell.RevealGroups, Combined);
     if (Cell.EndGroup > 0 && Combined.Find(Cell.EndGroup) == INDEX_NONE)
@@ -447,6 +467,7 @@ private function int ReadField(TTile Tile, bool bLanding)
             return -1;
         Cell.Location = Tile;
         Witness = EntryWitness(Tile, Cell.RevealGroups);
+        Cell.EntryGroups = DetectedGroups;
         if (Witness > 0)
         {
             Cell.EntryBand = 2;
@@ -485,7 +506,11 @@ private function int ReadField(TTile Tile, bool bLanding)
  */
 function int RouteBand(const out array<TTile> Path)
 {
-    local int Step, Index;
+    local int Step, Index, EndIndex;
+
+    RoadContacts.Length = 0;
+    ExposedRoute.Length = 0;
+    bRouteIncomplete = true;
 
     bMoreFronts = false;
     TeamCount = 0;
@@ -500,14 +525,16 @@ function int RouteBand(const out array<TTile> Path)
     if (!FieldIsCurrent() || Path.Length < 2 || Path.Length > 128 || Path[0] != FieldMover.TileLocation)
         return -1;
     Index = ReadField(Path[Path.Length - 1], true);
+    EndIndex = Index;
+    bRouteIncomplete = bFieldIncomplete || Index < 0;
     if (Index >= 0)
     {
         LandingBand = Fields[Index].EndBand;
         LandingGroup = Fields[Index].EndGroup;
         LandingViewer = Fields[Index].EndViewer;
         LandingReason = Fields[Index].EndReason;
-        if (bCompareTeam)
-            bMoreFronts = ExtendsFronts(Fields[Index]);
+        if (LandingBand < 0)
+            bRouteIncomplete = true;
         if (!bFieldIncomplete || Fields[Index].RevealGroups.Length > 0)
             AfterRevealCount = Fields[Index].RevealGroups.Length;
     }
@@ -516,14 +543,25 @@ function int RouteBand(const out array<TTile> Path)
     {
         Index = ReadField(Path[Step], false);
         if (Index < 0 || Fields[Index].EntryBand < 0)
-            RoadBand = -1;
-        else if (Fields[Index].EntryBand == 2)
+        {
+            bRouteIncomplete = true;
+            if (RoadBand != 2)
+                RoadBand = -1;
+            continue;
+        }
+        IncludeStep(Fields[Index]);
+        if (Fields[Index].EntryBand == 2 && RoadBand != 2)
         {
             RoadBand = 2;
             RoadGroup = Fields[Index].EntryGroup;
             RoadViewer = Fields[Index].EntryViewer;
-            break;
         }
+    }
+    if (EndIndex >= 0)
+    {
+        IncludeStep(Fields[EndIndex]);
+        if (bCompareTeam)
+            bMoreFronts = ExtendsFronts(Fields[EndIndex]);
     }
     if (!FieldIsCurrent())
     {
@@ -532,6 +570,9 @@ function int RouteBand(const out array<TTile> Path)
         RoadViewer = 0;
         LandingViewer = 0;
         LandingReason = "stale";
+        bRouteIncomplete = true;
+        RoadContacts.Length = 0;
+        ExposedRoute.Length = 0;
         RoadBand = -1;
         LandingBand = -1;
         AfterRevealCount = -1;
@@ -542,6 +583,69 @@ function int RouteBand(const out array<TTile> Path)
     if (RoadBand > 0 || LandingBand > 0)
         return Max(RoadBand, LandingBand);
     return Min(RoadBand, LandingBand);
+}
+
+/** Union valid, unengaged witnesses in travel order. Sight before
+ * detection does not expose a concealed scout retroactively.
+ */
+private function IncludeStep(ContactField Cell)
+{
+    AddFronts(Cell.EntryGroups, RoadContacts);
+    if (RoadContacts.Length > 0)
+        AddFronts(Cell.RevealGroups, ExposedRoute);
+}
+
+/** Return a lower bound from this path only. Possible future patrol
+ * positions and unrelated teammates cannot trigger the double-entry hold.
+ */
+function bool MultipleEntry()
+{
+    return FieldIsCurrent() && (RoadContacts.Length > 1 || ExposedRoute.Length > 1);
+}
+
+/** Compare a candidate with the same team's current support distances.
+ * Only new separation beyond eight tiles costs value. A high difference
+ * counts as one extra step per two levels. Clustering gains no bonus.
+ */
+private function float Separation(TTile Tile)
+{
+    local TTile MemberTile;
+    local float Distance, Far, Total;
+
+    Far = 0.0;
+    Total = 0.0;
+    foreach SupportTiles(MemberTile)
+    {
+        Distance = Sqrt(Square(float(Tile.X - MemberTile.X)) + Square(float(Tile.Y - MemberTile.Y)))
+            + 0.5 * Abs(float(Tile.Z - MemberTile.Z));
+        Distance = FMax(0.0, Distance - 8.0);
+        Far = FMax(Far, Distance);
+        Total += Distance;
+    }
+    return Far + Total / Max(1, SupportTiles.Length);
+}
+
+/** Apply only to ordinary pre-contact competition. Keep a last advance
+ * above routine overwatch. The controller checks urgent cases separately.
+ */
+function float TeamEntryValue(float Score, const out array<TTile> Path)
+{
+    local float Extra, Terrain;
+
+    if (!FieldIsCurrent() || Path.Length < 2 || Path[0] != FieldMover.TileLocation || Score <= 2.0)
+        return Score;
+    if (bCompareTeam && SupportTiles.Length > 0)
+    {
+        Extra = Separation(Path[Path.Length - 1]) - Separation(Path[0]);
+        Score = FMax(2.01, Score - FClamp(3.0 * Extra, 0.0, 20.0));
+        Terrain = class'APX_ChainRisk'.static.Exposure(FieldMover, Path[Path.Length - 1], SupportTiles);
+        // Modest setup cost only. A possible future strike has no measured probability.
+        if (Terrain > 0.0)
+            Score = FMax(2.01, Score - FMin(14.0, 0.25 * Terrain));
+    }
+    if (MultipleEntry())
+        return 2.0 + (Score - 2.0) * 0.20;
+    return Score;
 }
 
 /** Before the intended target is known, two independent groups able to
@@ -564,9 +668,11 @@ function float RankField(int Band, float Value, float Threshold, int ChargedStat
 {
     local float Weight;
 
-    if (Value <= Threshold || Band == 0 || (ChargedStatus == 1 && !bMoreFronts))
+    if (Value <= Threshold || Band == 0 || (ChargedStatus == 1 && !bMoreFronts && !MultipleEntry()))
         return Value;
-    if (bMoreFronts)
+    if (MultipleEntry())
+        Weight = 0.05;
+    else if (bMoreFronts)
         Weight = 0.10;
     else if (Band == 2)
         Weight = 0.25;
@@ -600,7 +706,8 @@ function string DescribeFields(const out array<TTile> Path)
         @ "ordinary_sight_groups=" $ AfterRevealCount
         @ "fixed_fronts=" $ FixedGroups.Length @ "team_fronts=" $ TeamCount
         @ "adds_front=" $ string(bMoreFronts)
-        @ "partial=" $ string(bFieldIncomplete)
+        @ "entry_groups=" $ RoadContacts.Length @ "exposed_groups=" $ ExposedRoute.Length
+        @ "partial=" $ string(bRouteIncomplete)
         @ "fields=" $ Fields.Length @ "forecast_rays=" $ ForecastRays;
 }
 

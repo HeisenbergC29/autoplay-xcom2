@@ -25,7 +25,7 @@ var private string Priorities;
 var privatewrite array<TTile> Path;
 var privatewrite float MoveScore;
 var privatewrite bool bCompared;
-var private bool bRanged;
+var private bool bRanged, bChainOnly;
 
 /** Preserve special rescues and linked kills, and decline the comparison
  * when the current legal shot could retain an action, including a free one.
@@ -161,6 +161,29 @@ private function bool StillLethal()
         && (ShotKill == 0.0 || SurvivingLow >= Health);
 }
 
+/** Also price a nonlethal shot on a platform at risk of collapse.
+ * A missing origin path cannot certify an exit. Only a fresh, independent
+ * upper bound on every melee reach may replace missing geometry at the exit.
+ */
+private function bool ChainOrigin(const out AvailableAction Action, int Slot)
+{
+    local array<TTile> Allies;
+    local float Exposure;
+
+    if (!Here.Matches(Soldier, Soldier.TileLocation)
+        || !class'APX_ChainRisk'.static.Threatened(Soldier, TargetID, Visible))
+        return false;
+    class'APX_MissionPlanner'.static.CollectRallyPositions(Soldier, Allies);
+    Exposure = class'APX_ChainRisk'.static.Exposure(Soldier, Soldier.TileLocation, Allies);
+    if (Exposure < 24.0)
+        return false;
+    if (!ReadShot(Action, Slot) || ShotKill > 0.0)
+        return false;
+    bCompared = true;
+    bChainOnly = true;
+    return true;
+}
+
 /** Require at least two distinct cone sources with complete geometry.
  * Decline before paying for the route if even one shot branch could
  * remove the lethal threshold. All losses are capped at current HP.
@@ -173,11 +196,11 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
     if (!Here.Evaluate(Soldier, DecisionIndex, Visible, Soldier.TileLocation) || Here.Missing > 0)
     {
         Detail = Here.DescribeRefusal();
-        return false;
+        return ChainOrigin(Action, Slot);
     }
     Reason = "below_threshold";
     if (Here.Standing + Here.Approaching < 2 || Here.Threat() < 1)
-        return false;
+        return ChainOrigin(Action, Slot);
     bCompared = true;
     if (!ReadShot(Action, Slot) || !StillLethal())
         return false;
@@ -323,6 +346,21 @@ private function bool CheckContacts(const out array<StateObjectReference> Known,
     return Status == 0;
 }
 
+/** Compare a verified path against the entire reach bound after the
+ * ordinary occupation, ready blast, ranged and second-contact gates.
+ */
+private function bool ChainExit(TTile EndTile, APX_ExplosiveCoverKnowledge Snapshot)
+{
+    local array<TTile> Allies;
+
+    Reason = "chain_exit_unresolved";
+    if (MoveAP >= ShotAP || !class'APX_ChainRisk'.static.OutsideReach(EndTile, Visible)
+        || class'APX_ExplosiveCoverKnowledge'.static.PossibleBlastSource(Soldier, EndTile, Snapshot) != 0)
+        return false;
+    class'APX_MissionPlanner'.static.CollectRallyPositions(Soldier, Allies);
+    return class'APX_ChainRisk'.static.Exposure(Soldier, EndTile, Allies) == 0.0;
+}
+
 /** Require a nonlethal upper endpoint and no new source. Unknown geometry,
  * a threatened destructible landing or unresolved blasts never earn relief.
  */
@@ -332,6 +370,8 @@ private function bool ReadExit(APX_ExplosiveCoverKnowledge Snapshot, out int Rem
     local StateObjectReference Ref;
 
     EndTile = Path[Path.Length - 1];
+    if (bChainOnly)
+        return ChainExit(EndTile, Snapshot);
     Away = new class'APX_ConeReplies';
     Reason = "unknown_exit";
     if (!Away.Evaluate(Soldier, DecisionIndex, Visible, EndTile, Here) || Away.Missing > 0)
@@ -414,7 +454,7 @@ function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int H
         return false;
     if (!ReadOrigin(Action, Slot, Snapshot, RemainingCover))
         return false;
-    bSupportWindow = Here.Standing + Here.Approaching == 2 && Here.PositionFor(TargetID) > 0;
+    bSupportWindow = !bChainOnly && Here.Standing + Here.Approaching == 2 && Here.PositionFor(TargetID) > 0;
     if (!ReadMove(Routes))
         return false;
     if (!VerifyRoute(Driver, Snapshot, RemainingConcealment, RemainingCover)
@@ -487,5 +527,5 @@ function string Describe(float ShotScore)
         @ "miss_kill_pct=" $ MissKill @ "on_survival=" $ ReplyFields(Here)
         @ "on_kill=" $ SurvivingLow $ "/" $ SurvivingHigh @ "after_move=" $ ReplyFields(Away)
         @ "terrain_here=" $ TerrainFields(HereTerrain) @ "terrain_away=" $ TerrainFields(AwayTerrain)
-        @ Priorities @ "detail=" $ Detail;
+        @ Priorities @ "chain_only=" $ string(bChainOnly) @ "detail=" $ Detail;
 }

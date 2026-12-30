@@ -172,9 +172,29 @@ class ApproachTests(unittest.TestCase):
         budget = a.Budget(101,102)
         self.assertEqual(("candidate",1,0,0,0),
             (budget.Gate,budget.Required,budget.Personal,budget.Shared,budget.BindWait))
+        self.assertTrue(a.ReadyPair(101,102,2))
+        self.assertFalse(a.ReadyPair(101,102,40))
+        with patch.object(budget, 'BindWait', 1):
+            self.assertFalse(a.ReadyPair(101,102,2))
         self.assertEqual("bind_possible",self.evaluate(tile(36)))
         self.assertEqual(24,self.solver.call_count)
         self.assertEqual(1,len(a.Budgets))
+
+    def test_off_axis_probes_share_the_same_read_limit(self):
+        """Unusable axial tiles leave exactly four reads. No probe runs after the 24th query."""
+        a = self.a
+        a.RouteGap = "path_unconfirmed"
+        def solve(soldier, route):
+            """Model four tiles rejected before the native solver, then record actual query costs."""
+            if len(a.Tried) > 4:
+                a.Reads += 1
+            return "path_unconfirmed"
+        a.Solve = Mock(side_effect=solve)
+        a.Scan(self.s)
+        self.assertEqual((24, 28), (a.Reads, a.Solve.call_count))
+        self.assertIn((14,19,1), [key(t) for t in a.Tried])
+        a.Probe(self.s, 1, 0, 9)
+        self.assertEqual(24, a.Reads)
 
     def test_unavailable_sources_and_costs(self):
         """Refuse owner changes, nonordinary movement and depleted prospective allocations."""

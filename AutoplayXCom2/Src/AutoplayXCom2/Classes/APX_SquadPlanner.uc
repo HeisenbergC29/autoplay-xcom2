@@ -18,7 +18,7 @@ struct ContactArm
 };
 
 var APX_Controller ContactDriver;
-var int ContactHistory, ContactOwner, ContactEnemy, ContactBudget;
+var int ContactHistory, ContactOwner, ContactEnemy, ContactBudget, ContactScout;
 var private int ContactUsed;
 var private int ContactReady, ContactSkipped, ContactUnknown, ContactDropped;
 var string ContactGate;

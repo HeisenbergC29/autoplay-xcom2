@@ -31,6 +31,7 @@ def compile_comparison():
         body = re.sub(r"class'(\w+)'\.static\.", r"\1.", body)
         body = body.replace("local GameRulesCache_Unit Cache;", "Cache=NS();")
         body = body.replace("local int Released, Linked;", "Released=0; Linked=0;")
+        body = body.replace("local array<TTile> Allies;", "Allies=UCArray();")
         body = body.replace("local float ExtraRisk;", "ExtraRisk=0;")
         body = body.replace("local array<float> Reaches, Weights;", "Reaches=UCArray(); Weights=UCArray();")
         body = body.replace("local array<StateObjectReference> Others, EmptyObjects;",
@@ -233,7 +234,7 @@ class RetreatTests(unittest.TestCase):
                    APX_CombatPlanner=NS(IsVisibleHostile=c.hostile, ReadBindReleaseThreshold=Mock(return_value=0),
                                        GetKnownSourceBenefits=Mock(return_value=(0,0))),
                    NewConeReplies=c.reader, NewConeTerrain=self.ground, NewShotOffers=lambda:d.store,
-                   APX_ShotOffers=d.live)
+                   APX_ChainRisk=NS(Threatened=lambda *_:False), APX_ShotOffers=d.live)
         for name, code in self.methods.items():
             env[name] = FunctionType(code, env, argdefs=(0,) if name == "ReadShot" else None)
         env["self"] = r

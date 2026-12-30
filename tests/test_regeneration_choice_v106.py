@@ -22,7 +22,7 @@ def install_reader(f):
     source = (attacks.CLASSES/"APX_RegenerationChoice.uc").read_text()
     review = NS(ObservedHistory=None, ObservedFrame=None, Rows=UCArray())
     priority = NS(PriorityReason=Mock(return_value="clear"))
-    env = dict(f.env, Capture=review, Priority=priority, MakeRow=NS, MaxInt=2**31 - 1, eTeam_Alien="Alien",
+    env = dict(f.env, EndProjection=Mock(return_value=False), Capture=review, Priority=priority, MakeRow=NS, MaxInt=2**31 - 1, eTeam_Alien="Alien",
                eHostility_Offensive="offensive", eGameRule_PlayerTurnBegin="begin",
                GetClassDefaultObject=Mock(return_value=None), RegenBinding=NS(DeclaredTick=None),
                X2AbilityCost_ActionPoints=lambda c: c,
@@ -58,6 +58,7 @@ def install_reader(f):
         body = body.replace("class'APX_CombatPlanner'.static.", "")
         body = body.replace("class'XComEngine'.static.", "")
         body = body.replace("class'APX_LastSoldier'.static.", "Priority.")
+        body = body.replace("class'APX_ShotOffers'.static.EndsAction", "EndProjection")
         body = re.sub(r"\b(Rows|ObservedHistory|ObservedFrame)\b", r"Capture.\1", body)
         if name == "HasSingleShotTable":
             body = body.replace("for (Index = 0; Index < eHit_MAX; ++Index)", "for Index in range(eHit_MAX)")
@@ -534,7 +535,7 @@ class RegenerationTests(unittest.TestCase):
         self.assertEqual(("timing_unknown", 0, ""), read(f.history, f.enemy, 0, "stale"))
 
     def test_action_and_priority_gates_do_not_change_unrelated_decisions(self):
-        """No adjustment to free, multiple-AP, unsupported, urgent or unrelated previews."""
+        """No adjustment to free, unproven final costs, unsupported, urgent or unrelated previews."""
         f = self.f
         f.enemy.AffectedByEffects.append(attacks.ref(222))
         qualifies = self.reader.EndsOrdinaryTurn

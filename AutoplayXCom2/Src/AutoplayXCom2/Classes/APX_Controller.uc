@@ -136,6 +136,7 @@ struct DecisionDispatch
     var float RepeatGain;
     var bool bRoutineOverwatchContext;
     var bool bRoutineOverwatchHold;
+    var bool bEntryDelay;
     var array<int> SweepRiskActors;
     var XComGameState_Unit SweepRecoveryUnit;
     var bool bSweepReserve;
@@ -341,6 +342,7 @@ var private APX_RouteTempo RouteTempo;
 var private APX_RoutineOverwatchEvidence RoutineOverwatch;
 /** A voluntary hold cannot repeatedly replace ordinary movement on consecutive turns. */
 var private int RoutinePositionHoldPlayerID, RoutinePositionHoldTurn;
+var private int EntryDelayOwner, EntryDelayTurn;
 var private float UntilObservation;
 var private array<RecentContact> RecentContacts;
 /** Squad-wide permission to arm native reactions during the current decision. */
@@ -350,8 +352,10 @@ var private int ContactHistoryCursor;
 var private int AmbushPreparationActions;
 /** One accepted persistent-AoE preparation per own turn. */
 var private bool bPreContactPoisonPrepared;
-/** This battle's first revealed contact has happened or received one reaction order. */
+/** One support action has been accepted for the current entry attempt. */
 var private bool bRevealedContactPrepared;
+// Only the accepted reaction consumes this scout/observer comparison.
+var private int PreparedScout, PreparedObserver, PreparedOwner;
 // One scoped contact for the Blood Killer Berserkers, not per-unit targets.
 var private int BerserkerFocusGroupID;
 var private XComGameStateHistory BerserkerFocusHistory;
@@ -2870,6 +2874,43 @@ static function int RevealedOpeningSlot(string Evidence)
     return int(SlotText);
 }
 
+/** Price only the already selected object shot against this soldier's
+ * own legal movement candidate. No delayed action is queued.
+ */
+private function float RetreatBeforeBlast(APX_AidExposure PullView, APX_ExplosiveCoverKnowledge ExplosionSnapshot,
+    XComGameState_Unit Soldier,
+    AvailableAction Action, int Slot, const out array<TTile> Path)
+{
+    local int SurvivorID;
+    local float Relief;
+    local array<name> Points;
+
+    if (PullView == none || ExplosionSnapshot == none || ExplosionSnapshot.Environment == none)
+        return 0.0;
+    SurvivorID = ExplosionSnapshot.Environment.SurvivingOccupant(Soldier.ObjectID,
+        Action.AbilityObjectRef.ObjectID, Slot);
+    if (SurvivorID <= 0 || Soldier.ActionPoints.Length != 2 || Soldier.NumActionPoints('standard') != 2
+        || !class'APX_LastSoldier'.static.IsAlone(Soldier)
+        || class'APX_LastSoldier'.static.PriorityReason(Soldier, false) != "clear"
+        || !class'APX_AidTiming'.static.IsBlue(Soldier, Path)
+        || !class'APX_MissionPlanner'.static.ActionPointsAfterBlueMove(Soldier, Points)
+        || Points.Length != 1 || Points[0] != 'standard')
+        return 0.0;
+    Relief = PullView.IsolationRelief(Soldier, Path, SurvivorID);
+    if (Relief > 0.0 && MissionRecorder != none)
+        MissionRecorder.Marker("isolation_relief", "unit=" $ Soldier.ObjectID @ "survivor=" $ SurvivorID
+            @ "bonus=" $ Relief);
+    return Relief;
+}
+
+/** Never let a quiet, stationary turn repeat a formation delay on
+ * the next turn. Rewinds and other owners do not inherit that cooldown.
+ */
+private function bool CanDelayEntry(int OwnerID, int Turn)
+{
+    return EntryDelayOwner != OwnerID || EntryDelayTurn != Turn - 1;
+}
+
 /** Compare the existing scout route against one stationary self order.
  * A fresh, decision-local planner owns the read-only offers and diagnostics. */
 private function bool ChooseRevealedContactReaction(XComGameState_Unit Opener,
@@ -2887,7 +2928,9 @@ private function bool ChooseRevealedContactReaction(XComGameState_Unit Opener,
     if (ContactSlot < 1 || ContactSlot > ContactUnits.Length)
         return false;
     Opening.ContactEnemy = ContactUnits[ContactSlot - 1].ObjectID;
-    if (bRevealedContactPrepared)
+    Opening.ContactScout = Opener.ObjectID;
+    if (bRevealedContactPrepared && PreparedScout == Opening.ContactScout
+        && PreparedObserver == Opening.ContactEnemy && PreparedOwner == Opening.ContactOwner)
     {
         Opening.ContactGate = "spent";
         return false;
@@ -4697,6 +4740,8 @@ private function MeleeFocusResult ResolveMeleeFocus(StateObjectReference PlayerR
         NativeOpeningStrikesThisTurn = 0;
         bPreContactPoisonPrepared = false;
         bRevealedContactPrepared = false;
+        EntryDelayOwner = 0;
+        EntryDelayTurn = 0;
         // Another battle or a rewind can reuse this turn number, unit ID and tile.
         VisitedPositions.Length = 0;
     }
@@ -4976,7 +5021,7 @@ function MakeDecision(XComTacticalController PC)
     local bool bNativeStrikeOnly;
     local bool bRoutineOverwatchContext, bSweepReserve;
     local string SweepReserveGate;
-    local bool bRoutineOverwatchHold, bContactReactionSelected;
+    local bool bRoutineOverwatchHold, bContactReactionSelected, bEntryDelay;
     local int RevealedContactSlot;
     local APX_SquadPlanner ContactOpening;
     local float ContactArmValue;
@@ -5018,6 +5063,7 @@ function MakeDecision(XComTacticalController PC)
         RejectedSkillFrame = none;
         ActionsThisTurn = 0;
         MeaningfulActionsThisTurn = 0;
+        bRevealedContactPrepared = false;
         ActionUses.Length = 0;
         VisitedPositions.Length = 0;
         // Toggle may reset LastTurn midway through the same pending/confirmed
@@ -5130,7 +5176,7 @@ function MakeDecision(XComTacticalController PC)
         || class'APX_MissionPlanner'.static.HasActiveMissionDeadline());
     if (bCombatThreats)
     {
-        bRevealedContactPrepared = true;
+        bRevealedContactPrepared = false;
         RoutineOverwatch.ExcludeFromStreak();
     }
     if (!bCombatThreats)
@@ -5723,11 +5769,18 @@ function MakeDecision(XComTacticalController PC)
                 RemainingRoutineContactChecks, RoutineTileAllowance, RoutineUnitsRemaining, Approach);
             RemainingContactTiles -= RoutineTilesBefore - RoutineTileAllowance;
             if (Score > 2.0 && TileMap != none && Approach != none
-                && Approach.Matches(UnitState.ObjectID, CandidatePath))
+                && !class'APX_MissionPlanner'.static.HasActiveMissionDeadline())
             {
-                Score = class'APX_ContactApproach'.static.OpeningFieldScore(Score, TileMap.PlanningBand(CandidatePath));
+                // Refresh the field for this exact path before reading the union.
+                RoutinePositionChoice = TileMap.PlanningBand(CandidatePath);
+                if (Approach.Matches(UnitState.ObjectID, CandidatePath))
+                    Score = class'APX_ContactApproach'.static.OpeningFieldScore(Score, RoutinePositionChoice);
+                if (TileMap.MultipleEntry())
+                    Approach.Observe(UnitState.ObjectID, CandidatePath, 4);
+                Score = TileMap.TeamEntryValue(Score, CandidatePath);
                 if (UnitOverwatchPosition.UnitID == UnitState.ObjectID
-                    && Approach.NeedsFormation(UnitState.ObjectID, TileMap.PlanningBand(CandidatePath), MeaningfulActionsThisTurn)
+                    && (Approach.NeedsFormation(UnitState.ObjectID, RoutinePositionChoice, MeaningfulActionsThisTurn)
+                        || (TileMap.MultipleEntry() && CanDelayEntry(PlayerRef.ObjectID, PlayerState.PlayerTurnCount)))
                     && Score > FormationArm.MoveScore)
                 {
                     FormationArm = UnitOverwatchPosition;
@@ -5846,6 +5899,11 @@ function MakeDecision(XComTacticalController PC)
                     SquadPreparationRank, SquadPreparationUnitID, SquadPreparationStage, SquadPreparationScore,
                     4, UnitState.ObjectID, "controller_endpoint_rejected", Score);
         }
+        if (bCandidateMove && bHavePlan && !bMove && !bArea && BestUnit == UnitState
+            && bCombatThreats && MissionMovePlanner == "mission" && !bPenalizedMissionMove
+            && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0 && !bPatrolActive
+            && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0)
+            Score += RetreatBeforeBlast(PullView, ExplosionSnapshot, UnitState, BestAction, BestTargetIndex, CandidatePath);
         if (bCandidateMove
             && TraceCandidateMove(UnitState, CandidatePath, Score)
             && Score > BestScore && CanUseMove(UnitState, CandidatePath,
@@ -6580,7 +6638,7 @@ function MakeDecision(XComTacticalController PC)
             bSelectedRoute = true;
             bSelectedFirstBlue = false; // Reserve the following AP for the arm order.
         }
-        else if (RoutinePositionChoice < 0 && bMove && MeaningfulActionsThisTurn == 0
+        else if (RoutinePositionChoice < 0 && bMove
             && (RoutinePositionHoldPlayerID != PlayerRef.ObjectID
                 || RoutinePositionHoldTurn < PlayerState.PlayerTurnCount - 1
                 || RoutinePositionHoldTurn > PlayerState.PlayerTurnCount))
@@ -6950,6 +7008,8 @@ function MakeDecision(XComTacticalController PC)
         && !HasAmbushStationaryHazard(BestUnit) && Approach.CurrentMap()
         && CanUseAction(BestUnit, FormationArm.ArmAction, FormationArm.TargetIndex))
     {
+        if (MeaningfulActionsThisTurn == 0)
+            bEntryDelay = true;
         BestAction = FormationArm.ArmAction;
         BestTargetIndex = FormationArm.TargetIndex;
         BestScore = 3.0;
@@ -7166,6 +7226,7 @@ function MakeDecision(XComTacticalController PC)
     Plan.ComparedRepeatArmID = ComparedRepeatArmID;
     Plan.RepeatGain = RepeatGain;
     Plan.bRoutineOverwatchContext = bRoutineOverwatchContext;
+    Plan.bEntryDelay = bEntryDelay;
     Plan.bRoutineOverwatchHold = bRoutineOverwatchHold;
     Plan.SweepRiskActors = SweepRiskActors;
     Plan.SweepRecoveryUnit = SweepRecoveryUnit;
@@ -7750,6 +7811,11 @@ private function bool SubmitSelectedAbility(XComTacticalController PC, out Decis
             RoutineOverwatch.InvalidateTurn();
     }
     RecordAction(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex);
+    if (Plan.bSuccess && Plan.bEntryDelay)
+    {
+        EntryDelayOwner = Plan.PlayerRef.ObjectID;
+        EntryDelayTurn = Plan.PlayerState.PlayerTurnCount;
+    }
     if (Plan.bSuccess && Plan.bRoutineOverwatchHold)
     {
         RoutinePositionHoldPlayerID = Plan.PlayerRef.ObjectID;
@@ -7781,9 +7847,16 @@ private function RecordSubmittedOrder(out DecisionDispatch Plan)
         RememberOpening(Plan.FireOrder, Plan.SubmittedContext, Plan.BestUnit.ObjectID, Plan.FocusHistoryIndex);
     if (Plan.bGrappling)
         RecordMove(Plan.BestUnit, Plan.BestPath, false);
-    if (Plan.bContactReactionSelected || (Plan.bMove && Plan.BestMovePlanner == "mission"
-        && RevealedOpeningSlot(Plan.BestMissionContactEvidence) > 0))
-        bRevealedContactPrepared = true;
+    // Only the accepted arm consumes the current preparation. Moving
+    // invalidates its firing geometry, even when no alarm was raised.
+    if (Plan.bMove || Plan.bContactReactionSelected)
+        bRevealedContactPrepared = Plan.bContactReactionSelected;
+    if (Plan.bContactReactionSelected && Plan.ContactOpening != none)
+    {
+        PreparedScout = Plan.ContactOpening.ContactScout;
+        PreparedObserver = Plan.ContactOpening.ContactEnemy;
+        PreparedOwner = Plan.ContactOpening.ContactOwner;
+    }
     if (Plan.bMove && Plan.bPreContactChoice)
         bPreContactPoisonPrepared = true;
     if (!Plan.bMove && Plan.bNativeStrikeOnly && Plan.BestUnit != none

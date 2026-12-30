@@ -320,7 +320,46 @@ def result_index(records, patrol):
     return frames
 
 
-def find_result(order, following, frames, patrol, evidence):
+def object_slots(records):
+    """Keep distinct environmental offers, actual destruction and actor evidence per decision."""
+    slots = defaultdict(list)
+    for row in records:
+        if row['event'] in ('environment_target', 'terrain_event', 'terrain_destroyed', 'terrain_gap'):
+            slots[row.get('decision')].append(row)
+    return slots
+
+
+def destroyed_slot(order, choice, result, events):
+    """Recover a missing object target only after a unique native shot destroyed that exact slot."""
+    target = positive(order.get('target'))
+    slot = choice.get('target_index')
+    actor = positive(order.get('unit'))
+    ability = positive(order.get('ability_id'))
+    history = result.get('history')
+    if (not target or not actor or not ability or order.get('ability') != 'StandardShot'
+            or type(slot) is not int or slot < 0 or result.get('decision') != order['decision']
+            or positive(result.get('ability_id')) != ability or positive(result.get('source')) != actor
+            or result.get('hit') not in ('eHit_Success', 'eHit_Crit')
+            or type(result.get('target')) is not int or result['target'] != 0
+            or any(r['event'] == 'terrain_gap' for r in events)):
+        return False
+    offers = [r for r in events if r['event'] == 'environment_target'
+              and positive(r.get('ability_id')) == ability and positive(r.get('unit')) == actor
+              and r.get('history') == order['history'] and type(r.get('target_index')) is int
+              and r['target_index'] == slot]
+    if (len(offers) != 1 or offers[0].get('eligible') is not True or offers[0].get('object_id') != target
+            or not order['decision_seq'] < offers[0]['seq'] < result['seq']):
+        return False
+    frame = [r for r in events if r.get('history') == history]
+    strikes = [r for r in frame if r['event'] == 'terrain_event']
+    objects = [positive(r.get('object_id')) for r in frame if r['event'] == 'terrain_destroyed']
+    return (objects == [target] and any(positive(r.get('target')) == target for r in strikes)
+            and all(offers[0]['seq'] < r['seq'] < result['seq'] for r in frame)
+            and all(positive(r.get('source_ref')) == positive(r.get('cause_ref')) == actor
+                    and type(r.get('target')) is int and r['target'] in (0, target) for r in strikes))
+
+
+def find_result(order, following, frames, patrol, evidence, choice=None, events=()):
     """Bound a result to this decision's native interval, before any gap or manual control."""
     turn, unit, ability = result_key(order, 'unit')
     start = order['history']
@@ -352,6 +391,8 @@ def find_result(order, following, frames, patrol, evidence):
     if last != first + 1:
         return None, 'ambiguous_results'
     result = group[first][2]
+    if events and choice and destroyed_slot(order, choice, result, events):
+        return result, 'destroyed_slot'
     for key in ('target', 'ability_id'):
         if key in order and (key == 'target' or key in result):
             if type(order[key]) is not int or type(result.get(key)) is not int or result[key] != order[key]:
@@ -2349,7 +2390,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2434,6 +2475,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     for trace in traces:
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
+    objects = object_slots(records)
     evidence = patrol.collect_evidence(records)
     arms = {r['seq']: r for r in overwatch['orders']}
     results = {r['seq']: r for r in records if r['event'] == 'result'}
@@ -2533,7 +2575,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
         if (standard and item['history'] == history and (comparison := shot_comparison(
-                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'])))):
+                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'])))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']
@@ -2559,7 +2601,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         elif arm:
             result, reason = results.get(arm['arm_seq']), arm['reason']
         else:
-            result, reason = find_result(item, following, frames, patrol, evidence)
+            result, reason = find_result(item, following, frames, patrol, evidence, choice, objects.get(decision))
         if result:
             start_seq = item.get('decision_seq', item['seq'])
             gap = bisect_right(missing, start_seq)
@@ -2569,6 +2611,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='accepted_no_result', reason=reason or 'ambiguous_results')
             continue
         used.add(result['seq'])
+        if reason == 'destroyed_slot':
+            item['destroyed_object'] = item['target']
         yield dict(item, status='matched_result', result_seq=result['seq'], result_history=result['history'])
 
 

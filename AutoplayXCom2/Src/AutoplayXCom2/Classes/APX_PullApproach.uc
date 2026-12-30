@@ -319,7 +319,7 @@ private function Probe(XComGameState_Unit Soldier, int X, int Y, int Radius)
     local ApproachRoute Route;
     local name Result;
 
-    if (Radius < 1 || !Geometry.Owns(Soldier))
+    if (Reads >= 24 || Radius < 1 || !Geometry.Owns(Soldier))
         return;
     Route.Destination = Source.TileLocation;
     Route.Destination.X += X * Radius;
@@ -363,7 +363,36 @@ private function Scan(XComGameState_Unit Soldier)
             Probe(Soldier, X, Y, Radius);
         }
     }
+    // Spend only unused native reads on off-axis approaches. A rejected
+    // path is not a wall. Every extra endpoint still goes through Solve.
+    if (Reads < 24 && RouteGap == 'path_unconfirmed')
+    {
+        Radius = int(Mobility * 0.5) + 1;
+        Probe(Soldier, -Radius, -1, 1);
+        Probe(Soldier, 1, -Radius, 1);
+        Probe(Soldier, Radius, 1, 1);
+        Probe(Soldier, -1, Radius, 1);
+        Probe(Soldier, -Radius, 1, 1);
+        Probe(Soldier, -1, -Radius, 1);
+        Probe(Soldier, Radius, -1, 1);
+        Probe(Soldier, 1, Radius, 1);
+    }
     bScanned = true;
+}
+
+/** Separate a ready pair of declared abilities from a witnessed path. */
+function bool ReadyPair(int PullID, int BindID, float Travel)
+{
+    local PullBudget Row;
+    local float Mobility;
+
+    if (Source == none || PullID <= 0 || BindID <= 0)
+        return false;
+    Mobility = Source.GetCurrentStat(eStat_Mobility);
+    if (!(Mobility > 0.0 && Mobility <= 32.0 && Travel <= Mobility))
+        return false;
+    Row = Budget(PullID, BindID);
+    return Row.Gate == 'candidate' && Row.BindWait == 0;
 }
 
 /** A read on the unchanged map cannot validate a path through a newly

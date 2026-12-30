@@ -75,7 +75,7 @@ class EntryAndAid(unittest.TestCase):
         branch = re.sub(r"class'APX_\w+'.static.", "", branch)
         branch = branch.replace('Marker("formation_hold", "unit=" $ BestUnit.ObjectID @ "reason=unsupported_red_entry")',
                                 'Marker("formation_hold", BestUnit.ObjectID)')
-        env = dict(bHavePlan=True, BestUnit=ref(4), FormationArm=NS(UnitID=4,Path=UCArray([1,2]),ArmAction=ref(7),TargetIndex=0),
+        env = dict(MeaningfulActionsThisTurn=1, bHavePlan=True, BestUnit=ref(4), FormationArm=NS(UnitID=4,Path=UCArray([1,2]),ArmAction=ref(7),TargetIndex=0),
                    BestMovePlanner="mission", SameRoute=contact.comparison().SameRoute,
                    BestPath=UCArray([1,2]), bPreContactChoice=False, bPreContactPoisonPrepared=False,
                    bContactReactionSelected=False, ContactOpening=object(), bSquadOverwatchSafe=True, bCombatThreats=False,
@@ -89,6 +89,9 @@ class EntryAndAid(unittest.TestCase):
             choose = compile_fragment("Review", "bMove,bSelectedRoute", branch + "return bMove;", {**env, **change})
             self.assertEqual(bool(change), choose(True, True))
         env["MissionRecorder"].Marker.assert_called_once_with("formation_hold", 4)
+        env["MeaningfulActionsThisTurn"] = 0
+        delay = compile_fragment("FirstHold", "bMove,bSelectedRoute", branch + "return bEntryDelay;", env)
+        self.assertTrue(delay(True, True))
 
     def test_verified_sustain_and_open_lane(self):
         """Use a loaded sustain, then change victim HP and reject a worsening exposure."""

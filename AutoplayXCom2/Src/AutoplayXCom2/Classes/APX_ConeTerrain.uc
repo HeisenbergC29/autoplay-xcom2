@@ -60,7 +60,7 @@ private function int ReadLowerZ()
 }
 
 /** Return the nearest known lower floor. Never cross an unseen layer. */
-private static function int FloorBelow(XComGameState_Unit Soldier, TTile Origin)
+static function int FloorBelow(XComGameState_Unit Soldier, TTile Origin)
 {
     local TTile Probe;
     local int Depth;

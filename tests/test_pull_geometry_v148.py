@@ -303,11 +303,11 @@ class PullGeometryTests(unittest.TestCase):
             function_body(MISSION.read_text(),"PositionScore"),
             dict(SquadPositionScore=lambda *_:0, OffensivePositionScore=lambda u,t,_:0 if t==u.TileLocation else gain,
                  TileDistance=lambda *_:0,ExposureRisk=Mock(side_effect=AssertionError("repeated exposure"))))
-        env = dict(UnitState=self.unit, PullView=self.view, FMax=max, bCoverUrgent=urgent,
+        env = dict(UnitState=self.unit, PullView=self.view, FMax=max, bCoverUrgent=urgent, EscapeWeight=0,
                    bSingleBlue=False, bCombatGoal=combat, iEmergencyRoute=0, PathCost=1, Hazard=NS(NeedsPoisonEscape=lambda _:False),
                    GoalTile=end, VisibleEnemies=self.f.visible, MeleeThreatReaches=(), ThreatWeights=(),
                    PositionScore=position,StandingCoverRisk=0,IsUsefulReposition=load_uc_function(MISSION,"IsUsefulReposition"))
-        body = origin + destination + "return true;"
+        body = origin + destination.replace("class'APX_ChainRisk'.static.", "Chain.") + "return true;"
         return compile_fragment("Rank","Tile,CurrentRisk,CandidateRisk",
                                 body.replace("default.MinimumPositionGain","1"),env)(end,before,after)
 
