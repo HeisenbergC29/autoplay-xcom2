@@ -1,7 +1,7 @@
 /**
  * Read the native required civilian-rescue objective and its saved counter.
  * The current contract covers the installed ChallengeTerror family. This
- * counter reader is independent of the visible rescue markers and the
+ * counter reader is independent of the rescue markers and the
  * current enemy roster. All reads are observational.
  */
 class APX_CivilianRescueKnowledge extends Object
@@ -248,13 +248,15 @@ static function int RescueMargin(int Pressure, int Required, int Rescued, int Av
     return Available - (Required - Rescued);
 }
 
-/** Qualify a living neutral in the currently visible stock rescue ring.
+/** Qualify a living neutral with a stock rescue ring. Full intel permits
+ * planning toward a hidden location, never a remote rescue or hidden cast.
  * The ring is a movement goal; only the mission can confirm the rescue.
  */
 static function bool IsVisibleRescueCivilian(XComGameState_Unit UnitState)
 {
     return UnitState != none && UnitState.GetTeam() == eTeam_Neutral
-        && class'X2TacticalVisibilityHelpers'.static.IsUnitVisibleToLocalPlayer(UnitState.ObjectID, -1)
+        && (class'APX_FullIntel'.default.EnableFullIntel
+            || class'X2TacticalVisibilityHelpers'.static.IsUnitVisibleToLocalPlayer(UnitState.ObjectID, -1))
         && UnitState.IsCivilian() && !UnitState.IsAlien() && UnitState.IsAlive() && !UnitState.IsIncapacitated()
         && !UnitState.bRemoved && !UnitState.bRemovedFromPlay && UnitState.RescueRingRadius > 0.0
         && UnitState.GetMyTemplate() != none && !UnitState.GetMyTemplate().bIsCosmetic;

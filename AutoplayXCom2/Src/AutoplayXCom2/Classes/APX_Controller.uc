@@ -6309,7 +6309,7 @@ function MakeDecision(XComTacticalController PC)
             else if (CivilianProbesBefore > CivilianProbes)
                 CivilianRetryChoice = "rejected";
             if (!IsCurrentAidDecision(FocusHistoryIndex)
-                || (CivilianMargin == 0 && !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID)))
+                || !CurrentFireDecision(FocusHistoryIndex, PlayerRef.ObjectID))
             {
                 UntilDecision = FMax(0.25, DecisionInterval);
                 return;
@@ -6322,6 +6322,14 @@ function MakeDecision(XComTacticalController PC)
             @ "probe_history=" $ FocusHistoryIndex @ "probe_player=" $ PlayerRef.ObjectID
             @ "cover_left=" $ RemainingTempoCoverChecks @ "concealment_left=" $ RemainingConcealmentChecks;
     }
+
+    // Retain the same frame and native counter for the early rescue window.
+    if (CivilianMargin > 1 && MissionRecorder != none)
+        CivilianEvidence = CivilianEvidence @ "approach_kind=" $ CivilianApproachKind
+            @ "alternate_probes=0 alternate_reason=early_window alternate_choice=skipped"
+            @ "ordinary_probes=" $ (24 - CivilianProbes) @ "reserved_probes=0"
+            @ "probe_history=" $ FocusHistoryIndex @ "probe_player=" $ PlayerRef.ObjectID
+            @ "cover_left=" $ RemainingTempoCoverChecks @ "concealment_left=" $ RemainingConcealmentChecks;
 
     // Explore only when the whole squad lacks an objective, attack or useful
     // mission move. Sampling the player's fog never queries hidden enemies.
@@ -7439,9 +7447,9 @@ private function bool ValidateSelectedApproach(out DecisionDispatch Plan)
     Plan.bCheckApproach = !Plan.bArea && (bCheckAid || Plan.bSweepReserve || (Plan.bMove && (Plan.ContactOpening != none || Plan.SweepRecoveryUnit != none))
         || (Plan.ComparedRepeatArmID > 0 && ((Plan.bMove && Plan.RepeatGain > 0.0)
             || (!Plan.bMove && Plan.BestAction.AbilityObjectRef.ObjectID == Plan.ComparedRepeatArmID)))
-        || (!Plan.bMove && Plan.CivilianDelay != none && Plan.CivilianMargin == 0)
+        || (!Plan.bMove && Plan.CivilianDelay != none && Plan.CivilianMargin >= 0)
         || (Plan.bMove && (Plan.BestMovePlanner == "civilian_rescue" || Plan.BestMovePlanner == "civilian_progress")
-            && Plan.CivilianMargin == 0)
+            && Plan.CivilianMargin >= 0)
         || (Plan.PairOpening != none && Plan.PairOpening.Tracks(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.bMove, Plan.BestMovePlanner))
         || (Plan.PullView != none && Plan.PullView.RetreatMoverID == Plan.BestUnit.ObjectID)
         || (Plan.bMove && Plan.BestMovePlanner == "mission" && Plan.PullView != none

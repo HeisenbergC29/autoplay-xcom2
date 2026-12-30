@@ -319,6 +319,7 @@ class CivilianChoiceTests(unittest.TestCase):
     def bind_decision(self, medical=None, can_use_action=lambda *_:True):
         """Connect the two actual MakeDecision fragments across all retained squad offers."""
         env = self.bind_offers(medical,can_use_action)
+        env["MissionRecorder"] = None
         body = function_body(combat.CONTROLLER.read_text(encoding="utf-8-sig"), "MakeDecision")
         start = body.index("if (CivilianMargin >= 0 && BestScore < 107.0")
         end = body.index("if (ChooseCompetitiveReposition", start)
@@ -529,6 +530,7 @@ class CivilianChoiceTests(unittest.TestCase):
                 actor = self.squad(1, available=6)[0]
                 actor.cache.tiles = [tile(4)]
                 if why == 'no_markers':
+                    self.full_intel.EnableFullIntel = False
                     self.visible.clear()
                 if why == 'no_eligible_soldier':
                     actor.IsAbleToAct = lambda:False
@@ -853,10 +855,16 @@ class CivilianChoiceTests(unittest.TestCase):
         self.assertLess(margin(0, 6, 6, 3), 0)
 
     def test_visible_marker_and_full_roster(self):
-        """Hidden civilians stay out, disabled enemies count, and an incoming spawner blocks the finish bonus."""
+        """Compare full and restricted map knowledge. Never count an alien decoy as a rescue."""
         self.visible.remove(21)
         allowed, margin, last, _, civilians, positions = self.options()
         self.assertEqual((True, 0, 10), (allowed, margin, last))
+        self.assertEqual([20,21],[ref.ObjectID for ref in civilians])
+        self.full_intel.EnableFullIntel = False
+        self.assertEqual([20],[ref.ObjectID for ref in self.options()[4]])
+        self.full_intel.EnableFullIntel = True
+        self.second.IsAlien = lambda:True
+        _, _, _, _, civilians, positions = self.options()
         self.assertEqual([20], [ref.ObjectID for ref in civilians])
         self.assertEqual([self.first.TileLocation], positions)
         self.assertTrue(self.env["IsVisibleRescueCivilian"](self.first))

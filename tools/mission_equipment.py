@@ -386,6 +386,7 @@ class Replay:
         self.frozen = {}
         self.items = {}
         self.offers = {}
+        self.first_ready = {}
         self.readings = []
         self.updates = 0
         self.gaps = []
@@ -490,6 +491,15 @@ class Replay:
                 if identity > 0:
                     self.items[unit, identity]['offer_seqs'].append(row['seq'])
         return self.offers[key]
+
+    def observe_ready(self, decision, history):
+        """Keep the first decision reached with an intact ready offer, without asserting legality."""
+        for roster in self.active.values():
+            for binding in roster.values():
+                offer = binding.offer
+                if (offer and binding.history <= history and offer['input']
+                        and offer['code'].casefold() == 'aa_success'):
+                    self.first_ready.setdefault(offer['seq'], decision)
 
     def update(self, change):
         """Use the availability reader's atomic slots, including verified empty sets."""
@@ -700,6 +710,8 @@ class Replay:
             self.scanned.clear()
             decision, history = row.get('decision'), row.get('history')
             self.frame = (decision, history) if number(decision) and number(history, 0) else None
+            if self.frame:
+                self.observe_ready(decision, history)
         elif event == 'chosen':
             self.frame = None
         if self.combat_records:
@@ -734,6 +746,8 @@ class Replay:
             item['observed_offer'] = bool(item['offer_seqs'])
         for offer in offers:
             offer['evaluation'] = evaluation(offer)
+            if offer['evaluation'] == 'no_recorded_evaluation':
+                offer['evaluation_context'] = missing_evaluation(offer, self.first_ready.get(offer['seq']))
         states = Counter(o['evaluation'] for o in offers)
         totals = dict(inventory_reads=len(self.readings), offer_updates=self.updates,
                       items=len(items), no_observed_offer=sum(not i['observed_offer'] for i in items),
@@ -750,6 +764,25 @@ OFFER_FIELDS = ('unit', 'ability_id', 'ability', 'handler', 'code', 'input', 'fr
                 'targets', 'target_ids', 'target_index', 'revival_template_gate',
                 'stasis_template_gate', 'revival_field', 'revival_observed',
                 'revival_fn', 'revival_cdo', 'revival_default')
+
+
+def missing_evaluation(offer, decision):
+    """Distinguish a transient cache from a missing assessment and name the relevant prerequisite."""
+    routes = {'StandardMove': 'native_route_candidate',
+              'CarryUnit': 'eligible_patient_and_destination',
+              'RunAndGun': 'approved_move_and_followup_shot',
+              'Grapple': 'approved_grapple_endpoint',
+              'StandardShot': 'current_target_and_weapon'}
+    return dict(first_decision=decision, prerequisite=routes.get(offer['ability'], 'handler_conditions'),
+                evidence='no_linked_assessment' if decision else 'no_observed_decision_with_offer')
+
+
+def missing_lines(offers):
+    """Group gaps without equating a handler prerequisite with a proven veto."""
+    counts = Counter((row['ability'], context['prerequisite'], context['evidence'])
+                     for row in offers if (context := row.get('evaluation_context')))
+    for (name, check, evidence), total in sorted(counts.items()):
+        yield f"  Unscored {name} states={total} evidence={evidence} check={check}"
 
 
 def evaluation(offer):
@@ -1095,6 +1128,7 @@ def summary_lines(report):
         *role_lines(report.get('squad_roles', ())),
         *stat_lines(report.get('unit_stats', ())),
         *combat_lines(report.get('offers', ())),
+        *missing_lines(report.get('offers', ())),
         *effect_lines(report.get('effect_samples', ())),
         *cone_lines(report.get('enemy_profiles', ())),
         *modifier_lines(report.get('items', ())),

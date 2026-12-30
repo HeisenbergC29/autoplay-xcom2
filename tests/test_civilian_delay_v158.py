@@ -20,7 +20,7 @@ MAIN = function_body(rescue.combat.CONTROLLER.read_text(), 'MakeDecision')
 def intervention():
     """Initialize the native defaults for an empty comparison."""
     return NS(ActorID=0, CivilianID=0, SourceID=0, Count=0, AbilityID=0, AP=0, WaitID=0,
-              Chance=0., Credit=0., Value=0., Kind='')
+              Chance=0., Credit=0., Value=0., Missing=0, Kind='')
 
 
 def translate(med):
@@ -48,7 +48,7 @@ def translate(med):
         body = body.replace('if (APX_MissionPlanner.GetMeleeThreatReach(Enemy, StrikeAbility, Radius) < 0.0',
                             'Reach,StrikeAbility,Radius=APX_MissionPlanner.GetMeleeThreatReach(Enemy); if (Reach < 0.0')
         body = body.replace('Ability.GetSourceWeapon(), Total, Standard)', 'Ability.GetSourceWeapon())')
-        body = body.replace('local Exposure Row;', 'Row=NS(Sources=UCArray());')
+        body = body.replace('local Exposure Row;', 'Row=NS(Sources=UCArray(),Missing=0);')
         body = body.replace('local DelayOffer Row;', 'Row=NS(bUnknownCost=False);')
         body = body.replace('local Intervention Candidate;', 'Candidate=MakeIntervention();')
         body = body.replace('local array<StateObjectReference> Enemies;', 'Enemies=UCArray();')

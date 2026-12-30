@@ -20,7 +20,7 @@ from uc_math import load_uc_function
 SOURCE = (CLASSES / "APX_ShotOffers.uc").read_text()
 FIELDS = "RifleA|RifleB|ScanFailure|ComparisonFailure|Offers|History|Frame|HistoryIndex|PlayerID|SoldierA|SoldierB|Plans|RiskX|RiskY"
 FIELDS += ("|StandardShooter|StandardAbility|StandardPlayer|StandardWeapon|StandardLiving|StandardStreak"
-           "|EffectFailure|StandardLevel|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
+           "|EffectFailure|StandardLevel|StandardAmmoID|StandardAmmoPierce|StandardGraze|StandardPierce|StandardGate|StandardItemID|StandardHit|StandardRaw|StandardMin|StandardMax"
            "|StandardShred|SurvivingShred|StandardKill|StandardLoss|StandardFields|StandardShield|StandardShieldLoss|StandardMiss|StandardStock"
            "|MissDamage|MissPierce|bIgnoreMissArmor|bBypassMissShields|StockName|StandardItem|bRetreatPreview"
            "|bCheckRecovery|StandardRecovery|StandardBind|StandardThreshold|StandardReached|PricedTarget")
@@ -167,6 +167,7 @@ def bind_offers(world, reader):
                X2Ability=NS(CounterattackDodgeEffectName="CounterattackDodgeEffect"),
                Max=max, FMax=max, FClamp=attacks.BindReleaseTests.clamp,
                New=NS, Copy=copy, EffectLabel=lambda e: getattr(e, "EffectName", "None"), Store=world.store, EmptyPartValue=regen.component, MaxInt=2**31-1,
+               X2Effect_APRounds=lambda obj: obj, X2AmmoTemplate=lambda obj: obj,
                X2Effect_EnergyShield=lambda obj: obj, XComGameState_Item=lambda obj: obj,
                MODOP_Addition="add", eGameRule_PlayerTurnEnd="end",
                InStr=str.find, Chr=chr,
@@ -207,6 +208,8 @@ def bind_offers(world, reader):
         "HasVisibleRulerReaction", "UnitState,VisibleEnemies", adapt("HasVisibleRulerReaction", ruler), env))
     for name, args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg)
+        if name == "InactiveRider":
+            params = params.replace("bDirect", "bDirect=False")
         if name == "OrdinaryEffects":
             params = params.replace("bPriceShred", "bPriceShred=False")
         if name == "CarriedWeapon":

@@ -228,6 +228,18 @@ class AvailabilityRecording(unittest.TestCase):
         self.assertEqual("target_refs", LOG.parse_record(self.lines[-1])["reason"])
         self.assertLess(max(map(len, self.lines)), 900)
 
+    def test_budget_invalidates_the_last_batch_once(self):
+        """A long session drops no partial slot list and leaves no usable stale offer."""
+        self.env.update(MaxRecords=50000, Sequence=24999)
+        self.observe(self.actor, 0)
+        self.assertGreater(self.units[0].AbilityBatch,0)
+        for _ in range(3):
+            self.observe(self.actor, 0)
+        self.assertEqual(-1,self.units[0].AbilityBatch)
+        rows = [LOG.parse_record(line) for line in self.lines]
+        self.assertEqual(["ability_set","ability","ability","ability_gap"],[r["event"] for r in rows])
+        self.assertEqual("diagnostic_budget",rows[-1]["reason"])
+
     def test_cap_mid_update_never_advances_baseline(self):
         """Exercise the real Emit limit in the middle of a changed list."""
         self.verify(3)

@@ -342,7 +342,7 @@ static function float ScoreUsefulHealing(float BaseHealthScore, bool bRelevantEf
 
 /** Reserve a final stock treatment for larger wounds during quiet travel.
  * A medikit spends item ammo. The GREMLIN uses shared ability charges.
- * Stabilization, detoxification, combat and emergency scores stay unchanged. */
+ * Preserve detoxification, stabilization, urgent scores and threatened patients. */
 static function float PreserveLastTreatment(XComGameState_Ability Heal,
     XComGameState_Unit Patient, float Value, int Threats)
 {

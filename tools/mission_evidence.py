@@ -1731,11 +1731,15 @@ def pair_summary(row):
 def civilian_probe_counts(fields):
     """Validate legacy shared probes or v207 separate ordinary and rescue budgets."""
     counts = {key: marker_int(fields[key], 0, cap) for key, cap in (
-        ('margin', 1), ('reserved_probes', 4), ('ordinary_probes', 24), ('alternate_probes', 4),
+        ('margin', 2147483647), ('reserved_probes', 4), ('ordinary_probes', 24), ('alternate_probes', 4),
         ('probes_left', 28), ('eligible', 24), ('cover_left', 64), ('concealment_left', 6))}
     used = counts['ordinary_probes'] + counts['alternate_probes']
     total = 28 if counts['reserved_probes'] == 4 else 24
     expected = 4 if total == 28 else 1 - counts['margin']
+    if counts['margin'] > 1:
+        if fields.get('alternate_reason') != 'early_window' or counts['alternate_probes']:
+            raise ValueError('invalid early rescue window')
+        expected = 0
     if (used + counts['probes_left'] != total or counts['reserved_probes'] != expected
             or counts['ordinary_probes'] + expected > total):
         raise ValueError('inconsistent civilian allowance')
@@ -1800,7 +1804,7 @@ def civilian_intervention(fields, prefix):
 
 
 def civilian_delay(marker):
-    """Decode v158 only after the parent has verified the unique frame, actor and native zero margin."""
+    """Decode v158 only after the parent has verified the unique frame, actor and native margin."""
     fields = detail_fields(marker)
     try:
         gate, plan = fields['delay_gate'], fields['delay_plan']
@@ -1816,6 +1820,10 @@ def civilian_delay(marker):
         if (wait['kind'] not in ('reload', 'overwatch', 'none') or wait['value'] < 0
                 or any(bool(wait[key]) != (wait['kind'] != 'none') for key in ('actor', 'ability', 'value'))):
             return None
+        if 'pace' in fields:
+            for field, cap in (('pace',4), ('unknown_markers',24), ('unknown_sources',16),
+                               ('unknown_pairs',384), ('counter_unknown',16)):
+                row[field] = marker_int(fields[field],0,cap)
         row['wait'] = wait if wait['actor'] else None
         row['counter'] = civilian_intervention(fields, 'counter')
         row['route'] = civilian_intervention(fields, 'route')
@@ -1835,6 +1843,8 @@ def civilian_delay_summary(row):
     delay = row['civilian_delay']
     parts = [f"D{row['decision']} civilian delay {delay['gate']} plan={delay['plan']}",
              f"civilian={delay['civilian']} source={delay['source']} count={delay['count']}"]
+    if 'pace' in delay:
+        parts.extend(f'{key}={delay[key]}' for key in ('pace','unknown_sources','unknown_markers','unknown_pairs','counter_unknown'))
     for name in ('wait', 'counter', 'route'):
         if delay[name]:
             parts.extend(f'{name}_{key}={value}' for key, value in delay[name].items())
@@ -2594,7 +2604,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
                     and (review := civilian_probes(civilian[decision], history, item['decision_seq'], owner))):
                 item['civilian_probes'] = review
-                if with_delay and review['margin'] == 0 and (delay := civilian_delay(civilian[decision][0])):
+                if (with_delay and (review['margin'] == 0 or revisions == ['mission-report-v207'])
+                        and (delay := civilian_delay(civilian[decision][0]))):
                     item['civilian_delay'] = delay
         if not invalid and decision in pairs and starts[decision]:
             proposal = choices[0] if choices else {}

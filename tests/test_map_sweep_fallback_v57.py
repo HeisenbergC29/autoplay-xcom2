@@ -764,7 +764,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         body=body.replace("for (Gap = 1; Gap < Count; ++Gap)","for Gap in range(1,Count)")
         body=body.replace("for (Offset = 1; Offset <= Width; ++Offset)","for Offset in range(1,Width+1)")
         self.short_sample=previous.compile_fragment("IncludeShortSweepTiles",
-            "Tiles,Origin,FirstGoal,SecondGoal,ShortLimit,Samples,ShortCheck",body.replace(" / "," // "),env)
+            "Tiles,Origin,FirstGoal,SecondGoal,ShortLimit,Samples,ShortCheck,Cache=None",body.replace(" / "," // "),env)
         env["IncludeShortSweepTiles"]=self.short_sample
 
     def bind_endpoint_counts(self, env):
@@ -1479,6 +1479,17 @@ class MapSweepRecoveryTests(unittest.TestCase):
             self.assertEqual(count,len(samples))
             self.assertEqual(count-len(trace.Tiles),samples.count(200))
             self.assertTrue(all(samples.count(t)==1 for t in trace.Tiles))
+
+    def test_cached_path_cost_breaks_geometric_detour(self):
+        """One short slot prefers a smaller gain with a real blue cost to a longer detour."""
+        self.bind_stop_planner()
+        samples = UCArray([Tile(200)]*4)
+        tiles = UCArray([Tile(x) for x in (200,400,200,300,200,0,200)])
+        cache = NS(GetPathCostToTile=Mock(side_effect=lambda t: 6 if t==400 else 3))
+        trace = short_trace()
+        self.short_sample(tiles,Tile(0),Tile(1100),Tile(12000),4.5,samples,trace,cache)
+        self.assertEqual([300],trace.Tiles)
+        self.assertEqual(2,cache.GetPathCostToTile.call_count)
 
     def test_sweep_partner_owns_route_after_first_actor_cannot_progress(self):
         """Exercise actual primary failures, shared recovery and MakeDecision route handoff."""

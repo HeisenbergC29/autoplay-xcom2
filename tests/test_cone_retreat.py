@@ -203,7 +203,7 @@ class RetreatTests(unittest.TestCase):
         self.safety = Mock(wraps=FunctionType(timed.__code__, hazards))
         mission.CheckTimedObjectPath = self.safety
         verify = self.path_env["VerifyRetainedDetonationPath"]
-        self.recheck = FunctionType(verify.__code__, dict(verify.__globals__, Mission=mission))
+        self.recheck = FunctionType(verify.__code__, dict(verify.__globals__, Mission=mission), argdefs=verify.__defaults__)
 
     def verify(self, actor, path, hidden, cover, *outputs):
         """Share the scalar budget with the terrain checks before and after the rebuilt route."""
@@ -357,6 +357,17 @@ class RetreatTests(unittest.TestCase):
         self.path[-1].Z = 1
         self.keep("unknown_exit")
         self.assertIn("after_move=unknown",self.marker.call_args.args[1])
+
+    def test_marginal_kill_requires_spare_ap(self):
+        """A low-chance kill yields only to a fully checked one-AP escape."""
+        self.c.b.stats["eStat_HP"] = 4
+        self.d.ability.tables[63507] = direct.regen.shot_table(12)
+        self.pawn.GetMobility = lambda:16
+        self.choose()
+        self.assertAlmostEqual(.12,self.review.ShotKill)
+        self.assertEqual(("retreat",1),(self.review.Reason,self.review.MoveAP))
+        self.move.assert_called_once()
+        self.cast.assert_not_called()
 
     def test_safe_shot(self):
         """Killing just 63507 can lift the lethal threshold. Keep a possible finish even at 61%."""

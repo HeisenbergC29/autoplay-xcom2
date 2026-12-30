@@ -40,12 +40,30 @@ class RescueTimeTests(unittest.TestCase):
         self.assertEqual(56,f.d.PriceAttack(f.s,f.wait,10,44,.8,True))
         f.d.SetWindow(7,1)
         early = f.d.ApproachCredit(9,6,False)
+        self.assertGreater(f.d.ApproachCredit(9,4,False),early)
         f.d.SetWindow(1,2)
         self.assertGreater(f.d.ApproachCredit(9,6,False),early)
         self.assertEqual(0,f.d.ApproachCredit(5,5,False))
         self.assertEqual(11,f.d.ApproachCredit(5,1,True))
         f.c.first.IsAlien = lambda:True
         self.assertFalse(f.c.env['IsVisibleRescueCivilian'](f.c.first))
+
+    def test_early_rescue_receipt_and_partial_lane(self):
+        """An unknown lane on one marker must not reduce the other marker's intervention."""
+        f = delay.CivilianDelayTests()
+        f.setUp()
+        f.markers.insert(0,delay.ref(21))
+        f.d.DirectHit = lambda profile,unit: -1 if unit.ObjectID==21 else 9
+        self.assertEqual("direct",f.begin())
+        self.assertEqual(1,f.d.UnknownPairs)
+        self.assertEqual(68,f.d.PriceAttack(f.s,f.wait,10,44,.8,True))
+        fields = dict(margin="3",reserved_probes="0",ordinary_probes="15",alternate_probes="0",
+                      probes_left="9",eligible="9",cover_left="5",concealment_left="4",
+                      required="6",rescued="0",available="9",approach_target="20",alternate_reason="early_window")
+        mission_evidence = delay.LOG.EVIDENCE
+        self.assertEqual(3,mission_evidence.civilian_probe_counts(fields)["margin"])
+        with self.assertRaises(ValueError):
+            mission_evidence.civilian_probe_counts(dict(fields,alternate_probes="1"))
 
     def test_live_delay_outlasts_missing_caster_and_expires(self):
         """Rebuild the outline after death without ever offering the caster as a target."""

@@ -247,7 +247,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         logs = []
         uc = compile_lifecycle(dict(
             bStarted=True,bFinished=False,bLimitReported=False,bRecordingEpochInvalid=False,
-            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=111,
+            bEndPending=False,LastEndHistory=0,Sequence=100-remaining,MaxRecords=111,bReducedScans=False,
             Decision=56,SessionID="fixture",HistoryCursor=10,RecordingStartHistory=10,
             LastObservedMissionHistory=10,RecordedHistory=history,XCOMHISTORY=history,
             RecordedStartStateIndex=2,RecordedBattleID=8,RecordedMissionType="Test",
@@ -259,7 +259,7 @@ class NoPlanMoveScanTests(unittest.TestCase):
         marker = marker.replace("local int CurrentHistory;", "local int CurrentHistory;\nClock = \"\";")
         marker = re.sub(r"(Clock = )(.*?);",lambda m:m[1]+uc_concat(m[2])+";",marker,flags=re.S)
         marker = re.sub(r'Emit\("marker",\s*(.*?)\);',lambda m:'Emit("marker",'+uc_concat(m[1])+');',marker,flags=re.S)
-        exec(compile("def Marker(Kind,Details):\n"+translate_body(marker),"Marker","exec"),uc)
+        exec(compile("def Marker(Kind,Details):\n    global bReducedScans\n"+translate_body(marker),"Marker","exec"),uc)
         return NS(Marker=uc["Marker"]), logs, uc
 
     def emit_stop(self, recorder, diagnostic, best, have, visible=False):

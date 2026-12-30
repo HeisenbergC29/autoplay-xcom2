@@ -1081,6 +1081,17 @@ class DetonationDecisionTests(unittest.TestCase):
                              checked(unit, path, 1, 24, True))
         self.assertEqual(2, cover.call_count)
 
+    def test_paid_exposure_requires_real_blast_relief(self):
+        """Relief raises only the peak exposure threshold and preserves the full cost."""
+        unit = self.soldier(1)
+        path = self.missed_native_exit(unit)
+        checked = self.env["CheckTimedObjectPath"]
+        self.safety.exposure[(10,21,3)] = 13
+        self.assertFalse(checked(unit,path,6,24,True,2)[0])
+        self.assertEqual((True,13),checked(unit,path,6,24,True,3)[:2])
+        self.safety.exposure[(10,21,3)] = 21
+        self.assertFalse(checked(unit,path,6,24,True,99)[0])
+
     def test_blast_forecast_reaches_both_exit_markers_without_another_query(self):
         """Connect the real cover forecast and decision gate across four native fixture states."""
         import test_blast_bounds_v92 as blast

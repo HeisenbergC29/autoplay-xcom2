@@ -18,6 +18,7 @@ struct Exposure
 {
     var int CivilianID;
     var array<int> Sources;
+    var int Missing;
 };
 
 /** Highest ranked ordinary delay for one actor, from the native action scan. */
@@ -35,7 +36,7 @@ struct DelayOffer
 /** One comparison, in planner points. AP is -1 unknown, 0 lost, 1 retained. */
 struct Intervention
 {
-    var int ActorID, CivilianID, SourceID, Count, AbilityID, AP, WaitID;
+    var int ActorID, CivilianID, SourceID, Count, AbilityID, AP, WaitID, Missing;
     var float Chance, Credit, Value;
     var string Kind;
 };
@@ -54,7 +55,7 @@ var private string WaitKind;
 var privatewrite AvailableAction Retained;
 var privatewrite int RetainedSlot;
 var privatewrite float RetainedValue;
-var private int WindowMargin, LossRate, UnknownSources, UnknownMarkers;
+var private int WindowMargin, LossRate, UnknownSources, UnknownMarkers, UnknownPairs;
 
 /** Record observed civilian slack and last turn's loss rate for this frame. */
 function SetWindow(int Margin, int Losses)
@@ -63,8 +64,9 @@ function SetWindow(int Margin, int Losses)
     LossRate = Max(0, Losses);
 }
 
-/** Price a blue approach against the number of exposed enemy turns still
- * needed at this pace. A completed ring always beats equal speculative progress.
+/** Estimate exposed turns at six tiles per turn from the origin. A slower
+ * endpoint must never earn urgency by inflating its own travel time.
+ * An actual ring gets a separate bonus on top of its existing base score.
  * Remaining AP improves the base score but never guarantees a second move.
  */
 private function float ApproachCredit(float Before, float After, bool bRing)
@@ -75,7 +77,7 @@ private function float ApproachCredit(float Before, float After, bool bRing)
         return 0.0;
     if (bRing)
         return FMin(15.0, 3.0 + 4.0 * float(LossRate));
-    Turns = FMin(4.0, FMax(1.0, After / FMax(1.0, Before - After)));
+    Turns = FMin(4.0, FMax(1.0, Before / 6.0));
     Shortfall = FMax(0.0, (Turns + 1.0) * float(LossRate) - float(WindowMargin));
     return FMin(36.0, 8.0 + FMin(12.0, Before - After) + 6.0 * Shortfall);
 }
@@ -129,7 +131,7 @@ private static function float DirectHit(KnownWeapon Profile, XComGameState_Unit 
         Profile.Template, Civilian, Civilian.TileLocation, Profile.Strike);
 }
 
-/** Build the set for one marker. Do not divide credit by a partial count. */
+/** Keep unresolved weapon lanes local to this civilian. */
 private function bool ObserveMarker(XComGameState_Unit Civilian)
 {
     local Exposure Row;
@@ -148,7 +150,8 @@ private function bool ObserveMarker(XComGameState_Unit Civilian)
         Damage = DirectHit(Profile, Civilian);
         if (Damage < 0.0)
         {
-            ++UnknownSources;
+            ++Row.Missing;
+            ++UnknownPairs;
             continue;
         }
         if (Damage >= Health)
@@ -210,7 +213,7 @@ function Begin(APX_Controller Owner, int HistoryIndex, int LocalID, XComGameStat
         Risks.Length = 0;
         return;
     }
-    if (Risks.Length == 0 && UnknownSources + UnknownMarkers > 0)
+    if (Risks.Length == 0 && UnknownSources + UnknownMarkers + UnknownPairs > 0)
         return;
     Gate = "no_direct";
     if (Risks.Length > 0)
@@ -316,17 +319,19 @@ function float PriceAttack(XComGameState_Unit Soldier, XComGameState_Ability Abi
     local Intervention Candidate;
 
     if (Gate == "priority")
-        return class'APX_CivilianRescueKnowledge'.static.CivilianAttackScore(Base, 0, Kill, bNear, false);
+        return class'APX_CivilianRescueKnowledge'.static.CivilianAttackScore(Base, WindowMargin, Kill, bNear, false);
     if (Gate != "direct" || Base <= 0.0 || Kill <= 0.0 || Kill > 1.0 || Ability.bRemoved || !Current(Soldier))
         return Base;
     foreach Risks(Row)
     {
         if (Row.Sources.Find(EnemyID) != INDEX_NONE && (Candidate.Count == 0
-            || Row.Sources.Length < Candidate.Count
-            || (Row.Sources.Length == Candidate.Count && Row.CivilianID < Candidate.CivilianID)))
+            || Row.Sources.Length + Row.Missing < Candidate.Count + Candidate.Missing
+            || (Row.Sources.Length + Row.Missing == Candidate.Count + Candidate.Missing
+                && Row.CivilianID < Candidate.CivilianID)))
         {
             Candidate.CivilianID = Row.CivilianID;
             Candidate.Count = Row.Sources.Length;
+            Candidate.Missing = Row.Missing;
         }
     }
     if (Candidate.Count == 0)
@@ -336,7 +341,7 @@ function float PriceAttack(XComGameState_Unit Soldier, XComGameState_Ability Abi
     Candidate.AbilityID = Ability.ObjectID;
     Candidate.ActorID = Soldier.ObjectID;
     Candidate.Credit = 30.0 * Kill / float(Candidate.Count);
-    if (UnknownSources > 0)
+    if (UnknownSources + Candidate.Missing > 0)
         Candidate.Credit *= 0.5;
     Candidate.Value = WithCredit(Base, Candidate.Credit);
     Candidate.Credit = Candidate.Value - Base;
@@ -496,7 +501,8 @@ function string Describe(bool bHavePlan, bool bArea, bool bMove, string Planner,
         @ "route_credit=" $ BestRoute.Credit @ "route_value=" $ BestRoute.Value
         @ "route_wait=" $ BestRoute.WaitID @ "route_ap=" $ BestRoute.AP
         @ "route_kind=" $ BestRoute.Kind @ "pace=" $ LossRate
-        @ "unknown_sources=" $ UnknownSources @ "unknown_markers=" $ UnknownMarkers;
+        @ "unknown_sources=" $ UnknownSources @ "unknown_markers=" $ UnknownMarkers
+        @ "unknown_pairs=" $ UnknownPairs @ "counter_unknown=" $ BestShot.Missing;
 }
 
 /** Preserve ordering among expensive routes instead of tying every ring

@@ -2681,7 +2681,7 @@ static function float ScoreAttack(XComGameState_Ability Ability,
     local X2AbilityMultiTarget_BurstFire BurstFire;
     local XComGameState_Unit SourceUnit;
     local int HitChance, RawChance, AllowsShield, Shots, ReleasedAllies, LinkedEnemies, FullHitChance;
-    local float WoundFraction;
+    local float WoundFraction, RescueKill;
     local bool bDirectTarget;
     local float Armor, RawArmor, Health, MinHPDamage, MaxHPDamage, Threat, Result;
     local APX_ShotOffers VerifiedShot;
@@ -2786,16 +2786,21 @@ static function float ScoreAttack(XComGameState_Ability Ability,
         Result -= 8.0;
     if (CivilianMargin >= 0 && Shots == 1 && Target.AdditionalTargets.Length == 0
         && Ability.GetMyTemplate().AbilityMultiTargetStyle == none
-        && (bFinalCivilianThreat || bNearCivilian || (CivilianMargin >= 0 && CivilianDelay != none)))
+        && (bFinalCivilianThreat || bNearCivilian || CivilianDelay != none))
     {
-        FullHitChance = Min(HitChance,
-            Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
-        if (CivilianMargin >= 0 && CivilianDelay != none && !bFinalCivilianThreat)
-            return CivilianDelay.PriceAttack(SourceUnit, Ability, TargetUnit.ObjectID, Result,
-                EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance), bNearCivilian);
+        // Use the same distribution for target ranking and saving a civilian.
+        // Fall back to the full-hit estimate only for an unverified preview.
+        RescueKill = KillChance;
+        if (VerifiedShot == none)
+        {
+            FullHitChance = Min(HitChance,
+                Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
+            RescueKill = EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance);
+        }
+        if (CivilianDelay != none && !bFinalCivilianThreat)
+            return CivilianDelay.PriceAttack(SourceUnit, Ability, TargetUnit.ObjectID, Result, RescueKill, bNearCivilian);
         Result = class'APX_CivilianRescueKnowledge'.static.CivilianAttackScore(Result, CivilianMargin,
-            EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance),
-            bNearCivilian, bFinalCivilianThreat);
+            RescueKill, bNearCivilian, bFinalCivilianThreat);
     }
     return Result;
 }
