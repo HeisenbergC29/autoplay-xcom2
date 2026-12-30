@@ -199,9 +199,12 @@ class RangedDecisionReportEndToEnd(unittest.TestCase):
         shot, = (row for row in manual["records"] if row.get("ability") == "StandardShot")
         self.assertEqual(("manual", "result"), (phase["phase"], shot["event"]))
         self.assertLess(phase["seq"], shot["seq"])
-        # The positive verdict rates the mission outcome and score; attribution
-        # of this non-autoplay shot comes from the separate event sequence.
-        self.assertEqual("pass", manual["attempt_verdict"]["status"])
+        # The score still passes. The manual interval cannot certify an
+        # autonomous victory or establish a controller failure by itself.
+        verdict = manual["attempt_verdict"]
+        self.assertEqual("pass", verdict["score_verdict"]["status"])
+        self.assertEqual(("unknown", "control_review"), (verdict["status"], verdict["reason"]))
+        self.assertEqual(phase["seq"], verdict["interruption"]["seq"])
 
         partial = runs["truncated"]
         choice, = (row for row in partial["records"] if row["event"] == "chosen")
