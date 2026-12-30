@@ -401,6 +401,20 @@ class StandardShotTests(unittest.TestCase):
         with patch.object(self.item, "HasLoadedAmmo", return_value=True):
             self.assertEqual("weapon_or_upgrade", self.begin())
 
+    def test_tracer_shape_before_damage_read(self):
+        """Check shape and condition before accessing the modifier's damage in the UC helper."""
+        check = self.live.IsPlainTracer
+        self.assertFalse(check(None))
+        ammo = NS(DataName="TracerRounds", DamageModifiers=UCArray())
+        self.assertFalse(check(ammo))
+        ammo.DamageModifiers.append(NS(TargetCondition=object()))
+        self.assertFalse(check(ammo))
+        ammo.DamageModifiers.append(NS())
+        self.assertFalse(check(ammo))
+        ammo.DataName = "OtherRounds"
+        ammo.DamageModifiers[:] = [NS()]
+        self.assertFalse(check(ammo))
+
     def test_verified_cartridge_and_holo(self):
         """Use native accuracy and apply AP once, including under rescue pressure."""
         self.unit.perks.add("HoloTargeting")

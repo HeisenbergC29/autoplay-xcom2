@@ -199,15 +199,23 @@ def reference_calls(source: str, masked: str, owner: str, signatures: dict, bind
             yield call.end(), call[3], slots
 
 
+# Only match fields whose declared SDK type establishes dynamic storage.
+SDK_DYNAMIC_ARRAYS = {
+    'availableaction': ('availabletargets',),
+    'x2ammotemplate': ('damagemodifiers', 'targeteffects', 'allowedweapontech'),
+}
+
+
 def dynamic_out_arguments(source: str, masked: str, owner: str, signatures: dict):
-    """Check declared arrays and the SDK's dynamic AvailableAction.AvailableTargets."""
+    """Check declared arrays and known SDK array fields within each receiver's scope."""
     fields, *methods = re.split(r'(?i)(?=\bfunction\b)', masked)
     field_types = reference_bindings(fields)
     start = len(fields)
     for body in methods:
         bindings = {**field_types, **reference_bindings(body)}
         arrays = {name for name, kind in bindings.items() if kind.startswith('array<')}
-        arrays.update(name + '.availabletargets' for name, kind in bindings.items() if kind == 'availableaction')
+        arrays.update(f'{name}.{field}' for name, kind in bindings.items()
+                      for field in SDK_DYNAMIC_ARRAYS.get(kind, ()))
         if arrays:
             original = source[start:start + len(body)]
             for position, name, slots in reference_calls(original, body, owner, signatures, bindings):
