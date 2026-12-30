@@ -1071,10 +1071,19 @@ utożsamiać całą sumę drabinki lub deltę od F8 z punktami jednej misji.
 Znacznik nie obiecuje przyszłych nagród po ekranie końca. Starszy lub
 niepełny odczyt HUD-u pozostaje informacją wstępną.
 
-`attempt_verdict` analizatora opisuje ocenę próby według
-`victory_and_positive_mission_score_v1`. Brak pewnego końcowego wyniku,
-niepełna ocena porównawcza albo konflikt danych nie potwierdzają zaliczenia.
-Wszystkie te dane są obserwacjami; nie zmieniają punktów ani zwycięzcy gry.
+Od 30 grudnia 2026 [zasada właściciela](trial-v207.pl.md) obejmuje także
+ciągłość gry. Analizator stosuje `autoplay_victory_and_positive_mission_score_v2`
+do analizowanej sesji, również przy ponownym odczycie starszej paczki.
+W `attempt_verdict.score_verdict` zachowuje wynik i powód według
+`victory_and_positive_mission_score_v1`. Punkty i wynik gry pozostają oddzielne.
+
+Rozpoznany komunikat `StopWithStatus` przed końcem misji oznacza przegraną
+próby, nawet po wznowieniu lub przy braku końcowego wpisu. Pole
+`attempt_verdict.interruption` wskazuje pierwszą taką przerwę. Zamknięcie HUD
+i zwykły koniec gry nie dowodzą odmowy. Sam wpis `manual`, ręczne wyłączenie
+lub nieznana przyczyna wymagają sprawdzenia przed uznaniem samodzielnej
+wygranej. Nie dowodzą zapętlenia. Przy sprzecznych danych wynik jest
+nieustalony. Brak zapisu końca bez śladu zatrzymania nie dowodzi porażki.
 
 Podglądy czynności przygotowawczych dodają `ap_combo_available`,
 `ap_combo_followup_ability_id`, `ap_combo_followup_target` oraz

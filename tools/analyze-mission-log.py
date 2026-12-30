@@ -1037,9 +1037,14 @@ def human_summary(report: dict) -> str:
                          'no award components could be reconstructed, total unavailable.')
         if comparison['missing_components']:
             lines.append('  Comparison incomplete: ' + ', '.join(comparison['missing_components']))
-        lines.append(f"  Attempt assessment (victory and mission score > 0): {verdict['status'].upper()}; "
+        lines.append(f"  Attempt assessment (autoplay, victory and mission score > 0): {verdict['status'].upper()}; "
                      f"score={verdict['score']}, source={verdict['score_source']}, "
                      f"score status={verdict['score_status']}. {verdict['explanation']}")
+        if 'interruption' in verdict:
+            stop = verdict['interruption']
+            lines.append(f"  Control evidence at turn={stop['turn']}, decision={stop['decision']}, history={stop['history']}, "
+                         f"seq={stop['seq']}, details={stop['details']}. "
+                         f"Victory and points alone={verdict['score_verdict']['status'].upper()}.")
         if verdict['score'] is None and verdict['observed_score'] is not None:
             lines.append(f"  Provisional observed mission points={verdict['observed_score']}; not a final acceptance score.")
         for warning in session['warnings']:
