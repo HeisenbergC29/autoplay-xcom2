@@ -239,7 +239,7 @@ class StateAssignmentTests(unittest.TestCase):
 
 
 class WotcValueTests(unittest.TestCase):
-    """Exercise both compiler failures from v141 without private game inputs."""
+    """Exercise WOTC expression and reference restrictions without private game inputs."""
 
     def test_argument_offsets_and_out_positions(self):
         """Nested calls and omitted arguments preserve the original one-based positions."""
@@ -343,6 +343,19 @@ class WotcValueTests(unittest.TestCase):
         for line, method in enumerate(('GetTileCoordinatesFromPosition', 'AreOtherUnitsOnTile',
                                        'IsTileBlockedByUnitFlag'), 4):
             self.assertIn(f'Route.uc:{line}: {method} argument 1', errors[line - 4])
+
+    def test_tracer_damage_requires_an_addressable_copy(self):
+        """Catch the v207 const out failure without rejecting value reads or unrelated receivers."""
+        caller = ('private static function bool EmptyPart(const out WeaponDamageValue Part);\n'
+                  'function bool Scan() { local X2AmmoTemplate Ammo; local WeaponDamageValue Damage;\n'
+                  '    Damage = Ammo.DamageModifiers[0].DamageValue;\n'
+                  '    return EmptyPart(Ammo.DamageModifiers[0].DamageValue); }\n'
+                  'function bool Other(FixedTemplate Ammo) { return EmptyPart(Ammo.DamageModifiers[0].DamageValue); }')
+        path = Path('APX_ShotOffers.uc')
+        error, = CHECKS.value_restrictions({path: caller})
+        self.assertIn('APX_ShotOffers.uc:4: EmptyPart argument 1', error)
+        safe = caller.replace('EmptyPart(Ammo.DamageModifiers[0].DamageValue)', 'EmptyPart(Damage)', 1)
+        self.assertEqual([], CHECKS.value_restrictions({path: safe}))
 
     def test_current_mod_passes_value_checks(self):
         """Apply the same checks to every mod class in public CI and the private SDK audit."""

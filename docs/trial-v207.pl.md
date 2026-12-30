@@ -4,6 +4,8 @@
 
 ## Jeden build na całą próbę
 
+Pierwsza paczka `5ceee5a` przerwała kompilację na analizie amunicji Tracer. Po poprawce [#664](https://github.com/HeisenbergC29/autoplay-xcom2/issues/664) rozpakuj nowe źródła do osobnego katalogu. Zachowaj nowy log także w razie kolejnego błędu. Numer raportu pozostał ten sam.
+
 1. Użyj ZIP źródeł przypiętego w [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). Zamknij grę. Po rozpakowaniu otwórz PowerShell w katalogu zawierającym `tools` i `AutoplayXCom2`.
 2. Wstaw swoją ścieżkę do SDK WOTC. Dodaj `-BuildBase`, jeżeli brakuje bazowych pakietów SDK.
 

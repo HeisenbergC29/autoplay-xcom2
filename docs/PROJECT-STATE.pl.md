@@ -1,6 +1,8 @@
 # Stan przekazania projektu — 30 grudnia 2026
 
-**Źródła do wspólnej próby to v207.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v207.pl.md) obejmuje wszystkie dziewięć zmian. Kompilację i próbę w grze wykonuje właściciel po integracji.
+**Do wspólnej próby użyj v207 z poprawką [#664](https://github.com/HeisenbergC29/autoplay-xcom2/issues/664).** Dokładną rewizję Git wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v207.pl.md) obejmuje wszystkie dziewięć zmian.
+
+Pierwszy `mod-make.log` dla v207 zawiera jeden błąd i zero ostrzeżeń. Analiza zatrzymała się na `APX_ShotOffers.uc(301)` przy przekazaniu pola elementu tablicy do `EmptyPart`. Wiersz zgadza się z `5ceee5a2eeaf45bf9a653ad58f454cc7b9e2d602`. Sam log nie podaje SHA. Poprawka kopiuje wartość obrażeń Tracer do zmiennej lokalnej. Kontrola SDK wykrywa teraz ten przypadek. Taktyka i format `mission-report-v207` pozostały bez zmian. Potrzebna jest ponowna kompilacja w Windows.
 
 W v206 drużyna wygrała Gas Station, Cemetery, Bar i Trainyard. Mimo sumy 97 900 punktów przegrała operację na Police Station po stracie ośmiu cywilów. [Dziewięć poprawek #662](experiment-662-mission-survival.pl.md) obejmuje ratunek, ruch, wybuchy, leczenie, walkę, kontakt grup, wyposażenie i długi zapis. Farm i Dam nadal wymagają próby w tym samym przejściu.
 

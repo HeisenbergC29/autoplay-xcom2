@@ -262,6 +262,20 @@ private static function bool EmptyPart(const out WeaponDamageValue Part)
         && Part.Crit == 0 && Part.Shred == 0 && Part.Rupture == 0;
 }
 
+/** Accept a tracer with one unconditional, empty damage modifier.
+ * WOTC requires an addressable local for EmptyPart's const out input.
+ */
+private static function bool IsPlainTracer(X2AmmoTemplate Ammo)
+{
+    local WeaponDamageValue TracerDamage;
+
+    if (Ammo == none || Ammo.DataName != 'TracerRounds' || Ammo.DamageModifiers.Length != 1
+        || Ammo.DamageModifiers[0].TargetCondition != none)
+        return false;
+    TracerDamage = Ammo.DamageModifiers[0].DamageValue;
+    return EmptyPart(TracerDamage);
+}
+
 /** Admit only the current weapon's stock AP or zero-damage tracer.
  * Aim already comes from the native table. Do not infer ammunition from
  * a perk alone or admit another item, extra damage, or conditional payloads.
@@ -297,8 +311,7 @@ private function bool ReadLoadedRound(XComGameState_Effect Active, X2Effect Effe
             return false;
         StandardAmmoPierce = Piercing.Pierce;
     }
-    else if (Ammo.DataName != 'TracerRounds' || Ammo.DamageModifiers.Length != 1
-        || Ammo.DamageModifiers[0].TargetCondition != none || !EmptyPart(Ammo.DamageModifiers[0].DamageValue))
+    else if (!IsPlainTracer(Ammo))
         return false;
     StandardAmmoID = AmmoID;
     return true;
