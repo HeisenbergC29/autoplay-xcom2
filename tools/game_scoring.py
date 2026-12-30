@@ -550,7 +550,64 @@ def score_session(records: list[dict], native_rules: dict | None = None,
             'note': 'Planner candidate/chosen score and engine initialization MaxScore are not earned game points.'}
 
 
-ATTEMPT_CRITERION = 'victory_and_positive_mission_score_v1'
+SCORE_CRITERION = 'victory_and_positive_mission_score_v1'
+ATTEMPT_CRITERION = 'autoplay_victory_and_positive_mission_score_v2'
+
+# Literal StopWithStatus messages from APX_Controller. An unknown marker
+# requires review because StopAutoplay also records teardown and player input.
+AUTOMATIC_STOPS = frozenset({
+    'End turn context changed after confirmation',
+    'End turn context changed before confirmation',
+    'End turn was not confirmed by game history',
+    'End turn belongs to a different player',
+    'End turn player or battle state unavailable',
+    'Unsupported game mode',
+    'Player order still unavailable after replanning',
+    'Per-turn action budget reached',
+    'SabotageCC: no currently verified native X4 route; see objective_recovery_scan',
+    'No constructive action or understood mission goal',
+    'Turn complete; automatic end turn is disabled',
+    'Contact order still unavailable after replanning',
+    'Movement visualizer is unavailable',
+    'Ability still unavailable after replanning',
+    'Engine rejected planned action',
+})
+
+
+def control_interruption(records: list[dict]) -> dict | None:
+    """Find the first confirmed automatic stop in one ordered session, or a pause to review."""
+    pause = None
+    for row in records:
+        if row['event'] == 'end':
+            break
+        if row['event'] == 'marker' and row.get('kind') == 'autoplay_stop':
+            reason = str(row.get('details', ''))
+            if reason in AUTOMATIC_STOPS:
+                return row
+            if reason not in ('Mission ended or world changed', 'HUD removed'):
+                pause = pause or row
+        elif row['event'] == 'phase' and row.get('phase') == 'manual':
+            pause = pause or row
+    return pause
+
+
+def apply_control_rule(records: list[dict], result: dict) -> dict:
+    """Keep the original score assessment and the first interruption even after a restart."""
+    result['score_verdict'] = {key: result[key] for key in ('criterion', 'status', 'reason')}
+    result['criterion'] = ATTEMPT_CRITERION
+    if result['reason'] == 'conflicting_records':
+        return result
+    row = control_interruption(records)
+    if row is None:
+        return result
+    result['interruption'] = {key: row.get(key) for key in ('seq', 'turn', 'decision', 'history', 'details')}
+    if row['event'] == 'marker' and str(row.get('details', '')) in AUTOMATIC_STOPS:
+        result.update(status='fail', reason='autoplay_stopped',
+                      explanation='Autoplay stopped during play. Resuming cannot restore this attempt.')
+    elif result['status'] == 'pass':
+        result.update(status='unknown', reason='control_review',
+                      explanation='Review the control change before crediting an autonomous win.')
+    return result
 
 
 def objective_failure_evidence(records: list[dict]) -> dict:
@@ -686,7 +743,7 @@ def assess_attempt(records: list[dict], outcome: str, scoring: dict,
 
     failure_evidence = objective_failure_evidence(records)
     critical_failures = failure_evidence['critical_failed_objective_ids']
-    result = {'criterion': ATTEMPT_CRITERION, 'status': 'unknown',
+    result = {'criterion': SCORE_CRITERION, 'status': 'unknown',
               'mission_outcome': outcome, 'score': score, 'observed_score': observed_score,
               'score_source': source, 'score_status': score_status,
               'score_complete': complete, 'score_profile': profile,
@@ -719,4 +776,4 @@ def assess_attempt(records: list[dict], outcome: str, scoring: dict,
     else:
         result.update(status='pass', reason='victory_with_positive_mission_score',
                       explanation='The game recorded a victory and a mission score greater than zero.')
-    return result
+    return apply_control_rule(records, result)

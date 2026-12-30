@@ -178,7 +178,7 @@ class AttemptAcceptanceTests(unittest.TestCase):
         self.assertEqual(report['attempt_criterion'], SCORING.ATTEMPT_CRITERION)
         rendered = LOG.human_summary(report)
         self.assertIn('outcome=win', rendered)
-        self.assertIn('Attempt assessment (victory and mission score > 0): FAIL', rendered)
+        self.assertIn('Attempt assessment (autoplay, victory and mission score > 0): FAIL', rendered)
         self.assertIn('score=-100', rendered)
 
     def test_conflicting_native_score_records_cannot_approve_the_first_observation(self):

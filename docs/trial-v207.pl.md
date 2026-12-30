@@ -22,7 +22,7 @@ Zachowaj losowy układ mapy. Nie ustawiaj żołnierzy kodami. Autoplay ma korzys
 
 1. Włącz F8. Dla każdej grupy zapisz, ilu żołnierzy mogło uczestniczyć w otwarciu, ilu faktycznie uczestniczyło i co przeszkodziło pozostałym. Rozróżnij przygotowanie, uzbrojenie reakcji, oddanie strzału i trafienie.
 2. Przy braku presji sprawdź, czy zamiast samotnego wejścia w kontakt drużyna mogła się przegrupować i kryć to samo podejście. W walce oceń dostępne akcje każdego ocalałego. Samo wykorzystanie wszystkich AP nie świadczy o korzyści.
-3. Jeżeli automat się zatrzyma, zanotuj turę i stan przed interwencją. Zachowaj też porażkę. Oznacz ręczne akcje, wznowienia, zmiany wyposażenia i wczytanie stanu. Po interwencji dalsza gra dostarcza danych diagnostycznych, ale nie potwierdza samodzielnego przejścia.
+3. **Zatrzymanie Autoplay w trakcie misji oznacza przegraną próby.** Zostaw stan bez zmian. Nie wznawiaj F8, nie ustawiaj warty i nie kończ tury za automat. Zanotuj turę, komunikat i zbierz raport. Jedynym wyjątkiem pozwalającym na interwencję jest wyraźna pętla. Wtedy przerwij ją i opisz, jakie czynności powtarzały się bez postępu. Późniejsze zdarzenia służą wyłącznie do diagnozy. Zwykłe zakończenie misji przez grę nie jest takim zatrzymaniem.
 4. Dla każdego poniższego przypadku wybierz **zgodne**, **błąd**, **brak okazji** albo **brak danych**. Tylko pierwsza kategoria potwierdza zachowanie. Kolejność spotkań, pola i numery decyzji mogą się zmieniać.
 
 ## Co ocenić
@@ -63,4 +63,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Collect-MissionRecordi
 
 Ten wariant domyślnie pomija kopie zapasowe. Jeśli brakuje wcześniejszej sesji po ponownym uruchomieniu gry, użyj zwykłego zbierania bez przełącznika. Pozostawi ono pliki na miejscu. Jeden log może zawierać kilka bitew. Przełącznik nie usuwa zapisów gry.
 
-Zachowaj archiwa w `Dokumenty\AutoplayXCom2-Reports` oraz `.build\mod-make.log`. Przekaż komplet po próbie wraz z wynikami i ewentualnymi ręcznymi interwencjami.
+Zachowaj archiwa w `Dokumenty\AutoplayXCom2-Reports` oraz `.build\mod-make.log`. Przekaż komplet po próbie wraz z wynikami, ewentualnym zatrzymaniem i opisem przerwanej pętli, jeśli wystąpiła.

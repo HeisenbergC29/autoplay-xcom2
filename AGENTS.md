@@ -67,9 +67,13 @@ and [program #120](https://github.com/HeisenbergC29/autoplay-xcom2/issues/120).
 
 - Target Steam XCOM 2 Collection on Windows running **War of the Chosen**, all
   official DLC, with this mod alone. One autoplay serves all mission types.
-- Mission success for the project means native victory **and a known mission
-  score > 0**. Preserve the native outcome separately. Zero/negative is not a
-  successful attempt; missing/partial points cannot certify success.
+- From the owner's 30 December 2026 instruction, an automatic stop during
+  play loses the Autoplay attempt, even if the player resumes or the game
+  later awards a win. The tester leaves the stopped position alone and
+  collects the report. Intervene only to break a clear loop and flag it.
+  Preserve the native result and score separately. Acceptance also requires
+  a native victory and a known mission score above zero. Normal mission
+  teardown is not a stop during play. A manual phase alone proves no loop.
 - Native mission points exclude earlier ladder missions. Preserve archived
   `wotc_legacy_observed_v2` results. The live non-native observer uses installed
   Legacy config rates in `wotc_legacy_config_observed_v3_partial`; keep its partial
