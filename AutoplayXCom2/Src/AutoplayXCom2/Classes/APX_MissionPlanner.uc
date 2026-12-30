@@ -1626,6 +1626,20 @@ static function float NearestSupportDistance(XComGameState_Unit UnitState, TTile
     return bFound ? Nearest : 0.0;
 }
 
+/** Penalize newly created isolation near a surviving melee attacker.
+ * A lone soldier, a regrouping move or a nearby supporter costs nothing.
+ */
+static function float LandingSupportCost(XComGameState_Unit Soldier, TTile Tile)
+{
+    local float After, Before;
+
+    After = NearestSupportDistance(Soldier, Tile);
+    if (After <= 8.0)
+        return 0.0;
+    Before = NearestSupportDistance(Soldier, Soldier.TileLocation);
+    return FMin(18.0, 3.0 * FMax(0.0, After - FMax(8.0, Before)));
+}
+
 /** Snapshot all able teammates once, including soldiers who have spent their AP. */
 static function CollectRallyPositions(XComGameState_Unit Mover, out array<TTile> Positions)
 {
@@ -3403,6 +3417,38 @@ static function float CivilianThreatHit(XComGameState_Unit Enemy, X2WeaponTempla
     }
     return CivilianNominalHit(Weapon.BaseDamage.Damage, Weapon.BaseDamage.Spread,
         Weapon.BaseDamage.PlusOne, Weapon.BaseDamage.Pierce, Subject.GetArmorMitigationForUnitFlag());
+}
+
+/**
+ * Small Aid tie-breaker for a potentially lethal ranged hit in a current
+ * firing lane. Crit is an upper bound. Never price a psi or grenade effect
+ * as a preventable rifle hit. Unsupported damage data earns no premium.
+ */
+static function float AidGunValue(XComGameState_Unit Soldier, XComGameState_Unit Enemy, TTile Tile, int Defense)
+{
+    local XComGameState_Item Item;
+    local X2WeaponTemplate Weapon;
+    local float Hit, Health, Weight;
+
+    if (Defense <= 0 || Enemy.IsMeleeOnly() || !Enemy.IsAbleToAct())
+        return 0.0;
+    Item = Enemy.GetPrimaryWeapon();
+    if (Item == none || Item.Ammo <= 0)
+        return 0.0;
+    Weapon = X2WeaponTemplate(Item.GetMyTemplate());
+    if (Weapon == none || Weapon.BaseDamage.DamageType == ''
+        || Soldier.IsImmuneToDamage(Weapon.BaseDamage.DamageType))
+        return 0.0;
+    Hit = CivilianThreatHit(Enemy, Weapon, Soldier, Tile, -1.0);
+    Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
+    if (Hit <= 0.0 || Health <= 0.0)
+        return 0.0;
+    Weight = FMin(1.0, float(Defense) / 20.0);
+    if (Hit >= Health)
+        return 10.0 * Weight;
+    if (Hit + Weapon.BaseDamage.Crit >= Health)
+        return 6.0 * Weight;
+    return 0.0;
 }
 
 /** Read a bounded same-frame comparison of known, immediate hostile weapons.
@@ -5509,7 +5555,7 @@ private static function bool WorthSweepStep(float Progress, float Distance, floa
         && Gain >= 1.0 && Penalty <= 0.0;
 }
 
-/** Compare a last survivor's detour only after ordinary progress failed.
+/** Compare a short detour only after ordinary progress failed.
  * A cache neighbour with an open edge is a hint, never a second movement.
  * Reassess both its safety and its availability on the next decision.
  */
@@ -5575,7 +5621,10 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     ShortCheck.Origin = UnitState.TileLocation;
     ShortCheck.CostLimit = FMin(MaxCost, 4.5);
     IncludeShortSweepTiles(Tiles, UnitState.TileLocation, FirstGoal, SecondGoal, ShortCheck.CostLimit, Samples, ShortCheck);
-    bDetours = RouteTempo != none && class'APX_LastSoldier'.static.IsAlone(UnitState);
+    // A spread squad may also take a short lateral step toward help.
+    // Hold it behind ordinary advances and require an actual open edge.
+    bDetours = RouteTempo != none && (StartSupport > 8.0 || class'APX_LastSoldier'.static.IsAlone(UnitState));
+    ShortCheck.bIncomplete = false;
     foreach Samples(Tile)
     {
         ++Sampled;
@@ -5613,6 +5662,10 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
         if (Cost <= 0.0 || Cost > MaxCost || (bShort && Cost > ShortCheck.CostLimit
             && !class'APX_LastSoldier'.static.IsAlone(UnitState)))
         {
+            // A valid but long detour is a known rejection. It must not
+            // erase independent evidence that another endpoint is dangerous.
+            if (!(Cost > 0.0 && Cost <= MaxCost))
+                ShortCheck.bIncomplete = true;
             ++Counts.BadCost;
             NoteShortEndpoint(Counts, bShort, "cost");
             continue;
@@ -5639,7 +5692,9 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             ShortCheck.StepOutcome = "held";
         }
         else if (Progress <= 0.5 && bDetours && Penalty <= 0.0 && Cost <= ShortCheck.CostLimit
-            && Candidate.Risk < StartRisk && OpensSweepEdge(Tile, Samples, FirstGoal, SecondGoal, StartFirst, StartSecond))
+            && (Candidate.Risk < StartRisk || (StartSupport > 8.0 && Candidate.Risk <= StartRisk
+                && NearestSupportDistance(UnitState, Tile) + 1.0 <= StartSupport))
+            && OpensSweepEdge(Tile, Samples, FirstGoal, SecondGoal, StartFirst, StartSecond))
         {
             Candidate.PositionValue = 0.5;
             ShortCheck.Steps.AddItem(Candidate);
@@ -5659,7 +5714,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     }
     ShortCheck.Ranked = Candidates.Length + ShortCheck.Steps.Length;
     ShortCheck.UnsafeEnds = Counts.Hazard + Counts.Explosion + Counts.Exposed + Counts.ConfirmedDelay;
-    ShortCheck.bIncomplete = Counts.UnknownTile > 0 || Counts.BadCost > 0 || Counts.Delayed != Counts.ConfirmedDelay;
+    ShortCheck.bIncomplete = ShortCheck.bIncomplete || Counts.UnknownTile > 0 || Counts.Delayed != Counts.ConfirmedDelay;
     ShortCheck.EndpointSummary = DescribeSweepEndpoints(Counts, ShortCheck.Ranked);
     if (ShortCheck.Steps.Length > 0)
     {
@@ -6480,7 +6535,8 @@ function bool HasUnsafeSweep()
 /** Only an untried, positively valued short approach can use spare probes. */
 function bool HasSweepSteps()
 {
-    return Trial.Trace.StepOutcome == "held" && Trial.Trace.Steps.Length > 0;
+    return (Trial.Trace.StepOutcome == "held" || Trial.Trace.StepOutcome == "detour")
+        && Trial.Trace.Steps.Length > 0;
 }
 
 /** Emit one combined per-soldier summary, even after deferred checks.

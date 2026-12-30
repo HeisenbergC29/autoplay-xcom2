@@ -359,7 +359,56 @@ def destroyed_slot(order, choice, result, events):
                     and type(r.get('target')) is int and r['target'] in (0, target) for r in strikes))
 
 
-def find_result(order, following, frames, patrol, evidence, choice=None, events=()):
+def observed_team(events, history, team, turn):
+    """Require one controlling team in the recorded history drain covering the shot."""
+    teams = {event.get('active_team') for event in events
+             if event['event'] == 'phase' and event.get('phase') == 'autoplay' and event.get('turn') == turn
+             and type(event.get('history_drained')) is int and type(event.get('history')) is int
+             and 0 <= event['history_drained'] < history <= event['history']}
+    return teams == {team}
+
+
+def panic_boundary(order, choice, first, later, events):
+    """Recognize only a contiguous first shot followed by a separate enemy panic chain.
+
+    A repeated actor/ability/target or a changed hit chance alone cannot split an order.
+    Native history orders the attack and forced move, even for delayed observations.
+    """
+    unit, target = positive(order.get('unit')), positive(order.get('target'))
+    ability = positive(order.get('ability_id'))
+    if (not unit or not target or not ability or not choice or order.get('ability') != 'StandardShot'
+            or choice.get('shot_history') != order['history'] or first['history'] != order['history'] + 1
+            or first.get('chance') != choice.get('chance') or type(first.get('chance')) is not int
+            or not order['seq'] < first['seq'] < later['seq'] or later['history'] <= first['history']
+            or not observed_team(events, first['history'], 'eTeam_XCom', order['turn'])
+            or not observed_team(events, later['history'], 'eTeam_Alien', order['turn'])
+            or any(r.get('decision') != order['decision'] or r.get('ability_id') != ability
+                   or r.get('target') != target for r in (first, later))):
+        return False
+    if any((r['event'] == 'unit_control' and r.get('unit') == unit)
+           or (r['event'] == 'phase' and r.get('phase') == 'manual') for r in events):
+        return False
+    middle = [r for r in events if r['event'] == 'result'
+              and r.get('turn') == order['turn'] and first['seq'] < r['seq'] < later['seq']
+              and r.get('interruption') != 'eInterruptionStatus_Interrupt'
+              and first['history'] < (positive(r.get('history')) or 0) < later['history']]
+    spins = [r for r in middle if r.get('ability') == 'Mindspin' and r.get('target') == unit
+             and r.get('source_scope') == 'visible_enemy' and positive(r.get('source'))
+             and r.get('hit') == 'eHit_Success']
+    if len(spins) != 1:
+        return False
+    spin = spins[0]
+    moves = [r for r in middle if r.get('source') == unit and r.get('ability') == 'StandardMove'
+             and r.get('source_scope') == 'friendly' and r.get('hit') == 'eHit_Success'
+             and spin['seq'] < r['seq'] and spin['history'] < r['history']]
+    return len(moves) == 1 and any(
+        r['event'] == 'effect_observation' and r.get('unit') == unit and r.get('sealed') == 1
+        and r.get('effect_name') == 'Panicked' and r.get('effect_class') == 'X2Effect_Panicked'
+        and r.get('applied_by') == spin['source'] and positive(r.get('via_ability'))
+        and later['seq'] < r['seq'] and later['history'] <= (positive(r.get('history')) or 0) for r in events)
+
+
+def find_result(order, following, frames, patrol, evidence, choice=None, events=(), context=()):
     """Bound a result to this decision's native interval, before any gap or manual control."""
     turn, unit, ability = result_key(order, 'unit')
     start = order['history']
@@ -388,6 +437,8 @@ def find_result(order, following, frames, patrol, evidence, choice=None, events=
             return None, 'undated_pause'
     if last <= first:
         return None, boundary or 'result_not_observed'
+    if last == first + 2 and panic_boundary(order, choice, group[first][2], group[first+1][2], context):
+        return group[first][2], ('before_panic', group[first + 1][2]['seq'])
     if last != first + 1:
         return None, 'ambiguous_results'
     result = group[first][2]
@@ -983,6 +1034,11 @@ def pull_position(fields, position, observation, with_impact=False, with_approac
     try:
         floor = float(fields[prefix + 'floor'])
         base = float(fields[prefix + 'base'])
+        pair_cost = marker_number(fields.get(prefix + 'pair_cost', '0'))
+        if pair_cost not in (0, 18):
+            return None
+        if pair_cost:
+            extra['pair_cost'] = pair_cost
     except (ValueError, KeyError):
         return None
     if (not isfinite(base) or not isfinite(floor) or abs(expected - floor) > 0.0001
@@ -990,7 +1046,7 @@ def pull_position(fields, position, observation, with_impact=False, with_approac
         return None
     return dict(tile=[x, y, z], enemy=enemy, pull=ability, linked_ability=link or None, gate=gate,
                 sight=sight, landing=landing, floor=floor,
-                ordinary=None if observation else base, adjusted=None if observation else max(base, floor), **extra)
+                ordinary=None if observation else base, adjusted=None if observation else max(base, floor) + pair_cost, **extra)
 
 
 def compatible_approaches(origin, end, actor):
@@ -1155,12 +1211,17 @@ def marker_number(token):
     return float(token)
 
 
-def aid_recipient(index, token):
+def aid_recipient(index, token, caster=None):
     """Validate a native slot against the v153 risk floor and the single control premium."""
     target, reason, *values = token.split(',')
     row = dict(index=index, target=marker_int(target, 0 if reason == 'missing' else 1), reason=reason)
     if not values and reason in ('missing', 'dead', 'incapacitated', 'not_friendly', 'civilian', 'cosmetic', 'active'):
         return row
+    gun = kit = 0
+    if len(values) == 12:
+        gun, kit = map(marker_number, values[-2:])
+        values = values[:-2]
+        row.update(gun_value=gun, kit_value=kit)
     hp, maximum, threats, ordinary, risk, bonus, pull, bind, score, defense = values
     hp, maximum, ordinary, risk, bonus, score = map(marker_number, (hp, maximum, ordinary, risk, bonus, score))
     threats, pull, bind, defense = map(marker_int, (threats, pull, bind, defense))
@@ -1172,10 +1233,14 @@ def aid_recipient(index, token):
     price = -10000
     if expected == 'qualified':
         price = 16 + min(20, effective * .4) + (1 - min(1, hp / max(1, maximum))) * 24
+    scale = min(1, defense / 20)
     if (reason != expected or min(hp, maximum, ordinary) < 0 or (not threats and ordinary)
+            or (kit and (kit != 4 or row['target'] != caster or not defense))
+            or ((kit or gun) and expected != 'qualified')
+            or min(abs(gun - amount * scale) for amount in (0, 6, 10)) > .0001
             or (bind and (not pull or bind == pull))
             or (pull and (not defense or not threats)) or abs(premium - bonus) > .0001
-            or abs(effective - risk) > .0001 or abs(price + premium - score) > .002):
+            or abs(effective - risk) > .0001 or abs(price + premium + gun + kit - score) > .002):
         raise ValueError('inconsistent recipient')
     return dict(row, hp=hp, max_hp=maximum, threats=threats, ordinary=ordinary, risk=risk,
                 defense=defense or None, control=bonus, pull=pull or None, bind=bind or None, score=score)
@@ -1260,7 +1325,7 @@ def aid_offer(parts):
         return result
     if len(slots) != count:
         return dict(unit=unit, ability_id=ability, player=player, gate='incomplete')
-    rows = [aid_recipient(i, slots[i]) for i in range(count)]
+    rows = [aid_recipient(i, slots[i], unit) for i in range(count)]
     winner = aid_winner(fields, rows)
     if ((winner and (not local or result['local']['score'] < winner['total']))
             or (local == ability and (not winner or result['local']['index'] != winner['index']
@@ -2390,7 +2455,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2476,6 +2541,10 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         calls[trace['decision']].append(trace)
     frames = result_index(records, patrol)
     objects = object_slots(records)
+    context = defaultdict(list)
+    for event in records:
+        if event['event'] in ('result', 'effect_observation', 'unit_control', 'phase'):
+            context[event.get('decision')].append(event)
     evidence = patrol.collect_evidence(records)
     arms = {r['seq']: r for r in overwatch['orders']}
     results = {r['seq']: r for r in records if r['event'] == 'result'}
@@ -2575,7 +2644,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
         if (standard and item['history'] == history and (comparison := shot_comparison(
-                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'])))):
+                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'])))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']
@@ -2601,7 +2670,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         elif arm:
             result, reason = results.get(arm['arm_seq']), arm['reason']
         else:
-            result, reason = find_result(item, following, frames, patrol, evidence, choice, objects.get(decision))
+            result, reason = find_result(item, following, frames, patrol, evidence, choice, objects.get(decision),
+                                         context.get(decision, ()) if not missing else ())
         if result:
             start_seq = item.get('decision_seq', item['seq'])
             gap = bisect_right(missing, start_seq)
@@ -2611,6 +2681,8 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='accepted_no_result', reason=reason or 'ambiguous_results')
             continue
         used.add(result['seq'])
+        if isinstance(reason, tuple) and reason[0] == 'before_panic':
+            item['result_basis'], item['panic_shot_seq'] = reason
         if reason == 'destroyed_slot':
             item['destroyed_object'] = item['target']
         yield dict(item, status='matched_result', result_seq=result['seq'], result_history=result['history'])

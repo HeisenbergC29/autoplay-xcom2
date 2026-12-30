@@ -1,8 +1,12 @@
 # Stan przekazania projektu — 30 grudnia 2026
 
-**Źródła do wspólnej próby to v205.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v205.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
+**Źródła do wspólnej próby to v206.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v206.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
 
-Próba v204 na Gas Station zakończyła się porażką z wynikiem −16 600. W D8 dwa oddzielne kontakty zostały policzone jako jeden front. [Osiem zmian #655](experiment-655-squad-entry.pl.md) obejmuje całą trasę, wsparcie przed kontaktem, etapowanie, rozstawienie, ryzyko upadku i wybuchu, regenerację, przejęcie i przyciągnięcie oraz rozliczenie raportu. Po kompilacji sprawdź wpis `mission-report-v205`. Nadal brakuje potwierdzenia siedmiu zwycięstw i 80 000 punktów w jednej operacji.
+Próba v205 na Gas Station zakończyła się porażką z wynikiem −13 100. [Osiem zmian #657](experiment-657-squad-survival.pl.md) obejmuje krytyki, bezpieczne wyjścia, przeszukanie, ryzyko kontroli, budżet kontaktu, wspólny ostrzał, ochronę i granaty oraz analizę raportu. Po kompilacji sprawdź wpis `mission-report-v206`. Nadal brakuje potwierdzenia siedmiu zwycięstw i 80 000 punktów w jednej operacji.
+
+## Poprzedni cykl v205
+
+Próba v204 na Gas Station zakończyła się porażką z wynikiem −16 600. W D8 dwa oddzielne kontakty zostały policzone jako jeden front. [Osiem zmian #655](experiment-655-squad-entry.pl.md) obejmuje całą trasę, wsparcie przed kontaktem, etapowanie, rozstawienie, ryzyko upadku i wybuchu, regenerację, przejęcie i przyciągnięcie oraz rozliczenie raportu.
 
 ## Co już było w źródłach
 

@@ -22,12 +22,13 @@ var private array<int> PullOnly;
 var privatewrite int Defense;
 var privatewrite int DecisionIndex;
 var int PullID, BindID;
-var float Bonus;
+var float Bonus, GunValue;
 // Last Aid risk before applying the verified control minimum. Copied per recipient.
 var privatewrite float OrdinaryRisk;
 var name LandingGate;
 var private APX_PullGeometry Geometry;
 var private APX_BindImpact Impact;
+var private APX_PairedControl Paired;
 var private array<APX_PullApproach> Approaches;
 var private string LastImpact, LastApproach;
 
@@ -39,7 +40,7 @@ struct PullPosition
     var name SightGate, Landing, ChainGate, FutureLanding;
     // A witnessed Bind can be weaker than a different uncertain control floor.
     var int BindSource;
-    var float FloorValue, Ordinary;
+    var float FloorValue, Ordinary, PairCost;
     var string ImpactDetail, ApproachDetail;
 };
 
@@ -408,6 +409,7 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
     local float Total, Worst, Risk;
 
     Bonus = 0.0;
+    GunValue = 0.0;
     LandingGate = '';
     PullID = 0;
     BindID = 0;
@@ -419,6 +421,8 @@ function float RiskAt(XComGameState_Unit Soldier, TTile Tile, const out array<St
             || (!Threatens(Enemy, Soldier, Tile) && !bIncomplete && PullOnly.Find(Ref.ObjectID) != INDEX_NONE))
             continue;
         Risk = class'APX_MissionPlanner'.static.ThreatRiskAtTile(Soldier, Enemy, Tile);
+        if (Risk >= 6.0)
+            GunValue = FMax(GunValue, class'APX_MissionPlanner'.static.AidGunValue(Soldier, Enemy, Tile, Defense));
         Total += Risk;
         Worst = FMax(Worst, Risk);
     }
@@ -454,18 +458,36 @@ static function APX_AidExposure CaptureMovement(XComGameState_Unit Observer, int
     if (View.Lanes.Length == 0 || !View.Geometry.Current())
         return none;
     View.Impact = new class'APX_BindImpact';
+    View.Paired = class'APX_PairedControl'.static.Capture(Observer, Known);
     return View;
 }
 
 /** Start a fresh per-mover set of positions. Keep the shared source neighborhoods. */
 function bool BeginMovement(XComGameState_Unit Soldier, bool bRank)
 {
+    local XComGameState_Unit Partner, Enemy;
+    local PullLane Lane;
+
     Positions.Length = 0;
     MoverID = 0;
     RejectedIndex = INDEX_NONE;
     if (!Geometry.Owns(Soldier))
         return false;
     MoverID = Soldier.ObjectID;
+    if (Paired != none)
+    {
+        Partner = Paired.Begin(Soldier);
+        if (Partner != none)
+        {
+            foreach Lanes(Lane)
+            {
+                Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Lane.EnemyID));
+                if (Enemy != none && Measure(Lane, Enemy, Partner, Partner.TileLocation, false) > 0.0
+                    && LastLanding == 'bind_possible')
+                    Paired.RememberBind(Lane.EnemyID);
+            }
+        }
+    }
     if (bRank && ComparedMovers.Find(MoverID) == INDEX_NONE)
         ComparedMovers.AddItem(MoverID);
     return true;
@@ -560,7 +582,7 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
         return Ordinary;
     Index = Positions.Find('Tile', Tile);
     if (Index != INDEX_NONE)
-        return FMax(Ordinary, Positions[Index].FloorValue);
+        return FMax(Ordinary, Positions[Index].FloorValue) + Positions[Index].PairCost;
     Sample.Tile = Tile;
     Sample.Ordinary = Ordinary;
     foreach Lanes(Lane)
@@ -588,8 +610,10 @@ function float MovementRisk(XComGameState_Unit Soldier, TTile Tile, float Ordina
             Sample.ApproachDetail = LastApproach;
         }
     }
+    if (Paired != none)
+        Sample.PairCost = Paired.Cost(Soldier, Tile, Sample.BindSource);
     Positions.AddItem(Sample);
-    return FMax(Ordinary, Sample.FloorValue);
+    return FMax(Ordinary, Sample.FloorValue) + Sample.PairCost;
 }
 
 /** Keep the last soldier's own ordinary risk separate from any cached
@@ -699,7 +723,7 @@ private static function string DescribePosition(string Prefix, PullPosition Samp
         @ Prefix $ "_sight=" $ Sample.SightGate @ Prefix $ "_landing=" $ Sample.Landing
         @ Prefix $ "_floor=" $ Sample.FloorValue @ Prefix $ "_base=" $ Sample.Ordinary
         @ Prefix $ "_impact=" $ Sample.ImpactDetail
-        @ Prefix $ "_approach=" $ Sample.ApproachDetail;
+        @ Prefix $ "_approach=" $ Sample.ApproachDetail @ Prefix $ "_pair_cost=" $ Sample.PairCost;
 }
 
 /** Remember the first sample disqualified by the control adjustment alone.

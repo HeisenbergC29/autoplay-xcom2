@@ -228,6 +228,7 @@ class RoutineContactBudgetTests(unittest.TestCase):
             dict(BlastExtentsContain=load_uc_function(cover, "BlastExtentsContain")))
         self.preflight = load_uc_function(CONTACT, "HasRoutinePairBudget")
         self.share = load_uc_function(CONTACT, "RoutineContactTileShare")
+        self.reserve = load_uc_function(CONTACT, "ContactReserve")
         self.describe = compile_fragment("DescribeRouteContact",
             "Status,Reason,RemainingDetectors,RemainingTiles,RemainingLOS",
             function_body(self.contact,"DescribeRouteContact"),{})
@@ -927,13 +928,24 @@ class RoutineContactBudgetTests(unittest.TestCase):
         share=self.share if fair else lambda available,_:available
         run=compile_fragment("Budget",
             "bPatrolActive,RemainingContactDetectors,RemainingRoutineContactChecks,RemainingContactTiles,RemainingContactLOS,RoutineUnitsRemaining,bVisibleThreats,bContactSearch",
-            budget_flow,dict(PullView=None,Choose=choose,Contact=NS(RoutineContactTileShare=share),
+            budget_flow,dict(Max=max,ContactTileReserve=self.reserve(tiles) if fair else 0,PullView=None,Choose=choose,Contact=NS(RoutineContactTileShare=share),
                              RoutineBlockedEndpoints=UCArray(),UnitState=NS(ObjectID=1),
                              CollectRoutineBlockedEndpoints=lambda *_:None,
                              bPreContactPoisonPrepared=False,bCombatThreats=False,
                              UnitPreparationRank=0,UnitPreparationStage="",UnitPreparationScore=0,
                              BudgetPreparationUnit=None,UnitBudgetPreparationPath=UCArray()))
         return run(patrol,ordinary_pairs,routine_pairs,tiles,los,later_units,visible,search)
+
+    def test_final_comparison_reserve(self):
+        """Consume the entire initial allocation and keep a bounded late comparison."""
+        def exhaust(pairs, tiles, los, preserve):
+            """Spend only the tiles granted to the ordinary scan."""
+            return pairs, 0, los
+        for tiles, reserve in ((2, 0), (32, 0), (35, 3), (128, 8)):
+            with self.subTest(tiles=tiles):
+                result = self.budget_flow(exhaust, False, 64, 1024, tiles, 64, later_units=0)
+                self.assertEqual(reserve, result[2])
+                self.assertEqual(0, self.budget_flow(exhaust, True, 64, 1024, tiles, 64, later_units=0)[2])
 
     def test_active_patrol_preserves_original_los_work(self):
         """Execute controller budget routing, real assessor, lanes and variant score."""

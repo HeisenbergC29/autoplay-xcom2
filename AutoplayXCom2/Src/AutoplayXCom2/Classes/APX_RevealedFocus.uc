@@ -8,6 +8,26 @@ var config int MaxMembersPerDecision;
 var config int MaxFriendlyStatesPerDecision;
 var config int MaxSquadSize;
 
+/** Recheck helpers after each outcome. AP alone never proves a follow-up.
+ * A possible kill qualifies on its own. Release value is priced separately.
+ */
+static function bool Qualifies(XComGameState_Unit Soldier, XComGameState_Unit Enemy, float KillChance)
+{
+    local XComGameState_Unit Ally;
+
+    if (KillChance > 0.0)
+        return true;
+    foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
+    {
+        if (Ally.ObjectID != Soldier.ObjectID && !Ally.bRemoved
+            && class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, Soldier.GetAssociatedPlayerID())
+            && !Ally.IsMindControlled() && Ally.IsAbleToAct()
+            && class'APX_SquadPlanner'.static.HasCurrentOpeningShot(Ally, Enemy))
+            return true;
+    }
+    return false;
+}
+
 static function bool CanFocus(bool bEnabled, bool bFullIntel,
     bool bConcealed, bool bDeadline, bool bBleeding, int RangedSoldiers)
 {

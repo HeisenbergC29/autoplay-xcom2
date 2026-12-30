@@ -27,6 +27,9 @@ def compile_comparison():
     for name, args in re.findall(r"\bfunction\s+\w+\s+(\w+)\(([^)]*)\)", SOURCE, re.S):
         params = ",".join(arg.split()[-1] for arg in args.split(",") if arg.strip())
         body = function_body(SOURCE, name)
+        body = body.replace("while (ExitProbes < 2 && Cover > 0 && Driver.IsCurrentAidDecision(DecisionIndex))",
+                            "for attempt in range(2 - ExitProbes)")
+        body = body.replace("++ExitProbes;", "if (Cover.value <= 0 || !Driver.IsCurrentAidDecision(DecisionIndex)) return false; ++ExitProbes;")
         body = re.sub(r"new class'APX_(\w+)'", r"New\1()", body)
         body = re.sub(r"class'(\w+)'\.static\.", r"\1.", body)
         body = body.replace("local GameRulesCache_Unit Cache;", "Cache=NS();")
@@ -47,6 +50,7 @@ def compile_comparison():
         body = re.sub(r"if \(!(Driver.VerifyRetainedDetonationPath\(.*?\))\)",
                       r"ok,MoveAP,MoveCost,ExtraRisk,Reason,Detail=\1; if (!ok)", body, flags=re.S)
         body = body.replace("Status = APX_ContactEnvelope.AssessRoute(", "Status,Detail=APX_ContactEnvelope.AssessRoute(")
+        body = body.replace('FirstVeto = Reason $ "." $ Detail;', 'FirstVeto = Reason + "." + Detail;')
         body = re.sub(r"\b(Result|Destination)\b", "MoveDiagnostic", body)
         methods[name] = compile_fragment(name, params, "global " + FIELDS + ";" + body, {}).__code__
     return methods
@@ -288,6 +292,22 @@ class RetreatTests(unittest.TestCase):
         self.assertIn("ranged_focus=True", line)
         self.assertIn("heal=True", line)
         self.d.ability.GetShotBreakdown.assert_not_called()
+
+    def test_single_critical_escape(self):
+        """One lethal claw, blocked first route, failed rebuild and verified blue exit."""
+        self.c.f.visible[:] = [ref(63507)]
+        self.c.objects[63507].strike.GetMyTemplate().AbilityToHitCalc.bAllowCrit = True
+        self.c.stats["hp"] = 5
+        self.pawn.GetMobility = lambda:16
+        self.driver.CanUseMove.side_effect = [False, True, True]
+        retried = NS(Begin=Mock(return_value=True), BuildNext=Mock(side_effect=[False, True]))
+        self.review.NewConeEscape = lambda:retried
+        self.choose()
+        self.assertEqual("retreat", self.review.Reason, self.marker.call_args)
+        self.assertEqual((2, 1), (self.review.ExitProbes, self.review.MoveAP))
+        self.assertIn("route_blocked", self.review.FirstVeto)
+        self.move.assert_called_once()
+        self.cast.assert_not_called()
 
     def test_controller_replaces_shot(self):
         """A reachable open lane outside both ranges beats the higher shot score. No second order."""

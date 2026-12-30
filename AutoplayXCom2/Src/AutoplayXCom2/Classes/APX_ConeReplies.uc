@@ -10,7 +10,7 @@ class APX_ConeReplies extends Object
  */
 struct ConeHit
 {
-    var int SourceID, Position, Low, High, Pierce;
+    var int SourceID, Position, Low, High, Pierce, Crit;
     var XComGameState_Unit Enemy;
     var XComGameState_Ability Ability;
     var X2WeaponTemplate Weapon;
@@ -28,6 +28,7 @@ var private bool bReady;
 var private string FirstGate;
 var private int RejectedUnit, RejectedObject;
 var privatewrite int Missing, Outside, Standing, Approaching;
+var privatewrite int OrdinaryHigh, CriticalLow;
 var privatewrite int RawLow, RawHigh, LossLow, LossHigh, ShieldLow, ShieldHigh;
 
 /** Keep the earliest refusal, even if a later enemy also fails validation. */
@@ -90,6 +91,34 @@ private function bool ReadDefense()
     Shield = int(Protection);
     Armor = int(Mitigation);
     return true;
+}
+
+/** Bound a possible critical using only the two components already
+ * accepted by ConeDamage. The hit table is not rolled during planning.
+ * Return -1 for a malformed component, zero if criticals are disabled.
+ */
+private function int CriticalBonus(X2AbilityTemplate Template, X2WeaponTemplate Weapon)
+{
+    local X2AbilityToHitCalc_StandardAim Aim;
+    local X2Effect_ApplyWeaponDamage Impact;
+    local int Bonus;
+
+    Aim = X2AbilityToHitCalc_StandardAim(Template.AbilityToHitCalc);
+    Impact = X2Effect_ApplyWeaponDamage(Template.AbilityTargetEffects[0]);
+    if (Aim == none || Impact == none)
+        return -1;
+    if (!Aim.bAllowCrit && !Aim.bHitsAreCrits)
+        return 0;
+    Bonus = Impact.EffectDamageValue.Crit;
+    if (Bonus < 0 || Bonus > 65535)
+        return -1;
+    if (Weapon != none && !Impact.bIgnoreBaseDamage)
+    {
+        if (Weapon.BaseDamage.Crit < 0 || Weapon.BaseDamage.Crit > 65535)
+            return -1;
+        Bonus += Weapon.BaseDamage.Crit;
+    }
+    return Bonus;
 }
 
 /** Account for landed damage only. These classes affect observation,
@@ -207,6 +236,10 @@ private function bool ReadHit(XComGameState_Unit Enemy, XComGameState_Ability Ab
     if (!class'APX_MeleeReplies'.static.ConeDamage(Ability.GetMyTemplate(), Weapon,
         Hit.Low, Hit.High, Hit.Pierce))
         return false;
+    Hit.Crit = CriticalBonus(Ability.GetMyTemplate(), Weapon);
+    if (Hit.Crit < 0)
+        return false;
+    Hit.High += Hit.Crit;
     Hit.Pierce += int(UnitPierce);
     Hit.Enemy = Enemy;
     Hit.Ability = Ability;
@@ -290,6 +323,8 @@ private function Observe(int SourceID, const out array<StateObjectReference> Vis
         Hits.AddItem(Hit);
         RawLow += Hit.Low;
         RawHigh += Hit.High;
+        OrdinaryHigh += Hit.High - Hit.Crit;
+        CriticalLow += Hit.Low + Hit.Crit;
     }
 }
 

@@ -20,7 +20,7 @@ var int OtherIndex, OtherID, CooldownTurns, DefenseBonus, PointCost, UnknownMobi
 var float OtherValue, OriginRisk, EndRisk, TransitRisk, ProjectedValue;
 var string OtherBasis, Reaction, Reason;
 var APX_AidExposure Exposure, SharedPulls;
-var float OriginControl, EndControl, OtherControl;
+var float OriginControl, EndControl, OtherControl, OriginGun, EndGun;
 var int OriginPullID, OriginBindID, OtherPullID, OtherBindID;
 var int EndPullID, EndBindID;
 var name OriginLanding, EndLanding, OtherLanding;
@@ -438,6 +438,7 @@ function ReadRoute(XComGameState_Unit Mover, const out array<TTile> Path, int Hi
     if (Exposure != none)
     {
         EndControl = Exposure.Bonus;
+        EndGun = Exposure.GunValue;
         EndPullID = Exposure.PullID;
         EndBindID = Exposure.BindID;
         EndLanding = Exposure.LandingGate;
@@ -647,7 +648,7 @@ function FindOther(XComGameState_Unit SourceUnit, AvailableAction Action, int Ta
         bCurrent = Exposure != none && (Basis == "no_move_points" || Basis == "standard_move_blocked"
             || Basis == "current_pull_exposure");
         if (bCurrent)
-            Value += Exposure.Bonus;
+            Value += Exposure.Bonus + Exposure.GunValue;
         if (Value > OtherValue || (Value == OtherValue && Soldier.ObjectID < OtherID))
         {
             OtherIndex = Index;
@@ -704,7 +705,7 @@ function int SelectOrder(float Health, float MoveScore, float PostValue)
     if (PostValue > 0.0)
         return 0;
     if (MoveScore + Margin < 0.5
-        * (class'APX_CombatPlanner'.static.ScoreAidDefense(Health, OriginRisk, Contacts.Length) + OriginControl))
+        * (class'APX_CombatPlanner'.static.ScoreAidDefense(Health, OriginRisk, Contacts.Length) + OriginControl + OriginGun))
     {
         Reason = "weak_move";
         return 0;
@@ -722,6 +723,7 @@ function ReadOrigin(XComGameState_Unit Mover)
     if (Exposure != none)
     {
         OriginControl = Exposure.Bonus;
+        OriginGun = Exposure.GunValue;
         OriginPullID = Exposure.PullID;
         OriginBindID = Exposure.BindID;
         OriginLanding = Exposure.LandingGate;
@@ -736,7 +738,7 @@ function int SelectStationary(float Health)
     Reaction = "no_move_order";
     Reason = "current_position";
     ProjectedValue = FMax(0.0, class'APX_CombatPlanner'.static.ScoreAidDefense(
-        Health, OriginRisk, Contacts.Length)) + OriginControl;
+        Health, OriginRisk, Contacts.Length)) + OriginControl + OriginGun;
     if (OtherIndex != INDEX_NONE && OtherValue > ProjectedValue + 2.0 + FMin(4.0, float(CooldownTurns)))
     {
         Reason = "other_current_exposure";
@@ -812,7 +814,7 @@ function int Compare(XComGameState_Unit SourceUnit, XComGameState_Unit Mover, XC
     {
         ReadRoute(Mover, CandidatePath, HistoryIndex);
         ProjectedValue = FMax(0.0, class'APX_CombatPlanner'.static.ScoreAidDefense(Health, EndRisk, Contacts.Length))
-            + EndControl;
+            + EndControl + EndGun;
         Choice = SelectOrder(Health, Routes[RouteIndex].Score, ProjectedValue);
     }
     if (Choice == 1)

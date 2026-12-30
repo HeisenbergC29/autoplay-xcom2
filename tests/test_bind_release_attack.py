@@ -172,7 +172,7 @@ class BindReleaseTests(unittest.TestCase):
                       ReadVisible=lambda:UCArray(self.visible),
                       MakeAction=lambda:NS(AbilityObjectRef=ref(0),AvailableTargets=UCArray()),
                       ScoreObjectiveAttack=lambda *args:(-10000,args[-1]),
-                      Focus=NS(LegalShotFocusBonus=lambda *_:0,FocusAttackBonus=lambda *_:0,
+                      Focus=NS(Qualifies=lambda *_:True,LegalShotFocusBonus=lambda *_:0,FocusAttackBonus=lambda *_:0,
                                ContactRelayScore=lambda score,*_:score),
                       XComGameState_Destructible=lambda _:None,
                       Economy=NS(ScoreWithRetainedAttack=lambda unit,ability,score,*_:(score,0,0,0)),

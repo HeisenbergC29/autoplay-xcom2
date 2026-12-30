@@ -107,16 +107,17 @@ function Reject(int TargetID, string Reason)
  * have a floor of six for a verified displacement or control effect.
  */
 function Price(int TargetID, float Health, float Maximum, int Threats, float Risk, float Value,
-    APX_AidExposure Exposure)
+    APX_AidExposure Exposure, float KitValue)
 {
     local string Detail;
-    local float Ordinary, Bonus;
+    local float Ordinary, Bonus, GunValue;
     local int PullID, BindID, DefensePoints;
 
     if (Gate != "scored" || Rows.Length >= 16)
         return;
     Ordinary = Risk;
     Bonus = 0.0;
+    GunValue = 0.0;
     PullID = 0;
     BindID = 0;
     DefensePoints = 0;
@@ -124,6 +125,7 @@ function Price(int TargetID, float Health, float Maximum, int Threats, float Ris
     {
         Ordinary = Exposure.OrdinaryRisk;
         Bonus = Exposure.Bonus;
+        GunValue = Exposure.GunValue;
         PullID = Exposure.PullID;
         BindID = Exposure.BindID;
         DefensePoints = Exposure.Defense;
@@ -135,6 +137,8 @@ function Price(int TargetID, float Health, float Maximum, int Threats, float Ris
         Detail = "below_threshold";
     Detail = TargetID $ "," $ Detail $ "," $ Health $ "," $ Maximum $ "," $ Threats $ "," $ Ordinary
         $ "," $ Risk $ "," $ Bonus $ "," $ PullID $ "," $ BindID $ "," $ Value $ "," $ DefensePoints;
+    if (GunValue > 0.0 || KitValue > 0.0)
+        Detail = Detail $ "," $ GunValue $ "," $ KitValue;
     Rows.AddItem(Detail);
 }
 

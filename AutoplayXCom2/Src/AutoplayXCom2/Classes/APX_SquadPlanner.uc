@@ -658,7 +658,7 @@ private static function XComGameState_Unit ReadAmbushTarget(XComGameState_Unit O
 /** A native direct shot must already list this exact target. No remote
  * preview, support action or unspent AP alone can establish that fact.
  */
-private static function bool HasCurrentOpeningShot(XComGameState_Unit Soldier, XComGameState_Unit Enemy)
+static function bool HasCurrentOpeningShot(XComGameState_Unit Soldier, XComGameState_Unit Enemy)
 {
     local GameRulesCache_Unit Cache;
     local AvailableAction Action;

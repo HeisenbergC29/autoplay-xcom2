@@ -173,7 +173,8 @@ class StandardShotTests(unittest.TestCase):
         """Use the current attack evaluator on both sides of preparation. Keep the focus exactly once."""
         body = function_body(self.fx.source, 'RetainedStandardPrice')
         body = body.replace("new class'APX_ShotOffers'", "NewDirectShots()").replace("Kill, MissRelease, none,", "none,")
-        self.fx.env['Focus'] = NS(LegalShotFocusBonus=lambda *args: 6)
+        self.fx.env['Kill'] = 0.0
+        self.fx.env['Focus'] = NS(Qualifies=lambda *_:True, LegalShotFocusBonus=lambda *args: 6)
         price = self.fx.bind('RetainedStandardPrice', 'Soldier,WeaponAction,Target,Enemy,Cache,FocusID,Prices=None', body)
         self.assertEqual("", self.begin())
         shot = self.fx.env['ScoreAttack'](self.ability, self.link, self.enemy, True, DirectShots=self.store)
@@ -181,6 +182,8 @@ class StandardShotTests(unittest.TestCase):
         self.assertGreater(shot, 5)
         self.assertEqual(shot, price(*args, 0))
         self.assertEqual(shot + 6, price(*args, 21, self.store))
+        self.fx.env['Focus'].Qualifies = lambda *_:False
+        self.assertEqual(shot, price(*args, 21, self.store))
         self.cache.LastUpdateHistoryIndex -= 1
         self.assertEqual(0, price(*args, 21))
 

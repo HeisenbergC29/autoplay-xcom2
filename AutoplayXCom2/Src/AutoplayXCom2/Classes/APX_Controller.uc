@@ -4965,7 +4965,7 @@ function MakeDecision(XComTacticalController PC)
     local float PoisonExitScore;
     local array<int> MeleeObservedUnits;
     local RecentContact ObservedContact;
-    local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore;
+    local int RoutineUnitsRemaining, RoutineTileAllowance, RoutineTilesBefore, ContactTileReserve;
     local string SecondContactDetail, CandidateContactEvidence, DeferredContactEvidence, BestMissionContactEvidence;
     local APX_ContactEnvelope TileMap;
     local string PreContactEvidence, PreContactReason, AlternatePreContactEvidence;
@@ -5044,6 +5044,7 @@ function MakeDecision(XComTacticalController PC)
     RemainingRoutineContactChecks = class'APX_ContactEnvelope'.static.RoutineDetectorBudget(
         class'APX_ContactEnvelope'.default.MaxRoutineDetectorChecks);
     RemainingContactTiles = Clamp(class'APX_ContactEnvelope'.default.MaxTiles, 2, 128);
+    ContactTileReserve = class'APX_ContactEnvelope'.static.ContactReserve(RemainingContactTiles);
     RemainingContactLOS = Clamp(class'APX_ContactEnvelope'.default.MaxLOS, 1, 512);
     RemainingTempoCoverChecks = Clamp(
         class'APX_RouteTempo'.default.MaxTempoCoverChecks, 1, 64);
@@ -5685,11 +5686,12 @@ function MakeDecision(XComTacticalController PC)
             else
                 RoutineContactAllowance = RemainingRoutineContactChecks;
             // Keep a share for each later acting soldier. Unused local
-            // allowance flows forward; active patrols keep the old full pool.
+            // allowance flows forward. Reserve up to eight tiles for the final
+            // shorter path and partner checks. Patrols keep the full pool.
             RoutineTileAllowance = RemainingContactTiles;
             if (!bPatrolActive && !bVisibleThreats && !bContactSearch)
                 RoutineTileAllowance = class'APX_ContactEnvelope'.static.RoutineContactTileShare(
-                    RemainingContactTiles, RoutineUnitsRemaining + 1);
+                    Max(0, RemainingContactTiles - ContactTileReserve), RoutineUnitsRemaining + 1);
             RoutineTilesBefore = RoutineTileAllowance;
             RoutineBlockedEndpoints.Length = 0;
             if (!bPatrolActive && !bVisibleThreats && !bContactSearch)
@@ -5904,6 +5906,16 @@ function MakeDecision(XComTacticalController PC)
             && iCandidateRoutine == 0 && iCandidateEmergencyRoute == 0 && !bPatrolActive
             && !bAnyReadyObjective && !bSquadUrgentHealAvailable && CivilianMargin < 0)
             Score += RetreatBeforeBlast(PullView, ExplosionSnapshot, UnitState, BestAction, BestTargetIndex, CandidatePath);
+        // Compare both destinations before choosing a combat move. An
+        // unsupported forecast cannot produce a reward for escaping it.
+        if (bCandidateMove && bCombatThreats && ControlledGrenades != none
+            && MissionMovePlanner == "mission" && !bAnyReadyObjective && CivilianMargin < 0
+            && !bSquadUrgentHealAvailable && iCandidateEmergencyRoute == 0)
+        {
+            Score -= ControlledGrenades.MovePenalty(UnitState, CandidatePath);
+            if (DeferredBudgetPrefix.Length > 1)
+                DeferredBudgetScore -= ControlledGrenades.MovePenalty(UnitState, DeferredBudgetPrefix);
+        }
         if (bCandidateMove
             && TraceCandidateMove(UnitState, CandidatePath, Score)
             && Score > BestScore && CanUseMove(UnitState, CandidatePath,
@@ -7327,7 +7339,7 @@ private function bool ReviewSelectedRetreat(out DecisionDispatch Plan)
     // Only the final stationary winner may yield to its own retained
     // combat route. Do not disturb a partner plan or the last soldier.
     if (!Plan.bMove && !Plan.bArea && !Plan.bPairedFire && Plan.LastSoldier == none && Plan.BestUnit != none
-        && Plan.bVisibleThreats && Plan.DelayedThreatEnemies.Length >= 2 && Plan.DelayedThreatEnemies.Length <= 8
+        && Plan.bVisibleThreats && Plan.DelayedThreatEnemies.Length >= 1 && Plan.DelayedThreatEnemies.Length <= 8
         && Plan.BestScore > 2.0 && RejectedContactFrame != DetonationCaptureFrame
         && Plan.Ability != none && (Plan.Ability.GetMyTemplateName() == 'StandardShot'
             || Plan.Ability.GetMyTemplateName() == 'SniperStandardFire' || Plan.Ability.GetMyTemplateName() == 'PistolStandardShot'))

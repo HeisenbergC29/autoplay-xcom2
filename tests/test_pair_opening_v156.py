@@ -243,7 +243,7 @@ class OpeningTests(unittest.TestCase):
             elif source == 'hunker':
                 case.t.PairOpening.NoteHunker(case.f.source, 131, 62)
             else:
-                view = NS(DecisionIndex=case.index, CurrentDecision=lambda:True, PullID=72, BindID=73, LandingGate='bind_possible')
+                view = NS(GunValue=0, DecisionIndex=case.index, CurrentDecision=lambda:True, PullID=72, BindID=73, LandingGate='bind_possible')
 
                 def risk(soldier, tile, contacts):
                     """Supply a real control premium only at the unprotected origin."""
