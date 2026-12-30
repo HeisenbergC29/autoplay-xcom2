@@ -166,16 +166,27 @@ class SurvivalTests(unittest.TestCase):
 
     def test_aid_nominal_rifle(self):
         """Use a single ranged envelope, including shields, immunity and an unloaded gun."""
-        gun = NS(BaseDamage=NS(Crit=2,DamageType="Projectile"))
+        gun = NS(Aim=5,BaseDamage=NS(Crit=2,DamageType="Projectile"))
+        self.foe.GetCurrentStat = lambda _:95
+        self.a.GetMyTemplate = lambda:NS(bCanTakeCover=True)
+        self.env["XWORLD"].GetCoverTypeForTarget = lambda a,b,c:b
+        self.env.update(eStat_Offense=2,eStat_Defense=2,CT_Standing=2,CT_MidLevel=1,
+                        FClamp=lambda x,l,h:min(h,max(l,x)),
+                        X2AbilityToHitCalc_StandardAim=NS(HIGH_COVER_BONUS=40,LOW_COVER_BONUS=20))
+        method("MissionPlanner","AidPreventedHit","Soldier,Enemy,Weapon,Tile,Defense",self.env,"Angle=0;")
         item = NS(GetMyTemplate=lambda:gun, Ammo=1)
         self.foe.GetPrimaryWeapon = lambda:item
         self.foe.IsMeleeOnly = lambda:False
         self.env.update(X2WeaponTemplate=lambda x:x, CivilianThreatHit=lambda *_:4, eStat_HP=0,eStat_ShieldHP=1)
         value = method("MissionPlanner","AidGunValue","Soldier,Enemy,Tile,Defense",self.env)
         for hp, shield, defense, expected in ((4,0,20,10),(5,0,20,6),(5,0,10,3),(5,2,20,0)):
-            self.a.GetCurrentStat = lambda s:(hp,shield)[s]
+            self.a.GetCurrentStat = lambda s:(hp,shield,0)[s]
             self.assertEqual(expected,value(self.a,self.foe,0,defense))
-        self.a.GetCurrentStat = lambda s:(4,0)[s]
+        self.a.GetCurrentStat = lambda s:(4,0,0)[s]
+        self.assertEqual([10,9,8],[value(self.a,self.foe,t,20) for t in (0,1,2)])
+        for aim in (125,30):
+            self.foe.GetCurrentStat = lambda _:aim
+            self.assertEqual(0,value(self.a,self.foe,0 if aim>100 else 2,20))
         item.Ammo = 0
         self.assertEqual(0,value(self.a,self.foe,0,20))
         item.Ammo = 1

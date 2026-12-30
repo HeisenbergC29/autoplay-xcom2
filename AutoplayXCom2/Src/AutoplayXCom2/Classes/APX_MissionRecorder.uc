@@ -49,7 +49,7 @@ var private array<string> PendingEnvironmentTargets;
 var private string PendingEnvironmentChoice;
 var private bool bStarted;
 var private bool bFinished;
-var private bool bLimitReported;
+var private bool bLimitReported, bReducedScans;
 var private bool bDamageLimitReached;
 var private bool bEndPending;
 var private int LastEndHistory;
@@ -235,7 +235,7 @@ function Start(int PlayerID)
     bStarted = true;
     Emit("start", "|player=" $ PlayerID $ "|mission=" $ Safe(Mission)
         $ "|difficulty=" $ `TacticalDifficultySetting $ "|history=" $ HistoryCursor
-        $ "|revision=mission-report-v206|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
+        $ "|revision=mission-report-v207|full_intel_enabled=" $ class'APX_FullIntel'.default.EnableFullIntel
         $ "|formation_area_radius_tiles=" $ class'APX_MissionPlanner'.default.SquadAreaRiskRadiusTiles
         $ "|formation_area_weight=" $ class'APX_MissionPlanner'.default.SquadAreaRiskWeight
         $ "|concealment_risk_penalty=" $ class'APX_ConcealmentPlanner'.default.ConcealmentRiskPenalty
@@ -1109,6 +1109,18 @@ function Marker(string Kind, string Details)
     local string Clock;
     local int CurrentHistory;
 
+    // Spend the tail on actions, outcomes, damage and objectives. Keep the
+    // independent structured combat checks and every stop diagnostic.
+    if (MaxRecords >= 20000 && Sequence * 3 >= Clamp(MaxRecords, 100, 100000)
+        && (Kind == "wait" || Kind == "grenade_scan" || Kind == "offensive_reposition_scan"))
+    {
+        if (!bReducedScans)
+        {
+            bReducedScans = true;
+            Emit("marker", "|kind=diagnostic_budget|details=scan_summaries_suspended");
+        }
+        return;
+    }
     if (Kind == "autoplay_stop" && IsRecordingMission())
     {
         CurrentHistory = RecordedHistory.GetCurrentHistoryIndex();
@@ -2138,6 +2150,13 @@ function RecordAvailability(XComGameState_Unit UnitState, int Index)
         || UnitState == none || Index < 0 || Index >= Units.Length || Units[Index].UnitID != UnitState.ObjectID
         || UnitState.GetAssociatedPlayerID() != OwnerPlayerID || UnitState.GetTeam() != eTeam_XCom)
         return;
+    // Stop only between complete batches. Invalidate once per unit so a
+    // stale AA_Success cannot be joined to any subsequent action.
+    if (MaxRecords >= 20000 && Sequence * 2 >= Clamp(MaxRecords, 100, 100000))
+    {
+        AvailabilityGap(Index, "diagnostic_budget");
+        return;
+    }
     if (RecordedHistory == none || `XCOMHISTORY != RecordedHistory || `TACTICALRULES == none)
     {
         AvailabilityGap(Index, "context");

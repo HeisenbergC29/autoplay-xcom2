@@ -11,7 +11,7 @@ import re
 from typing import NamedTuple
 
 
-GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')
+GRENADE_REVISIONS = ('mission-report-v141', 'mission-report-v142', 'mission-report-v143', 'mission-report-v144', 'mission-report-v145', 'mission-report-v146', 'mission-report-v147', 'mission-report-v148', 'mission-report-v149', 'mission-report-v150', 'mission-report-v151', 'mission-report-v152', 'mission-report-v153', 'mission-report-v154', 'mission-report-v155', 'mission-report-v156', 'mission-report-v157', 'mission-report-v158', 'mission-report-v159', 'mission-report-v160', 'mission-report-v161', 'mission-report-v162', 'mission-report-v163', 'mission-report-v164', 'mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')
 EQUIPMENT_REVISIONS = tuple(f'mission-report-v{v}' for v in range(125, 141)) + GRENADE_REVISIONS
 
 
@@ -386,6 +386,7 @@ class Replay:
         self.frozen = {}
         self.items = {}
         self.offers = {}
+        self.first_ready = {}
         self.readings = []
         self.updates = 0
         self.gaps = []
@@ -490,6 +491,15 @@ class Replay:
                 if identity > 0:
                     self.items[unit, identity]['offer_seqs'].append(row['seq'])
         return self.offers[key]
+
+    def observe_ready(self, decision, history):
+        """Keep the first decision reached with an intact ready offer, without asserting legality."""
+        for roster in self.active.values():
+            for binding in roster.values():
+                offer = binding.offer
+                if (offer and binding.history <= history and offer['input']
+                        and offer['code'].casefold() == 'aa_success'):
+                    self.first_ready.setdefault(offer['seq'], decision)
 
     def update(self, change):
         """Use the availability reader's atomic slots, including verified empty sets."""
@@ -700,6 +710,8 @@ class Replay:
             self.scanned.clear()
             decision, history = row.get('decision'), row.get('history')
             self.frame = (decision, history) if number(decision) and number(history, 0) else None
+            if self.frame:
+                self.observe_ready(decision, history)
         elif event == 'chosen':
             self.frame = None
         if self.combat_records:
@@ -734,6 +746,8 @@ class Replay:
             item['observed_offer'] = bool(item['offer_seqs'])
         for offer in offers:
             offer['evaluation'] = evaluation(offer)
+            if offer['evaluation'] == 'no_recorded_evaluation':
+                offer['evaluation_context'] = missing_evaluation(offer, self.first_ready.get(offer['seq']))
         states = Counter(o['evaluation'] for o in offers)
         totals = dict(inventory_reads=len(self.readings), offer_updates=self.updates,
                       items=len(items), no_observed_offer=sum(not i['observed_offer'] for i in items),
@@ -750,6 +764,25 @@ OFFER_FIELDS = ('unit', 'ability_id', 'ability', 'handler', 'code', 'input', 'fr
                 'targets', 'target_ids', 'target_index', 'revival_template_gate',
                 'stasis_template_gate', 'revival_field', 'revival_observed',
                 'revival_fn', 'revival_cdo', 'revival_default')
+
+
+def missing_evaluation(offer, decision):
+    """Distinguish a transient cache from a missing assessment and name the relevant prerequisite."""
+    routes = {'StandardMove': 'native_route_candidate',
+              'CarryUnit': 'eligible_patient_and_destination',
+              'RunAndGun': 'approved_move_and_followup_shot',
+              'Grapple': 'approved_grapple_endpoint',
+              'StandardShot': 'current_target_and_weapon'}
+    return dict(first_decision=decision, prerequisite=routes.get(offer['ability'], 'handler_conditions'),
+                evidence='no_linked_assessment' if decision else 'no_observed_decision_with_offer')
+
+
+def missing_lines(offers):
+    """Group gaps without equating a handler prerequisite with a proven veto."""
+    counts = Counter((row['ability'], context['prerequisite'], context['evidence'])
+                     for row in offers if (context := row.get('evaluation_context')))
+    for (name, check, evidence), total in sorted(counts.items()):
+        yield f"  Unscored {name} states={total} evidence={evidence} check={check}"
 
 
 def evaluation(offer):
@@ -987,8 +1020,8 @@ def summarize(records, decisions, availability, conflicts, broken_after):
     elif not any(r['event'] == 'equipment' for r in records):
         return None
     replay = Replay(decisions, bool(start and start.get('revision') in GRENADE_REVISIONS),
-                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')),
-                    bool(start and start.get('revision') in ('mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')))
+                    bool(start and start.get('revision') in ('mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')),
+                    bool(start and start.get('revision') in ('mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')))
     profiles = []
     samples = []
     revision = start.get('revision') if start else None
@@ -1003,18 +1036,18 @@ def summarize(records, decisions, availability, conflicts, broken_after):
             break
         if seq not in conflicts and seq not in broken_after:
             replay.dispatch(row)
-            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')
+            if (row['event'] == 'enemy_knowledge' and revision in ('mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')
                     and (profile := enemy_profile(row))):
-                if (revision in ('mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206') and profile['area'] and (cone := cone_source(row))):
+                if (revision in ('mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207') and profile['area'] and (cone := cone_source(row))):
                     profile['cone_effect'] = cone
                 profiles.append(profile)
-            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')
+            if (row['event'] == 'unit_stats' and revision in ('mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')
                     and (sample := stat_sample(row, start.get('difficulty')))):
                 samples.append(sample)
     report = replay.summary(records)
     if replay.roles:
         report['squad_roles'] = replay.roles
-    if revision in ('mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206') and start.get('full_intel_enabled') is True:
+    if revision in ('mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207') and start.get('full_intel_enabled') is True:
         if effects := list(effect_samples(records, conflicts, broken_after)):
             report['effect_samples'] = effects
     if profiles:
@@ -1095,6 +1128,7 @@ def summary_lines(report):
         *role_lines(report.get('squad_roles', ())),
         *stat_lines(report.get('unit_stats', ())),
         *combat_lines(report.get('offers', ())),
+        *missing_lines(report.get('offers', ())),
         *effect_lines(report.get('effect_samples', ())),
         *cone_lines(report.get('enemy_profiles', ())),
         *modifier_lines(report.get('items', ())),

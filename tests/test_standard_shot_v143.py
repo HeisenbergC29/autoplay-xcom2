@@ -283,7 +283,7 @@ class StandardShotTests(unittest.TestCase):
         self.scene.world.history.Units = [self.unit]
         self.assertEqual("", self.begin())
         self.assertEqual(1, self.store.StandardLiving)
-        self.assertEqual("civilian", self.begin(margin=0))
+        self.assertEqual("", self.begin(margin=0))
         for obj, key, wrong in ((self.cache, "LastUpdateHistoryIndex", 6), (self.unit, "Abilities", UCArray()),
                                 (self.cache, "UnitObjectRef", attacks.ref(2)), (self.ability, "bRemoved", True),
                                 (self.s.player, "MissStreak", -1), (self.s.player, "bRemoved", True)):
@@ -400,6 +400,44 @@ class StandardShotTests(unittest.TestCase):
             self.assertEqual("pierce", self.begin())
         with patch.object(self.item, "HasLoadedAmmo", return_value=True):
             self.assertEqual("weapon_or_upgrade", self.begin())
+
+    def test_verified_cartridge_and_holo(self):
+        """Use native accuracy and apply AP once, including under rescue pressure."""
+        self.unit.perks.add("HoloTargeting")
+        self.assertEqual("",self.begin(0))
+        args = (self.unit,self.ability,self.enemy,self.link,self.ability.tables[21],98)
+        self.assertTrue(self.live.PriceStandard(*args,*offers.bounds(),2))
+        plain = self.store.StandardLoss
+        code = 807
+        active = self.add_passive(self.unit,"APRounds","Piercing",code)
+        effect = active.GetX2Effect()
+        effect.Pierce, effect.CritDamage = 5,0
+        ammo = NS(DataName="APRounds",bBypassShields=False,TargetEffects=UCArray(),DamageModifiers=UCArray())
+        self.s.objects[code] = NS(ObjectID=code,bRemoved=False,OwnerStateObject=attacks.ref(self.unit.ObjectID),
+                                  GetMyTemplate=lambda:ammo)
+        self.unit.InventoryItems.append(attacks.ref(code))
+        self.item.HasLoadedAmmo = lambda:True
+        self.item.LoadedAmmo = attacks.ref(code)
+        self.item.GetLoadedAmmoTemplate = lambda _:ammo
+        self.assertEqual("",self.begin(1))
+        low,high,shield = offers.bounds()
+        self.assertFalse(self.live.PriceStandard(*args,low,high,shield,7))
+        low.Pierce = high.Pierce = 5
+        self.assertTrue(self.live.PriceStandard(*args,low,high,shield,7))
+        self.assertEqual((plain,5,5),(self.store.StandardLoss,low.Pierce,high.Pierce))
+        effect.CritDamage = 1
+        self.assertIn("source_class",self.begin())
+        effect.Class = "X2Effect_TracerRounds"
+        ammo.DataName = "TracerRounds"
+        ammo.DamageModifiers.append(NS(TargetCondition=None,DamageValue=NS(**vars(regen.component()),Crit=0,Shred=0,Rupture=0)))
+        self.assertEqual("",self.begin())
+        self.assertTrue(self.live.PriceStandard(*args,*offers.bounds(),2))
+        self.assertEqual(plain,self.store.StandardLoss)
+        ammo.DamageModifiers[0].DamageValue.Damage = 1
+        self.assertIn("source_class",self.begin())
+        self.item.LoadedAmmo = attacks.ref(code+1)
+        ammo.DamageModifiers[0].DamageValue.Damage = 0
+        self.assertIn("source_class",self.begin())
 
     def test_armor_is_not_removed_before_the_impact(self):
         """Price the same shot with and without shred and retain native preview inputs."""

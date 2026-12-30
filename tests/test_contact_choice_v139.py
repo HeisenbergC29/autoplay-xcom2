@@ -370,16 +370,16 @@ class ApproachOrder(unittest.TestCase):
         values.update(overrides)
         return self.api.TryShort(self.driver,self.unit,self.path,*values.values())
 
-    def test_strict_advantage_and_budget(self):
-        """A rebuild needs one full point of advantage and enough of each shared budget."""
+    def test_supported_progress_and_budget(self):
+        """Trade bounded progress only with enough of every shared budget."""
         for overrides in (dict(checks=0),dict(tiles=0),dict(cover=0),dict(los=0),dict(complete=False),
-                          dict(goal=0),dict(index=-1),dict(score=32.51),dict(score=33)):
+                          dict(goal=0),dict(index=-1),dict(score=54.51),dict(score=80)):
             self.assertFalse(self.shorter(**overrides),overrides)
         self.fx.urgent = True
         self.assertFalse(self.shorter())
         self.fx.urgent = False
         self.cache.BuildPathToTile.assert_not_called()
-        self.assertTrue(self.shorter(score=32.5),self.api.Describe(12,True,27))
+        self.assertTrue(self.shorter(score=54.5),self.api.Describe(12,True,27))
         self.assertEqual(self.path[:3],self.api.ShortPath)
         self.cache.BuildPathToTile.assert_called_once()
         self.assertIn("gate=shorter",self.api.Describe(12,True,27))

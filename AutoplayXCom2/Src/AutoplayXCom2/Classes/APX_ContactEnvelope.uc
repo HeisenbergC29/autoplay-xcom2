@@ -637,6 +637,10 @@ function float TeamEntryValue(float Score, const out array<TTile> Path)
     if (bCompareTeam && SupportTiles.Length > 0)
     {
         Extra = Separation(Path[Path.Length - 1]) - Separation(Path[0]);
+        // Include the wider ordinary LOS after an opening shot. A scout
+        // returning toward the team never pays for existing separation.
+        if (Extra > 0.0 && (bMoreFronts || (AfterRevealCount > 1 && FieldMover.IsConcealed())))
+            Score = FMax(2.01, Score - FMin(12.0, Extra * 2.0));
         Score = FMax(2.01, Score - FClamp(3.0 * Extra, 0.0, 20.0));
         Terrain = class'APX_ChainRisk'.static.Exposure(FieldMover, Path[Path.Length - 1], SupportTiles);
         // Modest setup cost only. A possible future strike has no measured probability.

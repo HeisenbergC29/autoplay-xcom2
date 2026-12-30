@@ -342,7 +342,7 @@ static function float ScoreUsefulHealing(float BaseHealthScore, bool bRelevantEf
 
 /** Reserve a final stock treatment for larger wounds during quiet travel.
  * A medikit spends item ammo. The GREMLIN uses shared ability charges.
- * Stabilization, detoxification, combat and emergency scores stay unchanged. */
+ * Preserve detoxification, stabilization, urgent scores and threatened patients. */
 static function float PreserveLastTreatment(XComGameState_Ability Heal,
     XComGameState_Unit Patient, float Value, int Threats)
 {
@@ -350,7 +350,9 @@ static function float PreserveLastTreatment(XComGameState_Ability Heal,
     local name Kind;
     local float HP, Maximum;
 
-    if (Heal == none || Patient == none || Value <= 2.0 || Value > 28.0 || Threats != 0)
+    if (Heal == none || Patient == none || Value <= 2.0 || Value > 32.0
+        || (Threats > 0 && class'APX_MissionPlanner'.static.HasCombatThreats(Patient))
+        || Patient.IsBleedingOut() || HasRemovableEffect(Heal, Patient))
         return Value;
     Kind = Heal.GetMyTemplateName();
     if (Kind == 'GremlinHeal')
@@ -368,7 +370,7 @@ static function float PreserveLastTreatment(XComGameState_Ability Heal,
         return Value;
     HP = Patient.GetCurrentStat(eStat_HP);
     Maximum = Patient.GetMaxStat(eStat_HP);
-    if (Maximum > HP && Maximum - HP <= 2.0 && HP > 0.5 * Maximum)
+    if (Maximum > HP && Maximum - HP <= 3.0 && HP > 0.5 * Maximum)
         return 1.0;
     return Value;
 }

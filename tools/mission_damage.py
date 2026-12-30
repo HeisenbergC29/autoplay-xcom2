@@ -1289,7 +1289,7 @@ def regeneration_ticks(records, start):
     """Admit one consistent observation per committed tick in a full-intelligence recording."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')):
+            or start.get('revision') not in ('mission-report-v165', 'mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')):
         return
     gaps = periodic_gaps(records, ())
     ticks = defaultdict(list)
@@ -1336,7 +1336,7 @@ def ownership_changes(records, start):
     """Keep distinct owner exchanges in the recorded history, vetoing conflicting copies and adjacent gaps."""
     initial = index(start.get('history'))
     if (initial is None or start.get('full_intel_enabled') is not True
-            or start.get('revision') not in ('mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206')):
+            or start.get('revision') not in ('mission-report-v166', 'mission-report-v167', 'mission-report-v168', 'mission-report-v169', 'mission-report-v170', 'mission-report-v171', 'mission-report-v172', 'mission-report-v173', 'mission-report-v174', 'mission-report-v175', 'mission-report-v176', 'mission-report-v177', 'mission-report-v178', 'mission-report-v179', 'mission-report-v180', 'mission-report-v181', 'mission-report-v182', 'mission-report-v183', 'mission-report-v184', 'mission-report-v185', 'mission-report-v186', 'mission-report-v187', 'mission-report-v188', 'mission-report-v189', 'mission-report-v190', 'mission-report-v191', 'mission-report-v192', 'mission-report-v193', 'mission-report-v194', 'mission-report-v195', 'mission-report-v196', 'mission-report-v197', 'mission-report-v198', 'mission-report-v199', 'mission-report-v200', 'mission-report-v201', 'mission-report-v202', 'mission-report-v203', 'mission-report-v204', 'mission-report-v205', 'mission-report-v206', 'mission-report-v207')):
         return
     gaps = periodic_gaps(records, ())
     groups = defaultdict(list)
@@ -1795,8 +1795,41 @@ def attach_enemy_health(records, damage, through, finish=None, windows=None, dec
             damage[key] = values
     if damage.get('impact_links'):
         damage['impact_totals'] = impact_totals(health, damage['impact_links'])
+    reserved = reserved_transitions(records, damage)
+    if reserved:
+        damage['reserved_transitions'] = reserved
     if ticks:
         damage['measured_regeneration_hp'] = sum(tick['net_gain'] for tick in ticks)
+
+
+def reserved_transitions(records, damage):
+    """Report each post-limit friendly delta once, outside the ordinary impact totals."""
+    limits = [row['seq'] for row in records if row['event'] == 'limit']
+    if len(limits) != 1:
+        return []
+    covered = {(r['target'], r['history']) for r in damage.get('impact_links', ())}
+    hits = defaultdict(list)
+    for hit in damage.get('observed_attack_damage', ()):
+        if hit['seq'] > limits[0]:
+            hits[hit['unit'], hit['history']].append(hit)
+    rows = []
+    for key, loss in committed_losses(records).items():
+        if key in covered or loss['seq'] <= limits[0] or loss['hp_before'] <= loss['hp']:
+            continue
+        actor, basis = None, 'no_matching_attack'
+        candidates = hits.get(key, ())
+        if len(candidates) == 1:
+            hit = candidates[0]
+            if (hit.get('hp_before'), hit.get('hp_after')) == (loss['hp_before'], loss['hp']):
+                actor = index(hit.get('source')) or None
+                basis = hit.get('source_evidence') or ('matched_attack' if actor else 'source_unknown')
+            else:
+                basis = 'conflicting_hp'
+        elif candidates:
+            basis = 'multiple_attacks'
+        rows.append(dict(unit=key[0], history=key[1], hp_loss=loss['hp_before']-loss['hp'],
+                         source=actor, evidence=basis))
+    return rows
 
 
 def impact_totals(records, links):
@@ -1825,6 +1858,10 @@ def impact_totals(records, links):
 
 def enemy_health_lines(damage):
     """Render source-free interval differences and independently measured effect frames."""
+    for row in damage.get('reserved_transitions', ()):
+        yield (f"    After detail limit, separate from impact totals, already in committed losses "
+               f"unit={row['unit']} history={row['history']} HP loss={row['hp_loss']} "
+               f"source={row['source']} evidence={row['evidence']}")
     for row in damage.get('unmatched_friendly_gains', ()):
         yield (f"    Friendly HP gain (unit={row['unit']}, template={row['template']}, "
                f"seq={row['earlier_seq']}..{row['final_seq']}, phase={row['phase']}, "

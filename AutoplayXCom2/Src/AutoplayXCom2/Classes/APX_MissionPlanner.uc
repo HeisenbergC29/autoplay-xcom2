@@ -3112,7 +3112,7 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
         return false;
 
     Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
-    if (Margin == 0 && CivilianDelay != none && Score > 0.0)
+    if (CivilianDelay != none && Score > 0.0)
         Score = CivilianDelay.PriceRoute(Soldier, Civilian, bInRing, Before, After, Score, Path);
     Reason = "progress";
     if (bInRing)
@@ -3419,6 +3419,33 @@ static function float CivilianThreatHit(XComGameState_Unit Enemy, X2WeaponTempla
         Weapon.BaseDamage.PlusOne, Weapon.BaseDamage.Pierce, Subject.GetArmorMitigationForUnitFlag());
 }
 
+/** Estimate the fraction of a nominal rifle hit that defense can remove.
+ * Directional cover and overcap aim affect both sides of the comparison.
+ * This ranks plausible lethal lanes, without simulating an enemy order.
+ */
+private static function float AidPreventedHit(XComGameState_Unit Soldier, XComGameState_Unit Enemy,
+    X2WeaponTemplate Weapon, TTile Tile, int Defense)
+{
+    local ECoverType Cover;
+    local vector FromPoint, ToPoint;
+    local float Aim, Angle, Present, ProtectedAim;
+
+    Aim = Enemy.GetCurrentStat(eStat_Offense) + Weapon.Aim - Soldier.GetCurrentStat(eStat_Defense);
+    if (Soldier.GetMyTemplate() != none && Soldier.GetMyTemplate().bCanTakeCover)
+    {
+        FromPoint = `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation);
+        ToPoint = `XWORLD.GetPositionFromTileCoordinates(Tile);
+        Cover = `XWORLD.GetCoverTypeForTarget(FromPoint, ToPoint, Angle);
+        if (Cover == CT_Standing)
+            Aim -= class'X2AbilityToHitCalc_StandardAim'.default.HIGH_COVER_BONUS;
+        else if (Cover == CT_MidLevel)
+            Aim -= class'X2AbilityToHitCalc_StandardAim'.default.LOW_COVER_BONUS;
+    }
+    Present = FClamp(Aim, 0.0, 100.0);
+    ProtectedAim = FClamp(Aim - float(Defense), 0.0, 100.0);
+    return FClamp((Present - ProtectedAim) / 20.0, 0.0, 1.0) * (0.5 + Present / 200.0);
+}
+
 /**
  * Small Aid tie-breaker for a potentially lethal ranged hit in a current
  * firing lane. Crit is an upper bound. Never price a psi or grenade effect
@@ -3443,7 +3470,7 @@ static function float AidGunValue(XComGameState_Unit Soldier, XComGameState_Unit
     Health = Soldier.GetCurrentStat(eStat_HP) + Soldier.GetCurrentStat(eStat_ShieldHP);
     if (Hit <= 0.0 || Health <= 0.0)
         return 0.0;
-    Weight = FMin(1.0, float(Defense) / 20.0);
+    Weight = AidPreventedHit(Soldier, Enemy, Weapon, Tile, Defense);
     if (Hit >= Health)
         return 10.0 * Weight;
     if (Hit + Weapon.BaseDamage.Crit >= Health)
@@ -3580,7 +3607,8 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out float ExtraRisk,
     out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
-    optional out string RejectReason, optional out int RejectStep)
+    optional out string RejectReason, optional out int RejectStep,
+    optional float AvoidedBlast)
 {
     local array<StateObjectReference> KnownEnemies;
     local array<float> Reaches, Weights;
@@ -3635,7 +3663,9 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
         }
         StepRisk = ExposureRisk(Soldier, Path[Step], KnownEnemies, Reaches, Weights);
         ExtraRisk = FMax(ExtraRisk, StepRisk - OriginRisk);
-        if (ExtraRisk > 8.0)
+        // Only a measured reduction in a pending blast can fund extra
+        // exposure. Charge the full peak cost in ScoreDetonationExit.
+        if (ExtraRisk > 8.0 + FMin(12.0, FMax(0.0, AvoidedBlast) * 2.0))
         {
             RejectStep = Step;
             RejectReason = "exposure";
@@ -3887,7 +3917,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
         MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep, CacheLimit);
         if (MoveAP == 0
             || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
-                ExplosionSnapshot, RejectReason, RejectStep))
+                ExplosionSnapshot, RejectReason, RejectStep, Relief))
         {
             if (!bCheckedPath || (ScanEdge == "" && RejectStep > 0))
             {
@@ -5407,20 +5437,23 @@ private static function AddSweepApproaches(out array<LocalRouteCandidate> Nearby
 }
 
 /** Look between the ordinary sample indices using only previously returned
- * coordinates. Read up to four entries per gap and 48 per soldier. Ranking
- * by progress and distance is a geometry estimate, never a path cost.
+ * coordinates. Inspect up to 240 tiles and read at most 24 cached costs.
+ * Prefer an affordable endpoint over a geometrically close detour.
  * Use at most two full-tile approaches and three insertions in total.
  */
 private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTile Origin,
     TTile FirstGoal, TTile SecondGoal, float ShortLimit, out array<TTile> Samples,
-    out SweepShortTrace ShortCheck)
+    out SweepShortTrace ShortCheck, optional X2ReachableTilesCache Cache)
 {
     local array<LocalRouteCandidate> Nearby, Diagonal;
+    local int CostChecks;
+    local float CachedCost;
     local LocalRouteCandidate Candidate;
     local TTile Tile;
     local int Count, Gap, LeftIndex, RightIndex, Width, Offset;
     local float StartFirst, StartSecond, Distance, Progress;
 
+    CostChecks = 24;
     ShortCheck.Tiles.Length = 0;
     ShortCheck.Outcome = "not_needed";
     Count = Samples.Length;
@@ -5433,7 +5466,9 @@ private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTi
     {
         LeftIndex = ((Gap - 1) * (Tiles.Length - 1)) / (Count - 1);
         RightIndex = (Gap * (Tiles.Length - 1)) / (Count - 1);
-        Width = Min(RightIndex - LeftIndex - 1, Min(4, 48 / (Count - 1)));
+        // Inspect intervening native coordinates for a short alternative.
+        // Only three can enter the existing bounded safety comparison.
+        Width = Min(RightIndex - LeftIndex - 1, 240 / (Count - 1));
         for (Offset = 1; Offset <= Width; ++Offset)
         {
             Tile = Tiles[LeftIndex + (Offset * (RightIndex - LeftIndex)) / (Width + 1)];
@@ -5446,6 +5481,13 @@ private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTi
                 continue;
             Candidate.Destination = Tile;
             Candidate.PositionValue = Progress - 0.25 * Distance;
+            if (Cache != none && CostChecks > 0)
+            {
+                --CostChecks;
+                CachedCost = Cache.GetPathCostToTile(Tile);
+                if (CachedCost > 0.0 && CachedCost <= ShortLimit)
+                    Candidate.PositionValue += 6.0;
+            }
             if (Progress >= 1.0)
             {
                 if (!HasRoutineLocalDestination(Nearby, Tile))
@@ -5620,10 +5662,10 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     ShortCheck.StepOutcome = "";
     ShortCheck.Origin = UnitState.TileLocation;
     ShortCheck.CostLimit = FMin(MaxCost, 4.5);
-    IncludeShortSweepTiles(Tiles, UnitState.TileLocation, FirstGoal, SecondGoal, ShortCheck.CostLimit, Samples, ShortCheck);
+    IncludeShortSweepTiles(Tiles, UnitState.TileLocation, FirstGoal, SecondGoal, ShortCheck.CostLimit, Samples, ShortCheck, Cache);
     // A spread squad may also take a short lateral step toward help.
     // Hold it behind ordinary advances and require an actual open edge.
-    bDetours = RouteTempo != none && (StartSupport > 8.0 || class'APX_LastSoldier'.static.IsAlone(UnitState));
+    bDetours = RouteTempo != none;
     ShortCheck.bIncomplete = false;
     foreach Samples(Tile)
     {
@@ -5692,7 +5734,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             ShortCheck.StepOutcome = "held";
         }
         else if (Progress <= 0.5 && bDetours && Penalty <= 0.0 && Cost <= ShortCheck.CostLimit
-            && (Candidate.Risk < StartRisk || (StartSupport > 8.0 && Candidate.Risk <= StartRisk
+            && (Candidate.Risk < StartRisk || (Candidate.Risk <= StartRisk
                 && NearestSupportDistance(UnitState, Tile) + 1.0 <= StartSupport))
             && OpensSweepEdge(Tile, Samples, FirstGoal, SecondGoal, StartFirst, StartSecond))
         {

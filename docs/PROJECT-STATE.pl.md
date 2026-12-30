@@ -1,6 +1,10 @@
 # Stan przekazania projektu — 30 grudnia 2026
 
-**Źródła do wspólnej próby to v206.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v206.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
+**Źródła do wspólnej próby to v207.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v207.pl.md) obejmuje wszystkie dziewięć zmian. Kompilację i próbę w grze wykonuje właściciel po integracji.
+
+W v206 drużyna wygrała Gas Station, Cemetery, Bar i Trainyard. Mimo sumy 97 900 punktów przegrała operację na Police Station po stracie ośmiu cywilów. [Dziewięć poprawek #662](experiment-662-mission-survival.pl.md) obejmuje ratunek, ruch, wybuchy, leczenie, walkę, kontakt grup, wyposażenie i długi zapis. Farm i Dam nadal wymagają próby w tym samym przejściu.
+
+## Poprzedni cykl v206
 
 Próba v205 na Gas Station zakończyła się porażką z wynikiem −13 100. [Osiem zmian #657](experiment-657-squad-survival.pl.md) obejmuje krytyki, bezpieczne wyjścia, przeszukanie, ryzyko kontroli, budżet kontaktu, wspólny ostrzał, ochronę i granaty oraz analizę raportu. Po kompilacji sprawdź wpis `mission-report-v206`. Nadal brakuje potwierdzenia siedmiu zwycięstw i 80 000 punktów w jednej operacji.
 

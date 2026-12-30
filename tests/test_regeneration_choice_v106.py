@@ -349,6 +349,21 @@ class RegenerationTests(unittest.TestCase):
         for chance in (-1, 0, 101):
             self.assertEqual(0, self.reader.ExpectedRecovery(10, 10, 0, 3, 3, 2, chance))
 
+    def test_finisher_prevents_existing_tick_on_kill_branch_only(self):
+        """One verified half-chance finish prevents one expected point of healing."""
+        f = self.f
+        f.enemy.AffectedByEffects.append(attacks.ref(222))
+        f.enemy.stats["eStat_HP"] = 3
+        f.enemy.GetMaxStat.return_value = 8
+        verified = NS(StandardRecovery=0,StandardKill=.5)
+        args = (f.attacker,f.ability,f.enemy,40,3,3,3,50,50,None,verified)
+        self.assertEqual(44,self.reader.AdjustShot(*args))
+        verified.StandardKill = 0
+        self.assertEqual(40,self.reader.AdjustShot(*args))
+        verified.StandardKill = 1
+        self.effect.WatchRule = "end"
+        self.assertEqual(40,self.reader.AdjustShot(*args))
+
     def test_shot_pair_before_one_tick(self):
         """Exercise the UC estimator in both orders, including separate and shared targets."""
         estimate = self.reader.EstimateShotPair

@@ -130,7 +130,9 @@ private function bool Rank(XComGameState_Unit Soldier, const out array<TTile> Pa
     Destination = Tiles[Pick];
     ShortScore = class'APX_MissionPlanner'.static.ScoreOrdinaryRouteCandidate(Gain);
     Gate = "lower_gain";
-    return ShortScore >= OriginalScore + 1.0;
+    // Only a recorded gap can reach Rank. A verified supported blue
+    // step may trade up to 40% of surplus progress to avoid that gap.
+    return ShortScore > 2.0 && ShortScore - 2.0 >= 0.60 * (OriginalScore - 2.0);
 }
 
 /** Check the whole rebuilt path with the remaining shared budgets. Require

@@ -78,6 +78,7 @@ var private bool bIgnoreMissArmor, bBypassMissShields;
 var private string StockName;
 var privatewrite int StandardLiving;
 var private int StandardStreak, StandardLevel;
+var private int StandardAmmoID, StandardAmmoPierce;
 var private float StandardGraze, StandardPierce, StandardShield;
 var private string StandardGate, EffectFailure;
 var private bool bRetreatPreview;
@@ -254,6 +255,55 @@ private function bool CurrentShooterModifier(XComGameState_Unit Soldier,
         && class'APX_UnitStats'.static.ReadActivePoisonTickDamage(History, HistoryIndex, Soldier.ObjectID, PoisonID, Tick);
 }
 
+/** No second damage roll, armor change or rupture, even on a miss. */
+private static function bool EmptyPart(const out WeaponDamageValue Part)
+{
+    return Part.Damage == 0 && Part.Spread == 0 && Part.PlusOne == 0 && Part.Pierce == 0
+        && Part.Crit == 0 && Part.Shred == 0 && Part.Rupture == 0;
+}
+
+/** Admit only the current weapon's stock AP or zero-damage tracer.
+ * Aim already comes from the native table. Do not infer ammunition from
+ * a perk alone or admit another item, extra damage, or conditional payloads.
+ */
+private function bool ReadLoadedRound(XComGameState_Effect Active, X2Effect Effect)
+{
+    local XComGameState_Item RoundItem;
+    local X2AmmoTemplate Ammo;
+    local X2Effect_APRounds Piercing;
+    local int AmmoID;
+
+    if ((Effect.Class != class'X2Effect_APRounds' && Effect.Class != class'X2Effect_TracerRounds')
+        || StandardItem == none || !StandardItem.HasLoadedAmmo() || StandardAmmoID != 0
+        || !StandardAbility.GetMyTemplate().bAllowAmmoEffects
+        || Active.ApplyEffectParameters.SourceStateObjectRef.ObjectID != StandardShooter.ObjectID)
+        return false;
+    AmmoID = Active.ApplyEffectParameters.ItemStateObjectRef.ObjectID;
+    if (AmmoID <= 0 || StandardItem.LoadedAmmo.ObjectID != AmmoID
+        || StandardShooter.InventoryItems.Find('ObjectID', AmmoID) == INDEX_NONE)
+        return false;
+    RoundItem = XComGameState_Item(History.GetGameStateForObjectID(AmmoID));
+    Ammo = X2AmmoTemplate(StandardItem.GetLoadedAmmoTemplate(StandardAbility));
+    if (RoundItem == none || RoundItem.bRemoved || RoundItem.ObjectID != AmmoID
+        || RoundItem.OwnerStateObject.ObjectID != StandardShooter.ObjectID
+        || Ammo == none || RoundItem.GetMyTemplate() != Ammo || Ammo.bBypassShields
+        || Ammo.TargetEffects.Length != 0)
+        return false;
+    if (Effect.Class == class'X2Effect_APRounds')
+    {
+        Piercing = X2Effect_APRounds(Effect);
+        if (Ammo.DataName != 'APRounds' || Ammo.DamageModifiers.Length != 0
+            || Piercing.CritDamage != 0 || Piercing.Pierce <= 0 || Piercing.Pierce > 100)
+            return false;
+        StandardAmmoPierce = Piercing.Pierce;
+    }
+    else if (Ammo.DataName != 'TracerRounds' || Ammo.DamageModifiers.Length != 1
+        || Ammo.DamageModifiers[0].TargetCondition != none || !EmptyPart(Ammo.DamageModifiers[0].DamageValue))
+        return false;
+    StandardAmmoID = AmmoID;
+    return true;
+}
+
 /** Only a direct native target can supply a verified source-side Bound.
  * The pair and retreat scans retain their own effect restrictions.
  */
@@ -292,7 +342,7 @@ private function bool StableEffects(XComGameState_Unit UnitState, bool bTarget,
             continue;
         }
         if (!bTarget && !bDirectTarget && UnitState == StandardShooter && !bRetreatPreview
-            && CurrentShooterModifier(UnitState, Active, Effect))
+            && (CurrentShooterModifier(UnitState, Active, Effect) || ReadLoadedRound(Active, Effect)))
             continue;
         bPassive = ShotPassive(UnitState, Active, Effect, bTarget || bDirectTarget);
         if (!bPassive && Effect.Class != class'X2Effect_PersistentStatChange' && Effect.Class != class'X2Effect_Persistent'
@@ -386,13 +436,6 @@ static function bool EndsAction(XComGameState_Unit Soldier, XComGameState_Abilit
     return FinalShotBlock(Soldier, Ability) == "";
 }
 
-/** No second damage roll, armor change or rupture, even on a miss. */
-private static function bool EmptyPart(const out WeaponDamageValue Part)
-{
-    return Part.Damage == 0 && Part.Spread == 0 && Part.PlusOne == 0 && Part.Pierce == 0
-        && Part.Crit == 0 && Part.Shred == 0 && Part.Rupture == 0;
-}
-
 /** Inspect installed names, never invoke free fire/kill callbacks. A missing
  * template is not proof of an empty slot. The ordinary preview includes aim.
  */
@@ -421,11 +464,11 @@ private static function bool SafeUpgrades(XComGameState_Item Item)
     return true;
 }
 
-/** The two stock Holo effects also apply on misses. Admit them only when
- * the declared source prerequisite is absent. The stock bleeding effect
- * likewise requires an active Stiletto effect on the shooter.
+/** Holo can change subsequent aim even on a miss. Only a single direct
+ * HP forecast can ignore that extra effect. Pair and retreat previews
+ * still require the perk to be inactive. Bleeding must remain dormant.
  */
-private static function bool InactiveRider(XComGameState_Unit Soldier, X2Effect Effect)
+private static function bool InactiveRider(XComGameState_Unit Soldier, X2Effect Effect, optional bool bDirect)
 {
     local X2Condition_AbilityProperty Required;
     local X2Condition_UnitEffectsOnSource Source;
@@ -440,7 +483,7 @@ private static function bool InactiveRider(XComGameState_Unit Soldier, X2Effect 
             || Required.OwnerHasSoldierAbilities.Length != 1)
             return false;
         Perk = Required.OwnerHasSoldierAbilities[0];
-        return (Perk == 'HoloTargeting' || Perk == 'ChosenHoloTargeting') && !Soldier.HasSoldierAbility(Perk);
+        return (Perk == 'HoloTargeting' || Perk == 'ChosenHoloTargeting') && (bDirect || !Soldier.HasSoldierAbility(Perk));
     }
     if (Effect.Class != class'X2Effect_Persistent' || X2Effect_Persistent(Effect).EffectName != class'X2StatusEffects'.default.BleedingName
         || Effect.TargetConditions.Length != 2)
@@ -474,7 +517,7 @@ private static function X2Effect_ApplyWeaponDamage OrdinaryEffects(XComGameState
             continue;
         if (Effect == Miss && Miss.DamageTag == 'Miss' && EmptyPart(Miss.EffectDamageValue))
             continue;
-        if (!InactiveRider(Soldier, Effect))
+        if (!InactiveRider(Soldier, Effect, bPriceShred))
             return none;
     }
     return Hit;
@@ -503,7 +546,8 @@ private function string WeaponBlock(XComGameState_Unit Soldier, XComGameState_Ab
         return "weapon_link";
     if (Item.OwnerStateObject.ObjectID != Soldier.ObjectID)
         return "weapon_owner";
-    if (Item.HasLoadedAmmo())
+    if (Item.HasLoadedAmmo() && (Soldier != StandardShooter || Ability != StandardAbility
+        || StandardAmmoID <= 0 || Item.LoadedAmmo.ObjectID != StandardAmmoID))
         return "ammo";
     if (!class'X2TacticalGameRulesetDataStructures'.static.InventorySlotIsEquipped(Item.InventorySlot))
         return "weapon_slot";
@@ -547,7 +591,9 @@ private function X2WeaponTemplate StandardLoadout()
     bIgnoreMissArmor = false;
     bBypassMissShields = false;
     StandardMiss = class'APX_BindMiss'.static.MissEffect(StandardAbility.GetMyTemplate());
-    if (StandardMiss == none)
+    // Loaded rounds use only damage-free upgrades. Stocks, executions
+    // and free-fire callbacks remain on the conservative preview path.
+    if (StandardMiss == none || StandardAmmoID > 0)
         return CarriedWeapon(StandardShooter, StandardAbility);
     Item = class'APX_BindMiss'.static.StockSource(History, StandardShooter, StandardAbility,
         StandardMiss, StandardStock, true);
@@ -607,6 +653,9 @@ private function string StandardSource()
             return "shred_tech";
     }
     StandardPierce = StandardShooter.GetCurrentStat(eStat_ArmorPiercing);
+    if (StandardPierce < 0.0)
+        return "pierce";
+    StandardPierce += float(StandardAmmoPierce);
     if (!(StandardPierce >= 0.0 && StandardPierce < float(MaxInt)) || StandardPierce != float(int(StandardPierce))
         || int(StandardPierce) > MaxInt - Max(StandardWeapon.BaseDamage.Pierce, MissPierce))
         return "pierce";
@@ -624,6 +673,9 @@ function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability
     const out GameRulesCache_Unit Cache, int DecisionIndex, int CivilianMargin, optional bool bRetreat,
     optional int KnownLiving)
 {
+    // Rescue affects action priority independently of the damage model.
+    StandardAmmoID = 0;
+    StandardAmmoPierce = 0;
     bRetreatPreview = bRetreat;
     StandardGate = "stale";
     StandardItemID = Ability.SourceWeapon.ObjectID;
@@ -650,9 +702,6 @@ function BeginStandard(XComGameState_Unit Soldier, XComGameState_Ability Ability
         || Soldier.Abilities.Find('ObjectID', Ability.ObjectID) == INDEX_NONE
         || History.GetGameStateForObjectID(Ability.ObjectID) != Ability
         || History.GetGameStateForObjectID(Soldier.ObjectID) != Soldier)
-        return;
-    StandardGate = "civilian";
-    if (CivilianMargin >= 0)
         return;
     StandardShooter = Soldier;
     StandardAbility = Ability;
@@ -802,6 +851,12 @@ function bool PriceStandard(XComGameState_Unit Soldier, XComGameState_Ability Ab
     // verified shred component from private copies of the native preview.
     ImpactLow = Low;
     ImpactHigh = High;
+    // The SDK includes GetExtraArmorPiercing in both endpoints. Move
+    // that exact portion into armor mitigation once, preserving the inputs.
+    if (ImpactLow.Pierce < StandardAmmoPierce || ImpactHigh.Pierce < StandardAmmoPierce)
+        return false;
+    ImpactLow.Pierce -= StandardAmmoPierce;
+    ImpactHigh.Pierce -= StandardAmmoPierce;
     ImpactLow.Shred = 0;
     ImpactHigh.Shred = 0;
     if (!class'APX_RegenerationChoice'.static.EstimateProtectedShot(Breakdown, RawChance, StandardHit, true,

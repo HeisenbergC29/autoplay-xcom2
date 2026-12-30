@@ -91,10 +91,14 @@ class EntryTests(unittest.TestCase):
         f = self.f
         self.state.SupportTiles[:] = [fields.Tile(20, 17, 1)]
         self.state.bCompareTeam = True
+        self.state.AfterRevealCount = 0
         self.assertEqual(0, f.map.Separation(f.end))
         far = fields.Tile(29, 17, 3)
         self.assertEqual(4, f.map.Separation(far))
         self.assertEqual(8, f.map.TeamEntryValue(20, UCArray([f.start, far])))
+        self.state.AfterRevealCount = 2
+        self.state.FieldMover.IsConcealed = lambda: True
+        self.assertAlmostEqual(2.01, f.map.TeamEntryValue(20, UCArray([f.start, far])))
         self.assertEqual(20, f.map.TeamEntryValue(20, UCArray([f.start, f.end])))
 
     def test_one_empty_turn_limit(self):

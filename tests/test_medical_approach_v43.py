@@ -97,14 +97,16 @@ class DirectDetoxTests(unittest.TestCase):
         self.combat.env.update(XCOMHISTORY=self.history, Medical=NS(
             HasRemovableEffect=self.general, HasConfirmedPoisonRemoval=self.confirm,
             PreserveLastTreatment=compile_fragment("PreserveLastTreatment", "Heal,Patient,Value,Threats",
-                function_body(source, "PreserveLastTreatment"), dict(eStat_HP="eStat_HP")),
+                function_body(source, "PreserveLastTreatment").replace("class'APX_MissionPlanner'.static.", ""),
+                dict(eStat_HP="eStat_HP", HasCombatThreats=lambda unit:getattr(unit,"engaged",True),
+                     HasRemovableEffect=lambda heal,unit:getattr(unit,"removable",False))),
             ScoreUsefulHealing=load_uc_function(MED, "ScoreUsefulHealing")))
 
     def test_last_charge_and_last_item(self):
         """Use ability charges for remote heals and actual item ammo for a hand kit."""
         value = self.combat.env["Medical"].PreserveLastTreatment
         kit = NS(Ammo=1, ObjectID=88, bRemoved=False)
-        patient = NS(GetCurrentStat=lambda _:5, GetMaxStat=lambda _:7)
+        patient = NS(GetCurrentStat=lambda _:5, GetMaxStat=lambda _:7, IsBleedingOut=lambda:False)
         for name in ("GremlinHeal", "MedikitHeal", "NanoMedikitHeal", "Repair"):
             ability = NS(GetMyTemplateName=lambda:name, GetSourceWeapon=lambda:kit,
                          SourceWeapon=NS(ObjectID=88), GetCharges=lambda:kit.Ammo)

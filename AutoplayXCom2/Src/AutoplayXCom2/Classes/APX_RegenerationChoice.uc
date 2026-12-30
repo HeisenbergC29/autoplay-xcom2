@@ -1223,6 +1223,10 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
         || History.GetGameStateFromHistory(HistoryIndex) != Frame)
         return Base;
     Adjusted = Base - Recovery * 8.0;
+    // Only the kill branch prevents the pre-existing wound from healing.
+    // StandardRecovery already prices newly inflicted damage on survivors.
+    if (Gate == "turn_begin" && VerifiedShot != none && Maximum > Health)
+        Adjusted += 4.0 * FMin(float(Heal), Maximum - Health) * VerifiedShot.StandardKill;
     if (Review != none)
         Review.Remember(History, Frame, Soldier.ObjectID, Ability.ObjectID, Enemy.ObjectID,
             Gate, TickDetail, Heal, Recovery, Base, Adjusted);

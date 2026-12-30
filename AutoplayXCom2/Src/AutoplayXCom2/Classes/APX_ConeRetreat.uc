@@ -144,7 +144,8 @@ function int RemainingAfter(int SourceID)
 
 /** Compare the credible best result of the shot with the ordinary lower
  * reply bound. A kill removes only that ID. A surviving target can still
- * reply even with one HP. Never add mutually exclusive branches together.
+ * reply even with one HP. A marginal finisher may yield to a blue escape
+ * only when even the low damage on survival would be lethal.
  */
 private function bool StillLethal()
 {
@@ -160,7 +161,8 @@ private function bool StillLethal()
         return false;
     }
     return (Here.LossLow >= Health || (Here.LossHigh >= Health && ShotKill == 0.0))
-        && (ShotKill == 0.0 || SurvivingLow >= Health);
+        && (ShotKill == 0.0 || SurvivingLow >= Health
+            || (ShotAP >= 2 && ShotKill <= 0.15 && Here.LossLow >= Health));
 }
 
 /** Also price a nonlethal shot on a platform at risk of collapse.
@@ -202,7 +204,7 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
     }
     Reason = "below_threshold";
     if (Here.Threat() < 1 || (Here.Standing + Here.Approaching < 2
-        && (Here.PositionFor(TargetID) <= 0 || Here.RawHigh <= Here.OrdinaryHigh)))
+        && (Here.PositionFor(TargetID) <= 0 || (Here.RawHigh <= Here.OrdinaryHigh && Here.Threat() < 2))))
         return ChainOrigin(Action, Slot);
     bCompared = true;
     if (!ReadShot(Action, Slot) || !StillLethal())
@@ -263,7 +265,8 @@ private function bool VerifyRoute(APX_Controller Driver, APX_ExplosiveCoverKnowl
         MoveAP, MoveCost, ExtraRisk, Reason, Snapshot, Detail))
         return false;
     Reason = "route_cost_or_risk";
-    if (!(MoveCost > 0.0 && ExtraRisk == 0.0) || MoveAP < 1 || MoveAP > ShotAP)
+    if (!(MoveCost > 0.0 && ExtraRisk == 0.0) || MoveAP < 1 || MoveAP > ShotAP
+        || (ShotKill > 0.0 && SurvivingLow < Soldier.GetCurrentStat(eStat_HP) && MoveAP >= ShotAP))
         return false;
     for (Step = 1; Step < Path.Length; ++Step)
     {
@@ -292,7 +295,7 @@ private function bool SafeExit(APX_Controller Driver, APX_ExplosiveCoverKnowledg
         && CheckContacts(Known, bComplete, Detectors, Tiles, LOS) && ReadExit(Snapshot, Cover);
 }
 
-/** For a lethal critical from the target of a non-finishing shot, try two
+/** For a lethal reply from the target of a poor finisher, try two
  * diverse blue exits. A stale frame, failed dispatch or changed path ends
  * the comparison. The score is a survival preference, not projected fire.
  */
@@ -302,9 +305,9 @@ private function bool TryAlternatives(APX_Controller Driver, APX_ExplosiveCoverK
 {
     local APX_ConeEscape Escape;
 
-    if (ShotKill != 0.0 || ShotAP < 2 || !bComplete || Here.Threat() < 1
-        || Here.RawHigh <= Here.OrdinaryHigh || Here.PositionFor(TargetID) <= 0
-        || Reason == "move_unavailable" || Reason == "route_shape"
+    if (ShotKill > 0.15 || ShotAP < 2 || !bComplete || Here.Threat() < 1
+        || (Here.RawHigh <= Here.OrdinaryHigh && Here.Standing + Here.Approaching != 1) || Here.PositionFor(TargetID) <= 0
+        || Reason == "no_offer" || Reason == "move_unavailable" || Reason == "route_shape"
         || Reason == "retained_exit_native_path_rejected"
         || class'APX_AidTiming'.static.MoveRejected(Soldier))
         return false;
