@@ -220,19 +220,40 @@ def terminal_challenge_rollup(records: list[dict]) -> dict | None:
             'end_history': end['history'], 'end_seq': end['seq']}
 
 
+def score_changes(records: list[dict]) -> list[dict]:
+    """Keep actual revisions, including A to B to A, at their first recorded history.
+
+    The native terminal frame may republish every earlier score object. Compare
+    only complete payloads on one object. Keep independent equal awards and
+    incomplete older evidence. Never sum this list to replace the native score.
+    """
+    latest, changes = {}, {}
+    for row in records:
+        if row['event'] != 'score_delta' or type(row.get('added_points')) is not int:
+            continue
+        identity, history = row.get('score_id'), row.get('history')
+        if type(identity) is not int or identity <= 0 or type(history) is not int or history < 0:
+            changes.setdefault(('seq', row['seq']), row)
+            continue
+        payload = row.get('scoring_type'), row['added_points'], row.get('ladder_bonus')
+        if (row.get('source') == 'game_runtime' and isinstance(payload[0], str) and payload[0]
+                and type(payload[2]) is int):
+            prior = latest.get(identity)
+            latest[identity] = history, payload
+            if prior and history >= prior[0] and prior[1] == payload:
+                continue
+        else:
+            latest.pop(identity, None)
+        changes.setdefault((identity, history), row)
+    return list(changes.values())
+
+
 def official_observations(records: list[dict]) -> dict:
+    """Use native snapshots for totals and retain independent score changes as supporting evidence."""
     scores = [r for r in records if r['event'] == 'game_score'
               and r.get('source') == 'legacy_runtime'
               and isinstance(r.get('cumulative_score'), int)]
-    deltas = [r for r in records if r['event'] == 'score_delta'
-              and isinstance(r.get('added_points'), int)]
-    unique_deltas = {}
-    for event in deltas:
-        # Native routines may revise a state object. Preserve each observed
-        # history revision; deduplicate only repeat observations of that state.
-        key = ((event['score_id'], event['history'])
-               if 'score_id' in event and 'history' in event else ('seq', event['seq']))
-        unique_deltas.setdefault(str(key), event)
+    changes = score_changes(records)
     if not scores:
         rollup = terminal_challenge_rollup(records)
         return {'status': ('observed_native_rollup' if rollup['status'] == 'confirmed'
@@ -241,7 +262,7 @@ def official_observations(records: list[dict]) -> dict:
                 'from_history': rollup['history'] if rollup else None,
                 'to_history': rollup['end_history'] if rollup else None,
                 'terminal_snapshot': bool(rollup and rollup['status'] == 'confirmed'),
-                'terminal_rollup': rollup, 'score_events': list(unique_deltas.values())}
+                'terminal_rollup': rollup, 'score_events': changes}
     first = scores[0]
     stage = (first.get('ladder_index'), first.get('ladder_rung'))
     same_stage_scores = [r for r in scores
@@ -255,7 +276,7 @@ def official_observations(records: list[dict]) -> dict:
             'ladder_index': last.get('ladder_index'), 'ladder_rung': last.get('ladder_rung'),
             'terminal_snapshot': last.get('phase') in {'finish', 'end'},
             'other_stage_snapshots_ignored': len(scores) - len(same_stage_scores),
-            'score_events': list(unique_deltas.values()),
+            'score_events': changes,
             'limitation': 'The delta covers recording observations, not necessarily the whole mission. Observed native state does not prove that all later UI/end awards have been processed.'}
 
 

@@ -113,3 +113,7 @@ class SupportTests(unittest.TestCase):
         self.assertEqual(0.06, pressure(actor, enemy))
         roster.IsAlone = lambda _: False
         self.assertEqual(0, pressure(actor, enemy))
+        immune.clear()
+        self.assertAlmostEqual(0.08, pressure(actor, enemy))
+        actor.IsRobotic = lambda: True
+        self.assertEqual(0, pressure(actor, enemy))

@@ -929,7 +929,7 @@ static function bool EstimateFollowUpChoice(float Health, float Maximum, float S
         ThreatX, ThreatY, KillX, KillY, ExpectedLoss);
 }
 
-/** Confirm one normal point and its full consumption by this equipped shot.
+/** Require an ordinary shot ending the actor's current one or two points.
  * The native candidate must already be legal. No changes to the live AP list.
  */
 private static function bool EndsOrdinaryTurn(XComGameState_Unit Soldier, XComGameState_Ability Ability)
@@ -943,11 +943,16 @@ private static function bool EndsOrdinaryTurn(XComGameState_Unit Soldier, XComGa
     local bool bSpends;
 
     if (Soldier == none || Soldier.bRemoved || Soldier.bRemovedFromPlay || !Soldier.IsAlive()
-        || Soldier.GetTeam() != eTeam_XCom || Soldier.ActionPoints.Length != 1
-        || Soldier.NumActionPoints('standard') != 1 || Soldier.IsConcealed()
+        || Soldier.GetTeam() != eTeam_XCom || Soldier.ActionPoints.Length < 1 || Soldier.ActionPoints.Length > 2
+        || Soldier.NumActionPoints('standard') != Soldier.ActionPoints.Length || Soldier.IsConcealed()
         || Ability == none || Ability.bRemoved || Ability.OwnerStateObject.ObjectID != Soldier.ObjectID)
         return false;
     Template = Ability.GetMyTemplate();
+    // With two points the nominal price alone does not prove that the
+    // action ends. Respect free shots, conditional refunds and retained AP.
+    if (Template == none || (Soldier.ActionPoints.Length > 1
+        && !class'APX_ShotOffers'.static.EndsAction(Soldier, Ability)))
+        return false;
     Hit = class'APX_CombatPlanner'.static.BindSingleHitEffect(Template);
     if (Hit == none || Hit.bIgnoreBaseDamage || Hit.DamageTag != '' || Template.Hostility != eHostility_Offensive
         || Template.AbilityCosts.Length > 8 || (Template.TargetingMethod != none && Template.TargetingMethod.default.ProvidesPath))
@@ -1187,7 +1192,8 @@ static function float AdjustShot(XComGameState_Unit Soldier, XComGameState_Abili
     local string Gate, TickDetail;
 
     History = `XCOMHISTORY;
-    if (History == none || Soldier == none || Soldier.ActionPoints.Length != 1
+    if (History == none || Soldier == none || Soldier.ActionPoints.Length < 1
+        || (Soldier.ActionPoints.Length > 1 && VerifiedShot == none)
         || Enemy == none || Enemy.bRemoved || Enemy.bRemovedFromPlay || !Enemy.IsAlive()
         || Enemy.AffectedByEffects.Length == 0 || Base <= 0.0 || HitChance <= 0)
         return Base;

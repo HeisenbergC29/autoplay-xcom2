@@ -1,10 +1,12 @@
-# Stan przekazania projektu — 29 grudnia 2026
+# Stan przekazania projektu — 30 grudnia 2026
 
-**Źródła do wspólnej próby to v204.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v204.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
+**Źródła do wspólnej próby to v205.** Dokładną rewizję Git i wynik kontroli wskazuje [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). [Instrukcja budowania i karta próby](trial-v205.pl.md) obejmują całą operację. Kompilację tej wersji w SDK WOTC i wynik w grze trzeba potwierdzić oddzielnie. [#1](https://github.com/HeisenbergC29/autoplay-xcom2/issues/1) zawiera kolejność prac i decyzje integracyjne. Przy wznowieniu porównaj je z bieżącym stanem repozytorium i wersją w raporcie.
 
-Próba v203 na Gas Station zakończyła się porażką z wynikiem −19 200. [Dziewięć zmian #653](experiment-653-contact-rescue.pl.md) obejmuje przygotowanie pierwszej walki, dojście do uścisku, osłonę i leczenie, ryzyko po ciosie, pewność dobicia, truciznę, amunicję, ostatniego żołnierza i zapis skutków. Central może zostać legalnie ocucony przy dostępnej zdolności. Kara za utratę przytomności pozostaje. W grze sprawdź wpis `mission-report-v204`. Potrzebna jest jedna wspólna próba po kompilacji.
+Próba v204 na Gas Station zakończyła się porażką z wynikiem −16 600. W D8 dwa oddzielne kontakty zostały policzone jako jeden front. [Osiem zmian #655](experiment-655-squad-entry.pl.md) obejmuje całą trasę, wsparcie przed kontaktem, etapowanie, rozstawienie, ryzyko upadku i wybuchu, regenerację, przejęcie i przyciągnięcie oraz rozliczenie raportu. Po kompilacji sprawdź wpis `mission-report-v205`. Nadal brakuje potwierdzenia siedmiu zwycięstw i 80 000 punktów w jednej operacji.
 
 ## Co już było w źródłach
+
+- Próba v203 na Gas Station zakończyła się porażką z wynikiem −19 200. [Dziewięć zmian #653](experiment-653-contact-rescue.pl.md) obejmuje przygotowanie pierwszej walki, dojście do uścisku, osłonę i leczenie, ryzyko po ciosie, pewność dobicia, truciznę, amunicję, ostatniego żołnierza i zapis skutków. Central może zostać legalnie ocucony przy dostępnej zdolności. Kara za utratę przytomności pozostaje.
 
 - Po [naprawie kompilacji #649](experiment-649-v202-build.pl.md) próba v202 na Gas Station zakończyła się porażką z wynikiem −19 100. [Zmiany z #651](experiment-651-squad-support.pl.md) weszły do v203.
 

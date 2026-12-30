@@ -7,6 +7,8 @@ class APX_ContactApproach extends Object
 
 // Only this decision may trade a red approach for the scout's own legal arm.
 var private array<int> UnsupportedScouts;
+// Two unengaged groups can justify staging even with a legal supporter.
+var private array<int> MultipleScouts;
 var private array<int> GapUnits;
 var private array<TTile> GapEnds;
 var private XComWorldData World;
@@ -46,16 +48,18 @@ static function float OpeningFieldScore(float Score, int Band)
     return FMin(Score, FMax(2.01, Score - 2.0));
 }
 
-/** Store only the ID and endpoint of an uncovered or unpriced approach. The squad ranking
+/** Store only the ID and endpoint of an uncovered, unpriced or multi-group approach. The squad ranking
  * still sees the normal candidate even beyond the six-entry review limit.
  */
 function Observe(int UnitID, const out array<TTile> Path, int Gap)
 {
-    if ((Gap != 1 && Gap != 2 && Gap != 3) || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
+    if ((Gap != 1 && Gap != 2 && Gap != 3 && Gap != 4) || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
         || GapUnits.Find(UnitID) != INDEX_NONE)
         return;
     if (Gap == 3)
         UnsupportedScouts.AddItem(UnitID);
+    if (Gap == 4)
+        MultipleScouts.AddItem(UnitID);
     GapUnits.AddItem(UnitID);
     GapEnds.AddItem(Path[Path.Length - 1]);
 }
@@ -279,7 +283,7 @@ function bool Ready(APX_Controller Driver, int PlayerID, int HistoryIndex, XComG
     return bFound && CurrentMap() && Driver.IsCurrentAidDecision(HistoryIndex);
 }
 
-/** True when this squad comparison had at least one uncovered route. */
+/** True when at least one approach warranted a staging comparison. */
 function bool HasGap()
 {
     return GapUnits.Length > 0;
@@ -294,7 +298,10 @@ function string Describe(int SelectedID, bool bMove, float Score)
     Detail = "unit=" $ SelectedID @ "move=" $ string(bMove) @ "score=" $ Score;
     foreach GapUnits(UnitID)
     {
-        Detail = Detail @ "uncovered=" $ UnitID;
+        if (MultipleScouts.Find(UnitID) != INDEX_NONE)
+            Detail = Detail @ "multi_entry=" $ UnitID;
+        else
+            Detail = Detail @ "uncovered=" $ UnitID;
     }
     if (Gate != "")
         Detail = Detail @ "gate=" $ Gate @ "original=" $ OriginalScore @ "short=" $ ShortScore;

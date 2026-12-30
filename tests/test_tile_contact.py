@@ -13,24 +13,24 @@ from test_ui_gating import function_body
 def bind_fields(geometry, rules):
     """Reuse the actual v192 patrol projection and group checks. Adapt UC instance data and native out values."""
     source = CONTACT.read_text()
-    state = NS(Fields=UCArray(), Observers=UCArray(), LosingConcealment=UCArray(),
+    state = NS(SupportTiles=UCArray(), DetectedGroups=UCArray(), RoadContacts=UCArray(), ExposedRoute=UCArray(), Fields=UCArray(), Observers=UCArray(), LosingConcealment=UCArray(),
                ExposedMembers=UCArray(), AdditionalGroups=UCArray(), FixedGroups=UCArray(), SampleGroups=UCArray())
-    env = dict(vars(geometry.uc), State=state, TACTICALRULES=rules, eTeam_XCom=1, CT_None=0,
-               Min=min, Max=max, Len=len, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False, RevealGroups=UCArray(), PossibleGroups=UCArray()),
+    env = dict(vars(geometry.uc), Chain=NS(Exposure=lambda *_:0), State=state, TACTICALRULES=rules, eTeam_XCom=1, CT_None=0,
+               Sqrt=__import__("math").sqrt, Square=lambda v:v*v, Abs=abs, FClamp=lambda x,a,b:max(a,min(x,b)), Min=min, Max=max, Len=len, CellDefaults=lambda: NS(EntryGroup=0, bForecast=False, RevealGroups=UCArray(), PossibleGroups=UCArray()),
                ObserverDefaults=lambda: NS(Directions=UCArray(), Detection=0, bObservedHeading=False,
                                            bRecentGoal=False, ContinuedHeading=None),
                FrozenTile=Tile, TileCopy=NS, VSize=lambda p: (p.X**2 + p.Y**2 + p.Z**2)**0.5, StartTile=lambda u: getattr(u, "TurnStartLocation", u.TileLocation))
     properties = "FieldMover FieldWorld FieldHistory FieldFrame FieldRebuilds bFieldIncomplete Observers Fields ForecastRays RoadBand RoadGroup LandingBand LandingGroup"
     properties += " AfterRevealCount bOpeningView IntendedGroup LosingConcealment ExposedMembers AdditionalGroups RevealWitnesses bUncertainReveal"
     properties += " FieldViewer FieldReason RoadViewer LandingViewer LandingReason"
-    properties += " FixedGroups SampleGroups bCompareTeam bMoreFronts TeamCount"
+    properties += " SupportTiles DetectedGroups RoadContacts ExposedRoute bRouteIncomplete FixedGroups SampleGroups bCompareTeam bMoreFronts TeamCount"
     for name, args in (
         ("ContinueHeading", "Start,Origin,Allowance,Future"), ("FieldIsCurrent", ""), ("AddFieldObserver", "UnitID"),
         ("BeginFields", "Soldier,KnownUnits,bComplete,HistoryIndex,bForOpening=False"),
         ("EntryWitness", "Tile,RevealGroups"), ("ApproachWitness", "Observer,Goal,Tile"),
         ("ForecastWitness", "Tile"), ("AddFronts", "Sources,UnionGroups"),
         ("BeginTeamComparison", ""), ("ExtendsFronts", "Cell"), ("ReadField", "Tile,bLanding"),
-        ("RouteBand", "Path"), ("PlanningBand", "Path"), ("RankField", "Band,Value,Threshold,ChargedStatus"),
+        ("IncludeStep", "Cell"), ("MultipleEntry", ""), ("Separation", "Tile"), ("TeamEntryValue","Score,Path"), ("RouteBand", "Path"), ("PlanningBand", "Path"), ("RankField", "Band,Value,Threshold,ChargedStatus"),
         ("DescribeFields", "Path"), ("SetOpeningTarget", "Enemy"), ("ObserveReveal", "Member,Outcome"),
         ("NeedsRevealMove", "UnitID"), ("SafeAfterOpening", "UnitID,Tile"), ("DescribeReveal", ""),
     ):
@@ -44,7 +44,9 @@ def bind_fields(geometry, rules):
                 ("class'APX_FullIntel'.default.", "FullIntel."),
                 ("foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Member)", "foreach XCOMHISTORY.roster(Member)"),
                 ("class'APX_SquadPlanner'.static.", "Squad."),
+                ("class'APX_ChainRisk'.static.", "Chain."),
                 ("local int Count, SavedRays;", "Count = 0; SightGroups = UCArray();"),
+                ("Cell.EntryGroups = DetectedGroups;", "Cell.EntryGroups = UCArray(DetectedGroups);"),
                 ("Combined = FixedGroups;", "Combined = UCArray(FixedGroups);"),
                 ("Fields[Index].PossibleGroups = SampleGroups;", "Fields[Index].PossibleGroups = UCArray(SampleGroups);"),
                 ("class'XComGameState_Unit'", "'unit'"),

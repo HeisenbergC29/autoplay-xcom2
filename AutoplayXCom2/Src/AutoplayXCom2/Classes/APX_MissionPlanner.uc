@@ -6560,7 +6560,7 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
     local array<TTile> Tiles, CandidatePath, RiskyRoute, LocalFallbackPath, MemoryFallbackPath;
     local array<LocalRouteCandidate> LocalCandidates;
     local array<TTile> RallyPositions;
-    local float InitialStretch, InitialSpacing, RallyValue;
+    local float InitialStretch, InitialSpacing, RallyValue, EscapeWeight;
     local bool bStretchesPrefix;
     local bool bPricePull;
     local float BaseOrigin, BaseEnd;
@@ -6998,6 +6998,10 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             PreparationRank, PreparationUnitID, PreparationStage, PreparationScore,
             1, UnitState.ObjectID, "sample_limit");
     CurrentRisk = ExposureRisk(UnitState, UnitState.TileLocation, VisibleEnemies, MeleeThreatReaches, ThreatWeights);
+    if (bCombatGoal && iEmergencyRoute == 0 && !bSabotageRush && !bCoverUrgent && !bActivePatrolPreparation
+        && !HasActiveMissionDeadline() && !ShouldEvacuate(UnitState) && !HasBleedingSquadmate(UnitState)
+        && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState))
+        EscapeWeight = class'APX_ChainRisk'.static.EscapeWeight(UnitState, VisibleEnemies, MeleeThreatReaches);
     bPricePull = bCombatGoal && PullView != none && iEmergencyRoute == 0 && !bCoverUrgent
         && !UnitState.IsConcealed() && !class'APX_HazardKnowledge'.static.NeedsPoisonEscape(UnitState)
         && PullView.BeginMovement(UnitState, true);
@@ -7077,6 +7081,13 @@ static function bool ChooseMove(XComGameState_Unit UnitState,
             ++GainRejected;
             continue;
         }
+        // Prefer an actual retreat over a sideways step only among useful
+        // samples. Later route, blast, contact and final order checks still apply.
+        if (EscapeWeight > 0.0 && CandidateRisk < CurrentRisk
+            && class'APX_ChainRisk'.static.OutsideReach(Tile, VisibleEnemies, MeleeThreatReaches)
+            && !`XWORLD.TileHasFloorThatIsDestructible(Tile)
+            && class'APX_ExplosiveCoverKnowledge'.static.PossibleBlastSource(UnitState, Tile, ExplosionSnapshot) == 0)
+            CandidateScore += EscapeWeight;
         // Filter the controller's per-unit hard revisit veto before ranking.
         // Urgent moves and active patrols keep their existing exceptions.
         if (RoutineEndpointBlocked(Tile, RoutineBlockedEndpoints,

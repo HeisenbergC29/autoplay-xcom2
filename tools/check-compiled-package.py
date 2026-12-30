@@ -60,6 +60,7 @@ OPTIONAL_CLASSES = {
     "APX_ConeReplies": "Object",
     "APX_ConeRetreat": "Object",
     "APX_ConeSupport": "Object",
+    "APX_ChainRisk": "Object",
     "APX_ConeTerrain": "Object",
     "APX_ConeVolley": "Object",
     "APX_ContactEnvelope": "Object",

@@ -192,6 +192,7 @@ class ContactChoice(unittest.TestCase):
         body = make[start:make.index("if (bCandidateMove && TileMap == none",start)]
         body = body.replace("Score = ScoreRoutineContact(", "Score,RemainingContactLOS,CandidateContactEvidence,RemainingRoutineContactChecks,RoutineTileAllowance = ScoreRoutineContact(")
         body = body.replace("class'APX_ContactApproach'.static.", "ContactApproach.")
+        body = body.replace("class'APX_MissionPlanner'.static.HasActiveMissionDeadline()", "false")
         body = body.replace('"unit=" $ UnitState.ObjectID @ "adjusted=" $ Score',
                             '"unit=" + str(UnitState.ObjectID) + " adjusted=" + str(Score)')
         env = dict(s.env, UnitOverwatchPosition=NS(UnitID=0), TileMap=getattr(self, 'fields', None),

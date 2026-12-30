@@ -85,7 +85,7 @@ class StandingFinisherTests(unittest.TestCase):
         issue = Mock()
         record = Mock()
         env = dict(XComGameStateContext_Ability=NS(ActivateAbility_ReturnContext=issue),
-                   bCaptureRoutineArm=False, BestUnit=self.f.own, BestAction=choice[5],
+                   bCaptureRoutineArm=False, bEntryDelay=False, BestUnit=self.f.own, BestAction=choice[5],
                    BestTargetIndex=choice[6], BestLocations=UCArray(), RecordAction=record)
         compile_fragment('Submit', '', last.adapt(last.DECISION[start:end]), env)()
         issue.assert_called_once_with(self.r.action, self.slot, [])

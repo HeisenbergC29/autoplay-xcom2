@@ -23,6 +23,7 @@ struct EnvironmentForecast
     var int Spent, AmmoSpent, TargetCount;
     var float Value;
     var array<int> Occupants;
+    var int SurvivorID;
 };
 
 var private XComGameStateHistory DecisionHistory;
@@ -805,6 +806,8 @@ private function string PriceOccupants(XComGameState_Unit Soldier,
         if (Damage <= 0.0 || Health <= 0.0)
             continue;
         ++Damaged;
+        if (Damage < Health)
+            Info.SurvivorID = Enemy.ObjectID;
         Result += class'APX_CombatPlanner'.static.ScoreDamage(Damage, Damage, Health, Info.HitChance,
             class'APX_EnemyKnowledge'.static.TargetThreat(Enemy),
             1.0 - Enemy.GetCurrentStat(eStat_HP) / FMax(1.0, Enemy.GetMaxStat(eStat_HP))) - 5.0;
@@ -884,6 +887,28 @@ function float Evaluate(XComGameState_Unit Soldier, const out AvailableAction Ac
         return -10000.0;
     Offers.AddItem(Info);
     return Info.Value;
+}
+
+/** Return a nonlethal occupant only for the same vetted, single-victim
+ * immediate explosion. Ambiguous offers cannot justify delaying the shot.
+ */
+function int SurvivingOccupant(int UnitID, int AbilityID, int Slot)
+{
+    local EnvironmentForecast Info;
+    local int FoundID;
+
+    if (!IsCurrent() || UnitID <= 0 || AbilityID <= 0 || Slot < 0)
+        return 0;
+    foreach Offers(Info)
+    {
+        if (Info.SourceID != UnitID || Info.AbilityID != AbilityID || Info.Slot != Slot)
+            continue;
+        if (!Info.bEligible || Info.Spent != 2 || Info.Occupants.Length != 1 || Info.SurvivorID <= 0
+            || Info.Occupants[0] != Info.SurvivorID || FoundID != 0)
+            return 0;
+        FoundID = Info.SurvivorID;
+    }
+    return FoundID;
 }
 
 /** Preserve identity, transition, cost, footprint and actual occupants.

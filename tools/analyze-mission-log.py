@@ -463,6 +463,9 @@ def observed_health(records: list[dict], losses: dict) -> tuple[Counter, set]:
             if previous.get('alive') is True and record.get('alive') is False:
                 deaths.add(unit)
         last_units[unit] = record
+    terminal = sum(DAMAGE.terminal_enemy_losses(records))
+    if terminal:
+        observed_losses['visible_enemy'] += terminal
     return observed_losses, deaths
 
 
@@ -851,7 +854,8 @@ def analyze_logs(logs: list[tuple[str, str]]) -> dict:
                 finish = DAMAGE.terminal_finish(records, summary.get('recording_context'))
         if not invalid_damage_sequences.get(name):
             DAMAGE.attach_enemy_health(records, summary['unattributed_damage'], enemy_through[name], finish,
-                                       summary.get('overwatch_orders', {}).get('orders', ()))
+                                       summary.get('overwatch_orders', {}).get('orders', ()),
+                                       summary['decision_evidence']['decisions'])
         availability = AVAILABILITY.summarize(records, invalid_damage_sequences.get(name, set()),
                                               broken_after.get(name, set()))
         if availability is not None:

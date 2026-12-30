@@ -107,6 +107,14 @@ class ConeSourceTests(unittest.TestCase):
         self.template.AbilityMultiTargetEffects[0] = copy(self.shot.hit)
         self.assertEqual(-1, self.read(self.enemy)[0])
 
+    def test_stale_neighbor_does_not_hide_installed_attack(self):
+        """A missing entry on either side cannot supply or suppress the live physical effect."""
+        for index in (0, len(self.enemy.Abilities)):
+            with self.subTest(index=index):
+                self.enemy.Abilities.insert(index, cones.ref(999999))
+                self.assertEqual(3.5, self.read(self.enemy)[0])
+                self.enemy.Abilities.pop(index)
+
     def test_refusal_provenance(self):
         """Keep the first failed binding separate from an invalid physical impact."""
         for obj, attr, value, reason in (

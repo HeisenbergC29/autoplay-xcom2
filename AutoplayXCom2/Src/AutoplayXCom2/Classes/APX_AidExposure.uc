@@ -633,6 +633,63 @@ function bool PriceRetreat(XComGameState_Unit Soldier, int HistoryIndex, TTile D
     return true;
 }
 
+/** A ready pull plus Bind can reach farther than a stationary shot.
+ * Price extra distance only inside the loose one-move envelope, with a
+ * verified target profile. No path or future line of sight is assumed.
+ */
+private function float SeparationValue(XComGameState_Unit Soldier, int SurvivorID,
+    PullPosition Start, PullPosition Finish)
+{
+    local PullLane Lane;
+    local XComGameState_Unit Enemy;
+    local APX_PullApproach Plans;
+    local float Distance, ExtraTravel;
+
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(SurvivorID));
+    if (Enemy == none || !Soldier.IsEnemyUnit(Enemy) || !Enemy.IsAlive() || Enemy.IsIncapacitated()
+        || Enemy.bRemoved || Enemy.bRemovedFromPlay || Enemy.ObjectID != SurvivorID)
+        return 0.0;
+    Distance = class'APX_MissionPlanner'.static.TileDistance(Start.Tile, Enemy.TileLocation);
+    if (class'APX_MissionPlanner'.static.TileDistance(Finish.Tile, Enemy.TileLocation) < Distance + 2.0)
+        return 0.0;
+    foreach Lanes(Lane)
+    {
+        if (Lane.EnemyID != SurvivorID || Lane.BindID <= 0 || Lane.BindRange <= 0.0
+            || !AllowsTarget(Soldier, Lane.TargetMask) || !AllowsTarget(Soldier, Lane.BindMask)
+            || Lane.Maximum <= 0.0)
+            continue;
+        ExtraTravel = Distance - Lane.Maximum / class'XComWorldData'.const.WORLD_StepSize;
+        Plans = PlansFor(Enemy);
+        if (!Plans.ReadyPair(Lane.AbilityID, Lane.BindID, ExtraTravel) || !Geometry.Owns(Soldier))
+            continue;
+        if (Start.BindSource == SurvivorID)
+            return 14.0;
+        return 9.0;
+    }
+    return 0.0;
+}
+
+/** Compare a paid, nonlethal detonation to a blue retreat for the last
+ * responder. Reuse paired observations and keep all urgency and AP gates.
+ */
+function float IsolationRelief(XComGameState_Unit Soldier, const out array<TTile> Path, int SurvivorID)
+{
+    local int OriginIndex, EndIndex;
+
+    if (SurvivorID <= 0 || Soldier == none || Path.Length < 2 || bIncomplete
+        || !CurrentDecision() || !Geometry.Owns(Soldier) || MoverID != Soldier.ObjectID
+        || Path[0] != Soldier.TileLocation)
+        return 0.0;
+    OriginIndex = Positions.Find('Tile', Soldier.TileLocation);
+    EndIndex = Positions.Find('Tile', Path[Path.Length - 1]);
+    if (OriginIndex == INDEX_NONE || EndIndex == INDEX_NONE || Positions[EndIndex].BindSource > 0
+        || Positions[EndIndex].FloorValue > Positions[OriginIndex].FloorValue
+        || Positions[OriginIndex].Ordinary <= 0.0 || Positions[EndIndex].Ordinary < 0.0
+        || Positions[EndIndex].Ordinary > 0.75 * Positions[OriginIndex].Ordinary)
+        return 0.0;
+    return SeparationValue(Soldier, SurvivorID, Positions[OriginIndex], Positions[EndIndex]);
+}
+
 /** Serialize a frozen strongest source. The two positions can have different enemies. */
 private static function string DescribePosition(string Prefix, PullPosition Sample)
 {
