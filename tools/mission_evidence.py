@@ -1729,13 +1729,15 @@ def pair_summary(row):
 
 
 def civilian_probe_counts(fields):
-    """Validate the shared 24-query allowance and its one-slot reservation at zero margin."""
+    """Validate legacy shared probes or v207 separate ordinary and rescue budgets."""
     counts = {key: marker_int(fields[key], 0, cap) for key, cap in (
-        ('margin', 1), ('reserved_probes', 1), ('ordinary_probes', 24), ('alternate_probes', 4),
-        ('probes_left', 24), ('eligible', 24), ('cover_left', 64), ('concealment_left', 6))}
+        ('margin', 1), ('reserved_probes', 4), ('ordinary_probes', 24), ('alternate_probes', 4),
+        ('probes_left', 28), ('eligible', 24), ('cover_left', 64), ('concealment_left', 6))}
     used = counts['ordinary_probes'] + counts['alternate_probes']
-    if (used + counts['probes_left'] != 24 or counts['reserved_probes'] != 1 - counts['margin']
-            or counts['ordinary_probes'] + counts['reserved_probes'] > 24):
+    total = 28 if counts['reserved_probes'] == 4 else 24
+    expected = 4 if total == 28 else 1 - counts['margin']
+    if (used + counts['probes_left'] != total or counts['reserved_probes'] != expected
+            or counts['ordinary_probes'] + expected > total):
         raise ValueError('inconsistent civilian allowance')
     for key in ('required', 'rescued', 'available', 'approach_target'):
         counts[key] = marker_int(fields[key])
@@ -2455,7 +2457,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'], ['mission-report-v207'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2644,7 +2646,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
         if (standard and item['history'] == history and (comparison := shot_comparison(
-                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'])))):
+                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'], ['mission-report-v207'])))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']

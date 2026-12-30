@@ -3112,7 +3112,7 @@ private static function bool ScoreCivilianPath(XComGameState_Unit Soldier, XGUni
         return false;
 
     Score = ScoreCivilianApproach(Margin, Before - After, bInRing, Cost, ExtraRisk, RetainedAP);
-    if (Margin == 0 && CivilianDelay != none && Score > 0.0)
+    if (CivilianDelay != none && Score > 0.0)
         Score = CivilianDelay.PriceRoute(Soldier, Civilian, bInRing, Before, After, Score, Path);
     Reason = "progress";
     if (bInRing)
@@ -3580,7 +3580,8 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out float ExtraRisk,
     out int RemainingConcealmentChecks, out int RemainingTempoCoverChecks,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
-    optional out string RejectReason, optional out int RejectStep)
+    optional out string RejectReason, optional out int RejectStep,
+    optional float AvoidedBlast)
 {
     local array<StateObjectReference> KnownEnemies;
     local array<float> Reaches, Weights;
@@ -3635,7 +3636,9 @@ static function bool CheckTimedObjectPath(XComGameState_Unit Soldier,
         }
         StepRisk = ExposureRisk(Soldier, Path[Step], KnownEnemies, Reaches, Weights);
         ExtraRisk = FMax(ExtraRisk, StepRisk - OriginRisk);
-        if (ExtraRisk > 8.0)
+        // Only a measured reduction in a pending blast can fund extra
+        // exposure. Charge the full peak cost in ScoreDetonationExit.
+        if (ExtraRisk > 8.0 + FMin(12.0, FMax(0.0, AvoidedBlast) * 2.0))
         {
             RejectStep = Step;
             RejectReason = "exposure";
@@ -3887,7 +3890,7 @@ static function bool ChooseDetonationExit(XComGameState_Unit Soldier,
         MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep, CacheLimit);
         if (MoveAP == 0
             || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,
-                ExplosionSnapshot, RejectReason, RejectStep))
+                ExplosionSnapshot, RejectReason, RejectStep, Relief))
         {
             if (!bCheckedPath || (ScanEdge == "" && RejectStep > 0))
             {
@@ -5433,7 +5436,9 @@ private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTi
     {
         LeftIndex = ((Gap - 1) * (Tiles.Length - 1)) / (Count - 1);
         RightIndex = (Gap * (Tiles.Length - 1)) / (Count - 1);
-        Width = Min(RightIndex - LeftIndex - 1, Min(4, 48 / (Count - 1)));
+        // Inspect intervening native coordinates for a short alternative.
+        // Only three can enter the existing bounded safety comparison.
+        Width = Min(RightIndex - LeftIndex - 1, 240 / (Count - 1));
         for (Offset = 1; Offset <= Width; ++Offset)
         {
             Tile = Tiles[LeftIndex + (Offset * (RightIndex - LeftIndex)) / (Width + 1)];
@@ -5623,7 +5628,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     IncludeShortSweepTiles(Tiles, UnitState.TileLocation, FirstGoal, SecondGoal, ShortCheck.CostLimit, Samples, ShortCheck);
     // A spread squad may also take a short lateral step toward help.
     // Hold it behind ordinary advances and require an actual open edge.
-    bDetours = RouteTempo != none && (StartSupport > 8.0 || class'APX_LastSoldier'.static.IsAlone(UnitState));
+    bDetours = RouteTempo != none;
     ShortCheck.bIncomplete = false;
     foreach Samples(Tile)
     {
@@ -5692,7 +5697,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
             ShortCheck.StepOutcome = "held";
         }
         else if (Progress <= 0.5 && bDetours && Penalty <= 0.0 && Cost <= ShortCheck.CostLimit
-            && (Candidate.Risk < StartRisk || (StartSupport > 8.0 && Candidate.Risk <= StartRisk
+            && (Candidate.Risk < StartRisk || (Candidate.Risk <= StartRisk
                 && NearestSupportDistance(UnitState, Tile) + 1.0 <= StartSupport))
             && OpensSweepEdge(Tile, Samples, FirstGoal, SecondGoal, StartFirst, StartSecond))
         {

@@ -41,6 +41,7 @@ var private bool bRecordedWitnessBudget;
 
 /** Per-decision view of the visible fields supported by this reader. */
 var private array<PendingDetonationField> DecisionFields;
+var private int DecisionOwner;
 var private bool bDecisionCoverageComplete, bDecisionPinions;
 var private APX_PinionsKnowledge PinionsWitness;
 
@@ -84,6 +85,82 @@ function bool CaptureDecisionDetonations(int PlayerID,
     return DecisionFields.Length > 0;
 }
 
+/** Rebind an already observed delayed mark by exact game object IDs.
+ * A persistent delay can outlive its caster. Never reuse old preview tiles.
+ * Removal, a changed center or a different history invalidates this witness.
+ */
+private static function bool RefreshDelay(out PendingDetonationField Field, out int Queries)
+{
+    local XComGameStateHistory History;
+    local XComGameState_Effect ActiveDelay;
+    local XComGameState_Ability Second;
+    local X2Effect_DelayedAbilityActivation Delay;
+    local X2AbilityMultiTarget_Radius Radius;
+    local vector Location;
+    local int FrameIndex;
+
+    History = `XCOMHISTORY;
+    if (History == none || History != Field.PreviewHistory || `XWORLD == none
+        || `XWORLD != Field.PreviewWorld || Field.PreviewFrame == none || Field.PreviewHistoryIndex < 0
+        || History.GetCurrentHistoryIndex() < Field.PreviewHistoryIndex
+        || History.GetGameStateFromHistory(Field.PreviewHistoryIndex) != Field.PreviewFrame)
+        return false;
+    FrameIndex = History.GetCurrentHistoryIndex();
+    ActiveDelay = XComGameState_Effect(History.GetGameStateForObjectID(Field.EffectID));
+    Second = XComGameState_Ability(History.GetGameStateForObjectID(Field.Stage2ID));
+    if (ActiveDelay == none || ActiveDelay.bRemoved || ActiveDelay.ObjectID != Field.EffectID || ActiveDelay.iTurnsRemaining != 1
+        || ActiveDelay.ApplyEffectParameters.SourceStateObjectRef.ObjectID != Field.SourceID
+        || ActiveDelay.ApplyEffectParameters.TargetStateObjectRef.ObjectID != Field.SourceID
+        || ActiveDelay.ApplyEffectParameters.AbilityInputContext.TargetLocations.Length != 1
+        || Second == none || Second.bRemoved || Second.ObjectID != Field.Stage2ID
+        || Second.OwnerStateObject.ObjectID != Field.SourceID || Second.ValidActivationTiles.Length != 1
+        || Second.ValidActivationTiles[0] != Field.Center)
+        return false;
+    Location = ActiveDelay.ApplyEffectParameters.AbilityInputContext.TargetLocations[0];
+    Delay = X2Effect_DelayedAbilityActivation(ActiveDelay.GetX2Effect());
+    if (Delay == none || Delay.bRemoveWhenSourceDies
+        || `XWORLD.GetTileCoordinatesFromPosition(Location) != Field.Center)
+        return false;
+    Radius = ReadDetonationRadius(Second.GetMyTemplate(), Delay.TriggerEventName);
+    if (Radius == none)
+        return false;
+    return ReadDetonationPreview(History, `XWORLD, Second, Radius, FrameIndex, Field, Queries);
+}
+
+/** Combine at most two observed fields, excluding duplicates and stale owners.
+ * The retained list supplies risk only. It never feeds the enemy target list.
+ */
+private function bool CaptureMarkedFields(int PlayerID, const out array<StateObjectReference> VisibleEnemies)
+{
+    local array<PendingDetonationField> Previous;
+    local PendingDetonationField Field;
+    local int Queries;
+
+    if (`TACTICALRULES == none || PlayerID <= 0 || PlayerID != `TACTICALRULES.GetLocalClientPlayerObjectID())
+    {
+        DecisionFields.Length = 0;
+        return false;
+    }
+    if (DecisionOwner == PlayerID)
+        Previous = DecisionFields;
+    DecisionOwner = PlayerID;
+    CaptureDecisionDetonations(PlayerID, VisibleEnemies);
+    Queries = 2 - DecisionFields.Length;
+    foreach Previous(Field)
+    {
+        if (DecisionFields.Find('EffectID', Field.EffectID) != INDEX_NONE)
+            continue;
+        if (Queries <= 0)
+        {
+            bDecisionCoverageComplete = false;
+            break;
+        }
+        if (RefreshDelay(Field, Queries))
+            DecisionFields.AddItem(Field);
+    }
+    return DecisionFields.Length > 0;
+}
+
 /** Capture both supported delayed fields once for this controller decision.
  * Pinions retains committed public witnesses across decisions and independently
  * of the recorder. No native preview is recalculated by the candidate loop.
@@ -93,7 +170,7 @@ function bool CaptureDelayedThreats(int PlayerID,
 {
     local bool bPsiBomb;
 
-    bPsiBomb = CaptureDecisionDetonations(PlayerID, VisibleEnemies);
+    bPsiBomb = CaptureMarkedFields(PlayerID, VisibleEnemies);
     if (PinionsWitness == none)
         PinionsWitness = new(self) class'APX_PinionsKnowledge';
     bDecisionPinions = PinionsWitness.PreparePlanningEstimate(PlayerID, VisibleEnemies);

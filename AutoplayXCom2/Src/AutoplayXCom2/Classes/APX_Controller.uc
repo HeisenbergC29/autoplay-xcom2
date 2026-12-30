@@ -332,6 +332,10 @@ var private XComGameStateHistory SweepProbeHistory;
 var private XComGameState SweepProbeFrame;
 var private int SweepProbeIndex, SweepProbePlayerID;
 /** A second decision in the same committed frame cannot renew spent civilian probes. */
+/** First committed quota sample of the last observed local turn. */
+var private XComGameStateHistory RescueHistory;
+var private XComGameState RescueAnchor;
+var private int RescueIndex, RescueTurn, RescuePlayer, RescueMarginAtStart, RescueLossRate;
 var private XComGameStateHistory CivilianProbeHistory;
 var private XComGameState CivilianProbeFrame;
 var private int CivilianProbeIndex, CivilianProbePlayerID;
@@ -2586,7 +2590,7 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
     const out array<TTile> Path, out int RemainingConcealment, out int RemainingCover,
     out int ExitAP, out float MoveCost, out float ExtraRisk, out string Reason,
     optional APX_ExplosiveCoverKnowledge ExplosionSnapshot,
-    optional out string RetainedDetail, optional out string RetainedEdge)
+    optional out string RetainedDetail, optional out string RetainedEdge, optional float AvoidedBlast)
 {
     local XGUnit Visualizer;
     local X2ReachableTilesCache Cache;
@@ -2684,7 +2688,7 @@ function bool VerifyRetainedDetonationPath(XComGameState_Unit Soldier,
     }
     Reason = "retained_exit_other_path_hazard";
     if (!class'APX_MissionPlanner'.static.CheckTimedObjectPath(Soldier, NativePath,
-        ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot, RetainedDetail, RejectStep))
+        ExtraRisk, RemainingConcealment, RemainingCover, ExplosionSnapshot, RetainedDetail, RejectStep, AvoidedBlast))
     {
         RetainedEdge = class'APX_MissionPlanner'.static.DescribeDetonationStep(NativePath, RejectStep, "retained");
         return false;
@@ -2730,7 +2734,7 @@ function bool TryRetainedDetonationExit(XComGameState_Unit Soldier, int HistoryI
         CandidatePath[CandidatePath.Length - 1], Relief, Reason))
         return false;
     if (!VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover,
-        CandidateAP, MoveCost, ExtraRisk, Reason, ExplosionSnapshot, RetainedDetail, RetainedEdge))
+        CandidateAP, MoveCost, ExtraRisk, Reason, ExplosionSnapshot, RetainedDetail, RetainedEdge, Relief))
         return false;
     Reason = "retained_exit_stale_history";
     if (!IsCurrentDetonationDecision(HistoryIndex))
@@ -4207,6 +4211,33 @@ private function int PreferCivilianOffer(XComGameState_Unit Soldier, const out a
     return 1;
 }
 
+/** Estimate a one-turn loss budget from successive starts of local turns.
+ * A rescue transfers one marker without changing margin. A rewind, player
+ * change or discontinuity invalidates the sample. No future order is assumed.
+ */
+private function int ObserveRescuePace(int PlayerID, int LocalTurn, int Margin, int FrameIndex)
+{
+    local XComGameStateHistory History;
+    local bool bContinuous;
+
+    History = `XCOMHISTORY;
+    bContinuous = History != none && History == RescueHistory && RescueAnchor != none
+        && RescuePlayer == PlayerID && FrameIndex >= RescueIndex && LocalTurn >= RescueTurn
+        && History.GetGameStateFromHistory(RescueIndex) == RescueAnchor;
+    if (bContinuous && LocalTurn == RescueTurn)
+        return RescueLossRate;
+    RescueLossRate = 1;
+    if (bContinuous && LocalTurn == RescueTurn + 1)
+        RescueLossRate = Clamp(RescueMarginAtStart - Margin, 0, 4);
+    RescueHistory = History;
+    RescueIndex = FrameIndex;
+    RescueAnchor = History.GetGameStateFromHistory(FrameIndex);
+    RescueTurn = LocalTurn;
+    RescuePlayer = PlayerID;
+    RescueMarginAtStart = Margin;
+    return RescueLossRate;
+}
+
 /** Keep the extra pass independent of history enumeration at zero margin.
  * Rank at most six actors by distance in tiles to the nearest observed
  * marker, breaking ties by actor ID. No reachability is inferred here.
@@ -4217,11 +4248,6 @@ private static function QueueCivilianRetry(out array<CivilianRetryOption> Option
     local int Index;
     local TTile Tile;
 
-    if (Margin != 0)
-    {
-        Options.AddItem(Entry);
-        return;
-    }
     Entry.Distance = 1000000.0;
     foreach Markers(Tile)
     {
@@ -4268,7 +4294,7 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
     if (CivilianProbeHistory == DetonationCaptureHistory && CivilianProbeFrame == DetonationCaptureFrame
         && CivilianProbeIndex == HistoryIndex && CivilianProbePlayerID == PlayerID)
         return false;
-    if (Margin == 0 && (Civilians.Length == 0 || CoverChecks <= 0))
+    if (Margin <= 1 && (Civilians.Length == 0 || CoverChecks <= 0))
     {
         Reason = "no_markers";
         if (Civilians.Length > 0)
@@ -4280,7 +4306,7 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
     {
         if (InitialProbes - Probes >= 4 || !IsCurrentAidDecision(HistoryIndex))
             break;
-        if (Margin == 0 && (!CurrentFireDecision(HistoryIndex, PlayerID)
+        if (Margin <= 1 && (!CurrentFireDecision(HistoryIndex, PlayerID)
             || !class'APX_SquadPlanner'.static.IsLocalSoldier(Entry.Soldier, PlayerID)))
         {
             Reason = "changed";
@@ -4290,10 +4316,10 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
         {
             // Exhaustion on the next actor must not erase the actual
             // reason the last funded route failed (for example exposure).
-            if (Rescuer == none && (Margin != 0 || InitialProbes == Probes))
+            if (Rescuer == none && InitialProbes == Probes)
             {
                 Reason = "budget";
-                if (Margin == 0 && CoverChecks <= 0)
+                if (Margin <= 1 && CoverChecks <= 0)
                     Reason = "cover_budget";
             }
             break;
@@ -4328,7 +4354,8 @@ private function bool FindCivilianAlternative(const out array<CivilianRetryOptio
             CivilianID = TargetID;
             Reason = Outcome;
         }
-        else if (Rescuer == none && (Margin != 0 || InitialProbes == Probes || BeforeAttempt > Probes))
+        else if (Rescuer == none && (InitialProbes == Probes || BeforeAttempt > Probes)
+            && (Outcome != "no_new_endpoint" || Reason != "exposure"))
             Reason = Outcome;
     }
     if (Rescuer == none)
@@ -5130,11 +5157,10 @@ function MakeDecision(XComTacticalController PC)
             `XCOMHISTORY, FocusHistoryIndex, FocusBattle, CivilianMargin, FinalCivilianThreatID,
             RescueCivilians, RescueCivilianTiles, CivilianEvidence))
     {
-        // Five complete scans cost at most 20. The next three probes
-        // still reach both direct goals of actor six, before the reserve.
-        if (CivilianMargin == 0)
-            CivilianReserve = 1;
-        CivilianProbes = 24 - CivilianReserve;
+        // Preserve four side approaches in addition to the six ordinary scans.
+        if (CivilianMargin <= 1)
+            CivilianReserve = 4;
+        CivilianProbes = 24;
     }
     bPostOpeningCheck = MissionRecorder != none && PatrolAmbushPlanner.HasResolvedOpening(
         OwnedActionContext, FocusBattle, PlayerRef.ObjectID, PlayerState.PlayerTurnCount, FocusHistoryIndex);
@@ -5247,10 +5273,12 @@ function MakeDecision(XComTacticalController PC)
             RoutineOverwatch.ExcludeFromStreak();
         if (!UnitState.IsAbleToAct())
             continue;
-        if (CivilianMargin == 0 && CivilianDelay == none
+        if (CivilianMargin >= 0 && CivilianDelay == none
             && class'APX_SquadPlanner'.static.IsLocalSoldier(UnitState, PlayerRef.ObjectID))
         {
             CivilianDelay = new(self) class'APX_CivilianDelay';
+            CivilianDelay.SetWindow(CivilianMargin, ObserveRescuePace(PlayerRef.ObjectID,
+                PlayerState.PlayerTurnCount, CivilianMargin, FocusHistoryIndex));
             CivilianDelay.Begin(self, FocusHistoryIndex, PlayerRef.ObjectID, UnitState, RescueCivilians,
                 bSquadUrgentHealAvailable || bNativeStrikeOnly, FinalCivilianThreatID);
         }
@@ -6231,7 +6259,7 @@ function MakeDecision(XComTacticalController PC)
         }
     }
 
-    // Release the reserved probe once. Ordinary and extra calls share 24.
+    // Release the four reserved attempts once for the two smallest margins.
     if (CivilianMargin >= 0 && CivilianMargin <= 1)
     {
         CivilianProbes += CivilianReserve;
@@ -6290,7 +6318,7 @@ function MakeDecision(XComTacticalController PC)
         CivilianEvidence = CivilianEvidence @ "approach_kind=" $ CivilianApproachKind
             @ "alternate_probes=" $ (CivilianProbesBefore - CivilianProbes)
             @ "alternate_reason=" $ CivilianRetryReason @ "alternate_choice=" $ CivilianRetryChoice
-            @ "ordinary_probes=" $ (24 - CivilianProbesBefore) @ "reserved_probes=" $ CivilianReserve
+            @ "ordinary_probes=" $ (28 - CivilianProbesBefore) @ "reserved_probes=" $ CivilianReserve
             @ "probe_history=" $ FocusHistoryIndex @ "probe_player=" $ PlayerRef.ObjectID
             @ "cover_left=" $ RemainingTempoCoverChecks @ "concealment_left=" $ RemainingConcealmentChecks;
     }
@@ -8042,6 +8070,8 @@ simulated event Destroyed()
     SweepReserve = none;
     SweepProbeHistory = none;
     SweepProbeFrame = none;
+    RescueHistory = none;
+    RescueAnchor = none;
     CivilianProbeHistory = none;
     CivilianProbeFrame = none;
     RepeatRisk = none;

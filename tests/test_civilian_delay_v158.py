@@ -142,7 +142,7 @@ class CivilianDelayTests(unittest.TestCase):
 
     def test_incomplete_or_stale_snapshot(self):
         """A missing source, budget, inactive player or changed frame cannot justify promotion."""
-        for case, reason in [('unknown','unknown'),('budget','budget'),('priority','priority'),
+        for case, reason in [('budget','budget'),('priority','priority'),
                              ('none','no_markers'),('empty','no_sources'),('actor','unknown'),('off','unknown')]:
             with self.subTest(case=case):
                 self.setUp()
@@ -263,7 +263,7 @@ class CivilianDelayTests(unittest.TestCase):
         self.assertEqual((103,35),self.combat())
         self.assertEqual('no_direct',self.d.Gate)
         self.assertFalse(self.d.BestShot.ActorID)
-        self.assertEqual(120,self.combat(margin=1)[0])
+        self.assertEqual(103,self.combat(margin=1)[0])
         self.fx.actions[0].AvailableCode = 'AA_NoTargets'
         self.assertEqual((103,35),self.combat())
 

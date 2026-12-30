@@ -122,7 +122,7 @@ class CivilianChoiceTests(unittest.TestCase):
     def unit(oid, where, team="Neutral"):
         """Supply a native candidate with visible locations handled independently."""
         return NS(ObjectID=oid, GetTeam=lambda:team, IsEnemyTeam=lambda _: team == "Alien",
-                  IsCivilian=lambda:team == "Neutral", IsAlive=Mock(return_value=True),
+                  IsAlien=lambda:False, IsCivilian=lambda:team == "Neutral", IsAlive=Mock(return_value=True),
                   IsIncapacitated=Mock(return_value=False), bRemoved=False, bRemovedFromPlay=False,
                   TileLocation=where, RescueRingRadius=3 * 96.0,
                   GetReference=lambda:combat.ref(oid), GetMyTemplate=lambda:NS(bIsCosmetic=False))
@@ -192,7 +192,7 @@ class CivilianChoiceTests(unittest.TestCase):
         if name == "NearestRescueCivilian":
             body = "Nearest = none;" + body
         if name == "CheckTimedObjectPath":
-            args += ",Report=False"
+            args += ",Report=False,AvoidedBlast=0"
             body = "Reaches = UCArray(); Weights = UCArray();" + body.replace("GetVisibleThreats(Soldier, KnownEnemies);",
                                 "KnownEnemies = GetVisibleThreats(Soldier);")
             body = body.replace("if (class'APX_ConcealmentPlanner'.static.InspectPathRisk(\n"
@@ -342,7 +342,7 @@ class CivilianChoiceTests(unittest.TestCase):
             "CivilianOffer, CivilianMedicalComparisons, CivilianMedicalChecks, CivilianMedicalEvidence,"
             " BestAction, BestTargetIndex, BestScore = PreferCivilianOffer(")
         step = step.replace("CivilianEvidence = CivilianEvidence @", "Detail = CivilianEvidence @")
-        allocation = body[body.index("if (CivilianMargin == 0)", body.index("ReadRescueOptions(")):]
+        allocation = body[body.index("if (CivilianMargin <= 1)", body.index("ReadRescueOptions(")):]
         allocation = allocation[:allocation.index(";", allocation.index("CivilianProbes ="))+1]
         initial = ("BestMovePlanner = 'existing_rank'; CivilianApproachScore = 0.0; CivilianApproachID = 0;"
                    "CivilianApproachKind = 'none';"
@@ -424,7 +424,7 @@ class CivilianChoiceTests(unittest.TestCase):
         self.assertEqual(20,result[2])
         self.assertIs(units[3],result[3])
         self.assertEqual([tile(0),tile(2,1)],result[4])
-        self.assertEqual(0,result[5])
+        self.assertEqual(4,result[5])
         self.assertIn("margin=1",result[6])
         self.assertIn("approach_kind=progress",result[6])
         self.assertIn("alternate_probes=4 alternate_reason=progress alternate_choice=move",result[6])
@@ -439,18 +439,18 @@ class CivilianChoiceTests(unittest.TestCase):
                 if size==5:
                     units[-1].cache.ordinary[6,0]=tile(4)
                 result=self.decide()
-                self.assertTrue(all(kind=="ordinary" for kind,_ in self.squad_calls))
-                self.assertEqual(24-len(self.squad_calls),result[5])
+                self.assertTrue(all(kind=="ordinary" for kind,_ in self.squad_calls[:size*4-1]))
+                self.assertEqual(28-len(self.squad_calls),result[5])
                 if size==5:
                     self.assertIs(units[-1],result[3])
                     self.assertEqual("civilian_rescue",result[0])
                     self.assertIn("approach_kind=ring",result[6])
                     self.assertIn("alternate_reason=ordinary_available",result[6])
                 else:
-                    self.assertEqual(("existing_rank",2.0,0),result[:3])
-                    self.assertIn("alternate_probes=0 alternate_reason=budget",result[6])
+                    self.assertEqual(("civilian_progress",20),(result[0],result[2]))
+                    self.assertIn("alternate_probes=4 alternate_reason=progress",result[6])
 
-    def test_zero_margin_reserves_one_and_preserves_direct_rescues(self):
+    def test_zero_margin_reserves_four_and_preserves_direct_rescues(self):
         """Check the v156 failure in both actor orders, including each direct target of the sixth soldier."""
         for size, direct in ((5, None), (6, None), (6, 20), (6, 21)):
             for reverse in (False, True):
@@ -466,21 +466,21 @@ class CivilianChoiceTests(unittest.TestCase):
                         units.reverse()
                     result = self.decide()
                     ordinary = sum(kind == 'ordinary' for kind, _ in self.squad_calls)
-                    self.assertLessEqual(len(self.squad_calls), 24)
-                    self.assertEqual(24-len(self.squad_calls), result[5])
-                    self.assertIn(f'ordinary_probes={ordinary} reserved_probes=1', result[6])
+                    self.assertLessEqual(len(self.squad_calls), 28)
+                    self.assertEqual(28-len(self.squad_calls), result[5])
+                    self.assertIn(f'ordinary_probes={ordinary} reserved_probes=4', result[6])
                     if direct:
                         self.assertEqual(('civilian_rescue', direct), (result[0], result[2]))
                         self.assertIs(last, result[3])
                         self.assertIn('alternate_probes=0 alternate_reason=ordinary_available', result[6])
                         self.assertEqual(ordinary, len(self.squad_calls))
                     else:
-                        self.assertEqual(20 if size == 5 else 23, ordinary)
+                        self.assertEqual(20 if size == 5 else 24, ordinary)
                         self.assertEqual(('civilian_progress', 20), (result[0], result[2]))
                         self.assertIs(rescuer, result[3])
                         self.assertAlmostEqual(55.5126491344, result[1])
                         self.assertEqual(('alternate', 100), self.squad_calls[ordinary])
-                        self.assertEqual(0, result[5])
+                        self.assertEqual(4 if size == 5 else 0, result[5])
                     self.history.index += 1
                     self.state.DetonationCaptureFrame = self.frame = object()
 
@@ -493,10 +493,10 @@ class CivilianChoiceTests(unittest.TestCase):
         last.cache.steps = [tile(2,1)]
         self.exposure[2,1,1] = 8.1
         result = self.decide()
-        self.assertEqual(('alternate', 105), self.squad_calls[-1])
+        self.assertEqual(('alternate', 105), self.squad_calls[-4])
         last.cache.BuildPathToTile.assert_called_once_with(tile(4))
         self.assertEqual(('existing_rank', 2, 0), result[:3])
-        self.assertIn('alternate_probes=1 alternate_reason=exposure alternate_choice=rejected', result[6])
+        self.assertIn('alternate_probes=4 alternate_reason=exposure alternate_choice=rejected', result[6])
         self.assertIn('alternate_reason=unchanged_frame', self.decide()[6])
         last.cache.BuildPathToTile.assert_called_once()
 
@@ -614,7 +614,7 @@ class CivilianChoiceTests(unittest.TestCase):
     def test_reserve_through_recorder_and_analysis(self):
         """A refusal stays separate from a real probe. Recording consumes no additional path work."""
         for available, size, cover, expected in ((6, 6, 24, 'progress'), (6, 1, 0, 'cover_budget'),
-                                                  (7, 6, 24, 'budget')):
+                                                  (7, 6, 24, 'progress')):
             with self.subTest(available=available, size=size, cover=cover):
                 self.setUp()
                 actor = self.squad(size, available=available)[0]
@@ -640,14 +640,14 @@ class CivilianChoiceTests(unittest.TestCase):
                 decision, = report['sessions'][0]['decision_evidence']['decisions']
                 row = decision['civilian_probes']
                 self.assertEqual(expected, row['alternate_reason'])
-                self.assertEqual(int(available == 6), row['reserved_probes'])
+                self.assertEqual(4, row['reserved_probes'])
                 self.assertEqual(len(calls), row['ordinary_probes'] + row['alternate_probes'])
                 self.assertEqual(result[5], row['probes_left'])
                 self.assertIn('reason='+expected, LOG.human_summary(report))
                 if expected == 'progress':
                     self.assertEqual(('rejected', 'move', 20), (decision['status'], row['alternate_choice'],
                                                                row['approach_target']))
-                    self.assertIn('ordinary=23 reserved=1 alternate=1 left=0', LOG.human_summary(report))
+                    self.assertIn('ordinary=24 reserved=4 alternate=4 left=0', LOG.human_summary(report))
 
     def test_bad_probe_evidence(self):
         """Reject conflicting counters, stale frames and duplicate records without altering old sessions."""
@@ -670,7 +670,7 @@ class CivilianChoiceTests(unittest.TestCase):
         self.assertIsNone(parse(detail, revision=156))
         self.assertIsNone(parse(detail, player=2))
         self.assertIsNone(parse(detail, detail))
-        for key, bad in (('probe_history', -1), ('ordinary_probes', 24), ('probes_left', 5), ('reserved_probes', 0),
+        for key, bad in (('probe_history', -1), ('ordinary_probes', 25), ('probes_left', 5), ('reserved_probes', 0),
                          ('alternate_probes', 5), ('cover_left', -1), ('available', 7), ('alternate_choice', 'skipped')):
             self.assertIsNone(parse(re.sub(rf'\b{key}=\S+', f'{key}={bad}', detail)), key)
         self.assertIsNone(parse(detail+' margin=0'))
@@ -773,7 +773,7 @@ class CivilianChoiceTests(unittest.TestCase):
         result=self.decide()
         self.assertIs(units[2],result[3])
         self.assertAlmostEqual(self.env["ScoreCivilianApproach"](1,6-sqrt(5),True,5,0,1),result[1])
-        self.assertEqual(9,result[5])
+        self.assertEqual(13,result[5])
         self.assertIn("alternate_probes=3 alternate_reason=ring alternate_choice=move",result[6])
 
     def test_alternate_declines_stale_history_or_manual_off(self):

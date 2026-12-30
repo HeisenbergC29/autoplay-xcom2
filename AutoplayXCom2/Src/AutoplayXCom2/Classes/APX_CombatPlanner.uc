@@ -726,7 +726,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             if (HunkerRecorder != none && (default.ReloadAbilities.Find(AbilityName) != INDEX_NONE
                 || default.HunkerAbilities.Find(AbilityName) != INDEX_NONE || default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE))
                 HunkerRecorder.RecordCombatCheck(UnitState, Ability, ContactHistoryIndex, SelfIndex, "self_value", CandidateScore);
-            if (CivilianDelay != none && CivilianMargin == 0 && iConditionalCandidate == 0
+            if (CivilianDelay != none && CivilianMargin >= 0 && iConditionalCandidate == 0
                 && (AbilityName == 'Reload' || default.OverwatchAbilities.Find(AbilityName) != INDEX_NONE))
                 CivilianDelay.NoteWait(UnitState, Ability, Candidate, SelfIndex, CandidateScore, AbilityName == 'Reload');
             if (PairOpening != none && AbilityName == 'HunkerDown' && CandidateScore > 0.0)
@@ -750,7 +750,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
             }
         }
     }
-    if (bFound && CivilianDelay != none && CivilianMargin == 0 && !bRoutineReloadPolicy
+    if (bFound && CivilianDelay != none && CivilianMargin >= 0 && !bRoutineReloadPolicy
         && CivilianDelay.PreferReload(UnitState, Action, TargetIndex, Score))
     {
         Action = CivilianDelay.Retained;
@@ -2786,11 +2786,11 @@ static function float ScoreAttack(XComGameState_Ability Ability,
         Result -= 8.0;
     if (CivilianMargin >= 0 && Shots == 1 && Target.AdditionalTargets.Length == 0
         && Ability.GetMyTemplate().AbilityMultiTargetStyle == none
-        && (bFinalCivilianThreat || bNearCivilian || (CivilianMargin == 0 && CivilianDelay != none)))
+        && (bFinalCivilianThreat || bNearCivilian || (CivilianMargin >= 0 && CivilianDelay != none)))
     {
         FullHitChance = Min(HitChance,
             Breakdown.ResultTable[eHit_Success] + Breakdown.ResultTable[eHit_Crit]);
-        if (CivilianMargin == 0 && CivilianDelay != none && !bFinalCivilianThreat)
+        if (CivilianMargin >= 0 && CivilianDelay != none && !bFinalCivilianThreat)
             return CivilianDelay.PriceAttack(SourceUnit, Ability, TargetUnit.ObjectID, Result,
                 EstimatedKillChance(MinHPDamage, MaxHPDamage, Health, FullHitChance), bNearCivilian);
         Result = class'APX_CivilianRescueKnowledge'.static.CivilianAttackScore(Result, CivilianMargin,

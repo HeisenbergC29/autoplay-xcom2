@@ -98,19 +98,31 @@ class OutlineFixture:
             found, complete = self.capture(player, visible, fields)
             return found
 
-        memory = NS(PinionsWitness=None, bDecisionPinions=False, DecisionFields=fields)
+        memory = NS(PinionsWitness=None, bDecisionPinions=False, DecisionFields=fields, DecisionOwner=0)
         view = NS(CaptureDecisionDetonations=capture,
                   EstimateDetonationExposure=lambda target: self.estimate(target, fields, complete))
         env = dict(self.native.env, Memory=memory, CaptureDecisionDetonations=capture, FMax=max,
+                   PreviousCopy=lambda: UCArray(fields),
                    NewPinions=lambda: pinions or NS(PreparePlanningEstimate=lambda *_:False),
                    EstimatePsi=lambda target: self.estimate_with_coverage(target, fields, complete))
+        refresh = function_body(self.native.source_text, "RefreshDelay")
+        env["RefreshDelay"] = compile_fragment("RefreshDelay", "Field,Queries", refresh,
+            dict(self.native.env, **self.native.helpers))
         for name, args in (
+                ("CaptureMarkedFields", "PlayerID,VisibleEnemies"),
                 ("CaptureDelayedThreats", "PlayerID,VisibleEnemies"),
                 ("ReadDelayedRisk", "Tile"),
                 ("CanReduceDelayedRisk", "Tile,Before"),
                 ("CheckRetainedPsiExit", "Start,End")):
             body = function_body(self.native.source_text, name)
-            body = re.sub(r"\b(PinionsWitness|bDecisionPinions|DecisionFields)\b", r"Memory.\1", body)
+            body = body.replace("Previous = DecisionFields;", "Previous = PreviousCopy();")
+            body = body.replace("Queries = 2 - DecisionFields.Length;", "Queries = [2 - DecisionFields.Length];")
+            body = body.replace("Queries <= 0", "Queries[0] <= 0")
+            body = re.sub(r"\b(PinionsWitness|bDecisionPinions|DecisionFields|DecisionOwner)\b", r"Memory.\1", body)
+            if name == "CaptureMarkedFields":
+                body = "Previous = PreviousCopy(); " + body
+                env[name] = compile_fragment(name, args, body, env)
+                continue
             body = body.replace("new(self) class'APX_PinionsKnowledge'", "NewPinions()")
             if name == "ReadDelayedRisk":
                 body = "PinionsDamage = PinionsCasts = 0;" + body
@@ -406,9 +418,9 @@ class DetonationDecisionTests(unittest.TestCase):
         body = body.replace("MoveAP = ReadDetonationPathAP(Cache, Path, Mobility, MaxAP, RejectReason, RejectStep, CacheLimit);",
                             "MoveAP, RejectReason, RejectStep = ReadPathAPDetails(Cache, Path, Mobility, MaxAP, CacheLimit);")
         body = body.replace("if (MoveAP == 0\n            || !CheckTimedObjectPath(Soldier, Path, ExtraRisk, RemainingConcealment, RemainingCover,\n"
-                            "                ExplosionSnapshot, RejectReason, RejectStep))",
+                            "                ExplosionSnapshot, RejectReason, RejectStep, Relief))",
                             "Safe = false; if (MoveAP != 0) Safe, ExtraRisk, RemainingConcealment, RemainingCover, "
-                            "RejectReason, RejectStep = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover, True); if (!Safe)")
+                            "RejectReason, RejectStep = CheckTimedObjectPath(Soldier, Path, RemainingConcealment, RemainingCover, True, Relief); if (!Safe)")
         body = body.replace("if (!Hazards.CanReduceDelayedRisk(Tile, Risk, Relief))",
                             "Reduces, Relief = Hazards.CanReduceDelayedRisk(Tile, Risk); if (!Reduces)")
         body = body.replace("Result = Path;", "Result = UCArray(Path);")
@@ -446,12 +458,12 @@ class DetonationDecisionTests(unittest.TestCase):
         body=body.replace("for (Step = 1; Step < NativePath.Length; ++Step)",
                           "for Step in range(1,NativePath.Length)")
         body,count=re.subn(r"if \(!Mission.CheckTimedObjectPath\((.*?)\)\)",
-            r"Safe, ExtraRisk, RemainingConcealment, RemainingCover, RetainedDetail, RejectStep = Mission.CheckTimedObjectPath(Soldier, NativePath, RemainingConcealment, RemainingCover, True); if (!Safe)",body,flags=re.S)
+            r"Safe, ExtraRisk, RemainingConcealment, RemainingCover, RetainedDetail, RejectStep = Mission.CheckTimedObjectPath(Soldier, NativePath, RemainingConcealment, RemainingCover, True, AvoidedBlast); if (!Safe)",body,flags=re.S)
         self.assertEqual(1,count)
         body=re.sub(r"return (true|false);",
             r"return (\1,RemainingConcealment,RemainingCover,ExitAP,MoveCost,ExtraRisk,Reason,"
             r"RetainedDetail,RetainedEdge)[:7 + 2 * Report];",body)
-        return compile_fragment("verify_retained_path","Soldier,Path,RemainingConcealment,RemainingCover,Report=False",body,self.env)
+        return compile_fragment("verify_retained_path","Soldier,Path,RemainingConcealment,RemainingCover,Report=False,AvoidedBlast=0",body,self.env)
 
     def bind_try_retained(self):
         """Adapt only the real scalar out args and native stat constants of the retained exit."""
@@ -461,7 +473,7 @@ class DetonationDecisionTests(unittest.TestCase):
             r"Clear, Relief, Reason = DetonationHazards.CheckRetainedPsiExit(Soldier.TileLocation, CandidatePath[CandidatePath.Length - 1]); if (!Clear)",body,flags=re.S)
         self.assertEqual(2,count)
         body,count=re.subn(r"if \(!VerifyRetainedDetonationPath\((.*?)\)\)",
-            r"Safe, RemainingConcealment, RemainingCover, CandidateAP, MoveCost, ExtraRisk, Reason, RetainedDetail, RetainedEdge = VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover, True); if (!Safe)",body,flags=re.S)
+            r"Safe, RemainingConcealment, RemainingCover, CandidateAP, MoveCost, ExtraRisk, Reason, RetainedDetail, RetainedEdge = VerifyRetainedDetonationPath(Soldier, CandidatePath, RemainingConcealment, RemainingCover, True, Relief); if (!Safe)",body,flags=re.S)
         self.assertEqual(1,count)
         body=body.replace("Mission.GetMoveAttackOptions(Soldier, VisibleEnemies, BestNow, BestAfter);",
                           "BestNow, BestAfter = Mission.GetMoveAttackOptions(Soldier, VisibleEnemies);")

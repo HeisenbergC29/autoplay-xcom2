@@ -255,7 +255,7 @@ static function bool IsVisibleRescueCivilian(XComGameState_Unit UnitState)
 {
     return UnitState != none && UnitState.GetTeam() == eTeam_Neutral
         && class'X2TacticalVisibilityHelpers'.static.IsUnitVisibleToLocalPlayer(UnitState.ObjectID, -1)
-        && UnitState.IsCivilian() && UnitState.IsAlive() && !UnitState.IsIncapacitated()
+        && UnitState.IsCivilian() && !UnitState.IsAlien() && UnitState.IsAlive() && !UnitState.IsIncapacitated()
         && !UnitState.bRemoved && !UnitState.bRemovedFromPlay && UnitState.RescueRingRadius > 0.0
         && UnitState.GetMyTemplate() != none && !UnitState.GetMyTemplate().bIsCosmetic;
 }

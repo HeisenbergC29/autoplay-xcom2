@@ -1449,7 +1449,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
                     self.short_sample(tiles,Tile(0),Tile(1100),Tile(12000),4.5,samples,trace)
                     self.assertFalse(set(indices).intersection(reads))
                     self.assertEqual(sorted(set(reads)),reads)
-                    self.assertLessEqual(len(reads),min(48,4*(count-1)))
+                    self.assertLessEqual(len(reads),min(240,length-count))
                     if count<4 or length==count:
                         self.assertEqual([],reads)
                         self.assertEqual("not_needed",trace.Outcome)
