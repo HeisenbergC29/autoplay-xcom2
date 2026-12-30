@@ -13,7 +13,26 @@ if ($errors.Count -gt 0) { throw ($errors.Message -join '; ') }
 if ($errors.Count -gt 0) { throw ($errors.Message -join '; ') }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Assert-True([bool] $Condition, [string] $Message) {
+    <#
+    .SYNOPSIS
+    Fail the disposable fixture when a collector contract was violated.
+    #>
     if (!$Condition) { throw $Message }
+}
+function Assert-Retained([scriptblock] $Act, [string] $Case, [string] $Expected = '') {
+    <#
+    .SYNOPSIS
+    Demand a terminating error and a byte-identical disposable test log.
+    #>
+    $before = (Get-FileHash -LiteralPath $launch).Hash
+    $failed = $false
+    try { & $Act }
+    catch {
+        if ($Expected -and !$_.Exception.Message.Contains($Expected)) { throw }
+        $failed = $true
+    }
+    Assert-True $failed "Expected refusal: $Case"
+    Assert-True ((Get-FileHash -LiteralPath $launch).Hash -eq $before) "Changed source: $Case"
 }
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('APX mission collector ' + [Guid]::NewGuid().ToString('N'))
 $logs = Join-Path $fixture 'Logs with spaces'
@@ -57,7 +76,7 @@ try {
     & $canonical -LogDirectory $logs -OutputPath $withSave -BackupLogs 0 -SavePath $save
     $archive = [IO.Compression.ZipFile]::OpenRead($withSave)
     try {
-        Assert-True ($null -ne $archive.GetEntry('Save/TestSave.XComSave')) 'Explicitly selected save missing.'
+        Assert-True (@($archive.Entries | Where-Object { $_.FullName.Replace('\', '/') -eq 'Save/TestSave.XComSave' }).Count -eq 1) 'Explicitly selected save missing.'
         Assert-True ($archive.Entries.Count -eq 3) 'Optional save payload count incorrect.'
     }
     finally { $archive.Dispose() }
@@ -73,6 +92,76 @@ try {
     try { & $collector -LogDirectory $logs -OutputPath $invalidSave -SavePath $launch } catch { $refused = $true }
     Assert-True $refused 'Arbitrary non-save file accepted.'
     Assert-True (!(Test-Path -LiteralPath $invalidSave)) 'Invalid save produced report.'
+    # Load the shipped functions and preserve a known-good stage for failure injection.
+    $reference = Join-Path $fixture 'known.zip'
+    . $canonical -LogDirectory $logs -OutputPath $reference -BackupLogs 0
+    Initialize-LogRemoval
+    $initial = [IO.File]::ReadAllText($launch)
+    $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    $bad = Join-Path $fixture 'bad.zip'
+    [IO.File]::WriteAllText($bad, 'not a zip')
+    Assert-Retained { Remove-ArchivedLaunchLog $logs $bad $manifestText $manifestFiles } 'corrupt report'
+    Assert-Retained { Remove-ArchivedLaunchLog $logs $reference ($manifestText.Replace('sha256','sha257')) $manifestFiles } 'manifest mismatch' 'ZIP manifest changed'
+    [IO.File]::WriteAllText($launch, $initial.Replace('s1', 's2'))
+    Assert-Retained { Remove-ArchivedLaunchLog $logs $reference $manifestText $manifestFiles } 'same-size replacement'
+    [IO.File]::AppendAllText($launch, ' more')
+    Assert-Retained { Remove-ArchivedLaunchLog $logs $reference $manifestText $manifestFiles } 'newer data'
+    $changed = Join-Path $fixture 'changed.zip'
+    [IO.File]::Copy($reference, $changed)
+    $zip = [IO.Compression.ZipFile]::Open($changed, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $entry = @($zip.Entries | Where-Object { $_.Name -eq 'Launch.log' })[0]
+        $edit = $entry.Open()
+        try { $edit.WriteByte(90) } finally { $edit.Dispose() }
+    }
+    finally { $zip.Dispose() }
+    [IO.File]::WriteAllText($launch, $initial)
+    Assert-Retained { Remove-ArchivedLaunchLog $logs $changed $manifestText $manifestFiles } 'tampered payload' 'ZIP contents changed'
+    Assert-Retained { & $collector -LogDirectory $logs -OutputPath $reference -RemoveLaunchLog } 'already exists' 'Output already exists'
+    $busy = Join-Path $fixture 'busy.zip'
+    $writer = [IO.File]::Open($launch, 'Open', 'ReadWrite', 'ReadWrite')
+    try {
+        Assert-Retained { & $collector -LogDirectory $logs -OutputPath $busy -RemoveLaunchLog } 'active writer'
+        Assert-True ([IO.File]::Exists($busy)) 'Live log snapshot not preserved.'
+    }
+    finally { $writer.Dispose() }
+
+    $clean = Join-Path $fixture 'clean.zip'
+    if ($windowsHost) {
+        & $collector -LogDirectory $logs -OutputPath $clean -RemoveLaunchLog
+        Assert-True (![IO.File]::Exists($launch)) 'Launch.log was not removed.'
+        [IO.File]::WriteAllText($launch, 'second game')
+        $second = Join-Path $fixture 'second.zip'
+        & $canonical -LogDirectory $logs -OutputPath $second -RemoveLaunchLog -BackupLogs 1 -SavePath $save
+        Assert-True (![IO.File]::Exists($launch)) 'Installed entry point did not remove the log.'
+        $zip = [IO.Compression.ZipFile]::OpenRead($second)
+        try { Assert-True ($zip.Entries.Count -eq 4) 'Explicit backup/save selection ignored.' }
+        finally { $zip.Dispose() }
+    }
+    else {
+        Assert-Retained { & $collector -LogDirectory $logs -OutputPath $clean -RemoveLaunchLog } 'non-Windows host' 'requires Windows'
+    }
+    $zip = [IO.Compression.ZipFile]::OpenRead($clean)
+    try {
+        Assert-True ($zip.Entries.Count -eq 2) 'Cleanup mode included old battles.'
+        $record = @($zip.Entries | Where-Object { $_.Name -eq 'Launch.log' })[0]
+        $reader = [IO.StreamReader]::new($record.Open())
+        try { Assert-True ($reader.ReadToEnd() -ceq $initial) 'Wrong Launch.log in published ZIP.' }
+        finally { $reader.Dispose() }
+    }
+    finally { $zip.Dispose() }
+    Assert-True ([IO.File]::ReadAllText($save) -ceq 'explicit save fixture') 'Save modified.'
+    Assert-True ((Get-FileHash -LiteralPath $output).Hash -eq $outputHash) 'Earlier ZIP changed.'
+    foreach ($name in @('old', 'new')) {
+        Assert-True ([IO.File]::ReadAllText((Join-Path $logs "Launch-backup-$name.log")) -ceq "$name backup") 'Backup changed.'
+    }
+    Write-Host "PASS: archive validation, retention on error, cleanup defaults. Windows deletion tested: $windowsHost."
     Write-Host 'PASS: collector parses; log-only snapshot, newest bounded backups, manifest hashes, optional explicit save, source preservation, overwrite refusal and missing-log checks.'
 }
 finally { Remove-Item -LiteralPath $fixture -Recurse -Force }
+
+# Exercise the exact executable used by the installed command on Windows CI.
+if ($windowsHost -and $PSVersionTable.PSEdition -eq 'Core') {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
+    if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell collector checks failed.' }
+}

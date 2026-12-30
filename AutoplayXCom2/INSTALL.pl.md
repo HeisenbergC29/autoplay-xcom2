@@ -209,6 +209,22 @@ Po misji, przed ponownym uruchomieniem gry, otwórz PowerShell w folderze
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Collect-MissionRecording.ps1'
 ```
 
+Po **zamknięciu gry**, przed kolejnym uruchomieniem, możesz zebrać raport
+i usunąć bieżący `Launch.log` jedną komendą z folderu `Diagnostics` na Windows.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Collect-MissionRecording.ps1' -RemoveLaunchLog
+```
+
+Ten wariant domyślnie pomija `Launch-backup*.log`. Obejmuje wszystkie bitwy
+oraz komunikaty diagnostyczne z bieżącego logu. Zachowaj ZIP, bo po operacji
+może być jedyną kopią. Skrypt ponownie otwiera ZIP, sprawdza manifest, rozmiary
+i sumy SHA-256, po czym porównuje zablokowany na wyłączność plik z kopią.
+Przy błędzie, zmianie pliku lub działającej grze pozostawia log i zgłasza
+przyczynę. Kopie historyczne, zapisy gry i wcześniejsze raporty pozostają
+na dysku. Gdy ponownie uruchomiłeś grę przed zebraniem raportu, użyj zwykłej
+komendy bez przełącznika, żeby objąć również poprzednie uruchomienia.
+
 Raport ZIP pojawi się w `<Dokumenty>\AutoplayXCom2-Reports`. Skrypt działa także
 po usunięciu pobranego folderu źródeł. Załącz raport do zgłoszenia wraz z poziomem
 trudności, wynikiem misji i stratami. Szczegóły: `docs/mission-recording.pl.md`

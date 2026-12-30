@@ -795,6 +795,22 @@ Załącz ten ZIP do rozmowy i dopisz poziom trudności, wynik, straty oraz czy
 wydawałeś rozkazy ręcznie. Skrypt kopiuje `Launch.log` i do trzech najnowszych
 kopii logu; nie zmienia ich i niczego nie wysyła samodzielnie.
 
+Po **zamknięciu gry**, przed kolejnym uruchomieniem, możesz zebrać raport
+i usunąć bieżący `Launch.log` jedną komendą z folderu `Diagnostics` na Windows.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File '.\Collect-MissionRecording.ps1' -RemoveLaunchLog
+```
+
+Ten wariant domyślnie pomija `Launch-backup*.log`. Obejmuje wszystkie bitwy
+oraz komunikaty diagnostyczne z bieżącego logu. Zachowaj ZIP, bo po operacji
+może być jedyną kopią. Skrypt ponownie otwiera ZIP, sprawdza manifest, rozmiary
+i sumy SHA-256, po czym porównuje zablokowany na wyłączność plik z kopią.
+Przy błędzie, zmianie pliku lub działającej grze pozostawia log i zgłasza
+przyczynę. Kopie historyczne, zapisy gry i wcześniejsze raporty pozostają
+na dysku. Gdy ponownie uruchomiłeś grę przed zebraniem raportu, użyj zwykłej
+komendy bez przełącznika, żeby objąć również poprzednie uruchomienia.
+
 Jeśli zachowałeś źródła, odpowiednikiem jest uruchomienie z ich katalogu:
 
 ```powershell
