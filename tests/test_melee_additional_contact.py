@@ -377,7 +377,7 @@ class MeleeContactSelectionTests(unittest.TestCase):
 
     def test_landing_changes_choice(self):
         """D13 shape with no fresh pod. Two distinct cones outweigh a close rifle alternative."""
-        body = function_body(self.combat.source, "ScoreLanding")
+        body = function_body(self.combat.source, "ScoreLanding").replace("class'APX_MissionPlanner'.static.", "Mission.")
         body = body.replace("class'APX_ConeTerrain'.static.", "Terrain.")
         body = re.sub(r"return ([^;]+);", r"return (\1,Detail);", body)
         enemies = {k:NS(ObjectID=k, bRemoved=False, IsMeleeOnly=lambda:True,
@@ -386,7 +386,7 @@ class MeleeContactSelectionTests(unittest.TestCase):
                    eStat_HP="eStat_HP", eStat_ShieldHP="eStat_ShieldHP", Terrain=NS(LandingWitness=lambda e,t:2, DropCost=lambda s,t:12,
                        AdjacentBlast=lambda t:0, BlastCost=lambda n,h:18), IsVisibleHostile=lambda *a:True,
                    UCArray=UCArray, INDEX_NONE=-1, XWORLD=NS(TileHasFloorThatIsDestructible=lambda t:False),
-                   Cover=NS(PossibleBlastSource=lambda *a:0))
+                   Mission=NS(LandingSupportCost=lambda *_:0), Cover=NS(PossibleBlastSource=lambda *a:0))
         score = compile_fragment("ScoreLanding","Soldier,Target,Tile,VisibleEnemies,Snapshot,Detail",
             "Penalty=0; OtherLevel=0; BlastID=0; FloorRisk=0; WorldCount=0; Seen=UCArray();" + body, env)
         self.combat.env["ScoreLanding"] = score

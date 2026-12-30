@@ -13,7 +13,7 @@ from test_routine_contact_budget_v55 import compile_fragment
 from test_ui_gating import CLASSES, function_body
 
 SOURCE = (CLASSES / "APX_AidExposure.uc").read_text(encoding="utf-8-sig")
-FIELDS = ("Lanes,PullOnly,Defense,PullID,BindID,Bonus,LandingGate,Geometry,Positions,"
+FIELDS = ("Paired,GunValue,Lanes,PullOnly,Defense,PullID,BindID,Bonus,LandingGate,Geometry,Positions,"
           "LastSight,LastLanding,MoverID,RejectedIndex,ComparedMovers,bIncomplete,LastImpact,LastApproach,LastFuture,OrdinaryRisk,"
           "RetreatMoverID,RetreatBefore,RetreatAfter,RetreatBindSource,RetreatDetail")
 
@@ -31,7 +31,7 @@ def adapt(name, body):
     defaults = {"CollectPulls": "bOther=false;", "Threatens": "Sight=NS(); bPossible=false;",
                 "RiskAt": "Total=0; Worst=0;"}
     defaults["CaptureMovement"] = "Known=UCArray();"
-    defaults["MovementRisk"] = "Sample=NS(AbilityID=0,FloorValue=0,BindSource=0);"
+    defaults["MovementRisk"] = "Sample=NS(AbilityID=0,FloorValue=0,BindSource=0,PairCost=0);"
     return "global " + FIELDS + ";" + defaults.get(name, "") + body
 
 
@@ -150,7 +150,7 @@ class AidExposureTests(unittest.TestCase):
 
         return bind_view(NS(X2Ability_Viper=NS(BindSustainedEffectName="BindSustainedEffect"),
             X2Effect_ViperBindSustained=lambda effect: effect, Approaches=UCArray(),NewApproach=getattr(self,"new_approach",unavailable),
-            NewImpact=getattr(self,"new_impact",fallback), Positions=UCArray(), ComparedMovers=UCArray(), RetreatMoverID=0, MoverID=0, int=int,
+            Paired=None,APX_PairedControl=NS(Capture=lambda *_:None), NewImpact=getattr(self,"new_impact",fallback), Positions=UCArray(), ComparedMovers=UCArray(), RetreatMoverID=0, MoverID=0, int=int,
             APX_PullGeometry=getattr(self, "geometry", None) or self.clear_geometry(), NS=NS, UCArray=UCArray, Lanes=UCArray(), PullOnly=UCArray(), Defense=0,
             PullID=0, BindID=0, Bonus=0, DecisionIndex=0, NewView=self.view, INDEX_NONE=-1, XCOMHISTORY=self.fx.h,
             XWORLD=self.t.XWORLD, XComGameState_Unit=lambda x:x, XComGameState_Ability=lambda x:x,

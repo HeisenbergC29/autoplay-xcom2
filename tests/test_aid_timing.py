@@ -18,7 +18,7 @@ COMBAT = CLASSES / "APX_CombatPlanner.uc"
 DECISION = decision_flow(CONTROLLER)
 FIELDS = "Routes Contacts PossibleReactions RemainingPairs OtherIndex OtherID CooldownTurns DefenseBonus " \
          "PointCost OtherValue OriginRisk EndRisk TransitRisk OtherBasis Reaction Reason " \
-         "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl " \
+         "UnknownMobility PossibleCover ProjectedValue Exposure OriginControl EndControl OtherControl OriginGun EndGun " \
          "OriginPullID OriginBindID OtherPullID OtherBindID EndPullID EndBindID bRouteCompared OriginLanding EndLanding OtherLanding " \
          "Driver Caster CastID CastSlot TravelerID StationaryFocusID AttackID AttackTargetID AttackValue AfterCast AfterShot " \
          "bCastBlocksMove bShotBlocksMove ReactionLanes"
@@ -186,7 +186,7 @@ class AidChoice(unittest.TestCase):
                     IsVisibleHostile=lambda source, enemy, refs: enemy is self.enemy)
         mission = CLASSES / "APX_MissionPlanner.uc"
         risk = lambda who, enemy, tile: self.exposed.get(tile, 30)
-        planner = NS(HasLegalMove=lambda s: self.route_ok, ThreatRiskAtTile=risk,
+        planner = NS(AidGunValue=lambda *_:0, HasLegalMove=lambda s: self.route_ok, ThreatRiskAtTile=risk,
                      CombinedExposure=load_uc_function(mission, "CombinedExposure"),
                      ActionPointsAfterBlueMove=self.project, CanAttackWithActionPoints=lambda a, s, p: len(p) > 0)
         cost = function_body(mission.read_text(encoding="utf-8-sig"), "ReadDetonationPathAP")

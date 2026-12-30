@@ -216,3 +216,19 @@ function float EstimateRisk(int MovingID, TTile Tile)
     }
     return Risk;
 }
+
+/** Penalize entering or remaining within an observed throw envelope.
+ * Dispersal already prices relief. Unknown endpoints earn no advantage here.
+ */
+function float MovePenalty(XComGameState_Unit Soldier, const out array<TTile> Path)
+{
+    local float Before, After;
+
+    if (Path.Length < 2 || Path[0] != Soldier.TileLocation || !IsCurrent())
+        return 0.0;
+    Before = EstimateRisk(Soldier.ObjectID, Soldier.TileLocation);
+    After = EstimateRisk(Soldier.ObjectID, Path[Path.Length - 1]);
+    if (Before < 0.0 || After <= 0.0 || After < Before)
+        return 0.0;
+    return FMin(18.0, 2.0 * After + 4.0 * (After - Before));
+}

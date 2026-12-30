@@ -57,9 +57,9 @@ class PriorityContactTileTests(unittest.TestCase):
             return pairs-56,tiles-7,los-2
 
         result=self.route.budget_flow(consume,False,64,1024,128,512,later_units=3)
-        self.assertEqual([(1024,32,512,False)],observed)
+        self.assertEqual([(1024,30,512,False)],observed)
         self.assertEqual((64,968,121,510),result)
-        self.assertEqual(40,self.route.share(result[2],3))
+        self.assertEqual(37,self.route.share(result[2]-self.route.reserve(128),3))
         # Patrol and existing/recent contact keep the unsliced tile pool.
         observed.clear()
         active=self.route.budget_flow(consume,True,64,1024,128,512,later_units=3)
@@ -274,7 +274,7 @@ class PriorityContactTileTests(unittest.TestCase):
         self.assertIn("steps=7",old.dispatch[0][1])
         new=self.squad(True)
         self.assertEqual(8,len(new.records))
-        self.assertEqual((4,0,56,"clear_current_snapshot_only",new.winner[-1],7,0,91),new.records[-1])
+        self.assertEqual((4,0,56,"clear_current_snapshot_only",new.winner[-1],7,0,83),new.records[-1])
         self.assertEqual((700,84,508),new.remaining)
         self.assertEqual((4,new.winner[-1],60,True),
             (new.selected[0].ObjectID,new.selected[1][-1],new.selected[2],new.selected[3]))

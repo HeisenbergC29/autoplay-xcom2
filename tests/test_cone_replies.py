@@ -19,7 +19,7 @@ from uc_math import load_uc_function
 
 SOURCE = CHECKS.without_comments((CLASSES / "APX_ConeReplies.uc").read_text())
 FIELDS = "History Frame Victim AssessedTile OriginScan HistoryIndex PlayerID Health Shield Armor Contacts Hits bReady " \
-         "FirstGate RejectedUnit RejectedObject Missing Outside Standing Approaching RawLow RawHigh LossLow LossHigh ShieldLow ShieldHigh"
+         "FirstGate RejectedUnit RejectedObject Missing Outside Standing Approaching OrdinaryHigh CriticalLow RawLow RawHigh LossLow LossHigh ShieldLow ShieldHigh"
 tile, ref = melee.tile, melee.ref
 
 
@@ -130,6 +130,8 @@ class ConeTests(unittest.TestCase):
         template = attack.GetMyTemplate()
         template.AbilityCosts[0].GetPointCost = Mock(return_value=1)
         aim = template.AbilityToHitCalc
+        # Ordinary-only fixtures keep their original isolation of the shield model.
+        aim.bAllowCrit = aim.bHitsAreCrits = False
         aim.Class = "X2AbilityToHitCalc_StandardMelee"
         aim.IsA = lambda kind:kind == aim.Class
         cursor = template.AbilityTargetStyle
@@ -153,6 +155,7 @@ class ConeTests(unittest.TestCase):
         env = vars(view)
         env.update({k:0 for k in FIELDS.split()})
         env.update(FirstGate="", History=None, Hits=UCArray(), Contacts=UCArray(), TACTICALRULES=self.rules,
+                   X2AbilityToHitCalc_StandardAim=lambda x:x, X2Effect_ApplyWeaponDamage=lambda x:x,
                    APX_MeleeReplies=replies, APX_BindMiss=NS(PostShieldDamage=self.damage),
                    APX_SquadPlanner=NS(IsLocalSoldier=self.local),
                    XComGameState_Effect=lambda x:x, eStat_HP="hp", eStat_ShieldHP="shield", NS=NS)
@@ -167,6 +170,26 @@ class ConeTests(unittest.TestCase):
         t = self.reader()
         self.assertEqual(valid, t.Evaluate(self.victim, 7, self.f.visible, destination or self.victim.TileLocation))
         return t
+
+    def test_single_critical_cone(self):
+        """v205 D38. Keep the critical endpoint separate and apply shield and HP caps once."""
+        self.f.visible[:] = [ref(63507)]
+        strike = self.objects[63507].strike
+        aim = strike.GetMyTemplate().AbilityToHitCalc
+        aim.bAllowCrit = True
+        for hp in range(4, 8):
+            self.stats["hp"] = hp
+            t = self.scan()
+            self.assertEqual((3,4,5,6), (t.RawLow,t.OrdinaryHigh,t.CriticalLow,t.RawHigh))
+            self.assertEqual((min(hp,6), int(hp <= 6)), (t.LossHigh,t.Threat()))
+        self.stats.update(hp=5,shield=2)
+        self.assertEqual((4,0), (self.scan().LossHigh,self.scan().Threat()))
+        aim.bAllowCrit = False
+        self.assertEqual(4, self.scan().RawHigh)
+        aim.bHitsAreCrits = True
+        self.assertEqual(6, self.scan().RawHigh)
+        strike.hit.EffectDamageValue.Crit = -1
+        self.assertEqual(-1, self.scan().Threat())
 
     def test_roof(self):
         """D13–17 share the roof threat. Two distinct responses survive duplicate entries."""

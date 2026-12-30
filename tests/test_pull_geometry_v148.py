@@ -366,6 +366,21 @@ class PullGeometryTests(unittest.TestCase):
         self.assertFalse(self.view.ComparedMovers)
         self.assertEqual(0,self.world.reads)
 
+    def test_partner_premium_in_decision_and_report(self):
+        """Apply one partner warning even above the floor, then verify the serialized pair."""
+        end = tile(26)
+        self.world.walls.add(key(end))
+        self.view.Paired = NS(Begin=lambda _:None, Cost=lambda u,t,source:18 if t == u.TileLocation and source else 0)
+        self.assertTrue(self.rank(end,77,4))
+        self.assertEqual(95, self.view.MovementRisk(self.unit,self.unit.TileLocation,77))
+        details = self.marker(UCArray([self.unit.TileLocation,end]))
+        choice = "kind=move|unit=12|move_planner=mission|x=26|y=20|z=1|accepted=True"
+        decision, _ = self.report(details,choice)
+        sample, = decision["pull_geometry"]
+        self.assertEqual((18,95),(sample["origin"]["pair_cost"],sample["origin"]["adjusted"]))
+        self.assertNotIn("pair_cost",sample["end"])
+        self.assertNotIn("pull_geometry",self.report(details.replace("origin_pair_cost=18","origin_pair_cost=36"),choice)[0])
+
     def test_proposal_and_damaged_evidence(self):
         """A different actor, endpoint, revision or malformed row cannot claim this movement."""
         end = tile(26)

@@ -83,6 +83,7 @@ private static function float ScoreLanding(XComGameState_Unit Soldier, XComGameS
         return 0.0;
     if (Seen.Length >= 2)
         Penalty = 18.0;
+    Penalty += class'APX_MissionPlanner'.static.LandingSupportCost(Soldier, Tile);
     if (WorldCount > 0)
     {
         if (`XWORLD.TileHasFloorThatIsDestructible(Tile))
@@ -441,7 +442,8 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                         && (AbilityName == 'StandardShot'
                             || AbilityName == 'PistolStandardShot'
                             || AbilityName == 'SniperStandardFire')
-                        && CandidateScore > 5.0)
+                        && CandidateScore > 5.0
+                        && class'APX_RevealedFocus'.static.Qualifies(UnitState, TargetUnit, KillChance))
                         CandidateScore += class'APX_RevealedFocus'.static.LegalShotFocusBonus(
                             true, true, true, true,
                             TargetUnit.GetCurrentStat(eStat_HP)
@@ -788,7 +790,8 @@ static function float RetainedStandardPrice(XComGameState_Unit Soldier, XComGame
         Prices.BeginStandard(Soldier, WeaponAction, Cache, Cache.LastUpdateHistoryIndex, -1);
     }
     Value = ScoreAttack(WeaponAction, Target, Enemy, true, -1, false, false, Kill, MissRelease, none, Prices);
-    if (FocusID > 0 && Enemy.ObjectID == FocusID && Value > 5.0)
+    if (FocusID > 0 && Enemy.ObjectID == FocusID && Value > 5.0
+        && class'APX_RevealedFocus'.static.Qualifies(Soldier, Enemy, Kill))
         Value += class'APX_RevealedFocus'.static.LegalShotFocusBonus(true, true, true, true,
             Enemy.GetCurrentStat(eStat_HP) / FMax(1.0, Enemy.GetMaxStat(eStat_HP)));
     return Value;
@@ -3752,7 +3755,7 @@ static function float ScoreSupport(XComGameState_Unit SourceUnit,
     optional APX_AidReview AidReview, optional int RecipientID)
 {
     local int RangedThreats, NearbyMelee;
-    local float Risk, Health, Maximum, Value;
+    local float Risk, Health, Maximum, Value, KitValue;
     local string Gate;
 
     if (AbilityName != 'AidProtocol')
@@ -3773,17 +3776,19 @@ static function float ScoreSupport(XComGameState_Unit SourceUnit,
     }
     else
         Risk = DefensiveRisk(TargetUnit, VisibleEnemies, RangedThreats, NearbyMelee);
+    KitValue = 0.0;
     Value = ScoreAidDefense(Health / FMax(1.0, Maximum), Risk, RangedThreats);
     if (Exposure != none)
     {
-        Value += Exposure.Bonus;
+        Value += Exposure.Bonus + Exposure.GunValue;
         // A small tie-breaker only after a real defense need is established.
         if (Value > 0.0 && TargetUnit == SourceUnit
             && class'APX_MedicalApproach'.static.HasLastKit(SourceUnit))
-            Value += 4.0;
+            KitValue = 4.0;
+        Value += KitValue;
     }
     if (AidReview != none)
-        AidReview.Price(RecipientID, Health, Maximum, RangedThreats, Risk, Value, Exposure);
+        AidReview.Price(RecipientID, Health, Maximum, RangedThreats, Risk, Value, Exposure, KitValue);
     return Value;
 }
 

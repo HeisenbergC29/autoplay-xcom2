@@ -26,6 +26,8 @@ var privatewrite array<TTile> Path;
 var privatewrite float MoveScore;
 var privatewrite bool bCompared;
 var private bool bRanged, bChainOnly;
+var private int ExitProbes;
+var private string FirstVeto;
 
 /** Preserve special rescues and linked kills, and decline the comparison
  * when the current legal shot could retain an action, including a free one.
@@ -184,7 +186,7 @@ private function bool ChainOrigin(const out AvailableAction Action, int Slot)
     return true;
 }
 
-/** Require at least two distinct cone sources with complete geometry.
+/** Include one confirmed critical threat even without a second attacker.
  * Decline before paying for the route if even one shot branch could
  * remove the lethal threshold. All losses are capped at current HP.
  */
@@ -199,7 +201,8 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
         return ChainOrigin(Action, Slot);
     }
     Reason = "below_threshold";
-    if (Here.Standing + Here.Approaching < 2 || Here.Threat() < 1)
+    if (Here.Threat() < 1 || (Here.Standing + Here.Approaching < 2
+        && (Here.PositionFor(TargetID) <= 0 || Here.RawHigh <= Here.OrdinaryHigh)))
         return ChainOrigin(Action, Slot);
     bCompared = true;
     if (!ReadShot(Action, Slot) || !StillLethal())
@@ -215,7 +218,7 @@ private function bool ReadOrigin(const out AvailableAction Action, int Slot,
         return false;
     // A possible lethal pair needs additional evidence of environmental
     // exposure and a shot unable to remove an attacker (StillLethal).
-    if (Here.Threat() == 1 && !HereTerrain.bExposedFloor && !HereTerrain.bReadyBlast
+    if (Here.Threat() == 1 && Here.RawHigh == Here.OrdinaryHigh && !HereTerrain.bExposedFloor && !HereTerrain.bReadyBlast
         && HereTerrain.PossibleBlastID == 0)
     {
         Reason = "possible_only";
@@ -272,6 +275,57 @@ private function bool VerifyRoute(APX_Controller Driver, APX_ExplosiveCoverKnowl
             return false;
     }
     return true;
+}
+
+/** Apply the same vetoes to retained and newly proposed paths. Budgets
+ * are shared across attempts and no path can override an active hazard.
+ */
+private function bool SafeExit(APX_Controller Driver, APX_ExplosiveCoverKnowledge Snapshot,
+    const out array<StateObjectReference> Known, bool bComplete,
+    out int Concealment, out int Cover, out int Detectors, out int Tiles, out int LOS)
+{
+    Away = none;
+    AwayTerrain = none;
+    bRanged = false;
+    Detail = "";
+    return VerifyRoute(Driver, Snapshot, Concealment, Cover) && CheckRanged()
+        && CheckContacts(Known, bComplete, Detectors, Tiles, LOS) && ReadExit(Snapshot, Cover);
+}
+
+/** For a lethal critical from the target of a non-finishing shot, try two
+ * diverse blue exits. A stale frame, failed dispatch or changed path ends
+ * the comparison. The score is a survival preference, not projected fire.
+ */
+private function bool TryAlternatives(APX_Controller Driver, APX_ExplosiveCoverKnowledge Snapshot,
+    const out array<StateObjectReference> Known, bool bComplete,
+    out int Concealment, out int Cover, out int Detectors, out int Tiles, out int LOS)
+{
+    local APX_ConeEscape Escape;
+
+    if (ShotKill != 0.0 || ShotAP < 2 || !bComplete || Here.Threat() < 1
+        || Here.RawHigh <= Here.OrdinaryHigh || Here.PositionFor(TargetID) <= 0
+        || Reason == "move_unavailable" || Reason == "route_shape"
+        || Reason == "retained_exit_native_path_rejected"
+        || class'APX_AidTiming'.static.MoveRejected(Soldier))
+        return false;
+    Escape = new class'APX_ConeEscape';
+    if (!Escape.Begin(Soldier, TargetID, DecisionIndex, Path))
+        return false;
+    FirstVeto = Reason $ "." $ Detail;
+    while (ExitProbes < 2 && Cover > 0 && Driver.IsCurrentAidDecision(DecisionIndex))
+    {
+        ++ExitProbes;
+        Reason = "alternate_path_unavailable";
+        if (!Escape.BuildNext(Path))
+            continue;
+        if (SafeExit(Driver, Snapshot, Known, bComplete, Concealment, Cover, Detectors, Tiles, LOS)
+            && MoveAP == 1 && Here.Matches(Soldier, Soldier.TileLocation))
+        {
+            MoveScore = 3.0;
+            return true;
+        }
+    }
+    return false;
 }
 
 /** A reduction in melee pressure cannot pay for increased ranged exposure
@@ -415,8 +469,8 @@ function bool CapturePriorities(bool bObjective, bool bHeal, bool bCivilian,
     return bObjective || bHeal || bCivilian || bPatrol || bStaging || bMeleeFocus || bStrike || bBlast;
 }
 
-/** Enter only for a winning ordinary shot. One comparison, one native
- * path rebuild, at most eight visible contacts. All work shares controller
+/** Enter only for a winning ordinary shot. One comparison and at most
+ * two additional exits for a critical threat, up to eight visible contacts. All work shares controller
  * budgets. False keeps the existing order subject to final revalidation.
  */
 function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int HistoryIndex,
@@ -425,7 +479,7 @@ function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int H
     const out array<StateObjectReference> Known, bool bComplete,
     out int RemainingConcealment, out int RemainingCover, out int Detectors, out int Tiles, out int LOS)
 {
-    if (Soldier != none || Driver == none || UnitState == none || Enemies.Length < 2 || Enemies.Length > 8)
+    if (Soldier != none || Driver == none || UnitState == none || Enemies.Length < 1 || Enemies.Length > 8)
         return false;
     Soldier = UnitState;
     DecisionIndex = HistoryIndex;
@@ -455,12 +509,13 @@ function bool Compare(APX_Controller Driver, XComGameState_Unit UnitState, int H
     if (!ReadOrigin(Action, Slot, Snapshot, RemainingCover))
         return false;
     bSupportWindow = !bChainOnly && Here.Standing + Here.Approaching == 2 && Here.PositionFor(TargetID) > 0;
-    if (!ReadMove(Routes))
-        return false;
-    if (!VerifyRoute(Driver, Snapshot, RemainingConcealment, RemainingCover)
-        || !CheckRanged() || !CheckContacts(Known, bComplete, Detectors, Tiles, LOS)
-        || !ReadExit(Snapshot, RemainingCover))
-        return false;
+    if (!ReadMove(Routes) || !SafeExit(Driver, Snapshot, Known, bComplete,
+        RemainingConcealment, RemainingCover, Detectors, Tiles, LOS))
+    {
+        if (!TryAlternatives(Driver, Snapshot, Known, bComplete,
+            RemainingConcealment, RemainingCover, Detectors, Tiles, LOS))
+            return false;
+    }
     Reason = "stale";
     if (!Driver.IsCurrentAidDecision(DecisionIndex) || !Here.Matches(Soldier, Soldier.TileLocation))
         return false;
@@ -489,6 +544,18 @@ private function string ReplyFields(APX_ConeReplies Scan)
         Result = Result $ "/" $ Ref.ObjectID $ "." $ Scan.PositionFor(Ref.ObjectID);
     }
     return Result;
+}
+
+/** Emit raw landed bounds independently of HP clipping. A possible
+ * critical is an upper scenario with unknown probability. A miss does
+ * zero direct unit damage for this supported family.
+ */
+private function string ConeBounds()
+{
+    if (Here == none || Here.Threat() < 0 || Here.RawLow <= 0)
+        return "raw_cone=unknown";
+    return "raw_cone=" $ Here.RawLow $ "-" $ Here.OrdinaryHigh
+        $ "/" $ Here.CriticalLow $ "-" $ Here.RawHigh $ "/0";
 }
 
 /** Preserve positive floor, cover, blast and world-hit observations apart
@@ -527,5 +594,6 @@ function string Describe(float ShotScore)
         @ "miss_kill_pct=" $ MissKill @ "on_survival=" $ ReplyFields(Here)
         @ "on_kill=" $ SurvivingLow $ "/" $ SurvivingHigh @ "after_move=" $ ReplyFields(Away)
         @ "terrain_here=" $ TerrainFields(HereTerrain) @ "terrain_away=" $ TerrainFields(AwayTerrain)
+        @ "alternate_probes=" $ ExitProbes @ "first_veto=" $ FirstVeto @ ConeBounds()
         @ Priorities @ "chain_only=" $ string(bChainOnly) @ "detail=" $ Detail;
 }

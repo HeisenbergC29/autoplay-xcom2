@@ -836,6 +836,14 @@ static function int RoutineDetectorBudget(int Configured)
     return Clamp(Configured, 1, 1024);
 }
 
+/** Leave room for a full 32-tile ordinary path even with a small configured
+ * budget. Reserve up to one short partner search from the original pool.
+ */
+static function int ContactReserve(int InitialTiles)
+{
+    return Min(8, Max(0, InitialTiles - 32));
+}
+
 /**
  * Allocate the remaining shared tile work across acting own units, including
  * this one. Unspent work returns to the same decision pool; no new allowance.

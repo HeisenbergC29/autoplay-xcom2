@@ -1737,26 +1737,17 @@ function bool HasQualifiedFollowup(XComGameState_Unit SourceUnit, XComGameState_
     local WeaponDamageValue MinDamage, MaxDamage;
     local int Chance, AllowsShield;
     local float Armor, MinHPDamage;
-    local name AbilityName;
 
     if (RemainingHealth <= 0.0)
         return false;
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
     {
-        if (Ally.ObjectID == SourceUnit.ObjectID || !Ally.IsAbleToAct()
-            || Ally.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID()
-            || Ally.GetTeam() != eTeam_XCom || Ally.GetMyTemplate().bIsCosmetic
-            || !`TACTICALRULES.GetGameRulesCache_Unit(Ally.GetReference(), Cache))
+        if (!FreshHelper(SourceUnit, Ally, Cache))
             continue;
         foreach Cache.AvailableActions(Candidate)
         {
-            if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
-                continue;
-            Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+            Shot = FollowupShot(Ally, Candidate);
             if (Shot == none)
-                continue;
-            AbilityName = Shot.GetMyTemplateName();
-            if (AbilityName != 'StandardShot' && AbilityName != 'SniperStandardFire' && AbilityName != 'PistolStandardShot')
                 continue;
             foreach Candidate.AvailableTargets(Target)
             {
@@ -1779,6 +1770,51 @@ function bool HasQualifiedFollowup(XComGameState_Unit SourceUnit, XComGameState_
     return false;
 }
 
+/** Require an available local shooter and a current cache for this unit. */
+private static function bool FreshHelper(XComGameState_Unit SourceUnit, XComGameState_Unit Ally,
+    out GameRulesCache_Unit Cache)
+{
+    return Ally.ObjectID != SourceUnit.ObjectID && !Ally.bRemoved
+        && class'APX_SquadPlanner'.static.IsLocalSoldier(Ally, SourceUnit.GetAssociatedPlayerID())
+        && !Ally.IsMindControlled() && Ally.IsAbleToAct() && Ally.NumActionPoints() > 0
+        && `TACTICALRULES.GetGameRulesCache_Unit(Ally.GetReference(), Cache)
+        && Cache.UnitObjectRef.ObjectID == Ally.ObjectID
+        && Cache.LastUpdateHistoryIndex == `XCOMHISTORY.GetCurrentHistoryIndex();
+}
+
+/** Resolve one direct fire action for both damage and cover comparisons. */
+private static function XComGameState_Ability FollowupShot(XComGameState_Unit Ally, const out AvailableAction Candidate)
+{
+    local XComGameState_Ability Shot;
+
+    if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered || Candidate.bFreeAim)
+        return none;
+    Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Candidate.AbilityObjectRef.ObjectID));
+    if (Shot == none || Shot.bRemoved || Shot.OwnerStateObject.ObjectID != Ally.ObjectID
+        || Shot.GetMyTemplate() == none || (Shot.GetMyTemplateName() != 'StandardShot'
+        && Shot.GetMyTemplateName() != 'SniperStandardFire' && Shot.GetMyTemplateName() != 'PistolStandardShot')
+        || !class'APX_SquadPlanner'.static.HasAmbushShotAmmo(Ally, Shot)
+        || Shot.GetMyTemplate().CanAfford(Shot, Ally) != 'AA_Success')
+        return none;
+    return Shot;
+}
+
+/** A cover change cannot improve an already certain shot. Bound the
+ * opportunity by both missing aim and a conventional cover modifier.
+ */
+static function float CoverAimValue(int Aim, bool bHigh)
+{
+    local float Limit;
+
+    if (Aim <= 0 || Aim >= 100)
+        return 0.0;
+    Limit = 20.0;
+    if (bHigh)
+        Limit = 40.0;
+    return 0.2 * FMin(Limit, 100.0 - float(Aim));
+}
+
+/** Count each current armed follow-up once. A blast may leave cover intact. */
 function float CoverOpeningValue(XComGameState_Unit SourceUnit, XComGameState_Unit Enemy)
 {
     local XComGameState_Unit Ally;
@@ -1786,49 +1822,35 @@ function float CoverOpeningValue(XComGameState_Unit SourceUnit, XComGameState_Un
     local GameRulesCache_Unit UnitCache;
     local AvailableAction Candidate;
     local AvailableTarget Target;
-    local float Angle, Result;
+    local float Angle, Result, BestAim;
     local vector EnemyLocation, AllyLocation;
-    local bool bFollowUp;
+    local ECoverType Cover;
+    local ShotBreakdown Breakdown;
 
     EnemyLocation = `XWORLD.GetPositionFromTileCoordinates(Enemy.TileLocation);
     foreach `XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Ally)
     {
-        if (Ally.ObjectID == SourceUnit.ObjectID || !Ally.IsAbleToAct()
-            || Ally.GetAssociatedPlayerID() != SourceUnit.GetAssociatedPlayerID()
-            || Ally.GetTeam() != eTeam_XCom || Ally.GetMyTemplate().bIsCosmetic)
+        if (!FreshHelper(SourceUnit, Ally, UnitCache))
             continue;
-        // Native const out vector inputs still require addressable variables.
         AllyLocation = `XWORLD.GetPositionFromTileCoordinates(Ally.TileLocation);
-        if (`XWORLD.GetCoverTypeForTarget(AllyLocation, EnemyLocation, Angle) == CT_None
-            || !`TACTICALRULES.GetGameRulesCache_Unit(Ally.GetReference(), UnitCache))
+        Cover = `XWORLD.GetCoverTypeForTarget(AllyLocation, EnemyLocation, Angle);
+        if (Cover == CT_None)
             continue;
-        bFollowUp = false;
+        BestAim = 0.0;
         foreach UnitCache.AvailableActions(Candidate)
         {
-            if (Candidate.AvailableCode != 'AA_Success' || !Candidate.bInputTriggered
-                || Candidate.bFreeAim)
-                continue;
-            Shot = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(
-                Candidate.AbilityObjectRef.ObjectID));
-            if (Shot == none || (Shot.GetMyTemplateName() != 'StandardShot'
-                && Shot.GetMyTemplateName() != 'SniperStandardFire'
-                && Shot.GetMyTemplateName() != 'PistolStandardShot'))
+            Shot = FollowupShot(Ally, Candidate);
+            if (Shot == none)
                 continue;
             foreach Candidate.AvailableTargets(Target)
             {
                 if (Target.PrimaryTarget.ObjectID == Enemy.ObjectID)
-                {
-                    Result += 4.0;
-                    bFollowUp = true;
-                    break;
-                }
+                    BestAim = FMax(BestAim, CoverAimValue(Shot.GetShotBreakdown(Target, Breakdown), Cover == CT_Standing));
             }
-            // Count one opportunity per ally, even with several loaded weapons.
-            if (Result >= 12.0)
-                return 12.0;
-            if (bFollowUp)
-                break;
         }
+        Result += BestAim;
+        if (Result >= 12.0)
+            return 12.0;
     }
     return Result;
 }

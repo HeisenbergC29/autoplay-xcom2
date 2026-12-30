@@ -175,6 +175,22 @@ class RecipientEvidence(unittest.TestCase):
         self.assertEqual('incomplete', report(f.records[:1])[0]['aid_review']['offers'][0]['gate'])
         self.assertNotIn('aid_review', report(f.records + f.records)[0])
 
+    def test_rifle_risk_across_native_slots(self):
+        """One exposed ally faces a lethal shot. Preserve both that premium and the caster kit."""
+        scene = exposure.AidExposureTests()
+        scene.setUp()
+        case = orders.Encounter(targets=(11,12), fixture=scene.fx)
+        case.f.exposed.update({0:30,10:30})
+        case.f.source.last_kit = True
+        case.t.APX_MissionPlanner.AidGunValue = lambda u,*_:10 if u.ObjectID == 12 else 0
+        view = observer(case)
+        scan(case,view)
+        view.Queue(case.t.MissionRecorder)
+        offer, = report(case.f.records, revision=206)[0]['aid_review']['offers']
+        caster, ally = offer['recipients']
+        self.assertEqual((4,10), (caster['kit_value'],ally['gun_value']))
+        self.assertEqual(0, ally['kit_value'])
+
     def test_control_floor_and_bypassed_defense(self):
         """Use the installed chain and real RiskAt to distinguish a floor from ordinary exposure."""
         scene = exposure.AidExposureTests()
