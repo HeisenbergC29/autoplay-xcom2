@@ -980,6 +980,33 @@ private static function float EscapePremium(float Relief, float Health, float Be
     return FClamp((Relief - 40.0) * 0.1 - ShotValue * 0.04, 0.0, 6.0);
 }
 
+/** Preserve a verified escape from a lethal cone. If the second move
+ * still leaves the wounded soldier in reach, price the lost joint volley
+ * on a regenerating attacker. Unknown geometry gives no extra charge.
+ */
+private static function float LostVolleyCost(XComGameState_Unit Soldier, APX_WoundedShots Lines,
+    TTile Destination, int HistoryIndex, float Shot)
+{
+    local XComGameState_Unit Enemy;
+    local APX_ConeReplies Here, Away;
+    local int Heal;
+    local string TickDetail;
+    local array<StateObjectReference> Contact;
+
+    Enemy = Lines.LostTarget;
+    if (Enemy == none || !Enemy.IsMeleeOnly() || !Enemy.IsAlive() || Enemy.AffectedByEffects.Length == 0
+        || class'APX_RegenerationChoice'.static.ReadTick(`XCOMHISTORY, Enemy, Heal, TickDetail) != "turn_begin"
+        || Heal <= 0 || class'APX_SquadPlanner'.static.CountRangedOpeningSupport(Soldier, Enemy, true) < 1)
+        return 0.0;
+    Contact.AddItem(Enemy.GetReference());
+    Here = new class'APX_ConeReplies';
+    Away = new class'APX_ConeReplies';
+    if (!Here.Evaluate(Soldier, HistoryIndex, Contact, Soldier.TileLocation) || Here.Threat() < 1
+        || !Away.Evaluate(Soldier, HistoryIndex, Contact, Destination, Here) || Away.Threat() < 1)
+        return 0.0;
+    return FMin(12.0, FMin(Shot * 0.4, float(Heal) * 5.0));
+}
+
 /** Compare one already-qualified combat endpoint without moving either unit.
  * AfterAP is the existing AP-only estimate of current legal targets. A remote
  * preview can downgrade it or increase it, but never becomes a native action.
@@ -996,7 +1023,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     local float Health, BeforeDamage, AfterDamage, ThreatWeight, AfterGeometry, PairedNative, Score;
     local int HistoryIndex, NativeChance, ProjectedChance;
     local string ShotBasis, ThreatCoverage;
-    local float Credit, EscapeValue;
+    local float Credit, EscapeValue, LostVolley;
 
     Evidence = "";
     History = `XCOMHISTORY;
@@ -1048,6 +1075,18 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
     EscapeValue = EscapePremium(CurrentRisk - DestinationRisk, Health, BeforeDamage,
         AfterDamage, ThreatCoverage, ShotBasis, BestNow);
     Score += EscapeValue;
+    LostVolley = 0.0;
+    if (AfterAP <= 0.0 && Health > 0.0 && Health <= 2.0 && CurrentRisk - DestinationRisk >= 8.0
+        && ThreatWeight <= 0.0 && BeforeDamage <= 0.0 && AfterDamage <= 0.0 && ThreatCoverage == "complete")
+    {
+        LostVolley = LostVolleyCost(Soldier, Lines, Destination, HistoryIndex, BestNow);
+        if (!Lines.Current(Soldier, HistoryIndex))
+        {
+            Evidence = "wounded_compare=stale";
+            return BaseScore;
+        }
+        Score = class'APX_MissionPlanner'.static.ApplyConstructiveSoftPenalty(Score, LostVolley);
+    }
     Lines.Basis = ShotBasis;
     Lines.CurrentValue = BestNow;
     Lines.LineValue = AfterGeometry;
@@ -1060,7 +1099,7 @@ static function float CompareWoundedMove(XComGameState_Unit Soldier, TTile Desti
         @ "nominal_incoming_damage=" $ AfterDamage @ "standing_threat_weight=" $ ThreatWeight
         @ "standing_threat_coverage=" $ ThreatCoverage
         @ "incoming_readiness=unknown score_before=" $ BaseScore @ "score_after=" $ Score
-        @ "escape_premium=" $ EscapeValue @ Lines.Describe(Destination, Credit);
+        @ "escape_premium=" $ EscapeValue @ "lost_volley=" $ LostVolley @ Lines.Describe(Destination, Credit);
     return Score;
 }
 

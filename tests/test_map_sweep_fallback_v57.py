@@ -806,6 +806,17 @@ class MapSweepRecoveryTests(unittest.TestCase):
                  Concealment=NS(InspectPathRisk=self.conceal),
                  ScoreOrdinaryRouteCandidate=load_uc_function(previous.MISSION,"ScoreOrdinaryRouteCandidate"))
         self.bind_short_samples(env)
+        self.sector = previous.compile_fragment("SweepSector", "Origin,Goal,Tile",
+            function_body(source, "SweepSector"), dict(float=float))
+        seed = function_body(source, "SeedSweepExits").replace("class'APX_PlantInteractionKnowledge'.static.", "")
+        for key in ("Slots", "Picks", "Values"):
+            seed = re.sub(r"local array<\w+> "+key+";", key+" = UCArray();", seed)
+        for key, end in (("Index", "Samples.Length"), ("Index", "Count"), ("Sector", "5")):
+            seed = seed.replace(f"for ({key} = 0; {key} < {end}; ++{key})", f"for {key} in range({end})")
+        self.seed = previous.compile_fragment("SeedSweepExits",
+            "Soldier,Cache,FirstGoal,SecondGoal,ShortLimit,Tiles,Samples", seed.replace(" / ", " // "),
+            dict(env, SweepSector=self.sector, AdvanceCoverLevel=lambda _, t, goal: self.cover.get(t, 0)))
+        env["SeedSweepExits"] = self.seed
         self.bind_endpoint_counts(env)
         self.worth_step=load_uc_function(previous.MISSION,"WorthSweepStep")
         env["WorthSweepStep"]=self.worth_step
@@ -924,7 +935,7 @@ class MapSweepRecoveryTests(unittest.TestCase):
         env=dict(self.env,TryMapSweepFallback=self.recover,NewShortTrace=short_trace,HasSweepMovePoints=self.sweep_points,
                  HasLegalMove=lambda _:self.stop_legal and self.stop_ap>0,
                  XGUnit=lambda visualizer:visualizer,GetVisibleThreats=threats,
-                 GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,
+                 GetMeleeThreatReaches=lambda *_:None,GetThreatWeights=lambda *_:None,PriceQuietGroups=lambda *_:None,
                  Cover=NS(**self.env["Cover"].__dict__,ReadDecisionExplosionBounds=bounds),
                  DescribeRouteSource=self.route.describe_route_source)
         args=("Owner,UnitState,MarkerGoal,FailedSweepGoal,BlockedEndpoints,ContactUnits,ContactInteractives,"

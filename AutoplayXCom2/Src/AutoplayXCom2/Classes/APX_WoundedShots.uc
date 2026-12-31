@@ -22,6 +22,8 @@ var private array<ShotPair> Pairs;
 var private int HistoryIndex, Selected, Blocked, Filtered, Invalid, Projected;
 var private bool bStale, bPartial, bLimited;
 // Final inputs to the already priced route. An empty basis means no completed comparison.
+// Only the highest current single-target rifle offer lost to a second move.
+var XComGameState_Unit LostTarget;
 var string Basis;
 var float CurrentValue, LineValue, PriceCredit;
 

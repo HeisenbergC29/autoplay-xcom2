@@ -193,8 +193,10 @@ function float PenaltyFor(int UnitID, TTile Goal, TTile Destination,
     int CurrentTurn)
 {
     local int Index;
-    local float Value;
+    local float Value, Charge;
+    local int Departures;
 
+    Departures = 0;
     if (!EnableSoftRouteMemory)
         return 0.0;
     Value = 0.0;
@@ -202,12 +204,19 @@ function float PenaltyFor(int UnitID, TTile Goal, TTile Destination,
     {
         if (Visits[Index].UnitID != UnitID || Visits[Index].GoalTile != Goal)
             continue;
-        Value = FMax(Value, SoftVisitPenalty(CurrentTurn,
+        Charge = SoftVisitPenalty(CurrentTurn,
             Visits[Index].Turn, MaxMemoryTurns,
             Visits[Index].FromTile == Destination,
             Visits[Index].ToTile == Destination,
-            ReturnTilePenalty, RevisitTilePenalty));
+            ReturnTilePenalty, RevisitTilePenalty);
+        Value = FMax(Value, Charge);
+        if (Charge > 0.0 && Visits[Index].FromTile == Destination)
+            ++Departures;
     }
+    // Prefer a new lane over a second return to the same recent origin.
+    // The only legal escape remains possible. New goals clear the visits.
+    if (Departures >= 2)
+        Value += ReturnTilePenalty;
     return Value;
 }
 

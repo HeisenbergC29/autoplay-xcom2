@@ -11,6 +11,73 @@ var private int ObservedTurn, ObservedIndex;
 var private array<int> Used;
 var private TTile Destination;
 var private bool bProgress, bRewound;
+// Keys are sampled at the first spent reserve of a turn, never on a history tick.
+var private string WindowKey, RecentKey, OlderKey;
+
+/** Resolve the tactical anchor even when later frames are on top.
+ * A negative index would select the latest frame, so never pass it to the SDK.
+ */
+private function XComGameState MissionStart(XComGameStateHistory History)
+{
+    local int FirstIndex;
+
+    if (History == none || History != `XCOMHISTORY)
+        return none;
+    FirstIndex = History.FindStartStateIndex();
+    if (FirstIndex < 0 || FirstIndex > History.GetCurrentHistoryIndex())
+        return none;
+    return History.GetGameStateFromHistory(FirstIndex);
+}
+
+/** Genuine combat interrupts a quiet cycle, without replenishing the allowance. */
+function BreakCycle()
+{
+    RecentKey = "";
+    OlderKey = "";
+    WindowKey = "";
+}
+
+/** Keep all three coordinates. A different storey is a different position. */
+private function string Coordinates(TTile Tile)
+{
+    return ":" $ Tile.X $ "," $ Tile.Y $ "," $ Tile.Z;
+}
+
+/** Compare a bounded quiet board, independent of the history or turn number.
+ * Include the whole local roster, both navigation goals and each detector.
+ * Missing or excessive data cannot prove a repeated position.
+ */
+function PrepareWindow(TTile Marker, TTile Goal, const out array<StateObjectReference> Contacts)
+{
+    local XComGameState_Unit UnitState;
+    local StateObjectReference Contact;
+    local string Key;
+    local int Members;
+
+    WindowKey = "";
+    if (Board == none || Board != `XCOMHISTORY || Contacts.Length > 64)
+        return;
+    Key = Coordinates(Marker) $ Coordinates(Goal);
+    Members = 0;
+    foreach Board.IterateByClassType(class'XComGameState_Unit', UnitState)
+    {
+        if (!class'APX_SquadPlanner'.static.IsLocalSoldier(UnitState, OwnerID))
+            continue;
+        ++Members;
+        if (Members > 32)
+            return;
+        Key = Key $ "/s" $ UnitState.ObjectID $ Coordinates(UnitState.TileLocation) $ string(UnitState.IsConcealed());
+    }
+    foreach Contacts(Contact)
+    {
+        UnitState = XComGameState_Unit(Board.GetGameStateForObjectID(Contact.ObjectID));
+        if (UnitState == none || UnitState.ObjectID != Contact.ObjectID)
+            return;
+        Key = Key $ "/c" $ Contact.ObjectID $ Coordinates(UnitState.TileLocation);
+    }
+    if (Members > 0)
+        WindowKey = Key;
+}
 
 /** Attach to the tactical start state. A new mission gets a new allowance.
  * A rewind on this board or a replaced frame needs fresh movement proof.
@@ -20,15 +87,19 @@ function Observe(XComGameStateHistory History, XComGameState_BattleData Battle, 
 {
     local XComGameState_Unit Mover;
     local int Current;
+    local XComGameState First;
 
-    if (History == none || Battle == none || History.GetStartState() == none
+    First = MissionStart(History);
+
+    if (First == none || Battle == none
         || Battle.ObjectID <= 0 || PlayerID <= 0 || Turn < 1)
         return;
     Current = History.GetCurrentHistoryIndex();
-    if (StartFrame != History.GetStartState() || BattleID != Battle.ObjectID)
+    if (Board != History || StartFrame != First || BattleID != Battle.ObjectID)
     {
+        BreakCycle();
         Board = History;
-        StartFrame = History.GetStartState();
+        StartFrame = First;
         BattleID = Battle.ObjectID;
         OwnerID = PlayerID;
         MoveFrame = none;
@@ -92,7 +163,7 @@ function bool Available(int PlayerID, int Turn, int UnitID, int HistoryIndex, XC
     if (Board == none || Board != `XCOMHISTORY)
         return false;
     LastGate = "mission";
-    if (Battle == none || BattleID != Battle.ObjectID || StartFrame == none || StartFrame != Board.GetStartState())
+    if (Battle == none || BattleID != Battle.ObjectID || StartFrame == none || StartFrame != MissionStart(Board))
         return false;
     LastGate = "owner";
     if (OwnerID != PlayerID || UnitID <= 0)
@@ -110,9 +181,14 @@ function bool Available(int PlayerID, int Turn, int UnitID, int HistoryIndex, XC
     LastGate = "replaced";
     if (LastFrame == none || Board.GetGameStateFromHistory(LastIndex) != LastFrame)
         return false;
-    LastGate = "renewed";
     if (bProgress && Turn > CoverTurn)
+    {
+        LastGate = "position_cycle";
+        if (WindowKey != "" && (WindowKey == RecentKey || WindowKey == OlderKey))
+            return false;
+        LastGate = "renewed";
         return true;
+    }
     LastGate = "rewound";
     if (bRewound)
         return false;
@@ -134,6 +210,8 @@ function Spend(int Turn, int UnitID, int HistoryIndex)
 {
     if (Turn != CoverTurn)
     {
+        OlderKey = RecentKey;
+        RecentKey = WindowKey;
         Used.Length = 0;
         CoverTurn = Turn;
         bProgress = false;

@@ -2158,6 +2158,13 @@ static function GetMoveAttackOptions(XComGameState_Unit UnitState,
                 || !class'APX_CombatPlanner'.static.AdditionalTargetsAreSafe(UnitState, Target, VisibleEnemies))
                 continue;
             Value = class'APX_CombatPlanner'.static.ScoreAttack(Ability, Target, TargetUnit);
+            if (Lines != none && Value > BestNow)
+            {
+                Lines.LostTarget = none;
+                if (!bAffordableAfterMove && Target.AdditionalTargets.Length == 0
+                    && Ability.GetMyTemplateName() == 'StandardShot')
+                    Lines.LostTarget = TargetUnit;
+            }
             BestNow = FMax(BestNow, Value);
             if (Lines != none && bAffordableAfterMove && Value > 0.0)
                 Lines.Note(Ability, TargetUnit, Slot, Value, Candidate);
@@ -3446,6 +3453,34 @@ private static function float AidPreventedHit(XComGameState_Unit Soldier, XComGa
     return FClamp((Present - ProtectedAim) / 20.0, 0.0, 1.0) * (0.5 + Present / 200.0);
 }
 
+/** The installed hit-dependent pull can miss without consuming the
+ * entire turn. A loaded gun with a lethal lane may still fire afterwards.
+ * Check the current template instead of assuming this for all pullers.
+ */
+private static function bool CanFireAfterPullMiss(XComGameState_Unit Enemy)
+{
+    local StateObjectReference Ref;
+    local XComGameState_Ability Pull;
+    local X2AbilityTemplate Template;
+    local X2AbilityCost_ActionPoints Cost;
+
+    Ref = Enemy.FindAbility(class'X2Ability_Viper'.default.GetOverHereAbilityName);
+    if (Ref.ObjectID <= 0 || `XCOMHISTORY == none)
+        return false;
+    Pull = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Ref.ObjectID));
+    if (Pull == none || Pull.bRemoved || Pull.ObjectID != Ref.ObjectID
+        || Pull.OwnerStateObject.ObjectID != Enemy.ObjectID
+        || Pull.GetMyTemplateName() != class'X2Ability_Viper'.default.GetOverHereAbilityName)
+        return false;
+    Template = Pull.GetMyTemplate();
+    if (Template == none || Template.AbilityCosts.Length != 1
+        || !class'APX_AidExposure'.static.HitDependentPull(Template))
+        return false;
+    Cost = X2AbilityCost_ActionPoints(Template.AbilityCosts[0]);
+    return Cost != none && Cost.Class == class'X2AbilityCost_ActionPoints'
+        && Cost.iNumPoints == 1 && !Cost.bConsumeAllPoints;
+}
+
 /**
  * Small Aid tie-breaker for a potentially lethal ranged hit in a current
  * firing lane. Crit is an upper bound. Never price a psi or grenade effect
@@ -3471,6 +3506,10 @@ static function float AidGunValue(XComGameState_Unit Soldier, XComGameState_Unit
     if (Hit <= 0.0 || Health <= 0.0)
         return 0.0;
     Weight = AidPreventedHit(Soldier, Enemy, Weapon, Tile, Defense);
+    // A spent ally cannot walk out of this firing lane. This is a bounded
+    // priority, not a second hit or knowledge of the enemy's future roll.
+    if (Weight > 0.0 && Soldier.NumActionPoints() == 0 && CanFireAfterPullMiss(Enemy))
+        Weight *= 1.5;
     if (Hit >= Health)
         return 10.0 * Weight;
     if (Hit + Weapon.BaseDamage.Crit >= Health)
@@ -5501,6 +5540,125 @@ private static function IncludeShortSweepTiles(const out array<TTile> Tiles, TTi
     AddSweepApproaches(Diagonal, Origin, FirstGoal, SecondGoal, ShortLimit, Samples, ShortCheck, true);
 }
 
+/** Only for the quiet Sweep fallback. Keep full risk for actual sight,
+ * active or unverified groups. A verified idle patrol still contributes
+ * forecast exposure. Every path must separately pass the contact gates.
+ */
+private static function PriceQuietGroups(XComGameState_Unit Soldier,
+    const out array<StateObjectReference> Enemies, out array<float> Weights)
+{
+    local XComGameState_Unit Enemy;
+    local array<StateObjectReference> Immediate;
+    local int Index, HistoryIndex;
+
+    if (`XCOMHISTORY == none || Weights.Length != Enemies.Length || Enemies.Length > 64)
+        return;
+    HistoryIndex = `XCOMHISTORY.GetCurrentHistoryIndex();
+    GetImmediateThreats(Soldier, Immediate);
+    for (Index = 0; Index < Enemies.Length; ++Index)
+    {
+        if (Immediate.Find('ObjectID', Enemies[Index].ObjectID) != INDEX_NONE || Weights[Index] <= 0.0)
+            continue;
+        Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Enemies[Index].ObjectID));
+        if (class'APX_ContactEnvelope'.static.IdleSweepGroup(Enemy, HistoryIndex))
+            Weights[Index] = Weights[Index] * 0.5;
+    }
+}
+
+/** Separate left and right approaches relative to the attempted goal.
+ * An elevation change gets its own slot even when it runs parallel to the goal.
+ */
+private static function int SweepSector(TTile Origin, TTile Goal, TTile Tile)
+{
+    local float CrossSide;
+
+    if (Tile.Z > Origin.Z)
+        return 2;
+    if (Tile.Z < Origin.Z)
+        return 3;
+    CrossSide = float(Goal.X - Origin.X) * float(Tile.Y - Origin.Y)
+        - float(Goal.Y - Origin.Y) * float(Tile.X - Origin.X);
+    if (CrossSide > 0.0)
+        return 0;
+    if (CrossSide < 0.0)
+        return 1;
+    return 4;
+}
+
+/** Replace only an origin or a retreat already outside the detour bound.
+ * Commit no path here. The normal terrain, support, risk and route gates
+ * still run on the replacement and the squad's sample count is unchanged.
+ */
+private static function void SeedSweepExits(XComGameState_Unit Soldier, X2ReachableTilesCache Cache,
+    TTile FirstGoal, TTile SecondGoal, float ShortLimit, const out array<TTile> Tiles,
+    out array<TTile> Samples)
+{
+    local array<int> Slots;
+    local array<TTile> Picks;
+    local array<float> Values;
+    local TTile Origin, Tile;
+    local int Index, Count, Sector, CostChecks, NextSlot;
+    local float First, Second, Gain, Cost, Value, Support;
+
+    if (Samples.Length < 4 || Tiles.Length <= Samples.Length)
+        return;
+    Origin = Soldier.TileLocation;
+    First = TileDistance(Origin, FirstGoal);
+    Second = TileDistance(Origin, SecondGoal);
+    for (Index = 0; Index < Samples.Length; ++Index)
+    {
+        Tile = Samples[Index];
+        if (Tile == Origin || SweepLocalProgress(First, Second, TileDistance(Tile, FirstGoal),
+            TileDistance(Tile, SecondGoal)) < -0.75)
+            Slots.AddItem(Index);
+    }
+    if (Slots.Length == 0)
+        return;
+    for (Sector = 0; Sector < 5; ++Sector)
+    {
+        Picks.AddItem(Origin);
+        Values.AddItem(-10000.0);
+    }
+    Support = NearestSupportDistance(Soldier, Origin);
+    Count = Min(192, Tiles.Length);
+    CostChecks = 0;
+    for (Index = 0; Index < Count; ++Index)
+    {
+        Tile = Tiles[(Index * (Tiles.Length - 1)) / (Count - 1)];
+        if (Tile == Origin || TileDistance(Origin, Tile) > ShortLimit
+            || class'APX_PlantInteractionKnowledge'.static.ContainsTile(Samples, Tile))
+            continue;
+        Gain = SweepLocalProgress(First, Second, TileDistance(Tile, FirstGoal), TileDistance(Tile, SecondGoal));
+        if (Gain < -0.75 || !IsKnownCombatTile(Tile))
+            continue;
+        if (CostChecks >= 32)
+            break;
+        ++CostChecks;
+        Cost = Cache.GetPathCostToTile(Tile);
+        if (Cost <= 0.0 || Cost > ShortLimit)
+            continue;
+        Sector = SweepSector(Origin, FirstGoal, Tile);
+        Value = Gain - 0.25 * Cost + AdvanceCoverLevel(Soldier, Tile, FirstGoal)
+            + FMin(2.0, Support - NearestSupportDistance(Soldier, Tile));
+        if (Value > Values[Sector])
+        {
+            Picks[Sector] = Tile;
+            Values[Sector] = Value;
+        }
+    }
+    NextSlot = 0;
+    for (Sector = 0; Sector < 5; ++Sector)
+    {
+        if (NextSlot >= Slots.Length)
+            break;
+        if (Picks[Sector] != Origin)
+        {
+            Samples[Slots[NextSlot]] = Picks[Sector];
+            ++NextSlot;
+        }
+    }
+}
+
 /** Append a label only for a newly inserted short tile (zero to three).
  * The order follows the sample, independently of any later path ranking.
  */
@@ -5666,6 +5824,8 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
     // A spread squad may also take a short lateral step toward help.
     // Hold it behind ordinary advances and require an actual open edge.
     bDetours = RouteTempo != none;
+    if (bDetours)
+        SeedSweepExits(UnitState, Cache, FirstGoal, SecondGoal, ShortCheck.CostLimit, Tiles, Samples);
     ShortCheck.bIncomplete = false;
     foreach Samples(Tile)
     {
@@ -5736,7 +5896,7 @@ private static function CollectSweepLocalCandidates(XComGameState_Unit UnitState
         else if (Progress <= 0.5 && bDetours && Penalty <= 0.0 && Cost <= ShortCheck.CostLimit
             && (Candidate.Risk < StartRisk || (Candidate.Risk <= StartRisk
                 && NearestSupportDistance(UnitState, Tile) + 1.0 <= StartSupport))
-            && OpensSweepEdge(Tile, Samples, FirstGoal, SecondGoal, StartFirst, StartSecond))
+            && OpensSweepEdge(Tile, Tiles, FirstGoal, SecondGoal, StartFirst, StartSecond))
         {
             Candidate.PositionValue = 0.5;
             ShortCheck.Steps.AddItem(Candidate);
@@ -6526,6 +6686,7 @@ function bool ChooseSweepStopAlternative(XComGameState_Unit UnitState, TTile Mar
             Trial.Query = "sweep_query=" $ PartnerRank @ "sweep_goal_x=" $ SharedRetryGoal[0].X
                 @ "sweep_goal_y=" $ SharedRetryGoal[0].Y @ "sweep_goal_z=" $ SharedRetryGoal[0].Z;
         }
+        PriceQuietGroups(UnitState, Trial.Enemies, Trial.Weights);
         ProbeLimit = SweepWorkShare(ProbesLeft, SoldiersLeft);
     }
     else

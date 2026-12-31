@@ -47,7 +47,7 @@ def with_outputs(name, body):
 def comparison(world=None, **inputs):
     """Bind all methods to one decision object and share the production state between calls."""
     obj = NS(UCArray=UCArray, Min=min, New=NS, XWORLD=world, INDEX_NONE=-1, string=str,
-             XComGameState_Ability=lambda v:v, XGUnit=lambda v:v, UnsupportedScouts=UCArray(), MultipleScouts=UCArray(), GapUnits=UCArray(), GapEnds=UCArray(),
+             XComGameState_Ability=lambda v:v, XGUnit=lambda v:v, PartialScouts=UCArray(), UnsupportedScouts=UCArray(), MultipleScouts=UCArray(), GapUnits=UCArray(), GapEnds=UCArray(),
              ShortPath=UCArray(), ShortGoal=0, ShortScore=0, ShortEvidence="", Gate="", OriginalScore=0,
              **inputs)
     for name,args in re.findall(r"\bfunction\s+(?:\w+ )?(\w+)\(([^)]*)\)\s*\{", SOURCE):
@@ -228,7 +228,7 @@ def support(f):
     body = function_body(ambush.SOURCE,"CountRangedOpeningSupport").replace(
         "foreach " + chr(96) + "XCOMHISTORY.IterateByClassType(class'XComGameState_Unit', Friend)",
         "foreach XCOMHISTORY.Roster(Friend)")
-    return ambush.bind("CountRangedOpeningSupport","Opener,Enemy",body,f.environment)
+    return ambush.bind("CountRangedOpeningSupport","Opener,Enemy,bCurrentOnly=False",body,f.environment)
 
 
 def mobility_start():
@@ -258,6 +258,7 @@ class ConcealedComparison(unittest.TestCase):
         self.assertEqual(0,count(f.opener,f.enemy))
         f.rear.ap, f.rear.reserve = 0, ["ow"]
         self.assertEqual(1,count(f.opener,f.enemy))
+        self.assertEqual(0,count(f.opener,f.enemy,True))
         result = f.select()
         self.assertIn("ready=2",result[-1])
         self.assertIn("reserved=1 armable=0",result[-1])
@@ -314,6 +315,8 @@ class ConcealedComparison(unittest.TestCase):
         self.assertEqual(0,count(f.opener,f.enemy))
         row.AvailableTargets.append(ambush.target(90))
         self.assertEqual(1,count(f.opener,f.enemy))
+        f.ally.IsConcealed = lambda:False
+        self.assertEqual(1,count(f.opener,f.enemy,True))
         for obj,key,value in ((shot,"bRemoved",True),(row,"AvailableCode","AA_NoTargets"),
                               (shot.GetMyTemplate(),"CanAfford",lambda *_:"AA_NoAmmo"),
                               (f.hazard,"HasBlockingHazard",lambda *_:True),

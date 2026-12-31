@@ -7,6 +7,8 @@ class APX_ContactApproach extends Object
 
 // Only this decision may trade a red approach for the scout's own legal arm.
 var private array<int> UnsupportedScouts;
+// Native contact with a missing or incomplete team response.
+var private array<int> PartialScouts;
 // Two unengaged groups can justify staging even with a legal supporter.
 var private array<int> MultipleScouts;
 var private array<int> GapUnits;
@@ -56,6 +58,8 @@ function Observe(int UnitID, const out array<TTile> Path, int Gap)
     if ((Gap != 1 && Gap != 2 && Gap != 3 && Gap != 4) || UnitID <= 0 || GapUnits.Length >= 6 || Path.Length < 2 || Path.Length > 64
         || GapUnits.Find(UnitID) != INDEX_NONE)
         return;
+    if (Gap >= 1 && Gap <= 3)
+        PartialScouts.AddItem(UnitID);
     if (Gap == 3)
         UnsupportedScouts.AddItem(UnitID);
     if (Gap == 4)
@@ -87,6 +91,15 @@ static function bool SameRoute(const out array<TTile> Before, const out array<TT
 function bool NeedsFormation(int UnitID, int Band, int ProgressOrders)
 {
     return ProgressOrders > 0 && Band == 2 && UnsupportedScouts.Find(UnitID) != INDEX_NONE;
+}
+
+/** An unresolved team response to a native LOS crossing can justify
+ * one staging turn even on a yellow field. Forecast alone cannot.
+ * The controller separately verifies urgency, stance, route and turn.
+ */
+function bool StageOpening(int UnitID, bool bMultiple, int NativeSlot)
+{
+    return bMultiple || (NativeSlot > 0 && PartialScouts.Find(UnitID) != INDEX_NONE);
 }
 
 /** A different soldier, a stationary action or an unrelated route cannot

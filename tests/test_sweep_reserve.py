@@ -34,17 +34,21 @@ def compile_method(text, name, args, env):
 
 
 def allowance(board, squad):
-    """Bind all four production methods to one controller-owned instance."""
+    """Bind the production methods to one controller-owned instance."""
     text = source('SweepReserve')
     state = NS(Board=None, StartFrame=None, BattleID=0, Used=UCArray(), MoveFrame=None)
     fields = 'Board StartFrame BattleID LastFrame MoveFrame OwnerID CoverTurn LastIndex MoverID MoveIndex'
-    fields += ' Used Destination bProgress bRewound ObservedTurn ObservedIndex LastGate'
-    env = dict(State=state, XCOMHISTORY=board, Squad=squad, XComGameState_Unit=lambda u: u, INDEX_NONE=-1)
-    for name, args in re.findall(r'function (?:bool )?(\w+)\(([^)]+)\)', text):
-        params = ','.join(arg.split()[-1] for arg in args.split(','))
+    fields += ' WindowKey RecentKey OlderKey Used Destination bProgress bRewound ObservedTurn ObservedIndex LastGate'
+    env = dict(State=state, string=str, XCOMHISTORY=board, Squad=squad, XComGameState_Unit=lambda u: u, INDEX_NONE=-1)
+    for name, args in re.findall(r'function (?:(?:bool|string|XComGameState) )?(\w+)\(([^)]*)\)', text):
+        params = ','.join(arg.split()[-1] for arg in args.split(',') if arg)
         body = function_body(text, name).replace("class'APX_SquadPlanner'.static.", "Squad.")
+        body = re.sub(r"\bKey\b", "Detail", body)
+        body = body.replace("foreach Board.IterateByClassType(class'XComGameState_Unit', UnitState)",
+                            "for UnitState in Board.Roster")
         body = re.sub(r'\b(' + '|'.join(fields.split()) + r')\b', r'State.\1', body)
-        setattr(state, name, compile_fragment(name, params, body, env))
+        env[name] = compile_fragment(name, params, body, env)
+        setattr(state, name, env[name])
     return state
 
 
@@ -56,8 +60,8 @@ class WindowTests(unittest.TestCase):
         self.frames = {i: object() for i in range(9, 15)}
         self.actor = NS(ObjectID=99, TileLocation=0, bRemoved=False)
         self.index = 10
-        self.board = NS(GetStartState=lambda: self.start, GetCurrentHistoryIndex=lambda: self.index,
-                        GetGameStateFromHistory=self.frames.get, GetGameStateForObjectID=lambda _: self.actor)
+        self.board = NS(FindStartStateIndex=lambda: 0, GetStartState=lambda: None, GetCurrentHistoryIndex=lambda: self.index,
+                        GetGameStateFromHistory=lambda i: self.start if i == 0 else self.frames.get(i), GetGameStateForObjectID=lambda _: self.actor)
         self.start, self.battle = object(), NS(ObjectID=7)
         self.window = allowance(self.board, NS(IsLocalSoldier=lambda u, pid: u is self.actor and pid == 1))
         self.assertTrue(self.check(10, 4))
@@ -68,6 +72,30 @@ class WindowTests(unittest.TestCase):
         self.index = index
         self.window.Observe(self.board, self.battle, player, turn)
         return self.window.Available(player, turn, unit, index, self.battle)
+
+    def test_start_is_below_current_frame(self):
+        """Both v207 stalls have a tactical start below the active history cursor."""
+        for index, turn, unit in [(1809, 14, 63468), (1016, 8, 63436)]:
+            self.frames[index] = object()
+            self.start = object()
+            self.assertTrue(self.check(index, turn, unit))
+            self.assertIs(self.window.StartFrame, self.start)
+            self.assertIsNone(self.board.GetStartState())
+            self.assertEqual('unused', self.window.LastGate)
+
+    def test_missing_anchor_cannot_select_latest_or_restart(self):
+        """Do not read -1, a future frame or a missing anchor as a fresh allowance."""
+        read = self.board.GetGameStateFromHistory
+        for start in [-1, 100, 8]:
+            self.board.FindStartStateIndex = lambda: start
+            self.board.GetGameStateFromHistory = Mock(side_effect=read)
+            self.assertFalse(self.check(11, 4, 100))
+            if start != 8:
+                self.board.GetGameStateFromHistory.assert_not_called()
+        self.assertIsNone(self.window.MissionStart(None))
+        self.assertIsNone(self.window.MissionStart(object()))
+        self.board.FindStartStateIndex = lambda: 0
+        self.assertFalse(self.check(11, 4, 99))
 
     def test_multiple_actors_and_turns(self):
         """No second actor on the old frame, payment twice or renewal on a fresh turn."""
@@ -130,8 +158,9 @@ class ReserveTests(unittest.TestCase):
         self.board = h = fx.history
         h.index = f.stop_history
         h.GetCurrentHistoryIndex = lambda: h.index
-        h.GetStartState = Mock(return_value=object())
-        self.frames = {f.stop_history: f.stop_frame}
+        h.GetStartState = Mock(return_value=None)
+        h.FindStartStateIndex = lambda: 0
+        self.frames = {0: object(), f.stop_history: f.stop_frame}
         h.GetGameStateFromHistory = self.frames.get
         self.combat = NS(OverwatchAbilities=UCArray(['Overwatch', 'PistolOverwatch', 'LongWatch']),
                          ResolveStockReactionShot=lambda u, a: self.reaction)
@@ -267,7 +296,7 @@ class ReserveTests(unittest.TestCase):
         start = MAIN.index('bRoutineOverwatchContext = IsRoutineOverwatchContext(')
         end = MAIN.index('if (!bRoutineOverwatchContext)', start)
         scope = compile_method(CONTROL, 'IsRoutineOverwatchContext', 'bCombat,bPatrol,bStaging,Preparations,bSafe', {})
-        env = dict(self.env, SweepOptions=UCArray([self.unit]), SweepRiskActors=self.f.risk_actors,
+        env = dict(self.env, SweepOptions=UCArray([NS(MarkerGoal=Tile(1), FailedGoal=Tile(2))]), ContactSnapshotUnits=UCArray(), SweepRiskActors=self.f.risk_actors,
             bCombatThreats=False, bPatrolActive=False, AmbushPreparationActions=0, bHavePlan=True,
             BestUnit=self.unit, BestScore=self.score, BestAction=deepcopy(self.row), BestTargetIndex=0, bMove=False,
             bArea=False, BestLocations=UCArray(), BestPath=UCArray(), PlayerRef=NS(ObjectID=1),
@@ -276,6 +305,7 @@ class ReserveTests(unittest.TestCase):
             bSelectedPatrolReaction=False, bCoordinateOpening=False, bContactSnapshotComplete=True,
             MeaningfulActionsThisTurn=0, MissionRecorder=recorder, SweepReserveReason=self.reason,
             ExplosionSnapshot=object(), IsRoutineOverwatchContext=scope)
+        self.window.Board.Roster = []
         env.update(changes)
         body = 'bSweepReserve=false;' + recording.adapt_markers(MAIN[start:end]) + 'return bSweepReserve;'
         env['bSweepReserve'] = compile_fragment('SelectReserve', '', body, env)()

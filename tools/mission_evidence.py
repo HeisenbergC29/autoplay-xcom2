@@ -1211,7 +1211,23 @@ def marker_number(token):
     return float(token)
 
 
-def aid_recipient(index, token, caster=None):
+def aid_gun_price(gun, defense, revision):
+    """Match the recorder's integer aim, clamped reduction and lethal/crit coefficients."""
+    if revision not in ('mission-report-v207', 'mission-report-v208'):
+        return any(abs(gun - amount * min(1, defense / 20)) <= .0001 for amount in (0, 6, 10))
+    if gun == 0:
+        return True
+    rates = (6, 10, 9, 15) if revision == 'mission-report-v208' else (6, 10)
+    if not defense or gun < 0 or gun > max(rates) + .0001:
+        return False
+    # Above 100 aim only the unabsorbed integer defense matters, at most 20.
+    weights = (min(20, aim, defense) / 20 * (.5 + aim / 200) for aim in range(1, 101))
+    return (any(abs(gun - rate * weight) <= .0001 for weight in weights for rate in rates)
+            or any(abs(gun - rate * points / 20) <= .0001
+                   for points in range(1, min(20, defense) + 1) for rate in rates))
+
+
+def aid_recipient(index, token, caster=None, revision=None):
     """Validate a native slot against the v153 risk floor and the single control premium."""
     target, reason, *values = token.split(',')
     row = dict(index=index, target=marker_int(target, 0 if reason == 'missing' else 1), reason=reason)
@@ -1233,11 +1249,10 @@ def aid_recipient(index, token, caster=None):
     price = -10000
     if expected == 'qualified':
         price = 16 + min(20, effective * .4) + (1 - min(1, hp / max(1, maximum))) * 24
-    scale = min(1, defense / 20)
     if (reason != expected or min(hp, maximum, ordinary) < 0 or (not threats and ordinary)
             or (kit and (kit != 4 or row['target'] != caster or not defense))
             or ((kit or gun) and expected != 'qualified')
-            or min(abs(gun - amount * scale) for amount in (0, 6, 10)) > .0001
+            or not aid_gun_price(gun, defense, revision)
             or (bind and (not pull or bind == pull))
             or (pull and (not defense or not threats)) or abs(premium - bonus) > .0001
             or abs(effective - risk) > .0001 or abs(price + premium + gun + kit - score) > .002):
@@ -1290,7 +1305,7 @@ def aid_chunks(parts):
     return header, slots
 
 
-def aid_offer(parts):
+def aid_offer(parts, revision=None):
     """Classify missing, disabled and scored offers without filling in absent prices."""
     fields, slots = aid_chunks(parts)
     unit, ability, player = (marker_int(fields[k], 1) for k in ('unit', 'ability_id', 'player'))
@@ -1325,7 +1340,7 @@ def aid_offer(parts):
         return result
     if len(slots) != count:
         return dict(unit=unit, ability_id=ability, player=player, gate='incomplete')
-    rows = [aid_recipient(i, slots[i], unit) for i in range(count)]
+    rows = [aid_recipient(i, slots[i], unit, revision) for i in range(count)]
     winner = aid_winner(fields, rows)
     if ((winner and (not local or result['local']['score'] < winner['total']))
             or (local == ability and (not winner or result['local']['index'] != winner['index']
@@ -1387,7 +1402,7 @@ def aid_plan(fields, history, choice, offers):
     return check
 
 
-def aid_review(markers, plans, timings, history, start, choice):
+def aid_review(markers, plans, timings, history, start, choice, revision=None):
     """Join deferred v153 records by pre-order decision and frame, never by nearest timestamp."""
     grouped = defaultdict(list)
     try:
@@ -1398,7 +1413,7 @@ def aid_review(markers, plans, timings, history, start, choice):
             if marker_int(fields['history']) != history:
                 return None
             grouped[fields['unit']].append(fields)
-        offers = [aid_offer(parts) for parts in grouped.values()]
+        offers = [aid_offer(parts, revision) for parts in grouped.values()]
         if len({o['player'] for o in offers}) != 1 or len({o['ability_id'] for o in offers}) != len(offers):
             return None
         review = dict(offers=offers)
@@ -1483,7 +1498,7 @@ def wounded_line(fields, after_ap, geometry):
     return dict(result, basis=expected, geometry=None if geometry < 0 else geometry)
 
 
-def wounded_price(fields):
+def wounded_price(fields, revision=None):
     """Validate the v154 opportunity cost, including waived penalties and rounded boundary values."""
     now, ap, geometry, credit, hp, weight, start, end, base, score = (
         marker_number(fields[k]) for k in ('shot_now', 'shot_after_ap', 'shot_after_geometry',
@@ -1502,10 +1517,19 @@ def wounded_price(fields):
                 or marker_number(fields['nominal_incoming_damage']) != 0):
             raise ValueError('invalid escape premium')
         result['escape_premium'] = premium
+    lost = marker_number(fields.get('lost_volley', '0'))
+    if lost:
+        if (revision != 'mission-report-v208' or hp <= 0 or hp > 2 or ap or weight or credit != -1 or premium
+                or fields['standing_threat_coverage'] != 'complete' or marker_number(fields['nominal_incoming_before'])
+                or marker_number(fields['nominal_incoming_damage'])
+                or not any(abs(lost - min(12, now * .4, heal * 5)) < .002 for heal in (1, 2, 3))):
+            raise ValueError('invalid lost volley')
+        result['lost_volley'] = lost
     if credit == -1:
-        if abs(score - base - premium) > .002 or (hp > 0 and (reduction < 7.9998 or weight > 0)):
+        expected = max(min(3, base), base - lost) if lost and base > 2 else base - lost
+        if abs(score - expected - premium) > .002 or (hp > 0 and (reduction < 7.9998 or weight > 0)):
             raise ValueError('invalid waiver')
-        pricing = 'waived'
+        pricing = 'lost_volley' if lost else 'waived'
     else:
         expected = geometry if geometry >= 0 else ap * .65
         if abs(credit - expected) > .0002 or (reduction > 8.0002 and not weight) or hp <= 0:
@@ -1522,7 +1546,7 @@ def wounded_price(fields):
                 score_before=base, score_after=score)
 
 
-def wounded_comparisons(markers, history, start, choice):
+def wounded_comparisons(markers, history, start, choice, revision=None):
     """Bind each pre-order candidate to its actual frame and tile, even when another action won."""
     seen, entries = set(), []
     try:
@@ -1538,7 +1562,7 @@ def wounded_comparisons(markers, history, start, choice):
             seen.add(unit)
             match = (choice.get('kind') == 'move' and choice.get('move_planner') == 'mission'
                      and positive(choice.get('unit')) == unit and tile == [choice.get(k) for k in 'xyz'])
-            entries.append(dict(wounded_price(fields), unit=unit, history=history, tile=tile,
+            entries.append(dict(wounded_price(fields, revision), unit=unit, history=history, tile=tile,
                                 marker_seq=marker['seq'], matches_choice=match))
     except (ValueError, KeyError):
         return []
@@ -1555,6 +1579,8 @@ def wounded_summary(row):
             f"blocked={row['blocked']} filtered={row['filtered']} invalid={row['invalid']} "
             f"projected={row['projected']} pricing={row['pricing']} credit={credit} "
             f"score={row['score_before']:g}->{row['score_after']:g}")
+    if 'lost_volley' in row:
+        line += f" lost_volley={row['lost_volley']:g}"
     if 'escape_premium' in row:
         line += f" escape_premium={row['escape_premium']:g}"
     if pair := row.get('pair'):
@@ -2269,7 +2295,7 @@ def sweep_reserve(markers, history, turn, start, owner, receipt):
                    arm=marker_int(fields['arm'], 1))
         if row['gate'] == 'limit' and fields.get('limit_reason') in (
                 'no_board', 'mission', 'owner', 'turn', 'frame', 'replaced', 'rewound',
-                'same_frame', 'requires_movement', 'spent_actor', 'missing'):
+                'same_frame', 'requires_movement', 'spent_actor', 'missing', 'position_cycle'):
             row['limit_reason'] = fields['limit_reason']
         if row['gate'] == 'unsafe_route':
             row['matches_order'] = matches_arm_or_move(receipt, row['unit'], row['arm'], None)
@@ -2467,7 +2493,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
     starts, receipts, calls = defaultdict(list), defaultdict(list), defaultdict(list)
     unresolved, end_turns = set(), set()
     revisions = [r.get('revision') for r in records if r['event'] == 'start']
-    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'], ['mission-report-v207'])
+    with_sweep_reserve = revisions in (['mission-report-v164'], ['mission-report-v165'], ['mission-report-v166'], ['mission-report-v167'], ['mission-report-v168'], ['mission-report-v169'], ['mission-report-v170'], ['mission-report-v171'], ['mission-report-v172'], ['mission-report-v173'], ['mission-report-v174'], ['mission-report-v175'], ['mission-report-v176'], ['mission-report-v177'], ['mission-report-v178'], ['mission-report-v179'], ['mission-report-v180'], ['mission-report-v181'], ['mission-report-v182'], ['mission-report-v183'], ['mission-report-v184'], ['mission-report-v185'], ['mission-report-v186'], ['mission-report-v187'], ['mission-report-v188'], ['mission-report-v189'], ['mission-report-v190'], ['mission-report-v191'], ['mission-report-v192'], ['mission-report-v193'], ['mission-report-v194'], ['mission-report-v195'], ['mission-report-v196'], ['mission-report-v197'], ['mission-report-v198'], ['mission-report-v199'], ['mission-report-v200'], ['mission-report-v201'], ['mission-report-v202'], ['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'], ['mission-report-v207'], ['mission-report-v208'])
     with_sweep = with_sweep_reserve or revisions == ['mission-report-v163']
     with_repeat = with_sweep or revisions == ['mission-report-v162']
     with_opening = with_repeat or revisions == ['mission-report-v161']
@@ -2604,7 +2630,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
                     and (review := civilian_probes(civilian[decision], history, item['decision_seq'], owner))):
                 item['civilian_probes'] = review
-                if (with_delay and (review['margin'] == 0 or revisions == ['mission-report-v207'])
+                if (with_delay and (review['margin'] == 0 or revisions in (['mission-report-v207'], ['mission-report-v208']))
                         and (delay := civilian_delay(civilian[decision][0]))):
                     item['civilian_delay'] = delay
         if not invalid and decision in pairs and starts[decision]:
@@ -2620,7 +2646,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
         if not invalid and decision in wounded and starts[decision]:
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
-                    and (review := wounded_comparisons(wounded[decision], history, item['decision_seq'], proposal))):
+                    and (review := wounded_comparisons(wounded[decision], history, item['decision_seq'], proposal, revisions[0]))):
                 item['wounded_shots'] = review
         if not invalid and decision in movements and starts[decision]:
             proposal = choices[0] if choices else {}
@@ -2635,7 +2661,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             proposal = choices[0] if choices else {}
             if (patrol.native_index(proposal.get('history_before', proposal.get('history', history))) == history
                     and (review := aid_review(offers[decision], plans[decision], pulls.get(decision, []),
-                                              history, item['decision_seq'], proposal))):
+                                              history, item['decision_seq'], proposal, revisions[0]))):
                 item['aid_review'] = review
         if not choices:
             if submitted or decision in unresolved:
@@ -2657,7 +2683,7 @@ def decision_rows(records, clocks, traces, patrol, overwatch, invalid):
             yield dict(item, status='ambiguous', reason='conflicting_receipt')
             continue
         if (standard and item['history'] == history and (comparison := shot_comparison(
-                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'], ['mission-report-v207'])))):
+                choice, history, protected, with_bind, stationary=revisions in (['mission-report-v203'], ['mission-report-v204'], ['mission-report-v205'], ['mission-report-v206'], ['mission-report-v207'], ['mission-report-v208'])))):
             item['shot_comparison'] = comparison
         if not invalid and decision in cones and item['history'] == history and starts[decision]:
             if (cones[decision][0]['seq'] > item['decision_seq']

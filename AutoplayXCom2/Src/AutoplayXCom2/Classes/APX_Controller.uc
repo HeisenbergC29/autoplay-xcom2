@@ -4906,6 +4906,21 @@ private function bool ResolveRangedFocus(StateObjectReference PlayerRef, XComGam
     return bRangedFocusGoal;
 }
 
+/** Allocate each long-lived planner only on its first enabled decision.
+ * The current player and turn are still refreshed after allocation.
+ */
+private function EnsureDecisionPlanners()
+{
+    if (ExploreUnseenMap && ExplorationPlanner == none)
+        ExplorationPlanner = new(self) class'APX_ExplorationPlanner';
+    if (UseExplosiveGrenades && AreaPlanner == none)
+        AreaPlanner = new(self) class'APX_AreaAttackPlanner';
+    if (PatrolAmbushPlanner == none)
+        PatrolAmbushPlanner = new(self) class'APX_PatrolAmbushPlanner';
+    if (RouteTempo == none)
+        RouteTempo = new(self) class'APX_RouteTempo';
+}
+
 /** Compare legal squad actions for the current decision, then submit one action through the native controller. */
 function MakeDecision(XComTacticalController PC)
 {
@@ -5110,14 +5125,7 @@ function MakeDecision(XComTacticalController PC)
         StopWithStatus("Per-turn action budget reached", StatusLimit);
         return;
     }
-    if (ExploreUnseenMap && ExplorationPlanner == none)
-        ExplorationPlanner = new(self) class'APX_ExplorationPlanner';
-    if (UseExplosiveGrenades && AreaPlanner == none)
-        AreaPlanner = new(self) class'APX_AreaAttackPlanner';
-    if (PatrolAmbushPlanner == none)
-        PatrolAmbushPlanner = new(self) class'APX_PatrolAmbushPlanner';
-    if (RouteTempo == none)
-        RouteTempo = new(self) class'APX_RouteTempo';
+    EnsureDecisionPlanners();
     RouteTempo.Refresh(PlayerRef.ObjectID, PlayerState.PlayerTurnCount);
     // One squad-wide native readiness snapshot. Another medic's actual
     // urgent heal must beat a speculative approach by this candidate medic.
@@ -5189,7 +5197,7 @@ function MakeDecision(XComTacticalController PC)
     // stationary sniper must not hide an otherwise legal partner.
     if (FireOrder != none && class'APX_ConeSupport'.static.Relevant(DelayedThreatEnemies))
         ConeTeam = new(self) class'APX_ConeSupport';
-    if (MissionRecorder != none || FireOrder != none)
+    if (MissionRecorder != none || FireOrder != none || bVisibleThreats)
     {
         TargetReview = new(self) class'APX_TargetAlternative';
         TargetReview.ComboCivilianMargin = CivilianMargin;
@@ -5204,6 +5212,7 @@ function MakeDecision(XComTacticalController PC)
     if (bCombatThreats)
     {
         bRevealedContactPrepared = false;
+        SweepReserve.BreakCycle();
         RoutineOverwatch.ExcludeFromStreak();
     }
     if (!bCombatThreats)
@@ -5405,6 +5414,8 @@ function MakeDecision(XComTacticalController PC)
                     UnitState, Candidate, TargetIndex));
             if (PairOpening != none)
                 PairOpening.NoteWinner(UnitState, Candidate, TargetIndex, Score);
+            if (TargetReview != none && bVisibleThreats)
+                TargetReview.RememberSource(UnitState, Candidate, TargetIndex, Score);
             // A previous actor may have outscored this reload while the
             // wounded actor's own movement has yet to compete.
             if (bVisibleThreats && DelayedThreatEnemies.Length > 0 && IsCurrentAidDecision(FocusHistoryIndex)
@@ -5810,7 +5821,9 @@ function MakeDecision(XComTacticalController PC)
                 Score = TileMap.TeamEntryValue(Score, CandidatePath);
                 if (UnitOverwatchPosition.UnitID == UnitState.ObjectID
                     && (Approach.NeedsFormation(UnitState.ObjectID, RoutinePositionChoice, MeaningfulActionsThisTurn)
-                        || (TileMap.MultipleEntry() && CanDelayEntry(PlayerRef.ObjectID, PlayerState.PlayerTurnCount)))
+                        || (Approach.StageOpening(UnitState.ObjectID, TileMap.MultipleEntry(),
+                            RevealedOpeningSlot(CandidateContactEvidence))
+                            && CanDelayEntry(PlayerRef.ObjectID, PlayerState.PlayerTurnCount)))
                     && Score > FormationArm.MoveScore)
                 {
                     FormationArm = UnitOverwatchPosition;
@@ -7107,6 +7120,8 @@ function MakeDecision(XComTacticalController PC)
         && bContactSnapshotComplete && !bAnyReadyObjective && !bSquadUrgentHealAvailable
         && CivilianMargin < 0 && !bSelectedPatrolReaction && !bCoordinateOpening)
     {
+        if (SweepReserve != none)
+            SweepReserve.PrepareWindow(SweepOptions[0].MarkerGoal, SweepOptions[0].FailedGoal, ContactSnapshotUnits);
         SweepReserveGate = SweepReserveReason(BestUnit, BestAction, BestTargetIndex, PlayerRef.ObjectID,
             PlayerState.PlayerTurnCount, FocusHistoryIndex, FocusBattle, ExplosionSnapshot, SweepRiskActors);
         bSweepReserve = SweepReserveGate == "unsafe_route";
@@ -7288,6 +7303,7 @@ private function DispatchDecision(XComTacticalController PC, out DecisionDispatc
 {
     if (!RefineSelectedShot(Plan))
         return;
+    ReviewLinkedOrder(Plan);
     if (!ReviewSelectedRetreat(Plan))
         return;
     if (!ValidateSelectedApproach(Plan))
@@ -7365,6 +7381,32 @@ private function bool RefineSelectedShot(out DecisionDispatch Plan)
         }
     }
     return true;
+}
+
+/** Preserve urgent objectives, area plans, active paired tactics and focus.
+ * Only an uncommitted basic shot can be exchanged for a source attack.
+ */
+private function ReviewLinkedOrder(out DecisionDispatch Plan)
+{
+    if (Plan.TargetReview == none || Plan.Ability == none || Plan.bMove || Plan.bArea || Plan.bPairedFire
+        || Plan.bAnyReadyObjective || Plan.bSquadUrgentHealAvailable || Plan.CivilianMargin >= 0
+        || Plan.bFocusedGoal || Plan.bNativeStrikeOnly || Plan.bRangedFocusGoal || Plan.bPatrolActive
+        || DetonationDecisionHistory != INDEX_NONE || PatrolAmbushPlanner.HasActiveStaging()
+        || Plan.Ability.GetMyTemplateName() != 'StandardShot')
+        return;
+    if (!Plan.TargetReview.SourceFirst(self, Plan.Approach, Plan.PlayerRef.ObjectID, Plan.FocusHistoryIndex,
+        Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore))
+        return;
+    if (MissionRecorder != none)
+        MissionRecorder.Marker("linked_order", "deferred=" $ Plan.BestUnit.ObjectID
+            @ "first=" $ Plan.TargetReview.FirstActor.ObjectID @ "history=" $ Plan.FocusHistoryIndex);
+    Plan.BestUnit = Plan.TargetReview.FirstActor;
+    Plan.BestAction = Plan.TargetReview.FirstAction;
+    Plan.BestTargetIndex = Plan.TargetReview.FirstSlot;
+    Plan.BestScore = Plan.TargetReview.FirstScore;
+    Plan.BestLocations.Length = 0;
+    Plan.Ability = XComGameState_Ability(`XCOMHISTORY.GetGameStateForObjectID(Plan.BestAction.AbilityObjectRef.ObjectID));
+    Plan.TargetReview.BindWinner(Plan.BestUnit, Plan.BestAction, Plan.BestTargetIndex, Plan.BestScore);
 }
 
 /** Compare a retained retreat and team support without replacing a paired shot. */

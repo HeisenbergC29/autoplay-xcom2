@@ -86,13 +86,13 @@ class DecisionDispatchTests(unittest.TestCase):
 
     def test_gate_order_and_replacement(self):
         """Reject at every guard and re-evaluate the branch after a move becomes a preparation."""
-        common = ['RefineSelectedShot','ReviewSelectedRetreat','ValidateSelectedApproach',
+        common = ['RefineSelectedShot','ReviewLinkedOrder','ReviewSelectedRetreat','ValidateSelectedApproach',
                   'PrepareSelectedRoute','CaptureOrderPreview']
         for moving, replace in [(True,False), (True,True), (False,False)]:
             route = ['SubmitSelectedMove'] if moving and not replace else [
                 'RefreshSelectedArea','RefreshSelectedAbility','SubmitSelectedAbility']
             path = common + route + ['RecordSubmittedOrder']
-            for failure in [None, *common[:3], *route]:
+            for failure in [None, common[0], *common[2:4], *route]:
                 plan = NS(bMove=moving)
                 pc = object()
                 calls = []
@@ -131,7 +131,7 @@ class DecisionDispatchTests(unittest.TestCase):
 
     def test_fragment_reader(self):
         """The old fixtures must follow actual calls and stop on missing or malformed stages."""
-        self.assertEqual(10, len(set(STAGES)))
+        self.assertEqual(11, len(set(STAGES)))
         self.assertIn('return;', dispatch_stage(SOURCE, 'RefreshSelectedAbility', True))
         self.assertIn('if (bMove)', dispatch_path(SOURCE))
         self.assertNotIn('Plan.', dispatch_path(SOURCE))

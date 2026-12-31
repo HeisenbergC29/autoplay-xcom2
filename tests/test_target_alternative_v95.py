@@ -29,7 +29,7 @@ def slot():
 
 def bind_review(fixture, visible):
     """Compile each real review method with shared fields and native value-copy semantics."""
-    review = NS(SelectedAbility=0, Rows=UCArray(), bIncomplete=False, NewSlot=slot,
+    review = NS(Sources=UCArray(), NewOffer=NS, FMin=min, FMax=max, InStr=lambda s, x: s.find(x), SelectedAbility=0, Rows=UCArray(), bIncomplete=False, NewSlot=slot,
                 UCArray=UCArray, string=str, INDEX_NONE=-1, Copy=deepcopy, XComGameState_Ability=lambda obj: obj,
                 Repl=lambda value, old, new: value.replace(old, new),
                 XCOMHISTORY=fixture.history, XComGameState_Unit=fixture.env["XComGameState_Unit"],
@@ -37,16 +37,22 @@ def bind_review(fixture, visible):
                 APX_CombatPlanner=NS(**fixture.env), X2TacticalVisibilityHelpers=visible,
                 Helpers=NS(IsObjectiveTarget=lambda oid: oid == 90),
                 ReadVisible=lambda _: UCArray(fixture.visible))
-    defaults = {"Reject": "Row=NewSlot();", "NoteAttackScore": "Row=NewSlot();",
+    defaults = {"RememberSource": "Offer=NewOffer();", "SourceFirst": "NoPath=UCArray();", "Reject": "Row=NewSlot();", "NoteAttackScore": "Row=NewSlot();",
                 "ReadPreview": "Match=NewSlot();",
                 "CompareSlots": 'Seen=0; Winner=NewSlot(); Other=NewSlot(); OtherType="";'}
-    fields = "SelectedUnit,SelectedAbility,SelectedSlot,SelectedTarget,SelectedCount,SelectedScore,bIncomplete"
+    fields = "SelectedUnit,SelectedAbility,SelectedSlot,SelectedTarget,SelectedCount,SelectedScore,bIncomplete,FirstActor,FirstAction,FirstSlot,FirstScore"
     env = vars(review)
     for name, params in re.findall(r"\bfunction\s+(?:\w+\s+)?(\w+)\s*\(([^)]*)\)\s*\{", SOURCE):
         args = ",".join(param.split()[-1] for param in params.split(","))
         if name == "NoteAttackScore":
-            args = args.replace("BindMissChance,DirectShots", "BindMissChance=0,DirectShots=None")
+            args = args.replace("BindMissChance,DirectShots,Lethal", "BindMissChance=0,DirectShots=None,Lethal=0")
         body = function_body(SOURCE, name)
+        if name == "RedirectCredit":
+            body = body.replace("for (Index = 0; Index < Shot.AvailableTargets.Length; ++Index)",
+                                "for Index in range(Shot.AvailableTargets.Length)")
+            body = body.replace("class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Offer.Actor, Enemy, Allies, Zombies, Links);",
+                                "Allies,Zombies,Links=ReadLinks(Offer.Actor, Enemy, UCArray());")
+            body = re.sub(r'("[az]") \$ (\w+) \$ ","', r'\1 + str(\2) + ","', body)
         if name == "DirectValue":
             # Return the UC out parameter only for callers requesting a rejection reason.
             args = args.replace("Rejection", "Rejection=None")
@@ -118,7 +124,9 @@ class RecordingContract(unittest.TestCase):
         decision = decision_flow(CONTROLLER)
         self.assertEqual(1, decision.count("new(self) class'APX_TargetAlternative'"))
         binding = "TargetReview.BindWinner(BestUnit, BestAction, BestTargetIndex, BestScore)"
-        self.assertEqual(4, decision.count(binding))
+        self.assertEqual(5, decision.count(binding))
+        order = decision[decision.index("TargetReview.SourceFirst("):decision.index("ConeReview = new")]
+        self.assertEqual(1, order.count(binding))
         pair = decision[decision.index("if (PairOpening.Evaluate("):decision.index("PairDetail =")]
         self.assertEqual(1, pair.count(binding))
         for field in ("Unit", "Action", "Slot", "Score"):
