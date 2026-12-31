@@ -1,4 +1,8 @@
-# Stan przekazania projektu — 30 grudnia 2026
+# Stan przekazania projektu — 31 grudnia 2026
+
+**v208 do jednej próby zbiorczej.** [Zadanie #668](https://github.com/HeisenbergC29/autoplay-xcom2/issues/668) obejmuje [siedem zmian w źródłach](experiment-668-squad-continuity.pl.md). [Karta próby](trial-v208.pl.md) podaje procedurę kompilacji, obsługi F8 i odbioru. Dokładna rewizja do zbudowania trafia do [#4](https://github.com/HeisenbergC29/autoplay-xcom2/issues/4). Kompilacja w Windows i rozgrywka v208 oczekują na wynik właściciela. Zatrzymanie w trakcie misji nadal oznacza przegraną próby.
+
+## Wynik poprzedniego cyklu v207
 
 **Próba v207 niezaliczona.** W zapisie `mission-report-v207` z próby przypisanej do `07de399` po [#664](https://github.com/HeisenbergC29/autoplay-xcom2/issues/664) gra przyznała zwycięstwo na Gas Station i 4900 pkt po ręcznej pomocy. D68 i D69 dotyczą tej samej historii H1809 w turze 14. Trzy warty bez rozkazu automatu w H1810–1812 były ostatnią taką interwencją. W Cemetery zatrzymanie D58 w H1016 zakończyło próbę w turze 8. Brak końca misji, 4800 pkt jest odczytem częściowym. W obu stanach zapisano `sweep_reserve` z `limit_reason=no_board`. Raport potwierdza uruchomienie v207. Bez nowego logu kompilacji odnotowano zgodnie z umową właściciela 0 błędów i 0 ostrzeżeń. Sam raport nie identyfikuje SHA.
 

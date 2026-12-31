@@ -153,4 +153,7 @@ class ConeSourceTests(unittest.TestCase):
                 profile, = report['sessions'][0]['equipment_evidence']['enemy_profiles']
                 self.assertEqual(-1, profile['weapon_mean_damage'])
                 self.assertEqual(3.5, profile['cone_effect']['mean'])
+                self.assertEqual(dict(source='ability_effect', low=3, high=4, mean=3.5,
+                                      ability_id=profile['cone_effect']['ability'], critical_bonus=2,
+                                      pierce=profile['cone_effect']['pierce']), profile['natural_attack'])
                 self.assertIn('source=effect ordinary=3..4 mean=3.5 crit bonus=2 environment=15', text)

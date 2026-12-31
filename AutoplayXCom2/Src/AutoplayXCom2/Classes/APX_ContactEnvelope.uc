@@ -1293,6 +1293,28 @@ static function XComGameState_AIGroup VerifiedMeleeContactGroup(
     return Group;
 }
 
+/** Classify a quiet patrol only at the current decision. A partial roster,
+ * activation or pending scatter is not evidence of a dormant group.
+ */
+static function bool IdleSweepGroup(XComGameState_Unit Enemy, int HistoryIndex)
+{
+    local XComGameState_AIGroup Group;
+    local StateObjectReference Member;
+    local XComGameState_Unit UnitState;
+
+    Group = VerifiedMeleeContactGroup(Enemy, HistoryIndex);
+    if (Group == none || Group.bProcessedScamper || Group.bPendingScamper
+        || HistoryIndex != `XCOMHISTORY.GetCurrentHistoryIndex())
+        return false;
+    foreach Group.m_arrMembers(Member)
+    {
+        UnitState = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Member.ObjectID));
+        if (UnitState == none || UnitState.GroupMembershipID != Group.ObjectID || UnitState.bRemoved)
+            return false;
+    }
+    return !Group.IsEngaged();
+}
+
 /** An unseen additional group needs a nonempty roster of positive references.
  * ObservedMemberID is zero unless a positive roster ID appears in the current
  * visibility or recent contact records.

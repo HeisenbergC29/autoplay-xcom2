@@ -13,12 +13,27 @@ struct AttackSlot
     var XComGameState ShotFrame;
     var XComGameState_Item ShotSource;
     var AvailableTarget Target;
-    var float Value;
+    var float Value, Lethal;
     var bool bMoved;
     var string Gate, ShotFields;
 };
 
 // Preserve the decision's scope for the recorder's stationary follow-up read.
+/** An already scored local winner. Never schedule a second action. */
+struct SourceOffer
+{
+    var XComGameState_Unit Actor;
+    var AvailableAction Action;
+    var int Slot, SourceID;
+    var float Score, Lethal;
+};
+
+var private array<SourceOffer> Sources;
+var privatewrite XComGameState_Unit FirstActor;
+var privatewrite AvailableAction FirstAction;
+var privatewrite int FirstSlot;
+var privatewrite float FirstScore;
+
 var int ComboFocusID, ComboCivilianMargin;
 var private array<AttackSlot> Rows;
 var private int SelectedUnit, SelectedAbility, SelectedSlot, SelectedTarget, SelectedCount;
@@ -82,7 +97,7 @@ function Reject(int AbilityID, int Slot, string Reason)
  * Bound storage independently from tactical budgets, never truncate a comparison silently.
  */
 function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float Value, bool bMoved, string FailedGate,
-    optional int BindMissChance, optional APX_ShotOffers DirectShots)
+    optional int BindMissChance, optional APX_ShotOffers DirectShots, optional float Lethal)
 {
     local AttackSlot Row;
 
@@ -101,6 +116,7 @@ function NoteAttackScore(int AbilityID, int Slot, AvailableTarget Target, float 
     Row.Target = Target;
     Row.Value = Value;
     Row.BindMissChance = BindMissChance;
+    Row.Lethal = Lethal;
     if (DirectShots != none)
     {
         Row.ShotItem = DirectShots.StandardItemID;
@@ -164,6 +180,110 @@ function float DirectValue(int AbilityID, int Slot, int TargetID, optional out s
         Value = Row.Value;
     }
     return Value;
+}
+
+/** Store only single-target local winners with a real source-death ability.
+ * Retain the original kill estimate, including any known miss damage.
+ */
+function RememberSource(XComGameState_Unit Actor, const out AvailableAction Action, int Slot, float Score)
+{
+    local SourceOffer Offer;
+    local AttackSlot Row;
+    local XComGameState_Unit Enemy;
+    local StateObjectReference TriggerRef;
+
+    if (bIncomplete || Sources.Length >= 8 || Slot < 0 || Slot >= Action.AvailableTargets.Length
+        || Score <= 2.0 || Action.AvailableTargets[Slot].AdditionalTargets.Length != 0)
+        return;
+    Offer.SourceID = Action.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Offer.SourceID));
+    if (Enemy == none || !Actor.IsEnemyUnit(Enemy) || !Enemy.IsAlive())
+        return;
+    TriggerRef = Enemy.FindAbility('KillSiredZombies');
+    if (TriggerRef.ObjectID <= 0)
+        return;
+    foreach Rows(Row)
+    {
+        if (Row.AbilityID != Action.AbilityObjectRef.ObjectID || Row.Slot != Slot || Row.Gate != ""
+            || Row.Target.PrimaryTarget.ObjectID != Offer.SourceID || Row.Lethal <= 0.0 || Row.Lethal > 1.0)
+            continue;
+        Offer.Actor = Actor;
+        Offer.Action = Action;
+        Offer.Slot = Slot;
+        Offer.Score = Score;
+        Offer.Lethal = Row.Lethal;
+        Sources.AddItem(Offer);
+        return;
+    }
+}
+
+/** Estimate the option to redirect a left-over shot. On a nonlethal
+ * result keep the old fallback at zero extra credit. On a kill count
+ * only the best independent target, never the existing linked kill.
+ */
+private function float RedirectCredit(APX_Controller Driver, XComGameState_Unit Shooter,
+    const out SourceOffer Offer, int Victim, const out AvailableAction Shot)
+{
+    local XComGameState_Unit Enemy;
+    local int Allies, Zombies, Index, Other;
+    local float Backup;
+    local string Links;
+
+    Enemy = XComGameState_Unit(`XCOMHISTORY.GetGameStateForObjectID(Offer.SourceID));
+    if (Enemy == none || !Enemy.IsAlive())
+        return 0.0;
+    class'APX_CombatPlanner'.static.GetKnownSourceBenefits(Offer.Actor, Enemy, Allies, Zombies, Links);
+    if (Zombies <= 0 || InStr(Links, "z" $ Victim $ ",") == INDEX_NONE)
+        return 0.0;
+    Backup = 0.0;
+    for (Index = 0; Index < Shot.AvailableTargets.Length; ++Index)
+    {
+        Other = Shot.AvailableTargets[Index].PrimaryTarget.ObjectID;
+        if (Other == Offer.SourceID || Other == Victim || InStr(Links, "z" $ Other $ ",") != INDEX_NONE
+            || InStr(Links, "a" $ Other $ ",") != INDEX_NONE)
+            continue;
+        if (Driver.CanUseAction(Shooter, Shot, Index))
+            Backup = FMax(Backup, DirectValue(Shot.AbilityObjectRef.ObjectID, Index, Other));
+    }
+    return Offer.Lethal * FMin(12.0, Backup * 0.2);
+}
+
+/** Compare both first orders against the same board. Require independent
+ * actors and a currently usable native offer for each. After any outcome
+ * the ordinary controller rebuilds all targets from the next committed state.
+ */
+function bool SourceFirst(APX_Controller Driver, APX_ContactApproach Approach, int OwnerID, int HistoryIndex,
+    XComGameState_Unit Shooter, const out AvailableAction Shot, int Slot, float Score)
+{
+    local SourceOffer Offer;
+    local int Victim;
+    local float Credit, Best;
+    local array<TTile> NoPath;
+
+    FirstActor = none;
+    if (Sources.Length == 0 || bIncomplete || Approach == none || Slot < 0 || Slot >= Shot.AvailableTargets.Length
+        || Shot.AvailableTargets.Length < 2 || Shot.AvailableTargets.Length > 32)
+        return false;
+    Victim = Shot.AvailableTargets[Slot].PrimaryTarget.ObjectID;
+    if (DirectValue(Shot.AbilityObjectRef.ObjectID, Slot, Victim) <= 2.0
+        || !Approach.Ready(Driver, OwnerID, HistoryIndex, Shooter, false, NoPath, Shot, Slot))
+        return false;
+    Best = Score;
+    foreach Sources(Offer)
+    {
+        if (Offer.Actor == Shooter || Offer.Score + 12.0 <= Best)
+            continue;
+        Credit = RedirectCredit(Driver, Shooter, Offer, Victim, Shot);
+        if (Credit <= 0.0 || Offer.Score + Credit <= Best
+            || !Approach.Ready(Driver, OwnerID, HistoryIndex, Offer.Actor, false, NoPath, Offer.Action, Offer.Slot))
+            continue;
+        Best = Offer.Score + Credit;
+        FirstActor = Offer.Actor;
+        FirstAction = Offer.Action;
+        FirstSlot = Offer.Slot;
+        FirstScore = Offer.Score;
+    }
+    return FirstActor != none;
 }
 
 /** Pin the actual combat winner, including a deferred ordinary action.

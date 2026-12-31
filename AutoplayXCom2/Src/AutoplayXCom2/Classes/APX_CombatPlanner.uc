@@ -518,7 +518,7 @@ static function bool ChooseAction(XComGameState_Unit UnitState,
                             Index, AttackGate, CandidateScore);
                     if (TargetReview != none)
                         TargetReview.NoteAttackScore(Ability.ObjectID, Index, Candidate.AvailableTargets[Index],
-                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance, DirectShots);
+                            CandidateScore, AttackTile != UnitState.TileLocation, "attack_gate", BindMissChance, DirectShots, KillChance);
                 }
                 else
                 {

@@ -320,9 +320,10 @@ static function bool HasReadyOpeningOverwatch(XComGameState_Unit Soldier,
 /** Count a current shot on this hostile or an already funded reaction.
  * The option to arm still requires another action and earns no credit yet.
  * Inspect at most six distinct partners, stopping after two witnesses.
+ * A volley before regeneration needs an immediate shot, never a reserve.
  */
 static function int CountRangedOpeningSupport(XComGameState_Unit Opener,
-    XComGameState_Unit Enemy)
+    XComGameState_Unit Enemy, optional bool bCurrentOnly)
 {
     local XComGameState_Unit Friend;
     local GameRulesCache_VisibilityInfo Visibility;
@@ -345,7 +346,9 @@ static function int CountRangedOpeningSupport(XComGameState_Unit Opener,
         Seen.AddItem(Friend.ObjectID);
         if (class'APX_HazardKnowledge'.static.HasBlockingHazard(Friend, Friend.TileLocation))
             continue;
-        bReadyOverwatch = ReadAmbushReactionConcealment(Friend) == 'revealed'
+        if (bCurrentOnly && Friend.IsConcealed())
+            continue;
+        bReadyOverwatch = !bCurrentOnly && ReadAmbushReactionConcealment(Friend) == 'revealed'
             && HasReadyOpeningOverwatch(Friend, Enemy);
         if (Friend.NumActionPoints() <= 0 && !bReadyOverwatch)
             continue;

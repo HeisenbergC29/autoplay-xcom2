@@ -502,7 +502,7 @@ class FireOrderTests(unittest.TestCase):
         self.advance(3)
         self.prepare()
         self.assertEqual(21, self.d.Decide(self.o.a, self.action(1), 1, 90)[2])
-        self.assertIn("if (MissionRecorder != none || FireOrder != none)", MAIN)
+        self.assertIn("if (MissionRecorder != none || FireOrder != none || bVisibleThreats)", MAIN)
         self.assertLess(MAIN.index("FireOrder.Evaluate"), MAIN.index("RegenReview.Describe"))
         self.assertEqual(1, MAIN.count(".ActivateAbility_ReturnContext("))
         self.assertIn("FireContext = none;", function_body(CONTROLLER, "StopAutoplay"))
